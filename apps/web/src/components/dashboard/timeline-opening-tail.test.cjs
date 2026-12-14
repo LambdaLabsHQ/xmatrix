@@ -3,7 +3,11 @@ const path = require("node:path");
 const test = require("node:test");
 const { loadTypeScriptModule } = require("./typescript-require.cjs");
 
-const { adoptTimelineRowHost, TIMELINE_HOST_REPARENTING_ATTR } = loadTypeScriptModule(
+const {
+  adoptTimelineRowHost,
+  estimateOpeningTailRowCount,
+  TIMELINE_HOST_REPARENTING_ATTR,
+} = loadTypeScriptModule(
   path.join(__dirname, "timeline-opening-tail.tsx"),
   {
     mocks: {
@@ -246,4 +250,29 @@ test("read selection survives the row move without taking focus or restoring ano
     assert.deepEqual(calls, restore ? [[last, 1, first, 1]] : []);
     assert.equal(ownerDocument.activeElement, outside);
   }
+});
+
+test("estimateOpeningTailRowCount shrinks initial mount for long prose while preserving fallbackCount for short one-liners", () => {
+  const longProseRows = Array.from({ length: 24 }, (_, idx) => ({
+    body: `${"A".repeat(480)}\n\n${"B".repeat(480)}\n- item ${idx}\n- item ${idx + 1}`,
+    isCompactRow: false,
+  }));
+  const longCount = estimateOpeningTailRowCount(longProseRows, 900, 1280, 24, 52, 2);
+  assert.ok(longCount >= 6 && longCount <= 12, `expected bounded mount for long prose, got ${longCount}`);
+
+  const shortRows = Array.from({ length: 24 }, (_, idx) => ({
+    body: `Short line ${idx}`,
+    isCompactRow: false,
+  }));
+  // Short 1-liners should keep the full fallback window so no extra local-expansion pass is needed.
+  const shortCount = estimateOpeningTailRowCount(shortRows, 900, 1280, 24, 52, 2);
+  assert.equal(shortCount, 24);
+
+  // Folded call clusters count conservatively as compact single pills.
+  const foldedAndLong = [
+    ...longProseRows.slice(0, 12),
+    { body: "@cloudflare:query_database:a/b SELECT 1", isCompactRow: true },
+  ];
+  const mixedCount = estimateOpeningTailRowCount(foldedAndLong, 900, 1280, 24, 52, 2);
+  assert.ok(mixedCount >= 5 && mixedCount <= 12, `expected bounded mount for mixed rows, got ${mixedCount}`);
 });

@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
+import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
+import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -24,7 +25,7 @@ import {
 } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
-import { heldPageMessageEdits } from "./page-message-edits-hold";
+import { fetchVersionedMessagePageEdits, heldPageMessageEdits } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
 export interface PageEditOpening {
@@ -44,25 +45,39 @@ const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
  * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
-  messageIds: readonly string[]) {
+  messageIds: readonly string[], windowContentRevision?: number | null) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
-  const query = useQuery<{ edits?: PageMessageEdit[] }>({
+  const expectedRevision = typeof windowContentRevision === "number"
+    ? windowContentRevision
+    : (channelId ? latestChannelContentRevision(channelId) : undefined);
+  const revisionTag = expectedRevision !== undefined ? `rev:${expectedRevision}` : "rev:unversioned";
+  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
+  const query = useQuery<{ edits?: PageMessageEdit[]; contentRevision?: number | null }>({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-message-edits",
-      [channelId ?? "", ...messageIds]),
+      [channelId ?? "", revisionTag, ...messageIds]),
     enabled: Boolean(channelId && token && messageIds.length),
     retry: false,
     staleTime: 60_000,
     ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : {}),
-    placeholderData: (previous) => heldPageMessageEdits(previous, messageIds),
-    queryFn: ({ signal }) => {
-      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
-      if (freshBundled) return freshBundled;
-      return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
-        hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-        body: { messageIds }, token: token!, signal: attempt }));
+    placeholderData: (previous) => {
+      const held = heldPageMessageEdits(previous, messageIds);
+      return held ? { ...held, contentRevision: previous?.contentRevision ?? null } : undefined;
     },
+    queryFn: ({ signal }) => fetchVersionedMessagePageEdits({
+      expectedRevision,
+      signal,
+      readBundled: () => readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision),
+      fetchHttp: () => withAttemptTimeout(15_000, signal, (attempt) =>
+        xmatrixHubRead<{ edits?: PageMessageEdit[]; contentAuthority?: unknown }>({
+          method: "POST",
+          hubPath: HUB_ROUTES.channel_page_edits(channelId!),
+          webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
+          body: { messageIds },
+          token: token!,
+          signal: attempt,
+        })),
+    }),
   });
   const pageEditsByMessage = useMemo(() => {
     if (!query.data?.edits?.length) return NO_EDITS;
@@ -70,7 +85,24 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
   }, [query.data]);
-  return { pageEditsByMessage, loadingPageEdits: query.isLoading };
+  const pageEditsDependency: ChannelFrameDependency = useMemo(() => {
+    if (!channelId || !token || messageIds.length === 0) {
+      return { requiredRevision: null, revision: null, covered: true };
+    }
+    const covered = !query.isLoading && !query.isPlaceholderData && (query.data !== undefined || query.isError);
+    const requiredRevision = expectedRevision ?? null;
+    // Pass the actual revision carried by the resolved data (never copy `requiredRevision`)
+    // so `decideChannelFrame` can detect and reject any revision mismatch.
+    const resolvedRevision = query.isError
+      ? requiredRevision
+      : (query.data?.contentRevision ?? null);
+    return {
+      requiredRevision,
+      revision: covered ? resolvedRevision : null,
+      covered,
+    };
+  }, [channelId, expectedRevision, messageIds.length, query.data, query.isError, query.isLoading, query.isPlaceholderData, token]);
+  return { pageEditsByMessage, loadingPageEdits: query.isLoading, pageEditsDependency };
 }
 
 /** The revisions an edit holds as runs that each follow on from the last: one diff per run. */
