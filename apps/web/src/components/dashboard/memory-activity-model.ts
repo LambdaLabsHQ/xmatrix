@@ -170,6 +170,7 @@ export function resolveMemoryWindowDefaultDiff(input: {
   readonly activity: MemoryWindowActivity;
   readonly diffLoadFailed: boolean;
   readonly diffLoadedEmpty: boolean;
+  readonly sectionDiffState?: "unknown" | "scoped" | "unscoped";
 }): boolean {
   if (input.embeddedInEditCard || input.placedBlock || input.previousRevision === null || input.editing) {
     return false;
@@ -180,7 +181,7 @@ export function resolveMemoryWindowDefaultDiff(input: {
   if (input.activity !== "updated") {
     return false;
   }
-  if (input.diffLoadFailed || input.diffLoadedEmpty) {
+  if (input.diffLoadFailed || input.diffLoadedEmpty || input.sectionDiffState === "unscoped") {
     return false;
   }
   return true;

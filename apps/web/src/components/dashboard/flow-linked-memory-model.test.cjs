@@ -233,3 +233,107 @@ test("keeps quoted discussion anchors in headerEntries even when prose cites the
   assert.deepEqual(result.headerEntries.map((entry) => entry.pageId), [P_FLOW]);
   assert.equal(result.byMessageId.size, 0);
 });
+
+test("hasOlderMessages prevents historical Memory links from dumping onto the earliest loaded tail message or synthetic rows", () => {
+  const tailMessages = [
+    {
+      id: "m-pr-414",
+      sentAt: "2026-12-14T17:12:14.000Z",
+      body: "",
+      isAgent: true,
+      senderInstanceId: "ch:13",
+      canOwnMemory: false,
+    },
+    {
+      id: "m-prose-588",
+      sentAt: "2026-12-14T16:58:28.000Z",
+      body: "Root cause and fix rollout",
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+    {
+      id: "m-prose-623",
+      sentAt: "2026-12-14T17:05:06.000Z",
+      editedAt: "2026-12-14T17:07:15.000Z",
+      body: "Resolved Sentry issue",
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+    {
+      id: "m-call-630",
+      sentAt: "2026-12-14T17:23:39.000Z",
+      body: "@cloudflare:list_deployments",
+      isAgent: true,
+      senderInstanceId: "ch:13",
+      canOwnMemory: false,
+    },
+  ];
+  const timed = tailMessages.map((message) => ({
+    message,
+    sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
+  }));
+
+  // Historical edit from 50m before the loaded window must NOT dump onto m-prose-588 or m-pr-414.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(
+      parseFlowMemoryIsoMs("2026-12-14T16:08:26.000Z"),
+      timed,
+      "m-call-630",
+      { kind: "agent", id: "ch:8" },
+      { hasOlderMessages: true },
+    ),
+    null,
+  );
+  // Same-instance historical edit from before the loaded window (not covered by m-prose-623) must also stay unplaced.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(
+      parseFlowMemoryIsoMs("2026-12-14T15:38:51.000Z"),
+      timed,
+      "m-call-630",
+      { kind: "agent", id: "ch:12" },
+      { hasOlderMessages: true },
+    ),
+    null,
+  );
+  // In-window edit by an agent instance with no eligible prose block in the loaded tail (only PR slip / calls) must NOT steal m-prose-588.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(
+      parseFlowMemoryIsoMs("2026-12-14T17:12:00.000Z"),
+      timed,
+      "m-call-630",
+      { kind: "agent", id: "ch:13" },
+      { hasOlderMessages: true },
+    ),
+    null,
+  );
+  // In-window edit covered by m-prose-623's [sentAt, editedAt] still attaches cleanly to m-prose-623.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(
+      parseFlowMemoryIsoMs("2026-12-14T17:06:00.000Z"),
+      timed,
+      "m-call-630",
+      { kind: "agent", id: "ch:12" },
+      { hasOlderMessages: true },
+    ),
+    "m-prose-623",
+  );
+
+  // Legacy page_links from before the loaded window stay out of the tail window while hasOlderMessages is true.
+  const paginatedLegacy = assignFlowLinkedMemoryEntries(
+    [
+      {
+        pageId: P_SPEC,
+        blockId: "status",
+        quote: null,
+        createdAt: "2026-12-14T16:08:26.000Z",
+        lastSeenAt: "2026-12-14T16:08:26.000Z",
+      },
+    ],
+    tailMessages,
+    { hasOlderMessages: true },
+  );
+  assert.equal(paginatedLegacy.headerEntries.length, 0);
+  assert.equal(paginatedLegacy.byMessageId.size, 0);
+});

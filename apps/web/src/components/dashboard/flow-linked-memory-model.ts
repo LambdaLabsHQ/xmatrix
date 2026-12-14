@@ -19,6 +19,15 @@ export interface FlowLinkedMemoryMessage {
   readonly senderInstanceId?: string | null;
   readonly editedPageIds?: readonly string[];
   readonly embeddedKeys?: readonly string[];
+  /** False for folded connector calls or synthetic slips that cannot host Flow Memory cards. */
+  readonly canOwnMemory?: boolean;
+}
+
+export interface FlowMemoryOwnerResolutionOptions {
+  /** True while older history above the loaded window has not been fetched yet. */
+  readonly hasOlderMessages?: boolean;
+  /** Explicit lower timestamp bound (ms) for the loaded history window. */
+  readonly windowStartMs?: number | null;
 }
 
 export interface FlowLinkedMemoryAssignment<T extends FlowLinkedMemoryCandidate> {
@@ -75,16 +84,43 @@ function lastPrecedingMessage(
   return undefined;
 }
 
+export function earliestFlowMemoryMessageMs(
+  timedMessages: readonly TimedFlowMemoryMessage[],
+): number | null {
+  let earliest: number | null = null;
+  for (const item of timedMessages) {
+    if (item.sentAtMs !== null && (earliest === null || item.sentAtMs < earliest)) {
+      earliest = item.sentAtMs;
+    }
+  }
+  return earliest;
+}
+
 export function resolveFlowMemoryOwnerMessageId(
   timestampMs: number | null,
   timedMessages: readonly TimedFlowMemoryMessage[],
   lastMessageId: string | null,
   actor?: { readonly kind: "agent" | "user"; readonly id: string } | null,
+  options?: FlowMemoryOwnerResolutionOptions,
 ): string | null {
   if (!lastMessageId) return null;
+  const hasOlderMessages = Boolean(options?.hasOlderMessages);
+  const ownerMessages = timedMessages.filter((item) => item.message.canOwnMemory !== false);
+  if (ownerMessages.length === 0) {
+    return timedMessages.length === 0 && !hasOlderMessages ? lastMessageId : null;
+  }
+  const fallbackLastId = ownerMessages.some((item) => item.message.id === lastMessageId)
+    ? lastMessageId
+    : ownerMessages.at(-1)!.message.id;
+  const windowStartMs = options?.windowStartMs !== undefined
+    ? options.windowStartMs
+    : earliestFlowMemoryMessageMs(timedMessages);
+  const beforeLoadedWindow = hasOlderMessages
+    && (timestampMs === null || (windowStartMs !== null && timestampMs < windowStartMs - TIMESTAMP_MATCH_SLACK_MS));
+
   if (actor?.kind === "agent" && actor.id.trim()) {
     const actorId = actor.id.trim();
-    const sameInstanceMessages = timedMessages.filter(
+    const sameInstanceMessages = ownerMessages.filter(
       (item) => item.message.isAgent && item.message.senderInstanceId === actorId,
     );
     if (sameInstanceMessages.length > 0) {
@@ -94,42 +130,50 @@ export function resolveFlowMemoryOwnerMessageId(
         const coveringSameInstance = sameInstanceMessages.find((item) => coversFlowMemoryTimestamp(item, timestampMs));
         if (coveringSameInstance) return coveringSameInstance.message.id;
 
+        if (beforeLoadedWindow) return null;
+
         const followingSameInstance = sameInstanceMessages.find(
           (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
         );
         if (followingSameInstance && followingSameInstance.sentAtMs !== null) {
           const priorSameInstance = lastPrecedingMessage(sameInstanceMessages, timestampMs);
-          if (priorSameInstance && hasInterveningHumanTurn(timestampMs, followingSameInstance.sentAtMs, timedMessages)) {
-            return priorSameInstance.message.id;
+          if (hasInterveningHumanTurn(timestampMs, followingSameInstance.sentAtMs, timedMessages)) {
+            if (priorSameInstance) return priorSameInstance.message.id;
+            if (hasOlderMessages) return null;
           }
           return followingSameInstance.message.id;
         }
       }
+      if (beforeLoadedWindow) return null;
       // When the same Agent instance edited its existing block in place or read after posting,
       // keep the attribution attached to that Agent's latest turn rather than a peer Agent's message.
       return sameInstanceMessages.at(-1)!.message.id;
     }
+    if (hasOlderMessages) return null;
   }
   if (timestampMs !== null) {
-    const coveringAgent = timedMessages.find(
+    const coveringAgent = ownerMessages.find(
       (item) => item.message.isAgent && coversFlowMemoryTimestamp(item, timestampMs),
     );
     if (coveringAgent) return coveringAgent.message.id;
-    const coveringAny = timedMessages.find((item) => coversFlowMemoryTimestamp(item, timestampMs));
+    const coveringAny = ownerMessages.find((item) => coversFlowMemoryTimestamp(item, timestampMs));
     if (coveringAny) return coveringAny.message.id;
 
-    const agentMessages = timedMessages.filter((item) => item.message.isAgent);
+    if (beforeLoadedWindow) return null;
+
+    const agentMessages = ownerMessages.filter((item) => item.message.isAgent);
     const agentOwner = agentMessages.find(
       (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
     );
     if (agentOwner && agentOwner.sentAtMs !== null) {
       const priorAgent = lastPrecedingMessage(agentMessages, timestampMs);
-      if (priorAgent && hasInterveningHumanTurn(timestampMs, agentOwner.sentAtMs, timedMessages)) {
-        return priorAgent.message.id;
+      if (hasInterveningHumanTurn(timestampMs, agentOwner.sentAtMs, timedMessages)) {
+        if (priorAgent) return priorAgent.message.id;
+        if (hasOlderMessages) return null;
       }
       return agentOwner.message.id;
     }
-    const anyOwner = timedMessages.find(
+    const anyOwner = ownerMessages.find(
       (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
     );
     if (anyOwner && anyOwner.sentAtMs !== null) {
@@ -144,7 +188,8 @@ export function resolveFlowMemoryOwnerMessageId(
       return anyOwner.message.id;
     }
   }
-  return lastMessageId;
+  if (beforeLoadedWindow) return null;
+  return fallbackLastId;
 }
 
 /**
@@ -162,9 +207,13 @@ export function resolveFlowMemoryOwnerMessageId(
 export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidate>(
   entries: readonly T[],
   messages: readonly FlowLinkedMemoryMessage[],
-  options?: { readonly excludePageId?: string | null },
+  options?: {
+    readonly excludePageId?: string | null;
+    readonly hasOlderMessages?: boolean;
+  },
 ): FlowLinkedMemoryAssignment<T> {
   const excludePageId = options?.excludePageId ?? null;
+  const hasOlderMessages = Boolean(options?.hasOlderMessages);
   const activeMessages = messages.filter((message) => !message.recalled);
 
   const editedPageIds = new Set<string>();
@@ -193,6 +242,7 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
     message,
     sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
   }));
+  const windowStartMs = earliestFlowMemoryMessageMs(timedMessages);
   const firstMessageTime = timedMessages.find((item) => item.sentAtMs !== null)?.sentAtMs ?? null;
   const lastMessage = activeMessages.at(-1) ?? null;
 
@@ -225,7 +275,14 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
       continue;
     }
 
-    const targetId = resolveFlowMemoryOwnerMessageId(linkTime, timedMessages, lastMessage.id) ?? lastMessage.id;
+    const targetId = resolveFlowMemoryOwnerMessageId(
+      linkTime,
+      timedMessages,
+      lastMessage.id,
+      undefined,
+      { hasOlderMessages, windowStartMs },
+    );
+    if (!targetId) continue;
     const bucket = byMessageId.get(targetId);
     if (bucket) {
       bucket.push(entry);

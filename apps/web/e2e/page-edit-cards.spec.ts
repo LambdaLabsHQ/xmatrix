@@ -872,3 +872,162 @@ test("Flow hides all read cursor-trail receipts, Jev auto-links, and unedited se
   const mobileOverflow = await updatedWin.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(mobileOverflow).toBe(false);
 });
+
+test("paginated Flow keeps older Memory trail edits off the tail window and keeps untouched section cards out of unrelated latest-page diffs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const multiSectionBefore = [
+    "# Agent Router 与 xMatrix AI",
+    "",
+    "## 现状",
+    "旧状态说明。",
+    "",
+    "## 待决定",
+    "待决事项。",
+    "",
+    "## 线上健康",
+    "线上健康全部通过。",
+  ].join("\n");
+  const multiSectionAfter = [
+    "# Agent Router 与 xMatrix AI",
+    "",
+    "## 现状",
+    "图片和视频按预估成本过滤余额不足线路的功能已上线。",
+    "",
+    "## 待决定",
+    "待决事项。",
+    "",
+    "## 线上健康",
+    "线上健康全部通过。",
+  ].join("\n");
+  const productPage = {
+    ...PAGE,
+    pageId: "edbde89a-9879-56c6-9b77-582219933637",
+    title: "Agent Router 与 xMatrix AI",
+    headRevision: 494,
+  };
+  const TAIL_AGENT = {
+    ...AGENT,
+    identityId: "agent:channel-general:12",
+    agentId: "channel-general:12",
+    instanceId: "channel-general:12",
+    channelInstanceId: "12",
+    instanceLabel: "antigravity:12",
+    agentName: "antigravity",
+    label: "antigravity:12",
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 25, historyHeadSequence: 25 }],
+  });
+  await fixtureJson(page, "paginated-tail-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: "m-tail-1",
+        channelId: E2E_CHANNEL.id,
+        sequence: 24,
+        body: "### 根因与修复推进\n\n正在核验价格源同步。",
+        sentAt: "2026-12-14T16:58:28.000Z",
+        from: TAIL_AGENT,
+      },
+      {
+        messageId: "m-tail-2",
+        channelId: E2E_CHANNEL.id,
+        sequence: 25,
+        body: `### 已闭环\n\n已原位更新 page:${productPage.pageId}#线上健康（r491）。`,
+        sentAt: "2026-12-14T17:05:06.000Z",
+        editedAt: "2026-12-14T17:07:15.000Z",
+        from: TAIL_AGENT,
+      },
+    ],
+    hasMore: true,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [productPage],
+  });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      {
+        linkId: "l-product-edit",
+        conversationId: E2E_CHANNEL.id,
+        pageId: productPage.pageId,
+        blockId: "现状",
+        source: "edit",
+        createdAt: "2026-12-14T16:07:57.000Z",
+        lastSeenAt: "2026-12-14T16:08:26.000Z",
+      },
+    ],
+  });
+  await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
+    spaceId: E2E_SPACE.id,
+    entries: [
+      makeTrailEntry("ev-old-status", productPage, {
+        blockId: "现状",
+        verb: "editing",
+        actorId: "channel-general:8",
+        actorName: "antigravity:8",
+        scope: "section",
+        createdAt: "2026-12-14T16:07:57.000Z",
+      }),
+      makeTrailEntry("ev-old-decision", productPage, {
+        blockId: "待决定",
+        verb: "editing",
+        actorId: "channel-general:8",
+        actorName: "antigravity:8",
+        scope: "section",
+        createdAt: "2026-12-14T16:08:26.000Z",
+      }),
+      makeTrailEntry("ev-tail-health", productPage, {
+        blockId: "线上健康",
+        verb: "editing",
+        actorId: "channel-general:12",
+        actorName: "antigravity:12",
+        scope: "section",
+        createdAt: "2026-12-14T17:06:57.000Z",
+      }),
+    ],
+  });
+  await fixtureJson(page, "product-page-head", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${productPage.pageId}$`, "u"), {
+    page: {
+      ...productPage,
+      body: multiSectionAfter,
+      revisionInfo: {
+        revision: 494,
+        kind: "edit",
+        authors: [],
+        conversationIds: ["other-channel"],
+        createdAt: "2026-12-14T17:16:02.000Z",
+        result: { kind: "shipped", text: "图片和视频按预估成本过滤余额不足线路的功能已上线。" },
+      },
+    },
+  });
+  await fixtureJson(page, "product-page-prev", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${productPage.pageId}\\?revision=493$`, "u"), {
+    page: {
+      ...productPage,
+      headRevision: 493,
+      body: multiSectionBefore,
+      revisionInfo: { revision: 493, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: "2026-12-14T17:13:57.000Z" },
+    },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline).toContainText("已闭环");
+
+  // 1. Historical edits from unloaded older turns (现状, 待决定) MUST NOT dump onto m-tail-1 or m-tail-2.
+  const allMemoryWindows = timeline.locator(`[data-testid="memory-live-window"][data-page-id="${productPage.pageId}"]`);
+  await expect(allMemoryWindows).toHaveCount(1);
+  await expect(allMemoryWindows.first()).toContainText("线上健康");
+  await expect(timeline.getByTestId("flow-linked-memory")).toHaveCount(0);
+
+  // 2. Because r493 -> r494 only modified 现状 (not 线上健康), the 线上健康 card stays on live section prose
+  //    instead of auto-opening an unrelated "latest page changes" diff or unrelated revision banner.
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toHaveCount(0);
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-body")).toContainText("线上健康全部通过。");
+  await expect(allMemoryWindows.first()).not.toContainText("图片和视频按预估成本过滤余额不足线路的功能已上线");
+
+  // 3. Manual Diff click still lets the reader inspect r493 -> r494 on demand.
+  await allMemoryWindows.first().getByTestId("memory-live-window-diff-toggle").click();
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toContainText("r493 → r494 · latest page changes");
+});
