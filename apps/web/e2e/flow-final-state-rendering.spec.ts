@@ -67,8 +67,24 @@ const messages = [
 ];
 
 type Mark = { x: number; y: number };
-type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; loaded: boolean };
+type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; titled: boolean; loaded: boolean };
 type Recorder = Window & { flowSamples: (Sample | null)[] };
+
+async function expectStableMemoryScreen(page: Page) {
+  const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
+  expect(frames.length).toBeGreaterThan(2);
+  const missing = frames.filter((f) => !f || !f.visible).length;
+  expect(missing).toBe(0);
+  const initial = frames[0]!;
+  expect(frames.every((f) => f!.loaded && f!.titled)).toBe(true);
+  expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
+  for (const point of ["upper", "lower"] as const) {
+    for (const axis of ["x", "y"] as const) {
+      const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
+      expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+    }
+  }
+}
 
 async function observe(page: Page) {
   await page.addInitScript(() => {
@@ -99,6 +115,7 @@ async function observe(page: Page) {
         lower,
         gap: lower.y - upper.y,
         visible: upper.y >= bounds.top && lower.y < bounds.bottom,
+        titled: root.textContent?.includes("Linked Spec") ?? false,
         loaded: root.textContent?.includes("First memory paragraph.") ?? false,
       };
     }
@@ -246,19 +263,117 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       // Plain chip rendered from lightweight summary without fetching full page body.
       expect((await fixtureRequests(page, "chip-full-read")).length).toBe(0);
 
-      const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
-      expect(frames.length).toBeGreaterThan(2);
-      const missing = frames.filter((f) => !f || !f.visible).length;
-      expect(missing).toBe(0);
-      const initial = frames[0]!;
-      expect(frames.every((f) => f!.loaded)).toBe(true);
-      expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
-      for (const point of ["upper", "lower"] as const) {
-        for (const axis of ["x", "y"] as const) {
-          const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
-          expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+      await expectStableMemoryScreen(page);
+    });
+
+    for (const pending of ["warm page", "edit trail", "chip title"] as const) {
+      test(`opening with a late ${pending} keeps visible Memory and surrounding prose together`, async ({ page }) => {
+        await observe(page);
+        const warm = pending === "warm page";
+        await installWorkspaceStubs(page, {
+          spaces: [E2E_SPACE],
+          channels: [{ ...E2E_CHANNEL, messageCount: messages.length, historyHeadSequence: messages.length, updatedAt: E2E_NOW }],
+        });
+        await fixtureJson(page, "memory-history", "**/api/xmatrix/channels/channel-general/history**", {
+          messages, hasMore: false, historyHeadSequence: messages.length,
+        });
+        await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+          pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+        });
+        for (const [id, pattern, json] of [
+          ["edit trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**",
+            { spaceId: E2E_SPACE.id, entries: [sectionEdit(pageId, section, record.title)] }],
+          ["warm page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`, { page: record }],
+          ["chip title", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+            { page: { ...record, pageId: chipPageId, title: "Linked Spec" } }],
+        ] as const) {
+          await fixtureRule(page, { id, pattern, responder: { kind: pending === id ? "deferred" : "static", json } });
         }
-      }
+        const path = "/app/personal-sspaceperso/channels";
+        await page.goto(warm ? path : `${path}/general-cchannelgen`, { waitUntil: "domcontentloaded" });
+        if (warm) {
+          await expect.poll(async () => (await fixtureRequests(page, "memory-history")).length).toBeGreaterThan(0);
+          await waitForStableFrames(page);
+          const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+          await page.locator(`[${row}="channel-general"]`).click();
+        }
+        await expect.poll(async () => (await fixtureRequests(page, pending)).length).toBeGreaterThan(0);
+        await waitForStableFrames(page);
+        const earlyFrames = await page.evaluate(() => (window as unknown as Recorder).flowSamples.length);
+        await releaseFixture(page, pending);
+        const block = page.locator('[id="message:sample"]');
+        await expect(block).toContainText("First memory paragraph.");
+        await conversationOpened(page);
+        await waitForStableFrames(page);
+        expect(earlyFrames).toBe(0);
+        await expectStableMemoryScreen(page);
+      });
+    }
+
+    test("an offscreen Memory read does not delay the newest screen", async ({ page }) => {
+      const newest = message("newest", 2, "Visible tail. ".repeat(800));
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2, updatedAt: E2E_NOW }],
+      });
+      await stubSectionEdit(page, sectionEdit(pageId, section, record.title));
+      await fixtureJson(page, "visible-tail", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: [message("older", 1, `page:${pageId}#${section}`), newest], hasMore: false, historyHeadSequence: 2,
+      });
+      await fixtureRule(page, {
+        id: "offscreen",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
+        responder: { kind: "deferred", json: { page: record } },
+      });
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect.poll(async () => (await fixtureRequests(page, "offscreen")).length).toBeGreaterThan(0);
+      const row = page.locator('[id="message:newest"]');
+      await expect(row).toBeInViewport();
+      await expect(row).toBeVisible();
+      await conversationOpened(page);
+      await releaseFixture(page, "offscreen");
+      await waitForStableFrames(page);
+      await expect(row).toBeInViewport();
+    });
+
+    test("switching away from an unresolved section and returning after it fails to load preserves the right Flow", async ({ page }) => {
+      const other = { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", messageCount: 1, updatedAt: E2E_NOW };
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 1, updatedAt: E2E_NOW }, other],
+      });
+      const source = message("sample", 1, `Start of document. page:${pageId}#${section}`);
+      await fixtureJson(page, "with-section", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: [source], hasMore: false,
+      });
+      await fixtureJson(page, "quiet", "**/api/xmatrix/channels/channel-quiet/history**", {
+        messages: [{ ...message("quiet", 1, "Quiet conversation."), channelId: other.id }], hasMore: false,
+      });
+      await fixtureRule(page, {
+        id: "unavailable",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
+        responder: { kind: "deferred", status: 404, json: { error: "Not found" } },
+      });
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect.poll(async () => (await fixtureRequests(page, "unavailable")).length).toBeGreaterThan(0);
+      const select = async (id: string) => {
+        if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
+        const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+        await page.locator(`[${row}="${id}"]`).click();
+      };
+      await select(other.id);
+      const quiet = page.locator('[id="message:quiet"]');
+      await expect(quiet).toBeVisible();
+      await releaseFixture(page, "unavailable");
+      await waitForStableFrames(page);
+      await expect(quiet).toBeVisible();
+      const first = page.locator('[id="message:sample"]');
+      await expect(first).toHaveCount(0);
+      await select(E2E_CHANNEL.id);
+      await expect(first).toBeVisible();
+      await conversationOpened(page);
+      await expect(first).toContainText("Start of document.");
+      await expect(quiet).toHaveCount(0);
     });
 
     for (const writer of ["none", "AI", "human", "click", ...(device === "mobile" ? ["touch"] : [])] as const) {

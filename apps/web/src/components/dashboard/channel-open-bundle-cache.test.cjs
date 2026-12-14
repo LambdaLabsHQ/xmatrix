@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyChannelOpenBundleToCaches,
   hasMissingWindowLayoutDeps,
+  hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   pageReferenceSummaryQueryKey,
   readBundledAgentLaunches,
@@ -245,4 +246,30 @@ test("a pending current-page read cannot rewind a newer bundle from a second Flo
   pending.resolve({ ...page, headRevision: 2, body: "Earlier" });
   await fetch;
   assert.equal(client.getQueryData(query.queryKey).body, "Updated");
+});
+
+test("the opening read budget starts at the tail while a prepend still waits for its diff baseline", async () => {
+  const queryClient = new QueryClient();
+  const ids = Array.from({ length: 10 }, (_, i) => `22222222-2222-4222-8222-22222222222${i}`);
+  const messages = ids.map((pageId, index) => ({
+    channelId: "ch-1", messageId: `m${index}`, body: `See page:${pageId}#section`, from: { kind: "user" },
+  }));
+  const requests = [];
+  const pending = Promise.withResolvers();
+  queryClient.fetchQuery = ({ queryKey }) => {
+    requests.push(queryKey);
+    return pending.promise;
+  };
+  const input = { queryClient, userId: "user-1", spaceId: "sp-1", channelId: "ch-1", token: "test", messages };
+  await hydrateMissingWindowLayoutDeps(input);
+  const documentKey = (id) => xmatrixQueryKeys.domain({ userId: input.userId }, "page-document", [input.spaceId, id]);
+  assert.deepEqual(requests, ids.slice(-8).reverse().map(documentKey));
+
+  const prepending = hydrateMissingWindowLayoutDeps({ ...input, messages: messages.slice(0, 1), prepending: true });
+  pending.resolve({ headRevision: 3, revisionInfo: { conversationIds: [input.channelId] } });
+  await prepending;
+  assert.deepEqual(requests.slice(8), [
+    documentKey(ids[0]),
+    xmatrixQueryKeys.domain({ userId: input.userId }, "page-document-revision-body", [input.spaceId, ids[0], 2]),
+  ]);
 });

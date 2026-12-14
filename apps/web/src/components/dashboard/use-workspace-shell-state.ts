@@ -444,6 +444,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           channelId,
           token: accessToken,
           messages: page.messages,
+          prepending: isOlderPageQuery,
           signal,
         });
         return page;

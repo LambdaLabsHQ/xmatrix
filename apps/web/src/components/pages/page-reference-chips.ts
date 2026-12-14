@@ -37,6 +37,7 @@ import {
 export interface PageReferenceTargets {
   /** The title of a page this reader can see. */
   pageTitle: (pageId: string) => string | null;
+  pageSectionTitle?: (pageId: string, blockId: string) => string;
   /** The current head revision of a page, when known (matches Channel read-mode `· rN` badge). */
   pageRevision?: (pageId: string) => number | null;
   /** The name of a channel this reader can see. */
@@ -116,7 +117,9 @@ function referenceLabel(span: PageSideReference, targets: PageReferenceTargets):
   }
   const rawTitle = targets.pageTitle(span.pageId);
   const title = rawTitle ? sanitizePageChipTitle(rawTitle) : "Page";
-  const heading = span.blockId ? `${title} › ${span.blockId}` : title;
+  const heading = span.blockId
+    ? `${title} › ${targets.pageSectionTitle?.(span.pageId, span.blockId) ?? span.blockId}`
+    : title;
   const revision = span.revision ?? targets.pageRevision?.(span.pageId) ?? null;
   return revision === null ? heading : `${heading} · r${revision}`;
 }
