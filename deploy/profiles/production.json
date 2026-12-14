@@ -10,6 +10,7 @@
   "hub": {
     "workerName": "xmatrix-hub",
     "origin": "https://xmatrix-hub.xmatrix.sh",
+    "clientOrigin": "https://hub.xmatrix.page",
     "authOrigin": "https://auth.xmatrix.page",
     "legacyOrigins": [
       "https://hub.xmatrix.page"
