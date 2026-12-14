@@ -1957,6 +1957,8 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
       const avatarCenterX = avatarRect.left + avatarRect.width / 2;
       const avatarCenterY = avatarRect.top + avatarRect.height / 2;
       return {
+        position: cursorStyle.position,
+        centerOffset: arcCenterY - cursor.getBoundingClientRect().top,
         borderLeftStyle: cursorStyle.borderLeftStyle,
         beforeContent: beforeStyle.content,
         beforeWidth: beforeStyle.width,
@@ -1971,6 +1973,8 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
     });
     // Pages' unified caret renders its 2.5px breathing vertical bar on `::before` (with
     // `border-left-style: none` on the host) so the solid pill stays 100% opaque.
+    expect(pageCursorGeom.position).toBe("absolute");
+    expect(Math.abs(pageCursorGeom.centerOffset)).toBeLessThan(1);
     expect(pageCursorGeom.borderLeftStyle).toBe("none");
     expect(pageCursorGeom.beforeContent).toBe('""');
     expect(Number.parseFloat(pageCursorGeom.beforeWidth)).toBeGreaterThanOrEqual(2);

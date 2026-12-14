@@ -254,7 +254,7 @@ export function PageCommentCard({
       {cursors && cursors.length > 0 && (
         <div
           data-comment-cursors={comment.commentId}
-          className="mt-2 flex flex-wrap items-center gap-1.5 pl-[26px]"
+          className="relative h-0 pl-[26px]"
         >
           {cursors.map((cursor) => (
             <PageCollaborativeCursor
@@ -324,7 +324,6 @@ export function PageCommentCard({
               label={localCursor.label}
               color={localCursor.color}
               face={localCursor.face}
-              hasPlaceholder={!replyDraft}
               editable={!submittingReply}
               statusText="正在写"
             />

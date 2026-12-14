@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { observeFloatingCursorFlags } from "./floating-cursor-flags";
 
 export const CURSOR_GLIDE_MAX_AGE_MS = 2_000;
 export const CURSOR_GLIDE_MIN_DELTA_PX = 2;
@@ -340,6 +341,7 @@ export function CursorMotionScopeProvider({
     return createCursorMotionTracker();
   }, [scopeKey]);
   tracker.setScrollContainer(scrollContainer);
+  useLayoutEffect(() => scrollContainer ? observeFloatingCursorFlags(scrollContainer) : undefined, [scrollContainer]);
   return createElement(CursorMotionContext.Provider, { value: tracker }, children);
 }
 

@@ -132,7 +132,6 @@ export function PageCommentBox({
             label={localCursor.label}
             color={localCursor.color}
             face={localCursor.face}
-            hasPlaceholder={!text}
             editable
             statusText="正在写"
           />

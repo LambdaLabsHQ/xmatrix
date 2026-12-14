@@ -18,8 +18,6 @@ export interface LocalHumanInputCursorProps {
   readonly color: string;
   /** Collaborator face rendered inside the leftmost `20px` concentric avatar circle. */
   readonly face: FaceOf;
-  /** True when placeholder text is currently visible inside the empty control. */
-  readonly hasPlaceholder?: boolean;
   /** False when the control is disabled or read-only. */
   readonly editable?: boolean;
   /** Concise status shown on the pill while focused (defaults to `"正在写"`). */
@@ -70,10 +68,6 @@ function measureInputCaretBox(
   const value = input.value;
   const caretIndex = Math.max(0, Math.min(value.length, input.selectionEnd ?? value.length));
   const before = value.slice(0, caretIndex);
-  const after = value.slice(caretIndex);
-  const nextNewline = after.indexOf("\n");
-  const hasContentAfterOnLine = (nextNewline === -1 ? after.length : nextNewline) > 0;
-
   mirror.textContent = before;
   marker.textContent = "\u200b";
   mirror.appendChild(marker);
@@ -96,8 +90,7 @@ function measureInputCaretBox(
     left: inputRect.left + clampedLeft,
     top: inputRect.top + clampedTop,
     bottom: inputRect.top + clampedTop + markerHeight,
-    hasContentAfterOnLine,
-    hasPlaceholder: value.length === 0,
+    lineHeight,
   };
 }
 
@@ -113,7 +106,6 @@ export function LocalHumanInputCursor({
   label,
   color,
   face,
-  hasPlaceholder = false,
   editable = true,
   statusText = "正在写",
 }: LocalHumanInputCursorProps) {
@@ -122,10 +114,8 @@ export function LocalHumanInputCursor({
     label,
     color,
     face,
-    hasPlaceholder,
     editable,
     hideFlag: false,
-    initialPlacement: "above",
     typingStatusText: statusText,
     idleStatusText: statusText,
     adapterDeps: [inputRef],

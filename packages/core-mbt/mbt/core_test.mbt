@@ -1241,24 +1241,28 @@ test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short ce
   assert_eq(@core.local_cursor_use_custom_caret(true, true, false, true), true)
   assert_eq(@core.local_cursor_use_custom_caret(true, true, true, true), false)
 
-  // Inline placement at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
-  let inline_l = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, false, false, 240, false, 0, 0)
-  assert_eq(inline_l.visible, true)
-  assert_eq(inline_l.placement, 0)
-  assert_eq(inline_l.bar_left_x2, 358)
-  assert_eq(inline_l.pill_left_x2, 371)
-  assert_eq(inline_l.pill_top_x2, 62)
+  // Floating placement (28px line) at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
+  let floating = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, 56, 240, false, 0, 0)
+  assert_eq(floating.visible, true)
+  assert_eq(floating.placement, 1)
+  assert_eq(floating.bar_left_x2, 358)
+  assert_eq(floating.pill_left_x2, 371)
+  assert_eq(floating.pill_top_x2, 34)
+
+  let at_top = @core.local_cursor_layout_x2(8, 4, 24, 160, 0, 40, 4, false, 0, 0)
+  assert_eq(at_top.placement, 2)
+  assert_eq(at_top.pill_top_x2, 42)
 
   // Caret scrolled past right edge of table scrollport [0..760] (x2: 0..1520) hides cursor
-  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, 56, 240, true, 0, 1520)
   assert_eq(clipped_right.visible, false)
 
   // Caret scrolled past left edge of table scrollport hides cursor
-  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, 56, 240, true, 0, 1520)
   assert_eq(clipped_left.visible, false)
 
   // Caret near right edge of table scrollport lifts above and clamps pill inside scrollport
-  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, false, false, 160, true, 0, 1520)
+  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, 56, 160, true, 0, 1520)
   assert_eq(near_edge.visible, true)
   assert_eq(near_edge.placement, 1)
   assert_eq(near_edge.pill_left_x2, 1328)
