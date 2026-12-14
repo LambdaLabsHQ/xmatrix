@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — isolate standalone CLI tests
+
+The CLI startup and configuration tests now use their own profile even
+when run from an Agent with a standby wrapper. This only changes test
+processes. Revert the test change on main to roll it back.
+
 ## Unreleased — direct editing from Flow Memory diffs
 
 Clicking live text inside a Flow Memory diff now opens the inline editor
