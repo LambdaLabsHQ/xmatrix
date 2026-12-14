@@ -2671,3 +2671,35 @@ test "task marker edits stay inside the selected source item and check its old s
   assert_eq(@core.task_checkbox_replacement([91, 33, 93], 0, 3, 1, false), -1)
   assert_eq(@core.task_checkbox_replacement([91, 32, 41], 0, 3, 1, false), -1)
 }
+
+///|
+test "frame dependencies retain incompatible and missing evidence across rows" {
+  assert_eq(@core.channel_frame_dependency_step(0, true, 0L, 0L), 0)
+  assert_eq(@core.channel_frame_dependency_step(0, true, -1L, -1L), 0)
+  let missing = @core.channel_frame_dependency_step(0, false, 3L, -1L)
+  assert_eq(missing, 1)
+  assert_eq(@core.channel_frame_dependency_step(missing, true, 3L, 3L), 1)
+  let stale = @core.channel_frame_dependency_step(missing, true, 3L, 2L)
+  assert_eq(stale, 2)
+  assert_eq(@core.channel_frame_dependency_step(stale, false, 3L, 3L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 3L, 4L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 3L, -1L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, -2L, 0L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 1L, -2L), 2)
+}
+
+///|
+test "frame requires the right visit, both watermarks, visible data and layout" {
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, true, false, false), 2)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 80L, 2L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 1L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 2, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 1, true, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, false, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, false, -1L, -1L, 0, true, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, false, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, true, true, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 80L, 1L, 2, true, false, true, true), 3)
+  assert_eq(@core.decide_channel_frame(-2L, 2L, true, 81L, 2L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, -2L, true, 81L, 2L, 0, true, true, false, false), 1)
+}

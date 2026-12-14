@@ -1,5 +1,6 @@
 import * as mbt from "#mbt";
 import type * as MoonBit from "../generated/moonbit.d.ts";
+export { decideChannelFrame, type ChannelFrameDecision, type ChannelFrameDependency, type ChannelFrameInput, type ChannelFrameVersion } from "./channel-frame.js";
 
 const i64 = (v: number): MoonBit.Int64 => BigInt(Math.trunc(v)) as MoonBit.Int64;
 const bi64 = (v: bigint): MoonBit.Int64 => v as MoonBit.Int64;
