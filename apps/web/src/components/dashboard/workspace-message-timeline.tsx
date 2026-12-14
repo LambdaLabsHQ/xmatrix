@@ -1499,8 +1499,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     }
   }, [readingAnchor, timelineListKey, timelineScrollRef]);
+  const openingRevealedListKeyRef = useRef<string | null>(null);
+  const openingAlreadyRevealed = settling || openingRevealedListKeyRef.current === timelineListKey;
   const canFillOlderDuringOpening =
     opening
+    && !openingAlreadyRevealed
     && !inPageMargin
     && hasOlderMessages
     && !olderLoadFailed
@@ -1508,6 +1511,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     && openingViewportHeightPx > 0;
   const openingNeedsLocalExpansion =
     opening
+    && !openingAlreadyRevealed
     && !inPageMargin
     && openingViewportHeightPx > 0
     && openingStart > 0
@@ -1522,18 +1526,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
   const awaitingOpeningViewportCheck =
     opening
+    && !openingAlreadyRevealed
     && !inPageMargin
     && openingViewportHeightPx > 0
     && (canFillOlderDuringOpening || openingStart > 0 || capExhaustedNeedsBottomAlign)
     && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening
+    && !openingAlreadyRevealed
     && !inPageMargin
     && (
       openingNeedsOlderFetch
       || (openingFillHoldActive && canFillOlderDuringOpening && openingMeasuredContentPx === null)
     );
-  const holdingOpeningLayout = opening && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
+  const holdingOpeningLayout =
+    opening && !openingAlreadyRevealed && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
   const holdOpeningList = holdingForViewportFill || openingNeedsLocalExpansion || holdingOpeningLayout || awaitingCapTailSpacer;
   const openingHoldActive = awaitingOpeningViewportCheck || holdOpeningList;
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
@@ -1631,9 +1638,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     if (hasTimelineContent) return;
     openingDecisionRef.current = null;
+    openingRevealedListKeyRef.current = null;
     openingHostsRef.current.hosts.clear();
     if (listProgress !== null) setListProgress(null);
   }, [hasTimelineContent, listProgress]);
+
+  useLayoutEffect(() => {
+    // Once the opening tail has been revealed to the reader (measured viewport
+    // and no active opening hold), never re-cover the already-visible content
+    // with the full-screen opening skeleton during handover (e.g. if a late
+    // revision-bumped tail refresh re-enables background history verification).
+    if (opening && !openingHoldActive && openingViewportHeightPx > 0) {
+      openingRevealedListKeyRef.current = timelineListKey;
+    }
+  }, [opening, openingHoldActive, openingViewportHeightPx, timelineListKey]);
 
   useLayoutEffect(() => {
     if (!holdingForViewportFill && !openingNeedsLocalExpansion) return;
@@ -1659,6 +1677,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
     setOpeningMeasure((prev) => (prev?.listKey === timelineListKey ? prev : null));
+    openingRevealedListKeyRef.current = null;
     openingFillRef.current = {
       listKey: timelineListKey,
       rounds: 0,
@@ -2103,9 +2122,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const wasShowingOlderSkeleton =
     previousOlderSkeletonRef.current.channelId === channel?.id &&
     previousOlderSkeletonRef.current.visible;
+  // Only mount the older-history skeleton when the scrollport strictly overflows
+  // (`scrollHeight > clientHeight`): when content fits within the viewport, CSS
+  // clamps `scrollHeight === clientHeight` (`maxScrollTop === 0`), so inserting
+  // a top skeleton cannot be absorbed by `scrollTop` and shifts visible rows down.
   const canCompensateOlderSkeleton = Boolean(
     wasShowingOlderSkeleton ||
-    (timelineScrollRoot && timelineScrollRoot.scrollHeight >= timelineScrollRoot.clientHeight),
+    (timelineScrollRoot && timelineScrollRoot.scrollHeight > timelineScrollRoot.clientHeight),
   );
   const showOlderSkeleton = Boolean(
     hasOlderMessages &&

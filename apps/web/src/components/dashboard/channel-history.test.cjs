@@ -471,25 +471,29 @@ test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower ove
   const tailCursor = earliestPositionCursor(lateTail);
 
   // Late tail page arriving after older-page fetch already reached channel start (prose-1):
-  // held window starts strictly earlier and overlaps prose-13, so hasOlderMessages stays false.
+  // held window starts strictly earlier, overlaps prose-13, and matches contentRevision=1.
   assert.equal(resolveAppliedChannelHasOlder({
     heldMessages: fullWindow,
     heldHasOlder: false,
     heldOlderCursor: fullCursor,
+    heldContentRevision: 1,
     incomingMessages: lateTail,
     incomingHasOlder: true,
     incomingOlderCursor: tailCursor,
+    incomingContentRevision: 1,
   }), false);
 
   // Even when a new message arrived after prewarm so the tail shifted forward by 1 (call-1..call-100),
-  // held window still starts strictly earlier and overlaps call-1.
+  // held window still starts strictly earlier, overlaps call-1, and matches contentRevision=1.
   const shiftedTail = Array.from({ length: 100 }, (_, idx) => makeMsg(`call-${idx + 1}`, idx + 14));
   assert.equal(resolveAppliedChannelHasOlder({
     heldMessages: fullWindow,
     heldHasOlder: false,
     heldOlderCursor: fullCursor,
+    heldContentRevision: 1,
     incomingMessages: shiftedTail,
     incomingHasOlder: true,
+    incomingContentRevision: 1,
   }), false);
 
   // Sparse realtime WS tail has no olderPositionCursor: must keep incoming hasMore=true.
@@ -497,9 +501,11 @@ test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower ove
     heldMessages: [makeMsg("call-99", 112)],
     heldHasOlder: false,
     heldOlderCursor: undefined,
+    heldContentRevision: 1,
     incomingMessages: lateTail,
     incomingHasOlder: true,
     incomingOlderCursor: tailCursor,
+    incomingContentRevision: 1,
   }), true);
 
   // Sparse cache with a real middle gap (no overlap on incoming boundary prose-13): must keep true.
@@ -508,9 +514,11 @@ test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower ove
     heldMessages: gappedHeld,
     heldHasOlder: false,
     heldOlderCursor: earliestPositionCursor(gappedHeld),
+    heldContentRevision: 1,
     incomingMessages: lateTail,
     incomingHasOlder: true,
     incomingOlderCursor: tailCursor,
+    incomingContentRevision: 1,
   }), true);
 
   // Content revision changed: must re-verify history integrity even when IDs overlap.
@@ -518,10 +526,33 @@ test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower ove
     heldMessages: fullWindow,
     heldHasOlder: false,
     heldOlderCursor: fullCursor,
+    heldContentRevision: 1,
     incomingMessages: lateTail,
     incomingHasOlder: true,
     incomingOlderCursor: tailCursor,
-    sameContentRevision: false,
+    incomingContentRevision: 2,
+  }), true);
+
+  // Missing content revision on either side: conservatively re-verify history integrity.
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: false,
+    heldOlderCursor: fullCursor,
+    heldContentRevision: undefined,
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+    incomingContentRevision: 1,
+  }), true);
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: false,
+    heldOlderCursor: fullCursor,
+    heldContentRevision: 1,
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+    incomingContentRevision: undefined,
   }), true);
 
   // Held window still has older pages: stays true.
@@ -529,8 +560,10 @@ test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower ove
     heldMessages: fullWindow,
     heldHasOlder: true,
     heldOlderCursor: fullCursor,
+    heldContentRevision: 1,
     incomingMessages: lateTail,
     incomingHasOlder: false,
     incomingOlderCursor: tailCursor,
+    incomingContentRevision: 1,
   }), true);
 });

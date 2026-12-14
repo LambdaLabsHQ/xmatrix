@@ -31,6 +31,7 @@ export interface PrefetchedOlderPage {
   readonly messages: readonly ChannelMessage[];
   readonly hasMore: boolean;
   readonly contentRevision: number;
+  readonly serverContentRevision?: number;
   readonly fetchedAt: number;
   readonly openBundle?: ChannelOpenBundle | null;
 }
@@ -189,6 +190,7 @@ export function createOlderHistoryPrefetcher(
         messages: payload.messages,
         hasMore: payload.hasMore,
         contentRevision: effectiveRevision,
+        ...(payload.contentRevision !== undefined ? { serverContentRevision: payload.contentRevision } : {}),
         fetchedAt: now(),
         ...(payload.openBundle ? { openBundle: payload.openBundle } : {}),
       };

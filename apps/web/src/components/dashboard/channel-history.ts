@@ -483,14 +483,21 @@ export function resolveAppliedChannelHasOlder(input: {
   readonly heldMessages: readonly Pick<ChannelHistoryLike, "messageId">[];
   readonly heldHasOlder: boolean | undefined;
   readonly heldOlderCursor: HistoryPositionCursor | undefined;
+  readonly heldContentRevision?: number;
   readonly incomingMessages: readonly Pick<ChannelHistoryLike, "messageId" | "position" | "sequence">[];
   readonly incomingHasOlder: boolean;
   readonly incomingOlderCursor?: HistoryPositionCursor;
-  readonly sameContentRevision?: boolean;
+  readonly incomingContentRevision?: number;
 }): boolean {
   if (input.heldHasOlder) return true;
   if (!input.incomingHasOlder) return false;
-  if (input.sameContentRevision === false) return true;
+  if (
+    typeof input.heldContentRevision !== "number"
+    || typeof input.incomingContentRevision !== "number"
+    || input.heldContentRevision !== input.incomingContentRevision
+  ) {
+    return true;
+  }
   const incomingCursor = input.incomingOlderCursor ?? earliestPositionCursor(input.incomingMessages);
   if (
     input.heldHasOlder === false

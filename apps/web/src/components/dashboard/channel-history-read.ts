@@ -33,13 +33,14 @@ export interface ChannelHistoryReadContext {
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
-    sameContentRevision?: boolean,
+    contentRevision?: number,
   ) => void;
   replaceChannelHistoryWindow?: (
     channelId: string,
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number,
   ) => void;
   subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
@@ -289,22 +290,18 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           // way resync with a full latest page.
           tailContiguity.forget(channelId);
         }
-        const heldRevisionBeforeTailRead = latestChannelContentRevision(channelId);
         const markFullTailRead = beginHistoryTailRead();
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        const sameContentRevision =
-          heldRevisionBeforeTailRead === undefined
-          || onlinePage.contentRevision === undefined
-          || onlinePage.contentRevision === heldRevisionBeforeTailRead;
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,
             onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            onlinePage.contentRevision,
           );
         } else {
           applyChannelHistory(
@@ -312,7 +309,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
-            sameContentRevision,
+            onlinePage.contentRevision,
           );
         }
         productTailCacheGapRef.current.delete(channelId);

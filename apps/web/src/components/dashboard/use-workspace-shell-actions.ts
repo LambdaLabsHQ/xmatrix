@@ -2790,6 +2790,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       stagedPage.hasMore,
       true,
       stagedPage.nextCursor,
+      stagedPage.serverContentRevision,
     );
     setHistoryError(null);
     setOlderErrorChannelId(noProgress ? channelId : null);
@@ -2894,12 +2895,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       const noProgress = Boolean(
         olderCursor && olderPage.hasMore && !olderPageAdvancedCursor(olderCursor, nextCursor),
       );
+      const olderPageContentRevision = "serverContentRevision" in olderPage
+        ? olderPage.serverContentRevision
+        : olderPage.contentRevision;
       mergeAndRememberChannelHistory(
         channelId,
         [...olderPage.messages],
         olderPage.hasMore,
         true,
         nextCursor,
+        olderPageContentRevision,
       );
       setHistoryError(null);
       setOlderErrorChannelId(noProgress ? channelId : null);

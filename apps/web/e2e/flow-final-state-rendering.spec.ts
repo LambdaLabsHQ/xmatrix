@@ -866,12 +866,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
     test("prewarmed switch into short folded channels (88, 91, 99, and 100 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
-        { id: "warm-cap-88", firstPageProse: 12, callCount: 88, tailDelayMs: 40, olderDelayMs: 350 },
-        { id: "warm-cap-91", firstPageProse: 9, callCount: 91, tailDelayMs: 40, olderDelayMs: 350 },
-        { id: "warm-cap-99", firstPageProse: 1, callCount: 99, tailDelayMs: 40, olderDelayMs: 350 },
-        { id: "warm-cap-99-mid-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 450, olderDelayMs: 200 },
-        { id: "warm-cap-99-late-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 900, olderDelayMs: 200 },
-        { id: "warm-cap-100", firstPageProse: 0, callCount: 100, tailDelayMs: 40, olderDelayMs: 350 },
+        { id: "warm-cap-88", firstPageProse: 12, callCount: 88, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1 },
+        { id: "warm-cap-91", firstPageProse: 9, callCount: 91, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1 },
+        { id: "warm-cap-99", firstPageProse: 1, callCount: 99, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1 },
+        { id: "warm-cap-99-mid-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 600, olderDelayMs: 100, tailContentRevision: 1 },
+        { id: "warm-cap-99-late-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 950, olderDelayMs: 100, tailContentRevision: 1 },
+        { id: "warm-cap-99-rev-bump-450", firstPageProse: 1, callCount: 99, tailDelayMs: 600, olderDelayMs: 100, tailContentRevision: 2 },
+        { id: "warm-cap-99-rev-bump-900", firstPageProse: 1, callCount: 99, tailDelayMs: 950, olderDelayMs: 100, tailContentRevision: 2 },
+        { id: "warm-cap-100", firstPageProse: 0, callCount: 100, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1 },
       ]) {
         const channelId = `channel-${scenario.id}`;
         const channelName = `health-${scenario.callCount}`;
@@ -921,22 +923,37 @@ for (const { device, context } of VIEWPORT_TARGETS) {
             },
           ],
         }, { method: "POST" });
+        const tailMessages = scenario.tailContentRevision > 1
+          ? firstPage.map((msg) => (
+              msg.messageId === "prose-13"
+                ? { ...msg, body: "Short prose 13 updated.", entityVersion: 2, editedAt: new Date(Date.parse(E2E_NOW) + 5_000).toISOString() }
+                : msg
+            ))
+          : firstPage;
         await fixtureRule(page, {
           id: `${scenario.id}-health-tail`,
           pattern: `**/api/xmatrix/channels/${channelId}/history**`,
           responder: {
             kind: "static",
             delayMs: scenario.tailDelayMs,
-            json: { messages: firstPage, hasMore: true, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+            json: {
+              messages: tailMessages,
+              hasMore: true,
+              historyHeadSequence: totalCount,
+              contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision },
+            },
           },
         });
         await fixtureRule(page, {
           id: `${scenario.id}-health-older`,
           pattern: new RegExp(`/api/xmatrix/channels/${channelId}/history\\?.*(?:beforePosition|beforeSequence)=`, "u"),
           responder: {
-            kind: "static",
+            kind: "sequence",
             delayMs: scenario.olderDelayMs,
-            json: { messages: remainingPage, hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+            responses: [
+              { json: { messages: remainingPage, hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
+              { json: { messages: [], hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision } } },
+            ],
           },
         });
         if (device === "desktop") {
@@ -958,11 +975,19 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await expect(page.getByText(`${scenario.callCount} calls`)).toBeVisible();
         await conversationOpened(page);
         if (scenario.tailDelayMs > scenario.olderDelayMs) {
-          // Wait past the slower tail refresh so any late `hasMore=true` merge
-          // has already completed before checking frames and request count.
-          await page.waitForTimeout(scenario.tailDelayMs - scenario.olderDelayMs + 250);
-          const olderReqs = await fixtureRequests(page, `${scenario.id}-health-older`);
-          expect(olderReqs.filter((url) => new URL(url, "http://e2e.test").searchParams.get("beforeMessageId") === "prose-1")).toEqual([]);
+          // Wait past the slower tail refresh (and any version-change verification)
+          // before checking frames and request count.
+          const countStartChecks = async () => {
+            const olderReqs = await fixtureRequests(page, `${scenario.id}-health-older`);
+            return olderReqs.filter((url) => new URL(url, "http://e2e.test").searchParams.get("beforeMessageId") === "prose-1").length;
+          };
+          if (scenario.tailContentRevision > 1) {
+            await expect(page.getByText("Short prose 13 updated.")).toBeVisible();
+            await expect.poll(countStartChecks).toBeGreaterThanOrEqual(1);
+          } else {
+            await page.waitForTimeout(scenario.tailDelayMs - scenario.olderDelayMs + 250);
+            expect(await countStartChecks()).toBe(0);
+          }
         }
         await waitForStableFrames(page);
         const frames = await page.evaluate(
@@ -1090,7 +1115,10 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(capFrames.every((f) => !f.missing)).toBe(true);
         expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
         expect(capFrames[0]!.capSpacer).toBeGreaterThan(0);
-        expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
+        expect(
+          capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height),
+          `${variant.id} out-of-view=${JSON.stringify(capFrames.filter((f) => f.top < 0 || f.top >= context.viewport.height).slice(0, 6))}`,
+        ).toBe(true);
         const beforeGestureTop = capFrames[0]!.top;
         const fullGestureMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - beforeGestureTop)));
         const offending = capFrames
