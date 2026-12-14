@@ -446,7 +446,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const content = resolveContent();
       if (!content) {
         if (isPrepend) {
-          if (!prependCorrected && prependConfig?.onMissingAnchor && missingAnchorAttempts < 8) {
+          if (!userInputDuringPrepend && prependConfig?.onMissingAnchor && missingAnchorAttempts < 8) {
             const currentScrollHeight = root.scrollHeight;
             if (currentScrollHeight !== lastMissingAnchorScrollHeight) {
               lastMissingAnchorScrollHeight = currentScrollHeight;
@@ -455,7 +455,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
               return null;
             }
           }
-          if (prependCorrected) releasePrepend();
+          if (prependCorrected && userInputDuringPrepend) releasePrepend();
           return null;
         }
         captureCurrent();

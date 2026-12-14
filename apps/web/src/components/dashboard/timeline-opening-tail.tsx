@@ -246,6 +246,14 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
     let settleBy = 0;
     let quietFrame = 0;
     let finishTimer: number | null = null;
+    const alignTailEnd = () => {
+      if (userInteracted || focusIndex !== null) return;
+      const listFooter = list.nextElementSibling as HTMLElement | null;
+      const tailEl = listFooter ?? list;
+      const delta = tailEl.getBoundingClientRect().bottom - scrollRoot.getBoundingClientRect().bottom;
+      const target = Math.max(0, scrollRoot.scrollTop + delta);
+      if (Math.abs(scrollRoot.scrollTop - target) >= 1) scrollRoot.scrollTop = target;
+    };
     const finish = () => {
       if (settled) return;
       if (pointerActive) {
@@ -253,8 +261,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
         cancelAnimationFrame(quietFrame);
         return;
       }
-      if (!userInteracted && focusIndex !== null) {
-        center(scrollRoot, list.querySelector(`[data-index="${focusIndex}"]`));
+      if (!userInteracted) {
+        if (focusIndex !== null) center(scrollRoot, list.querySelector(`[data-index="${focusIndex}"]`));
+        else alignTailEnd();
       }
       settled = true;
       pendingFinish = false;
@@ -339,14 +348,10 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
       landing.disconnect();
       landed = true;
       /* The tail draws the last screen, so the list takes over at its end.
-         A scroll while the list was hidden (a reader who scrolled before it
-         landed) and a landing that stopped short of a total height still
-         settling moved nothing on screen, yet place the list's rows away
-         from these: at the handover the reader's message jumped that far. */
-      if (!userInteracted && focusIndex === null) {
-        const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
-        if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
-      }
+         Align against the actual list/footer bottom rather than `scrollHeight`,
+         because Virtuoso may temporarily hold positive `deviation` padding below
+         the footer while `isScrolling` settles after landing on mixed heights. */
+      alignTailEnd();
       settleBy = performance.now() + SETTLE_WITHIN_MS;
       onListLanded();
       if (userInteracted) {

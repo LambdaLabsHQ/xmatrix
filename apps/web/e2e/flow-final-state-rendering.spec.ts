@@ -672,13 +672,50 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         foldHistoryPage(olderPage2, false),
       ], 120);
 
-      const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-21", callsLabel: "37 calls" });
+      const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-24", callsLabel: "37 calls" });
       expect(frames.length).toBeGreaterThan(2);
       const initialTop = frames[0]!.top;
       const initialProseTop = frames[0]!.proseTop!;
       expect(frames.every((f) => !f.missing)).toBe(true);
-      expect(Math.max(...frames.map((f) => Math.abs(f.top - initialTop)))).toBeLessThanOrEqual(1);
+      expect(Math.max(...frames.map((f) => Math.abs(f.top - initialTop))), `first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBeLessThanOrEqual(1);
       expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - initialProseTop)))).toBeLessThanOrEqual(1);
+    });
+
+    test("short folded channels across the 100-row Hub scan cap (87, 88, 99, and 100 calls) reveal whole-block at channel start with 0px shift", async ({ page }) => {
+      await observeFoldToggle(page, "prose-1");
+      for (const scenario of [
+        { id: "short-cap-87", firstPageProse: 13, callCount: 87 },
+        { id: "short-cap-88", firstPageProse: 9, callCount: 88 },
+        { id: "short-cap-99", firstPageProse: 1, callCount: 99 },
+        { id: "short-cap-100", firstPageProse: 0, callCount: 100 },
+      ]) {
+        const totalProse = 13;
+        const remainingProse = totalProse - scenario.firstPageProse;
+        const firstPage = [
+          ...Array.from({ length: scenario.firstPageProse }, (_, idx) =>
+            foldHistoryMessage(`prose-${remainingProse + idx + 1}`, remainingProse + idx + 1, `Short prose ${remainingProse + idx + 1}.`)),
+          ...Array.from({ length: scenario.callCount }, (_, idx) =>
+            foldHistoryMessage(`call-${idx + 1}`, totalProse + idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`)),
+        ];
+        const pages = remainingProse > 0
+          ? [
+              foldHistoryPage(firstPage, true),
+              foldHistoryPage(
+                Array.from({ length: remainingProse }, (_, idx) =>
+                  foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`)),
+                false,
+              ),
+            ]
+          : [foldHistoryPage(firstPage, false)];
+        await setupFoldOpenSequence(page, scenario.id, totalProse + scenario.callCount, pages, 120);
+        const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-1", callsLabel: `${scenario.callCount} calls` });
+        expect(frames.length).toBeGreaterThan(2);
+        expect(frames[0]!.hasProse, `${scenario.id} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
+        expect(frames[0]!.spacer).toBe(0);
+        expect(frames.every((f) => !f.missing)).toBe(true);
+        expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
+        expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
+      }
     });
 
     test("fold-only opening releases skeleton cleanly on fetch failure or cap exhaustion instead of hanging", async ({ page }) => {

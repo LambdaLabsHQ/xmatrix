@@ -1327,21 +1327,60 @@ export const MessageTimeline = memo(function MessageTimeline({
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
-  // When an unrevealed Channel (direct open or batch-warmed switch) has hit the
-  // server's fold scan cap (e.g. >100 consecutive connector calls) and still has
-  // older history, keep the opening skeleton until older prose lands so a single
-  // folded `100 calls` row never paints alone above a blank viewport.
+  const stableRowKeyById = useMemo(() => {
+    const state = stableFoldKeyRef.current;
+    if (state.channelId !== channel?.id) {
+      state.channelId = channel?.id;
+      state.byMemberId.clear();
+    }
+    const { rowKeyById, nextByMemberId } = assignStableTimelineRowKeys(rows, state.byMemberId);
+    state.byMemberId = nextByMemberId;
+    return rowKeyById;
+  }, [channel?.id, rows]);
+  const stableTimelineItemKey = useCallback(
+    (message: TimelineItem): string => stableRowKeyById.get(message.id) ?? message.id,
+    [stableRowKeyById],
+  );
+  // When an unrevealed Channel (direct open or batch-warmed switch) contains
+  // folded connector/PR activity, still has older history, and either consists
+  // solely of folded rows or measures shorter than the viewport before paint
+  // (e.g. short prose + 88/99 calls hitting the 100-row Hub scan cap), hold
+  // the opening skeleton up to the bounded fill cap so the window fills the
+  // viewport or reaches channel start (preserving top alignment) before Frame 0.
   const MAX_OPENING_FOLD_FILL_PASSES = 6;
-  const foldOnlyOpeningWindow =
+  const hasFoldedActivityInWindow = rows.some(
+    (row) => isFoldOnlyTimelineRow(row) || Boolean(row.ownedConnectorGroups?.length) || Boolean(row.autoFold?.collapsed),
+  );
+  const openingFoldFillEligible =
     !inPageMargin
     && !draftChannelMode
     && !hasSuppressedTailBlock
+    && !skipTailOpening
     && listStep !== "open"
     && hasOlderMessages
     && !olderLoadFailed
     && rows.length > 0
-    && rows.every(isFoldOnlyTimelineRow)
+    && hasFoldedActivityInWindow
     && !(openingFoldFillExhaustedChannelId === channel?.id && !olderLoading);
+  const measuredUnderfilledFoldOpening = (() => {
+    if (!openingFoldFillEligible || !initialOpeningAnchor.useTailOpening) return false;
+    if (openingMeasure?.listKey !== timelineListKey || !timelineScrollRoot) return false;
+    const viewportHeightPx = timelineScrollRoot.clientHeight;
+    if (viewportHeightPx <= 0) return false;
+    let rowsSum = 0;
+    for (const row of rows) {
+      const measuredHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
+      if (measuredHeight === undefined) return false;
+      rowsSum += measuredHeight;
+    }
+    const rawOpeningHeightPx = Math.max(
+      0,
+      openingMeasure.headerHeight - underfilledTopSpacerPx + rowsSum + openingMeasure.footerHeight,
+    );
+    return rawOpeningHeightPx < viewportHeightPx - 1;
+  })();
+  const foldOnlyOpeningWindow =
+    openingFoldFillEligible && (rows.every(isFoldOnlyTimelineRow) || measuredUnderfilledFoldOpening);
   const revealTimelineContent = hasTimelineContent && !foldOnlyOpeningWindow;
   const showOpeningSkeleton = loading || foldOnlyOpeningWindow;
   const opening = revealTimelineContent && rows.length > 0 && !skipTailOpening && listStep !== "open";
@@ -1389,20 +1428,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingStart = Math.max(0, Math.min(start, rows.length - count));
     openingRows = rows.slice(openingStart, openingStart + count);
   }
-  const stableRowKeyById = useMemo(() => {
-    const state = stableFoldKeyRef.current;
-    if (state.channelId !== channel?.id) {
-      state.channelId = channel?.id;
-      state.byMemberId.clear();
-    }
-    const { rowKeyById, nextByMemberId } = assignStableTimelineRowKeys(rows, state.byMemberId);
-    state.byMemberId = nextByMemberId;
-    return rowKeyById;
-  }, [channel?.id, rows]);
-  const stableTimelineItemKey = useCallback(
-    (message: TimelineItem): string => stableRowKeyById.get(message.id) ?? message.id,
-    [stableRowKeyById],
-  );
   const openingIncludesHeader = openingStart === 0;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
@@ -1434,7 +1459,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   const handleOpeningMeasured = useCallback((measure: TimelineOpeningMeasure) => {
-    if (focusIndex === null) {
+    const rootHeight = timelineScrollRef.current?.clientHeight ?? 0;
+    let measuredRowsSum = 0;
+    for (const h of measure.rowHeights.values()) measuredRowsSum += h;
+    const filledViewport =
+      rootHeight > 0 && (measure.headerHeight + measuredRowsSum + measure.footerHeight) >= rootHeight - 1;
+    if (focusIndex === null && filledViewport) {
       setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
     }
     setOpeningMeasure((prev) => ({
@@ -1443,7 +1473,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       footerHeight: measure.footerHeight,
       rowHeights: prev?.listKey === timelineListKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
     }));
-  }, [focusIndex, timelineListKey]);
+  }, [focusIndex, timelineListKey, timelineScrollRef]);
 
   const openingRef = useRef(opening);
   openingRef.current = opening;
@@ -1493,8 +1523,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (revealTimelineContent) return;
     openingDecisionRef.current = null;
     openingHostsRef.current.hosts.clear();
+    openingScreenRows.delete(timelineListKey);
+    previousTimelineRef.current = { channelId: undefined, itemIds: [], itemMemberKeys: [] };
+    readingAnchor.release();
+    topSpacerTrackerRef.current = null;
+    setUnderfilledTopSpacer((prev) => (prev.px === 0 && prev.channelId === channel?.id ? prev : { channelId: channel?.id, px: 0 }));
     if (listProgress !== null) setListProgress(null);
-  }, [listProgress, revealTimelineContent]);
+  }, [channel?.id, listProgress, readingAnchor, revealTimelineContent, timelineListKey]);
 
   const setTimelineScrollRoot = useCallback((node: HTMLDivElement | null) => {
     timelineScrollRef.current = node;
@@ -1515,6 +1550,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
     stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
     setOpeningFoldFillExhaustedChannelId(null);
+    setOpeningMeasure(null);
     topSpacerTrackerRef.current = null;
     setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
     clearPointerDownEditIntent();
@@ -1955,7 +1991,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     previousOlderSkeletonRef.current.channelId === channel?.id &&
     previousOlderSkeletonRef.current.visible !== showOlderSkeleton;
   const willPrependAnchor =
-    prependedCount > 0 || (nonTailStructureChanged && !opening);
+    !opening && revealTimelineContent && (prependedCount > 0 || nonTailStructureChanged);
   const unmountingOlderSkeletonHeightPx =
     olderSkeletonChanged && !showOlderSkeleton
       ? (olderSkeletonHostRef.current?.getBoundingClientRect().height ?? 0)
@@ -2001,6 +2037,11 @@ export const MessageTimeline = memo(function MessageTimeline({
             (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
           );
           if (index < 0) return;
+          const scrollRoot = timelineScrollRef.current;
+          if (index === rows.length - 1 && scrollRoot && offset >= scrollRoot.clientHeight * 0.5) {
+            list.scrollToIndex({ index, align: "end" });
+            return;
+          }
           list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
         },
       });
@@ -2019,6 +2060,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     rows,
     showOlderSkeleton,
     timelineFirstItemIndex,
+    timelineScrollRef,
     unmountingOlderSkeletonHeightPx,
     willPrependAnchor,
   ]);
