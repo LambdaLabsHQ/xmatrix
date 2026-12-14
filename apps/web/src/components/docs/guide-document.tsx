@@ -4,6 +4,7 @@ import Markdown from "react-markdown";
 import { pageHeadingSlug } from "@xmatrix/protocol";
 
 import { Footer } from "@/components/landing/footer";
+import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { Navbar } from "@/components/shared/navbar";
 import { guideLinkHref, guidePagesForLocale, type GuidePage } from "@/lib/docs/guide";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
@@ -40,6 +41,7 @@ function guideComponents(locale: SiteLocale) {
     h2: heading("h2"),
     h3: heading("h3"),
     a: GuideLink,
+    pre: ({ children }: ComponentPropsWithoutRef<"pre">) => <MermaidMarkdownPre>{children}</MermaidMarkdownPre>,
     // A wide table scrolls inside its own frame instead of widening the page.
     table: ({ children }: ComponentPropsWithoutRef<"table">) => <div className="docs-table overflow-x-auto"><table>{children}</table></div>,
   };

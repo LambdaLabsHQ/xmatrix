@@ -32,6 +32,7 @@ import {
   TASK_SUBLIST_CLASS,
 } from "@/components/document/task-card-classes";
 import { createTaskCardHeaderDom } from "@/components/document/task-card-dom";
+import { renderDrawnMermaidBlocks } from "@/components/document/mermaid-renderer";
 import { pageMediaElement, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
@@ -219,9 +220,12 @@ function draw(
   markShortCells(target);
   if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      if (target.isConnected) highlightDrawnCode(target);
+      if (!target.isConnected) return;
+      renderDrawnMermaidBlocks(target);
+      highlightDrawnCode(target);
     });
   } else {
+    renderDrawnMermaidBlocks(target);
     highlightDrawnCode(target);
   }
   if (references) drawPageReferences(target, references);

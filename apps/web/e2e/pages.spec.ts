@@ -2408,19 +2408,48 @@ test("on a keyboard, Tab takes the suggested change in front of the reader and E
   await expect.poll(async () => fixtureRequestBodies(browser, "suggestion-review")).toEqual([{ through: 5 }]);
 });
 
-test("a page's code blocks take syntax inks by their fence's language, and a table in a fence stays plain", async ({ page: browser }) => {
-  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+async function openLiveCodePage(browser: Page, pageId: string, title: string, markdown: string) {
+  await stubPages(browser, [page(pageId, null, title, "V")]);
   await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
-  const server = pageDocument("# Relay\n\n```ts\nconst ready = true;\n```\n\n```\ngroup  product id\nPro    sh.xmatrix.app.pro.annual\n```\n");
+  const server = pageDocument(markdown);
   new awarenessProtocol.Awareness(server).setLocalState(null);
   await servePageSession(browser, server);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
   await browser.getByTestId("page-tree").getByTestId("memory-view-toggle").click();
-  await browser.getByTestId("page-tree").getByRole("button", { name: "Relay" }).click();
+  await browser.getByTestId("page-tree").getByRole("button", { name: title }).click();
+}
+
+test("a page's code blocks take syntax inks by their fence's language, and a table in a fence stays plain", async ({ page: browser }) => {
+  await openLiveCodePage(
+    browser,
+    "p-relay",
+    "Relay",
+    "# Relay\n\n```ts\nconst ready = true;\n```\n\n```\ngroup  product id\nPro    sh.xmatrix.app.pro.annual\n```\n",
+  );
   const blocks = browser.locator(".ProseMirror.page-document[contenteditable] pre");
   await expect(blocks.first().locator(".hljs-keyword")).toHaveText("const");
   await expect(blocks.nth(1)).toContainText("sh.xmatrix.app.pro.annual");
   await expect(blocks.nth(1).locator("[class*='hljs-']")).toHaveCount(0);
+});
+
+test("a page's mermaid code block renders as an SVG diagram with Diagram/Code toggle", async ({ page: browser }) => {
+  await openLiveCodePage(
+    browser,
+    "p-mermaid",
+    "Architecture",
+    "# Architecture\n\n```mermaid\nflowchart LR\n  A[Channel] --> B[Mermaid SVG]\n```\n",
+  );
+
+  const card = browser.locator('.ProseMirror.page-document[contenteditable] .message-code-block[data-mermaid="true"]');
+  await expect(card).toHaveCount(1);
+  const canvas = card.locator('[data-mermaid-canvas="true"]');
+  await expect(canvas).toHaveAttribute("data-mermaid-state", "ready", { timeout: 15_000 });
+  await expect(canvas.locator("svg")).toBeVisible();
+
+  await card.getByRole("button", { name: "View Mermaid source" }).click();
+  await expect(card.locator("pre code")).toContainText("flowchart LR");
+  await card.getByRole("button", { name: "Show rendered diagram" }).click();
+  await expect(canvas.locator("svg")).toBeVisible();
 });
 
 test("a title typed through an IME hides \"Untitled\" while the text is composed, before the editor reads any in", async ({ page: browser }) => {
