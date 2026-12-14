@@ -853,17 +853,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
   const [underfilledTopSpacer, setUnderfilledTopSpacer] = useState<{ channelId?: string; px: number }>({ px: 0 });
+  // A missing measurement is distinct from a spent reserve. Once spent,
+  // the reserve stays at zero even if a later edit makes the document shorter.
   const topSpacerTrackerRef = useRef<{
-    channelId?: string;
     px: number;
     initialPx: number;
-    revealed: boolean;
-    initialContentHeight: number;
     anchorRowId?: string;
     initialHeightAboveAnchor: number | null;
-    appliedOverflowScrollTop: number;
-    pendingSpacerShrinkForEcho: number;
-  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null, appliedOverflowScrollTop: 0, pendingSpacerShrinkForEcho: 0 });
+  } | null>(null);
   const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
   const cancelAutoFillPin = useCallback(() => {
     // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
@@ -1470,17 +1467,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelPrependSettle();
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
-    topSpacerTrackerRef.current = {
-      channelId: channel?.id,
-      px: 0,
-      initialPx: 0,
-      revealed: false,
-      initialContentHeight: 0,
-      anchorRowId: undefined,
-      initialHeightAboveAnchor: null,
-      appliedOverflowScrollTop: 0,
-      pendingSpacerShrinkForEcho: 0,
-    };
+    topSpacerTrackerRef.current = null;
     setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
@@ -1502,35 +1489,19 @@ export const MessageTimeline = memo(function MessageTimeline({
     readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
   }, [opening, readingAnchor, rows.length, settling]);
 
-  // Z3-proved Frame-0 under-filled top-spacer conservation (`timelineTopSpacerAnchorStep`):
-  // When `hasOlderMessages` is true and the initial batch folds shorter than the viewport,
-  // place the tail at its final bottom position via top reserve space; subsequent older
-  // shards shrink the spacer from above without pushing already-read lines down — retaining
-  // any remaining spacer even if `hasOlderMessages` flips `true -> false` during this reading session.
+  // Reserve only the unused part of a partial history window. Once the
+  // first page is known, the document starts at its normal top inset.
   const reconcileUnderfilledTopSpacer = useStableCallback(() => {
-    if (!timelineScrollRoot || rows.length === 0 || inPageMargin) return;
+    const current = topSpacerTrackerRef.current;
+    if (!timelineScrollRoot || inPageMargin || current?.px === 0) return;
+    const canLoadOlder = hasOlderMessages && !olderLoadFailed && rows.length > 0;
+    if (!current && !canLoadOlder) return;
     const viewportHeightPx = timelineScrollRoot.clientHeight;
     if (viewportHeightPx <= 0) return;
-    const tracker = topSpacerTrackerRef.current;
-    if (tracker.channelId !== channel?.id) {
-      topSpacerTrackerRef.current = {
-        channelId: channel?.id,
-        px: 0,
-        initialPx: 0,
-        revealed: false,
-        initialContentHeight: 0,
-        anchorRowId: undefined,
-        initialHeightAboveAnchor: null,
-        appliedOverflowScrollTop: 0,
-        pendingSpacerShrinkForEcho: 0,
-      };
-    }
-    const current = topSpacerTrackerRef.current;
-    const rootRect = timelineScrollRoot.getBoundingClientRect();
     const spacerEl = timelineScrollRoot.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
     const renderedSpacerPx = spacerEl?.getBoundingClientRect().height ?? 0;
 
-    if (!current.revealed) {
+    if (!current) {
       let rawContentHeightPx: number;
       if (opening) {
         // Only compute initial underfill from the opening preview when the preview
@@ -1555,26 +1526,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         scrollTopBeforePx: timelineScrollRoot.scrollTop,
         anchorDocTopBeforePx: 0,
         prependedHeightPx: 0,
-        hasOlderAfter: hasOlderMessages,
+        hasOlderAfter: canLoadOlder,
         alreadyRevealed: false,
         userDrivingScroll: timelineUserGestureRef.current,
       });
-      const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
-      const anchorEl = !opening && anchorDomId ? document.getElementById(anchorDomId) : null;
-      const anchorInOpeningOverlay = Boolean(anchorEl?.closest(".app-message-timeline-opening-tail"));
-      const initialHeightAboveAnchor = anchorEl && !anchorInOpeningOverlay
-        ? Math.max(0, (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
-        : null;
       topSpacerTrackerRef.current = {
-        channelId: channel?.id,
         px: plan.topSpacerAfterPx,
         initialPx: plan.topSpacerAfterPx,
-        revealed: true,
-        initialContentHeight: rawContentHeightPx,
-        anchorRowId: anchorDomId,
-        initialHeightAboveAnchor,
-        appliedOverflowScrollTop: 0,
-        pendingSpacerShrinkForEcho: 0,
+        anchorRowId: rows[0] ? messageAnchorId(rows[0]) : undefined,
+        initialHeightAboveAnchor: null,
       };
       if (plan.topSpacerAfterPx > 0) {
         setUnderfilledTopSpacer((prev) => (
@@ -1586,50 +1546,48 @@ export const MessageTimeline = memo(function MessageTimeline({
       return;
     }
 
-    if (opening || current.initialPx <= 0 || !current.anchorRowId) return;
-    const anchorEl = document.getElementById(current.anchorRowId);
-    if (!anchorEl || !timelineScrollRoot.contains(anchorEl) || anchorEl.closest(".app-message-timeline-opening-tail")) return;
-    const heightAboveAnchorNow = Math.max(
-      0,
-      (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
-    );
-    if (current.initialHeightAboveAnchor === null) {
-      current.initialHeightAboveAnchor = heightAboveAnchorNow;
-      return;
+    if (opening && canLoadOlder) return;
+    // The first row can disappear when an activity group folds or the
+    // virtualizer replaces it. The reserve must still expire without it.
+    const anchorEl = current.anchorRowId ? timelineScrollRoot.ownerDocument.getElementById(current.anchorRowId) : null;
+    const documentOrigin = timelineScrollRoot.getBoundingClientRect().top - timelineScrollRoot.scrollTop + renderedSpacerPx;
+    let prependedHeightPx = 0;
+    if (!opening && anchorEl && timelineScrollRoot.contains(anchorEl) && !anchorEl.closest(".app-message-timeline-opening-tail")) {
+      const above = Math.max(0, anchorEl.getBoundingClientRect().top - documentOrigin);
+      current.initialHeightAboveAnchor ??= above;
+      prependedHeightPx = Math.max(0, above - current.initialHeightAboveAnchor);
     }
-    const totalPrependedSinceReveal = Math.max(0, heightAboveAnchorNow - current.initialHeightAboveAnchor);
+    // The footer is in document coordinates even when scrollHeight is floored
+    // at clientHeight. Include growth below the anchor in the available room,
+    // but only rows added above the anchor can require a scroll correction.
+    const contentHeightPx = messagesEndRef.current
+      ? messagesEndRef.current.getBoundingClientRect().bottom - documentOrigin
+      : timelineScrollRoot.scrollHeight - renderedSpacerPx;
     const plan = timelineTopSpacerAnchorStep({
       viewportHeightPx,
-      contentHeightBeforePx: current.initialContentHeight,
+      contentHeightBeforePx: Math.max(0, contentHeightPx - prependedHeightPx),
       topSpacerBeforePx: current.initialPx,
       scrollTopBeforePx: 0,
-      anchorDocTopBeforePx: current.initialHeightAboveAnchor + current.initialPx,
-      prependedHeightPx: totalPrependedSinceReveal,
-      hasOlderAfter: hasOlderMessages,
+      anchorDocTopBeforePx: current.initialHeightAboveAnchor ?? 0,
+      prependedHeightPx,
+      hasOlderAfter: canLoadOlder,
       alreadyRevealed: true,
       userDrivingScroll: timelineUserGestureRef.current,
     });
     const nextSpacerPx = plan.topSpacerAfterPx;
-    const overflowScrollTopDelta = plan.scrollTopAfterPx - current.appliedOverflowScrollTop;
     if (
       Math.abs(nextSpacerPx - current.px) < 0.1
       && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.1
-      && Math.abs(overflowScrollTopDelta) < 0.1
     ) {
       return;
-    }
-    const absorbedSpacerShrinkPx = Math.max(0, renderedSpacerPx - nextSpacerPx);
-    if (absorbedSpacerShrinkPx >= 0.5) {
-      current.pendingSpacerShrinkForEcho += absorbedSpacerShrinkPx;
     }
     current.px = nextSpacerPx;
     if (spacerEl) {
       spacerEl.style.height = `${nextSpacerPx}px`;
     }
-    if (!timelineUserGestureRef.current && Math.abs(overflowScrollTopDelta) >= 0.1) {
-      timelineScrollRoot.scrollTop = Math.max(0, timelineScrollRoot.scrollTop + overflowScrollTopDelta);
-      current.appliedOverflowScrollTop = plan.scrollTopAfterPx;
-    }
+    // Overflow consumes the reserve completely. Subsequent layout changes
+    // belong to the normal reading anchor.
+    if (plan.scrollTopAfterPx > 0) timelineScrollRoot.scrollTop += plan.scrollTopAfterPx;
     setUnderfilledTopSpacer((prev) => (
       prev.channelId === channel?.id && prev.px === nextSpacerPx
         ? prev
@@ -1639,7 +1597,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   useLayoutEffect(() => {
     reconcileUnderfilledTopSpacer();
-  }, [channel?.id, hasOlderMessages, inPageMargin, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
+  }, [channel?.id, hasOlderMessages, inPageMargin, olderLoadFailed, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
 
   useEffect(() => {
     if (!timelineScrollRoot || underfilledTopSpacerPx <= 0 || inPageMargin) return;
@@ -1648,9 +1606,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       reconcileUnderfilledTopSpacer();
     });
     if (listEl) resize.observe(listEl);
+    if (messagesEndRef.current) resize.observe(messagesEndRef.current);
     resize.observe(timelineScrollRoot);
     return () => resize.disconnect();
-  }, [inPageMargin, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
+  }, [inPageMargin, messagesEndRef, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1926,10 +1885,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       armPrependSettle();
     }
     if (willPrependAnchor) {
-      const spacerShrinkForEcho = topSpacerTrackerRef.current.pendingSpacerShrinkForEcho;
-      topSpacerTrackerRef.current.pendingSpacerShrinkForEcho = 0;
       readingAnchor.apply(rows, {
-        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx + spacerShrinkForEcho,
+        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx,
         resolveRowId: (rowId) => {
           if (!rowId.startsWith("message:")) return rowId;
           if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
@@ -2000,7 +1957,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           !wasNearBottomRef.current ||
           autoFillStateRef.current.count >= 2
         ) return;
-        const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - topSpacerTrackerRef.current.px);
+        const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - (topSpacerTrackerRef.current?.px ?? 0));
         if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
           autoFillStateRef.current.count += 1;
           stableOnNearTop();
