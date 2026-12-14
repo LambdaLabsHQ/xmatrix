@@ -14,6 +14,9 @@ use xmatrix_cli_core::machine_daemon_connection::MachineDaemonConnectionClient;
 
 use crate::runtime_daemon_harness_policy::{HarnessPolicy, effective_auto_update};
 
+#[cfg(windows)]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(windows))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 16 * 1024;
 const LATEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,7 +69,7 @@ pub(crate) fn harness_command(program: &Path, args: &[impl AsRef<OsStr>]) -> Com
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = xmatrix_cli_agent::user_home_dir() {
         command.current_dir(home);
     }
     if let Some(paths) = xmatrix_cli_agent::agent_spawn_path(None) {
@@ -74,6 +77,20 @@ pub(crate) fn harness_command(program: &Path, args: &[impl AsRef<OsStr>]) -> Com
     }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(unix)]
+    unsafe {
+        // Start in a new session (which also creates a dedicated process group
+        // with pgid == pid for process-tree cleanup) and detach any controlling
+        // terminal so headless installers (e.g. `devin setup`) cannot stop on
+        // SIGTTIN/SIGTTOU when invoked from an interactive terminal.
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
     crate::process_tree::configure_tokio_process_tree(&mut command);
     command
 }
@@ -90,7 +107,7 @@ pub(crate) fn resolve_launcher_on(
     preset: &AgentPreset,
     profile_path: Option<&str>,
 ) -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = xmatrix_cli_agent::user_home_dir()?;
     let paths = xmatrix_cli_agent::agent_spawn_path(profile_path)?;
     resolve_launcher_in(preset, &paths, &home)
 }

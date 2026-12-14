@@ -1098,6 +1098,18 @@ mod tests {
                 Some("V2YJ-KXLA"),
             ),
             (
+                "kilo",
+                "\u{250c}  Add credential\n\u{2502}\n\u{25cf}  Go to: https://app.kilo.ai/device-auth?code=BB7N-AMDP\n\u{2502}\n\u{25cf}  Open https://app.kilo.ai/device-auth?code=BB7N-AMDP and enter code: ncEA3B4lW_jQ_XnKq0sYj4MBcFhRTdooY-J1aNPaI8E\n",
+                "https://app.kilo.ai/device-auth?code=BB7N-AMDP",
+                Some("ncEA3B4lW_jQ_XnKq0sYj4MBcFhRTdooY-J1aNPaI8E"),
+            ),
+            (
+                "kimi",
+                "Opening browser for Kimi device login: https://www.kimi.com/code/authorize_device?user_code=BD7D-E10Q\nIf the browser did not open, paste the URL above and enter code: BD7D-E10Q\nCode expires in 1800s.\n",
+                "https://www.kimi.com/code/authorize_device?user_code=BD7D-E10Q",
+                Some("BD7D-E10Q"),
+            ),
+            (
                 "opencode",
                 "\u{250c}  Connect an integration\n\u{1b}[?25l\u{2502}\n\u{25d2}  Starting authorization\u{1b}[999D\u{1b}[J\u{25c7}  Authorization started\n\u{1b}[?25h\u{2502}\n\u{25cf}  Enter code: RQOV-QIQIE\n\u{2502}\n\u{25cf}  https://auth.openai.com/codex/device\n\u{2502}\n\u{25c7}  Waiting for authorization...\n",
                 "https://auth.openai.com/codex/device",
@@ -1133,6 +1145,19 @@ mod tests {
         assert!(signed_in.is_match("OpenAI  ChatGPT Pro/Plus            stored\n"));
         assert!(signed_in.is_match("Anthropic  ANTHROPIC_API_KEY           environment\n"));
         assert!(!signed_in.is_match("No authenticated integrations\n"));
+    }
+
+    #[test]
+    fn cursor_status_does_not_treat_not_logged_in_as_signed_in() {
+        let pattern = login("cursor")
+            .status
+            .as_ref()
+            .and_then(|status| status.signed_in_regex.as_deref())
+            .unwrap();
+        let signed_in = Regex::new(pattern).unwrap();
+        assert!(signed_in.is_match("✓ Logged in as bob@example.com\n"));
+        assert!(!signed_in.is_match("Not logged in\n"));
+        assert!(!signed_in.is_match("Tip: You can start the Cursor CLI with `agent`.\nNot logged in\n"));
     }
 
     #[test]
