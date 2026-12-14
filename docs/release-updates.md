@@ -18,7 +18,7 @@ Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so
 
 ## Unreleased — faster workspace requests
 
-Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. Roll back by reverting and releasing a CI-validated Hub and Web beta.
+Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Flow only requests placed blocks when the Channel’s Space advertises support. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. The Web Worker bundles that definition directly from source when deploying a prebuilt Web app. Roll back by reverting and releasing a CI-validated Hub and Web beta.
 
 ## Unreleased — keep task clicks on the displayed item
 

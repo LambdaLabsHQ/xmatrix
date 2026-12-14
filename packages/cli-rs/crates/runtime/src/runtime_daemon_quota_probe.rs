@@ -21,10 +21,10 @@ use xmatrix_harness::quota::{self, Account, Provider, ReadOptions};
 
 /// The protocol caps a probe at this many targets.
 const MAX_PROBE_TARGETS: usize = 32;
-/// The whole probe (all targets) must finish inside this budget.
-const PROBE_TOTAL_BUDGET: Duration = Duration::from_secs(10);
+/// The whole probe (all targets, run concurrently) must finish inside this budget.
+const PROBE_TOTAL_BUDGET: Duration = Duration::from_secs(20);
 /// One slow provider must not consume the budget of every later target.
-const PROBE_TARGET_BUDGET: Duration = Duration::from_secs(5);
+const PROBE_TARGET_BUDGET: Duration = Duration::from_secs(15);
 /// The Hub rejects an observed result with more windows than this.
 const MAX_PROBE_WINDOWS: usize = 8;
 /// The Hub rejects a window label longer than this many bytes.
@@ -48,14 +48,19 @@ pub(crate) async fn execute_machine_quota_probe(
 ) -> MachineDaemonReport {
     let deadline = Instant::now() + PROBE_TOTAL_BUDGET;
     let disabled = xmatrix_cli_core::config::quota_probes_disabled();
-    let mut results = Vec::with_capacity(probe.targets.len().min(MAX_PROBE_TARGETS));
-    for target in probe.targets.iter().take(MAX_PROBE_TARGETS) {
-        if disabled {
-            results.push(unavailable(target, "configuration_unavailable"));
-        } else {
-            results.push(probe_one_target(target, deadline, probe.fresh).await);
-        }
-    }
+    let mut results = if disabled {
+        probe
+            .targets
+            .iter()
+            .take(MAX_PROBE_TARGETS)
+            .map(|target| unavailable(target, "configuration_unavailable"))
+            .collect()
+    } else {
+        probe_targets_with(&probe.targets, deadline, resolve_target, |account| {
+            read_account(account, probe.fresh)
+        })
+        .await
+    };
     accept_only_what_the_hub_asked(&mut results, &probe);
     MachineDaemonReport::MachineQuotaProbeResult {
         request_id,
@@ -66,6 +71,26 @@ pub(crate) async fn execute_machine_quota_probe(
         },
         relay_lease,
     }
+}
+
+async fn probe_targets_with<R, F, Fut>(
+    targets: &[MachineQuotaProbeTarget],
+    deadline: Instant,
+    resolve: R,
+    read: F,
+) -> Vec<MachineQuotaProbeTargetResult>
+where
+    R: Fn(&str) -> Resolution + Copy,
+    F: Fn(QuotaAccount) -> Fut + Copy,
+    Fut: std::future::Future<Output = Result<Option<LlmUsage>, NotGranted>>,
+{
+    futures_util::future::join_all(
+        targets
+            .iter()
+            .take(MAX_PROBE_TARGETS)
+            .map(|target| probe_one_target_with(target, deadline, resolve, read)),
+    )
+    .await
 }
 
 fn unavailable(target: &MachineQuotaProbeTarget, reason: &str) -> MachineQuotaProbeTargetResult {
@@ -324,17 +349,6 @@ async fn read_under_grant(harness: &str, fresh: bool) -> Result<Option<LlmUsage>
         // Hub that is a read without a grant, so the last reading goes too.
         GrantedQuota::NotGranted | GrantedQuota::SignInExpired => Err(NotGranted),
     }
-}
-
-async fn probe_one_target(
-    target: &MachineQuotaProbeTarget,
-    deadline: Instant,
-    fresh: bool,
-) -> MachineQuotaProbeTargetResult {
-    probe_one_target_with(target, deadline, resolve_target, |account| {
-        read_account(account, fresh)
-    })
-    .await
 }
 
 async fn probe_one_target_with<R, F, Fut>(
@@ -1343,5 +1357,36 @@ mod tests {
         .expect("the per-target budget ends the read");
         assert_eq!(result.reason.as_deref(), Some("timeout"));
         assert!(started.elapsed() < PROBE_TOTAL_BUDGET);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn multiple_slow_targets_run_concurrently_without_starving_each_other() {
+        let deadline = Instant::now() + PROBE_TOTAL_BUDGET;
+        let started = Instant::now();
+        let targets = vec![
+            target("registration:antigravity", "d1"),
+            target("registration:codex", "d2"),
+            target("registration:grok", "d3"),
+        ];
+        let results = probe_targets_with(
+            &targets,
+            deadline,
+            |_| grok_account(),
+            |_| async move {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                Ok(Some(grok_fixture_usage(25.0)))
+            },
+        )
+        .await;
+        assert_eq!(results.len(), 3);
+        assert!(
+            results.iter().all(|result| result.status == "observed"),
+            "all targets should observe quota concurrently instead of timing out sequentially: {results:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "expected concurrent completion in ~8s, got {:?}",
+            started.elapsed()
+        );
     }
 }

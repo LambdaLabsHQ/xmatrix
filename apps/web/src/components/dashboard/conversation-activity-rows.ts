@@ -622,18 +622,49 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   }
 
   const foldUnanchoredTraces = (traces: readonly PendingTrace[]): TimelineItem[] => {
+    const connectorBuckets: TimelineItem[][] = [];
+    const workBuckets: Array<{ actor: string | undefined; items: TimelineItem[] }> = [];
+    const order: Array<{ kind: "connector"; index: number } | { kind: "work"; index: number }> = [];
+
+    for (const trace of traces) {
+      if (trace.kind === "connector") {
+        // Group read-only connector traces by compatible sender within the same
+        // unanchored slot so invisible `work` traces and interleaved parallel
+        // Agent instances never fragment one Agent's calls or spill lone calls
+        // unfolded into the document flow.
+        const existingIndex = connectorBuckets.findIndex((bucket) =>
+          continuesPrevious(bucket[bucket.length - 1]!, trace.item),
+        );
+        if (existingIndex >= 0) {
+          connectorBuckets[existingIndex]!.push(trace.item);
+        } else {
+          order.push({ kind: "connector", index: connectorBuckets.length });
+          connectorBuckets.push([trace.item]);
+        }
+        continue;
+      }
+      const actor = actorKey(trace.item);
+      const existingIndex = actor !== undefined
+        ? workBuckets.findIndex((bucket) => bucket.actor === actor)
+        : -1;
+      if (existingIndex >= 0) {
+        workBuckets[existingIndex]!.items.push(trace.item);
+      } else {
+        order.push({ kind: "work", index: workBuckets.length });
+        workBuckets.push({ actor, items: [trace.item] });
+      }
+    }
+
     const out: TimelineItem[] = [];
-    let connectorBatch: TimelineItem[] = [];
-    let workBatch: TimelineItem[] = [];
-    const flushConnectors = () => {
-      if (connectorBatch.length === 1) out.push(connectorBatch[0]!);
-      else if (connectorBatch.length > 1) out.push(connectorCallsStretch(connectorBatch));
-      connectorBatch = [];
-    };
-    const flushWork = () => {
+    for (const entry of order) {
+      if (entry.kind === "connector") {
+        out.push(connectorCallsStretch(connectorBuckets[entry.index]!));
+        continue;
+      }
+      const workBatch = workBuckets[entry.index]!.items;
       if (workBatch.length === 1) {
         out.push({ ...workBatch[0]!, continuation: true });
-      } else if (workBatch.length > 1) {
+      } else {
         const first = workBatch[0]!;
         const last = workBatch[workBatch.length - 1]!;
         const sequences = workBatch
@@ -649,23 +680,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
           foldedWorkTraces: workBatch,
         });
       }
-      workBatch = [];
-    };
-    for (const trace of traces) {
-      if (trace.kind === "connector") {
-        flushWork();
-        const prev = connectorBatch[connectorBatch.length - 1];
-        if (prev && !continuesPrevious(prev, trace.item)) flushConnectors();
-        connectorBatch.push(trace.item);
-      } else {
-        flushConnectors();
-        const prev = workBatch[workBatch.length - 1];
-        if (prev && actorKey(prev) !== actorKey(trace.item)) flushWork();
-        workBatch.push(trace.item);
-      }
     }
-    flushConnectors();
-    flushWork();
     return out;
   };
 

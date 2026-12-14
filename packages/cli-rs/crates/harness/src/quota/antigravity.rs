@@ -46,7 +46,7 @@ pub const ANTIGRAVITY_QUOTA_DISABLE_ENV: &str = "XMATRIX_DISABLE_ANTIGRAVITY_QUO
 /// First `agy` release that answers read-only `-p "/usage" --output-format json`
 /// non-interactively without starting an LLM turn or spending tokens.
 const MIN_PRINT_USAGE_CLI_VERSION: CliVersion = (1, 1, 11);
-const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(5);
+const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_USAGE_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_USAGE_STDERR_BYTES: usize = 32 * 1024;
 
@@ -295,7 +295,8 @@ fn resolve_agy_program() -> Option<PathBuf> {
 }
 
 async fn agy_supports_print_usage(program: &Path, home: Option<&Path>) -> bool {
-    match cli::cli_version(program, home).await {
+    match cli::cli_version_with_env(program, home, &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]).await
+    {
         Some(version) if version >= MIN_PRINT_USAGE_CLI_VERSION => true,
         Some((major, minor, patch)) => {
             debug_report(&format!(
@@ -1040,6 +1041,9 @@ mod tests {
             let script = format!(
                 r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1160,6 +1164,9 @@ exit 0
             let dir = unique_temp_dir("signed-out");
             let script = r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1196,6 +1203,9 @@ sleep 30
             let dir = unique_temp_dir("timeout-and-invalidation");
             let hang_script = r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1222,6 +1232,9 @@ sleep 30
             let slow_script = format!(
                 r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1279,6 +1292,9 @@ printf '%s\n' '{}'
             let script = format!(
                 r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1348,6 +1364,9 @@ fi
             let mid_script = format!(
                 r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi
@@ -1399,6 +1418,9 @@ fi
             let script = format!(
                 r#"
 if [ "$1" = "--version" ]; then
+  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+    exit 9
+  fi
   echo "1.5.14"
   exit 0
 fi

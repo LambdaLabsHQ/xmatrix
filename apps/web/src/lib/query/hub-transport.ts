@@ -1,7 +1,7 @@
 import { clientCompatibilityHeaders, DEFAULT_HUB_URL, normalizeHubUrl } from "@xmatrix/protocol";
 import { EDGE_HUB_PROXY_HEADER, EDGE_HUB_PROXY_PREFIX, hubTransport, webProxyHubPath } from "@xmatrix/protocol/hub-transport";
 import { admittedAppIdentity } from "../app-admission";
-import { noteRejectedToken } from "../auth-events";
+import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } from "../auth-events";
 import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
@@ -43,51 +43,79 @@ const unavailableEdgeHubProxyWindows = new WeakSet<object>();
 export async function fetchWithHubTransport(
   send: typeof fetch, input: RequestInfo | URL, init: RequestInit, explicitHubPath?: string,
 ): Promise<Response> {
-  const web = () => send(input, init);
+  const rawHeaders = new Headers(init.headers);
+  const rawToken = /^Bearer\s+(\S+)$/iu.exec(rawHeaders.get("authorization") ?? "")?.[1];
+  let token = rawToken ? resolveLiveSessionToken(rawToken) : undefined;
+  const webInit = (currentToken: string | undefined): RequestInit => {
+    if (!currentToken || currentToken === rawToken) return init;
+    const nextHeaders = new Headers(init.headers);
+    nextHeaders.set("authorization", `Bearer ${currentToken}`);
+    return { ...init, headers: nextHeaders };
+  };
+  const web = () => send(input, webInit(token));
   if (typeof window === "undefined" || typeof input !== "string" || (init.body != null && typeof init.body !== "string")) return web();
   const path = explicitHubPath ?? webProxyHubPath(input);
   if (!path?.startsWith("/api/")) return web();
   const method = init.method?.toUpperCase() ?? "GET";
   const transport = hubTransport(method, path.split("?", 1)[0]);
   if (!transport || transport === "stream" || (transport === "direct" && method !== "GET")) return web();
-  const headers = new Headers(init.headers);
-  const token = /^Bearer\s+(\S+)$/iu.exec(headers.get("authorization") ?? "")?.[1];
   if (!token) return web();
   const direct = directHubRequest(token);
   if (!direct) return web();
 
   const extension = extensionEmbedParent() !== null;
-  // An already expired JWT cannot make a successful edge hop. Ask the
-  // session owner to renew while the original Web route uses its cookies.
+  // An already expired JWT cannot make a successful edge hop. Ask AuthProvider
+  // for a single-flight renewal so concurrent waking requests stay on /_hub;
+  // if unavailable, signal renewal while the original Web route uses its cookies.
   if (!extension && accessTokenNeedsRefresh(token, undefined, 1)) {
-    noteRejectedToken(401, true);
-    return web();
-  }
-  for (const [name, value] of Object.entries(direct.headers)) headers.set(name, value);
-  // The Hub marks private answers no-store. "default" lets browsers retain
-  // the CORS preflight when connecting to the Hub origin.
-  const hop: RequestInit = { ...init, headers, credentials: "omit", cache: "default" };
-  const edge = !extension && transport !== "direct" && !unavailableEdgeHubProxyWindows.has(window);
-  const origins = edge ? [EDGE_HUB_PROXY_PREFIX, direct.origin] : [direct.origin];
-  for (const origin of origins) {
-    let response: Response;
-    try {
-      response = await send(`${origin}${path}`, hop);
-    } catch (cause) {
-      if (init.signal?.aborted || transport === "command" || (cause instanceof DOMException && cause.name === "AbortError")) throw cause;
-      continue;
-    }
-    if (response.status === 401 || response.status === 426) {
-      // Keep the session owner informed even when cookie renewal succeeds.
-      noteRejectedToken(response.status, true);
+    const renewed = await renewLiveSessionToken(token, { forceRefresh: false }, init.signal);
+    if (renewed) {
+      token = renewed;
+    } else {
+      noteRejectedToken(401, true);
       return web();
     }
-    if (origin === EDGE_HUB_PROXY_PREFIX && response.headers.get(EDGE_HUB_PROXY_HEADER) !== "1"
-      && (response.status === 404 || response.status === 405)) {
-      unavailableEdgeHubProxyWindows.add(window);
-      continue;
+  }
+  const buildHop = (currentToken: string): RequestInit => {
+    const hopHeaders = new Headers(init.headers);
+    hopHeaders.set("authorization", `Bearer ${currentToken}`);
+    for (const [name, value] of Object.entries(direct.headers)) hopHeaders.set(name, value);
+    // The Hub marks private answers no-store. "default" lets browsers retain
+    // the CORS preflight when connecting to the Hub origin.
+    return { ...init, headers: hopHeaders, credentials: "omit", cache: "default" };
+  };
+  const edge = !extension && transport !== "direct" && !unavailableEdgeHubProxyWindows.has(window);
+  const origins = edge ? [EDGE_HUB_PROXY_PREFIX, direct.origin] : [direct.origin];
+  let renewedAfter401 = false;
+  for (const origin of origins) {
+    for (;;) {
+      let response: Response;
+      try {
+        response = await send(`${origin}${path}`, buildHop(token));
+      } catch (cause) {
+        if (init.signal?.aborted || transport === "command" || (cause instanceof DOMException && cause.name === "AbortError")) throw cause;
+        break;
+      }
+      if (response.status === 401 && !extension && !renewedAfter401) {
+        const renewed = await renewLiveSessionToken(token, { forceRefresh: true }, init.signal);
+        if (renewed) {
+          token = renewed;
+          renewedAfter401 = true;
+          continue;
+        }
+      }
+      if (response.status === 401 || response.status === 426) {
+        // Keep the session owner informed even when cookie renewal succeeds.
+        noteRejectedToken(response.status, true);
+        return web();
+      }
+      if (origin === EDGE_HUB_PROXY_PREFIX && response.headers.get(EDGE_HUB_PROXY_HEADER) !== "1"
+        && (response.status === 404 || response.status === 405)) {
+        unavailableEdgeHubProxyWindows.add(window);
+        break;
+      }
+      return response;
     }
-    return response;
   }
   return web();
 }

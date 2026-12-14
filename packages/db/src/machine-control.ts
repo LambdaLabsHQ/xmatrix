@@ -55,7 +55,7 @@ const REPLAY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
  */
 const REPORT_REPLAY_TTL_MS = 24 * 60 * 60 * 1_000;
 const COMMAND_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
-const QUOTA_PROBE_WINDOW_MS = 15_000;
+const QUOTA_PROBE_WINDOW_MS = 25_000;
 
 /**
  * Returns the exclusive upper bound for a UTF-8 `COLLATE "C"` prefix range scan
@@ -1807,9 +1807,10 @@ export class PostgresMachineControlRepository {
     maxRows: 5 });
     const commands = [];
     for (const row of rows) {
-      // Intake may consume most of the probe's fifteen seconds. Once admitted,
-      // its ten-second daemon read needs its own bounded result window. Neither
-      // renewal nor completion extends it, and expired intake is filtered above.
+      // Intake may consume part of the probe's twenty-five seconds. Once
+      // admitted, its twenty-second daemon read needs its own bounded result
+      // window. Neither renewal nor completion extends it, and expired intake
+      // is filtered above.
       const updated = await tx.query<QueryResultRow>({ name: "machine_control_claim_v3", text: `UPDATE
         data.machine_daemon_commands SET status='leased',attempts=attempts+1,lease_owner=$1,
         lease_generation=COALESCE(lease_generation,0)+1,

@@ -42,8 +42,8 @@ integration("quota probes get a bounded execution window at claim without admitt
     assert.deepEqual(claimed.commands.map(command => command.controlId), [delayedId], "expired intake is never executed");
     const window = (await client.query(`SELECT extract(epoch FROM (expires_at-clock_timestamp())) AS remaining
       FROM data.machine_daemon_commands WHERE command_id=$1`, [delayedId])).rows[0];
-    assert.ok(Number(window.remaining) > 10 && Number(window.remaining) <= 15,
-      "admission must leave the full ten-second daemon probe budget plus result delivery time");
+    assert.ok(Number(window.remaining) > 20 && Number(window.remaining) <= 25,
+      "admission must leave the full twenty-second daemon probe budget plus result delivery time");
     await complete(claimed.commands[0]);
     assert.equal((await client.query("SELECT status FROM data.machine_daemon_commands WHERE command_id=$1", [delayedId])).rows[0].status, "completed");
 

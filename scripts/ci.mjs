@@ -288,6 +288,13 @@ const webBuildStep = {
   )],
 };
 
+const webHandoffStep = {
+  stageId: "web-handoff-check",
+  label: "Verify isolated Web deployment",
+  command: process.execPath,
+  args: ["scripts/check-web-handoff.mjs"],
+};
+
 // XMATRIX_PLAYWRIGHT_SHARD lets hosted CI spread the browser run over parallel
 // jobs. `<n>/<count>` runs one shard of the functional projects; `performance`
 // runs only the browser performance budget. Playwright keeps a project's
@@ -500,9 +507,7 @@ const nodeStaticStages = [
 
 const partitions = {
   "node-checks": [...nodeSetupStages, ...nodeTestLanes],
-  web: [
-    webBuildStep,
-  ],
+  web: [webBuildStep, webHandoffStep],
   // Pull request CI splits `web` over three jobs that each fit its two-minute
   // budget: the unit tests, the production build, and its lint and typecheck.
   // The full tier keeps the checked build above as the authoritative check.
@@ -513,7 +518,7 @@ const partitions = {
       args: turboArgs(["test:ci"], "@xmatrix/web"),
     },
   ],
-  "web-build": [webBuildStep],
+  "web-build": [webBuildStep, webHandoffStep],
   "web-check": [
     {
       label: "Typecheck and lint web",

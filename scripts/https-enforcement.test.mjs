@@ -27,7 +27,7 @@ test("Hub rejects insecure processing before auth, including spoofed forwarding 
   }
 });
 
-/** The Web's worker.mjs, with the modules it imports, over a stub the page handler handler in a temporary directory. */
+/** The Web's worker.mjs, with the modules it imports, with a stub HTML handler. The isolated deployment check runs on the real build in check-web-handoff.mjs. */
 async function webWorkerFixture(prefix, fallbackSource) {
   const root = await mkdtemp(`${tmpdir()}/${prefix}`);
   const dir = `${root}/apps/web`;
@@ -78,14 +78,14 @@ async function webWorkerFixture(prefix, fallbackSource) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
   await cp(fileURLToPath(new URL("../apps/web/worker", import.meta.url)), `${dir}/worker`, { recursive: true });
-  return dir;
+  return root;
 }
 
 test("Web redirects before assets or the page handler and preserves secure routing", async () => {
   const dir = await webWorkerFixture("xmatrix-https-",
     'export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     assert.equal(typeof worker.fetch, "function");
     for (const path of ["/", "/favicon.ico", "/assets/a.js", "/api/auth?q=a%2Fb"]) {
       for (const method of ["GET", "HEAD", "POST", "OPTIONS"]) {
@@ -133,7 +133,7 @@ test("Web redirects before assets or the page handler and preserves secure routi
 test("Web sends anything but the site at the site origin to the app origin, after the TLS guard and before assets", async () => {
   const dir = await webWorkerFixture("xmatrix-site-", 'export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const assets = { fetch: async () => new Response("asset") };
     const env = { ASSETS: assets, XMATRIX_SITE_ORIGIN: "https://xmatrix.page", XMATRIX_APP_ORIGIN: "https://xmatrix.sh" };
     const insecure = await worker.fetch(new Request("http://xmatrix.page/app"), env, {});
@@ -167,7 +167,7 @@ test("Web serves /api/web-build and injects runtime release meta tags from Worke
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const sha = "0123456789abcdef0123456789abcdef01234567";
     const env = {
       ASSETS: { fetch: async () => new Response("missing", { status: 404 }) },
@@ -212,7 +212,7 @@ test("Web caches settled prerendered /app shell HTML in isolate memory and answe
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const first = await worker.fetch(new Request("https://xmatrix.sh/app"), env, {});
     assert.equal(first.status, 200);
@@ -250,7 +250,7 @@ test("Web makes every cache revalidate prerendered pages", async () => {
       return new Response("page:" + path, { headers: { "cache-control": cacheControl, etag: "page-hash", "x-pages-cache": "HIT" } });
     } };`);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     for (const [path, cacheControl] of [
       ["/app", "public, max-age=0, must-revalidate"],
       ["/", "public, max-age=0, must-revalidate"],
@@ -329,7 +329,7 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   }
   globalThis.FixedLengthStream = StubFixedLengthStream;
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
@@ -411,7 +411,7 @@ async function withFakeReleaseEdgeCache(prefix, fallbackCode, run) {
     },
   };
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
     await run({ worker, stored, pending, ctx });
