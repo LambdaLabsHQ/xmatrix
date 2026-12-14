@@ -857,6 +857,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
       target: jumpTargetKind,
       requestId: pendingJumpForChannel?.requestId,
+      source: pendingJumpForChannel?.source,
     });
     // The timeline is still opening; it bumps the jump revision when the
     // landing can go on, so the jump stays armed without counting frames.

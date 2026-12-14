@@ -479,15 +479,67 @@ test("recorded read-only connector calls attach as block proof terms while non-r
   assert.equal(pendingSummary.statusKind, "attention");
   assert.equal(pendingSummary.statusLabel, "1 running");
 
-  // A lone host-less connector call stays unmerged.
+  // A lone host-less recorded read-only connector call still folds into a default-collapsed 1-call row.
   const lone = buildConversationRows([c1, r1]);
   assert.equal(lone.length, 1);
-  assert.equal(lone[0].connectorCalls, undefined);
+  assert.equal(lone[0].id, `connector-calls:${c1.id}`);
+  assert.equal(lone[0].connectorCalls?.length, 1);
+  assert.equal(lone[0].connectorCalls?.[0]?.messageId, c1.messageId);
+
+  // A lone explicit (non-read-only) connector command stays unmerged.
+  const loneExplicit = buildConversationRows([said(claude2, "@gmail:search:* foo", 1)]);
+  assert.equal(loneExplicit.length, 1);
+  assert.equal(loneExplicit[0].connectorCalls, undefined);
 
   // Different senders do not merge into one group or misattribute traces across Agents.
   const otherSender = buildConversationRows([c1, r1, said(claude2, "@gmail:search:* foo", 1)]);
   assert.equal(otherSender.length, 2, "claude1's read-only call never misattaches to claude2's block");
+  assert.equal(otherSender[0].connectorCalls?.length, 1, "claude1's unanchored read-only call stays folded");
   assert.equal(otherSender[1].attachedConnectorTraces, undefined);
+
+  // Invisible work traces and interleaved parallel Agent instances never fragment an unanchored
+  // read-only connector fold or spill lone calls unfolded into the document.
+  const workStep = said(claude1, "Worked for 5s · 1 action", 2, {
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: at(1),
+        endedAt: at(2),
+        steps: [{ tool: "Bash", detail: "xmatrix call", at: at(2) }],
+      },
+    },
+  });
+  const c1b = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 3, {
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const c2a = said(claude2, "@gmail:search:* alpha", 3, {
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const c1c = said(claude1, "@gmail:search:* beta", 4, {
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const c2b = said(claude2, "@gmail:search:* gamma", 4, {
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const interleaved = buildConversationRows([c1, r1, workStep, c1b, c2a, c1c, c2b]);
+  const interleavedConnectorRows = interleaved.filter((row) => row.connectorCalls?.length);
+  assert.equal(interleavedConnectorRows.length, 2, "one folded connector row per parallel Agent instance");
+  assert.deepEqual(
+    interleavedConnectorRows[0].connectorCalls.map((item) => item.messageId),
+    [c1.messageId, c1b.messageId, c1c.messageId],
+    "work traces and another Agent's calls never split claude1's unanchored read-only calls",
+  );
+  assert.deepEqual(
+    interleavedConnectorRows[1].connectorCalls.map((item) => item.messageId),
+    [c2a.messageId, c2b.messageId],
+    "interleaved parallel calls from claude2 group cleanly into claude2's own fold row",
+  );
+  assert.equal(
+    interleaved.filter((row) => !row.connectorCalls?.length && row.metadata?.xmatrixActivity?.kind !== "work").length,
+    0,
+    "zero lone read-only calls spill unfolded into the timeline",
+  );
 
   // A command with a standalone fix receipt stays unmerged next to its SettingsCard.
   const cFix = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 2);

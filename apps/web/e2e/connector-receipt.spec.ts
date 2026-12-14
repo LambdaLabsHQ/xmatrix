@@ -361,3 +361,130 @@ for (const [device, viewport] of [["desktop", E2E_DESKTOP_CONTEXT.viewport], ["m
     await expect(page.getByTestId("connector-calls-fold-body")).toHaveCount(0);
   });
 }
+
+test("opening a Flow via sidebar preview keeps folded connector calls collapsed and prevents parallel/lone call fragmentation", async ({ page }) => {
+  const cfApp = { ...GSC, identityId: "app:cloudflare", label: "Cloudflare", name: "Cloudflare", avatarUrl: "/app-connectors/cloudflare.svg" };
+  const agent9 = {
+    identityId: "agent:ag-9",
+    kind: "agent",
+    agentId: "ag-main",
+    userId: "e2e-user",
+    email: "",
+    label: "antigravity:9",
+    name: "antigravity:9",
+    instanceId: "inst-9",
+  };
+  const agent10 = {
+    identityId: "agent:ag-10",
+    kind: "agent",
+    agentId: "ag-main",
+    userId: "e2e-user",
+    email: "",
+    label: "antigravity:10",
+    name: "antigravity:10",
+    instanceId: "inst-10",
+  };
+  const otherChannel = {
+    ...E2E_CHANNEL,
+    id: "channel-other",
+    name: "other",
+    messageCount: 1,
+    lastMessageSequence: 1,
+    historyHeadSequence: 1,
+    updatedAt: E2E_NOW,
+  };
+  const targetChannel = {
+    ...E2E_CHANNEL,
+    id: "channel-connector-preview",
+    name: "health-preview",
+    messageCount: 20,
+    lastMessageSequence: 20,
+    historyHeadSequence: 20,
+    updatedAt: E2E_NOW,
+    lastMessage: {
+      messageId: "call-10-b",
+      sequence: 19,
+      sentAt: E2E_NOW,
+      body: "@cloudflare:query_database:acc/db SELECT 2",
+      from: agent10,
+    },
+  };
+  const makeCall = (sequence: number, id: string, from: typeof agent9, sql: string) => ({
+    messageId: id,
+    channelId: targetChannel.id,
+    sequence,
+    sentAt: E2E_NOW,
+    from,
+    body: `@cloudflare:query_database:acc/db ${sql}`,
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const makeReceipt = (sequence: number, replyToMessageId: string, line: string) => ({
+    messageId: `rcpt-${sequence}`,
+    channelId: targetChannel.id,
+    sequence,
+    sentAt: E2E_NOW,
+    from: cfApp,
+    body: `App connector command status:\n- ${line}`,
+    replyToMessageId,
+    metadata: { xmatrixProvenance: "system_fact" },
+  });
+  const historyMessages = [
+    { messageId: "intro-1", channelId: targetChannel.id, sequence: 10, sentAt: E2E_NOW, from: TESTER, body: "Investigate routing health." },
+    makeCall(11, "call-10-a", agent10, "SELECT 1"),
+    makeReceipt(12, "call-10-a", "Query database: completed; 1 row"),
+    {
+      messageId: "work-10",
+      channelId: targetChannel.id,
+      sequence: 13,
+      sentAt: E2E_NOW,
+      from: agent10,
+      body: "Worked for 3s · 1 action",
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: {
+          kind: "work",
+          startedAt: E2E_NOW,
+          endedAt: E2E_NOW,
+          steps: [{ tool: "Bash", detail: "xmatrix call", at: E2E_NOW }],
+        },
+      },
+    },
+    makeCall(14, "call-9-solo", agent9, "SELECT * FROM usage_events LIMIT 5"),
+    makeReceipt(15, "call-9-solo", "Query database: failed; no such column: id"),
+    makeCall(19, "call-10-b", agent10, "SELECT 2"),
+    makeReceipt(20, "call-10-b", "Query database: completed; 2 rows"),
+  ];
+
+  await installWorkspaceStubs(page, {
+    spaces: [{ ...E2E_SPACE, channels: [otherChannel, targetChannel] }],
+  });
+  await fixtureJson(page, "other-history", `**/api/xmatrix/channels/${otherChannel.id}/history**`, {
+    messages: [{ messageId: "other-msg", channelId: otherChannel.id, sequence: 1, sentAt: E2E_NOW, from: TESTER, body: "Start here." }],
+    hasMore: false,
+    historyHeadSequence: 1,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+  });
+  await fixtureJson(page, "target-history", `**/api/xmatrix/channels/${targetChannel.id}/history**`, {
+    messages: historyMessages,
+    hasMore: true,
+    historyHeadSequence: 20,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+  });
+
+  await page.goto(`/app/personal-sspaceperso/channels/other-c${otherChannel.id}`, { waitUntil: "domcontentloaded" });
+  await conversationOpened(page);
+  await page.locator(`[data-channel-row-id="${targetChannel.id}"]`).click();
+  await conversationOpened(page);
+
+  const folds = page.getByTestId("connector-calls-fold");
+  await expect(folds).toHaveCount(2, { timeout: 20_000 });
+  await expect(folds.nth(0)).toHaveAttribute("data-connector-calls-count", "2");
+  await expect(folds.nth(0)).toHaveAttribute("data-connector-calls-expanded", "false");
+  await expect(folds.nth(0).getByTestId("connector-calls-fold-toggle")).toContainText("2 calls");
+  await expect(folds.nth(1)).toHaveAttribute("data-connector-calls-count", "1");
+  await expect(folds.nth(1)).toHaveAttribute("data-connector-calls-expanded", "false");
+  await expect(folds.nth(1).getByTestId("connector-calls-fold-toggle")).toContainText("1 call");
+  await expect(folds.nth(1).getByTestId("connector-calls-fold-status")).toHaveText("1 failed");
+  await expect(page.getByTestId("connector-calls-fold-body")).toHaveCount(0);
+  await expect(page.locator(".app-mention-invocation")).toHaveCount(0);
+});
