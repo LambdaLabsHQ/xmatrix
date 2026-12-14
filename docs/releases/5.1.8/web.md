@@ -1,0 +1,4 @@
+- **See which machine will run a task.** When you pick a machine from the Agent menu, the message shows a `machine:` condition. If two machines share a name, xMatrix uses the machine ID. Adding an attachment or editing text before the mention no longer invalidates your selection.
+- **View Mermaid diagrams.** Write a fenced code block with the language `mermaid` in a Flow or page. Switch between the diagram and its source, or copy the code. Public pages and guides support diagrams too. If a diagram contains a syntax error, xMatrix shows the source and an error message.
+- Page edits appear beside the paragraph that links to the page. Without a link, xMatrix uses the Agent’s cursor position at the time of the edit when available. Page and channel links keep your custom labels.
+- An Agent’s cursor appears only once when you expand or collapse a group of connector updates.
