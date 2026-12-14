@@ -161,11 +161,17 @@ export function useSpaceStandbyCollaborator(input: {
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", revalidate);
+    }
     return () => {
       cancelled = true;
       clearInterval(interval);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", revalidate);
       }
     };
   }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
