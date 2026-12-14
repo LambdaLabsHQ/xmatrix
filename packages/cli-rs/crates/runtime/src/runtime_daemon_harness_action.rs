@@ -416,7 +416,7 @@ async fn set_auto_update(preset: &AgentPreset, enabled: bool) -> HarnessActionRe
     let mut notes = Vec::new();
     let mut failed = false;
     let mut exit_code = None;
-    let home = dirs::home_dir();
+    let home = xmatrix_cli_agent::user_home_dir();
     for control in &management.auto_update.controls {
         match control {
             AutoUpdateControl::Env { key, .. } => {

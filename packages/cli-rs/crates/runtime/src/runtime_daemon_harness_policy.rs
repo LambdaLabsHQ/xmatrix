@@ -90,7 +90,7 @@ fn lock_policy(path: &Path) -> Result<crate::runtime_private_journal::JournalLoc
 /// The state the harness itself would act on: its switches and disabling
 /// conditions as configured on this machine, else its upstream default.
 pub(crate) fn effective_auto_update(preset: &AgentPreset, policy: &HarnessPolicy) -> &'static str {
-    observed_auto_update(preset, policy, dirs::home_dir().as_deref(), |key| {
+    observed_auto_update(preset, policy, xmatrix_cli_agent::user_home_dir().as_deref(), |key| {
         xmatrix_cli_core::run_env::var(key).ok()
     })
 }

@@ -57,6 +57,7 @@ const STRIPPED_ENV_PREFIXES = [
   "GITHUB_TOKEN",
   "ACTIONS_RUNTIME_",
   "ACTIONS_ID_TOKEN_",
+  "NVM_",
 ];
 
 /** @testonly */
@@ -102,22 +103,23 @@ export function buildCleanSandboxEnv(sandboxDir, platform, baseEnv = process.env
     env[key] = value;
   }
 
+  const isWin = platform === "win32";
+  const home = path.join(sandboxDir, "home");
   const dirs = {
-    home: path.join(sandboxDir, "home"),
+    home,
     xmatrixConfig: path.join(sandboxDir, "xmatrix-config"),
-    xdgConfig: path.join(sandboxDir, "xdg-config"),
-    xdgData: path.join(sandboxDir, "xdg-data"),
-    xdgCache: path.join(sandboxDir, "xdg-cache"),
-    xdgState: path.join(sandboxDir, "xdg-state"),
+    xdgConfig: isWin ? path.join(home, "AppData", "Roaming") : path.join(home, ".config"),
+    xdgData: isWin ? path.join(home, "AppData", "Local") : path.join(home, ".local", "share"),
+    xdgCache: isWin ? path.join(home, "AppData", "Local", "Cache") : path.join(home, ".cache"),
+    xdgState: path.join(home, ".local", "state"),
     npmPrefix: path.join(sandboxDir, "npm-global"),
     bunInstall: path.join(sandboxDir, "bun"),
     uvToolDir: path.join(sandboxDir, "uv-tools"),
-    uvToolBinDir: path.join(sandboxDir, "uv-bin"),
+    uvToolBinDir: path.join(home, ".local", "bin"),
     cargoHome: path.join(sandboxDir, "cargo"),
     tmpDir: path.join(sandboxDir, "tmp"),
   };
 
-  const isWin = platform === "win32";
   const sep = isWin ? ";" : ":";
   const sandboxBins = isWin
     ? [
@@ -284,7 +286,6 @@ function planCommand(flags) {
     throw new Error(`Unknown scope: ${scope}`);
   }
 
-  const shards = shardList(selected, shardCount);
   const runnerMap = {
     linux: "ubuntu-24.04",
     macos: "macos-15",
@@ -294,13 +295,14 @@ function planCommand(flags) {
   for (const targetOs of osList) {
     const runner = runnerMap[targetOs];
     if (!runner) throw new Error(`Unsupported OS target: ${targetOs}`);
-    for (let i = 0; i < shards.length; i += 1) {
+    const osShards = shardList(selected, targetOs === "macos" ? Math.min(shardCount, 2) : shardCount);
+    for (let i = 0; i < osShards.length; i += 1) {
       matrix.push({
         os: targetOs,
         runner,
         shard: i + 1,
-        shardCount: shards.length,
-        presets: shards[i].join(","),
+        shardCount: osShards.length,
+        presets: osShards[i].join(","),
         scenarios: i === 0 ? "latest-registries,opencode-stale-db" : "",
       });
     }
@@ -413,7 +415,8 @@ async function runCommand(flags) {
     ? flags.scenarios.split(",").map((s) => s.trim()).filter(Boolean)
     : [];
   const cleanPath = flags["clean-path"] !== "false";
-  const timeoutSec = Number.parseInt(flags["timeout-sec"] || "360", 10) || 360;
+  const defaultTimeout = process.platform === "win32" ? 480 : 360;
+  const timeoutSec = Number.parseInt(flags["timeout-sec"] || String(defaultTimeout), 10) || defaultTimeout;
   const outPath = flags.out ? path.resolve(flags.out) : null;
   const failOnError = flags["fail-on-error"] === "true";
 
