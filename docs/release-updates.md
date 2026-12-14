@@ -7692,11 +7692,8 @@ All releases form one ascending SemVer line:
 - **Gates.** A train runs the CI gates for what it ships on its release
   commit. The Hub suite gates each beta that ships the Hub; the Web suites and
   client suites (Rust on Linux and Windows, Desktop, Android, the iOS
-  simulator) gate the stable that ships them. Every train runs CodeQL on its
-  source for Hub, Web and Desktop JavaScript and TypeScript, and for the
-  workflows it releases, before anything deploys. Rust, Kotlin and Swift
-  CodeQL run on the stable train that ships that client, beside those client
-  suites (`docs/operations/ci-lint-and-public-runners.md`).
+  simulator) gate the stable that ships them. CodeQL runs independently on
+  pushes to `main` and on its own schedule (`.github/workflows/codeql.yml`).
 - **Evidence.** Each tag's annotation records the `scope`, `source` and
   `channel` later trains read back. The request's authorization job is named
   `authorize <scope> production <tag>`, and stable preflight accepts only the
@@ -7720,14 +7717,39 @@ version in its WebSocket URL and handshake. Its assertions compare those wire
 values with that manifest for both beta and stable builds, rather than requiring
 a stable-only version shape.
 
+### Reassessing a stable release
+
+When a beta ships, acceptance finishes or a blocker changes, compare each
+component's live stable build with its verified beta. Repeat that comparison
+on each scheduled review, even if `main` has no new commits. Use the component's
+own published source and scope. A newer tag for another component says
+nothing about whether this one reached users.
+
+- **No pending changes or release already in progress.** Skip unchanged
+  components and follow any existing release through verification. Check the
+  live build, update feeds and earlier waves before dispatching another run.
+- **Ready.** Ship independently usable changes once the required checks,
+  functional tests and compatibility checks pass and necessary dependencies
+  are available. Keep changes that require each other together. Order waves
+  by source ancestry. Use `bump=same` for remaining components of the current
+  stable version. A component already shipped at that version needs a new bump.
+- **Blocked.** Record the failing check, missing dependency or regression,
+  the affected scope, who will address it and what would clear it. Reassess
+  when that evidence changes. Unrelated work can proceed separately.
+
+Exercise upgrade paths with reproducible tests before release. There is no
+mandatory waiting period or minimum number of customer upgrades. Verify the
+published artifacts and live endpoints, then track real upgrades and errors
+in production. Investigate new failures as they appear.
+
 ## Release notes
 
 The stable release Agent also authors the release's user-facing changes since
 the previous stable, following [Authoring release notes](releases/README.md).
-Commit `docs/releases/<version>.md` through a PR before building and verifying
-the final beta candidate. The stable intent and train reject a candidate whose
-source lacks valid notes for the resulting stable version. This preserves the
-unchanged-beta-source contract: notes on newer main cannot be attached later.
+Merge `docs/releases/<version>/` through a PR on `main` before requesting
+stable. The intent and train check the notes on `main`. The train stamps the
+validated files and version manifests into the release commit built from
+the verified beta's source. Editing the notes alone requires no new beta.
 
 The production receipt publishes the authored stable notes, or GitHub's exact
 tag change list for a beta, before its deployment evidence on the GitHub Release.
