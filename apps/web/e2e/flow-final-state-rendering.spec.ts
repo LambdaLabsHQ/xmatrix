@@ -1034,6 +1034,16 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           const box = (await scroller.boundingBox())!;
           await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
         }
+        const assertCapTopCleared = async () => {
+          await scroller.evaluate((el) => { el.scrollTop = 0; });
+          await waitForStableFrames(page);
+          const firstOffset = await page.locator('[id="message:cap-prose-1"]').evaluate((row) =>
+            row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
+          expect(firstOffset).toBeLessThanOrEqual(80);
+        };
+        const waitCapSpacerZero = () => expect.poll(
+          () => page.evaluate(() => document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0),
+        ).toBe(0);
         if (variant.continuousScrollUp) {
           // Immediately send 12 continuous upward scroll steps while the cap-tail
           // prepend is landing so the bottom fold row scrolls below the viewport
@@ -1048,22 +1058,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
             }
             await page.waitForTimeout(25);
           }
-          await expect.poll(
-            () => page.evaluate(() => document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0),
-          ).toBe(0);
-          await scroller.evaluate((el) => { el.scrollTop = 0; });
-          await waitForStableFrames(page);
-          const firstOffset = await page.locator('[id="message:cap-prose-1"]').evaluate((row) =>
-            row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
-          expect(firstOffset).toBeLessThanOrEqual(80);
+          await waitCapSpacerZero();
+          await assertCapTopCleared();
           continue;
         }
         await expect(page.locator(`[id="message:${variant.targetId}"]`)).toBeAttached();
         await expect(page.getByText("335 calls")).toBeVisible();
         if (variant.id === "fold-only-cap-long") {
-          await expect.poll(
-            () => page.evaluate(() => document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0),
-          ).toBe(0);
+          await waitCapSpacerZero();
         } else {
           await expect.poll(
             () => page.evaluate(() => document.querySelector<HTMLElement>(".app-message-timeline")?.scrollTop ?? 999),
@@ -1087,11 +1089,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(fullGestureMaxDrift, `${variant.id} first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))} offending=${JSON.stringify(offending)}`).toBeLessThanOrEqual(1);
         if (variant.id === "fold-only-cap-long") {
           expect(capFrames.at(-1)!.capSpacer).toBe(0);
-          await scroller.evaluate((el) => { el.scrollTop = 0; });
-          await waitForStableFrames(page);
-          const firstOffset = await page.locator('[id="message:cap-prose-1"]').evaluate((row) =>
-            row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
-          expect(firstOffset).toBeLessThanOrEqual(80);
+          await assertCapTopCleared();
         } else {
           expect(capFrames.at(-1)!.capSpacer).toBeLessThan(capFrames[0]!.capSpacer);
           expect(capFrames.at(-1)!.scrollTop).toBeLessThanOrEqual(1);
