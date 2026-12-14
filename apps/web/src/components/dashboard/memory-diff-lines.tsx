@@ -190,7 +190,15 @@ export function MemoryRichDiffPreviewLine({ entry }: { readonly entry: PageRichD
  * - Long standalone `removed` blocks fold into a single scannable disclosure row and unfold
  *   into full rich text.
  */
-export function MemoryRichDiffBlock({ entry }: { readonly entry: PageRichDiffEntry }) {
+export function MemoryRichDiffBlock({
+  entry,
+  entryIndex,
+  editable = false,
+}: {
+  readonly entry: PageRichDiffEntry;
+  readonly entryIndex?: number;
+  readonly editable?: boolean;
+}) {
   const [expandedContext, setExpandedContext] = useState(false);
   const [showPrevious, setShowPrevious] = useState(false);
   const [showRemoved, setShowRemoved] = useState(false);
@@ -207,12 +215,19 @@ export function MemoryRichDiffBlock({ entry }: { readonly entry: PageRichDiffEnt
     return (
       <div className="mb-2" data-testid="memory-diff-rewrite">
         <div
-          className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS, "mb-1")}
+          className={cn(
+            MEMORY_DIFF_LINE_CLASS,
+            MEMORY_DIFF_PROSE_CLASS,
+            "mb-1",
+            editable && "[@media(hover:hover)]:cursor-text",
+          )}
           data-kind="added"
+          data-memory-diff-editable={editable ? "true" : undefined}
+          data-memory-diff-entry-index={editable && entryIndex !== undefined ? String(entryIndex) : undefined}
         >
           <RichDiffDocContent doc={entry.doc} />
         </div>
-        <div className="pl-3">
+        <div className="pl-3" data-inline-edit-bypass="true">
           <button
             type="button"
             data-testid="memory-diff-replaced-toggle"
@@ -247,7 +262,7 @@ export function MemoryRichDiffBlock({ entry }: { readonly entry: PageRichDiffEnt
     const charCount = [...entry.plainText].length;
     if (!showRemoved) {
       return (
-        <div className="mb-1.5" data-testid="memory-diff-folded-removed">
+        <div className="mb-1.5" data-testid="memory-diff-folded-removed" data-inline-edit-bypass="true">
           <button
             type="button"
             data-testid="memory-diff-removed-toggle"
@@ -274,7 +289,7 @@ export function MemoryRichDiffBlock({ entry }: { readonly entry: PageRichDiffEnt
       );
     }
     return (
-      <div className="mb-1.5" data-testid="memory-diff-folded-removed">
+      <div className="mb-1.5" data-testid="memory-diff-folded-removed" data-inline-edit-bypass="true">
         <div
           className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS, "mb-1")}
           data-kind="removed"
@@ -303,10 +318,18 @@ export function MemoryRichDiffBlock({ entry }: { readonly entry: PageRichDiffEnt
   const hasElided = Boolean(compacted && compacted.elidedChars > 0);
   const shownDoc = hasElided && !expandedContext ? compacted!.doc : entry.doc;
 
+  const isLiveBlock = entry.kind !== "removed";
   return (
     <div
-      className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS)}
+      className={cn(
+        MEMORY_DIFF_LINE_CLASS,
+        MEMORY_DIFF_PROSE_CLASS,
+        editable && isLiveBlock && "[@media(hover:hover)]:cursor-text",
+      )}
       data-kind={entry.kind}
+      data-memory-diff-editable={editable && isLiveBlock ? "true" : undefined}
+      data-memory-diff-entry-index={editable && isLiveBlock && entryIndex !== undefined ? String(entryIndex) : undefined}
+      data-inline-edit-bypass={!isLiveBlock ? "true" : undefined}
     >
       <RichDiffDocContent
         doc={shownDoc}
