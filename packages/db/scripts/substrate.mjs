@@ -191,22 +191,23 @@ export async function readOperationalSnapshot(client, options, preloaded = {}) {
     client.query(`SELECT shard_id
       FROM control.postgres_local_identity WHERE singleton = true`),
     client.query(`SELECT
-      (SELECT count(*) FROM control.auth_accounts) AS auth_accounts,
-      (SELECT count(*) FROM control.auth_jwks) AS auth_jwks,
-      (SELECT count(*) FROM control.auth_sessions) AS auth_sessions,
-      (SELECT count(*) FROM control.auth_users) AS auth_users,
-      (SELECT count(*) FROM control.auth_verifications) AS auth_verifications,
-      (SELECT count(*) FROM control.retired_human_handles) AS retired_human_handles`),
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.auth_accounts'::regclass), 0), 0) AS auth_accounts,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.auth_jwks'::regclass), 0), 0) AS auth_jwks,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.auth_sessions'::regclass), 0), 0) AS auth_sessions,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.auth_users'::regclass), 0), 0) AS auth_users,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.auth_verifications'::regclass), 0), 0) AS auth_verifications,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.retired_human_handles'::regclass), 0), 0)
+        AS retired_human_handles`),
     client.query(`SELECT
-      (SELECT count(*) FROM control.space_placement) AS space_placement,
-      (SELECT count(*) FROM data.agent_launches) AS agent_launches,
-      (SELECT count(*) FROM data.agent_reborn_intents) AS agent_reborn_intents,
-      (SELECT count(*) FROM data.idempotency_keys) AS idempotency_keys,
-      (SELECT count(*) FROM data.outbox) AS outbox,
-      (SELECT count(*) FROM data.space_storage_usage) AS space_storage_usage,
-      (SELECT count(*) FROM data.user_space_channel_view_preferences)
+      GREATEST(COALESCE(pg_stat_get_live_tuples('control.space_placement'::regclass), 0), 0) AS space_placement,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.agent_launches'::regclass), 0), 0) AS agent_launches,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.agent_reborn_intents'::regclass), 0), 0) AS agent_reborn_intents,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.idempotency_keys'::regclass), 0), 0) AS idempotency_keys,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.outbox'::regclass), 0), 0) AS outbox,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.space_storage_usage'::regclass), 0), 0) AS space_storage_usage,
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.user_space_channel_view_preferences'::regclass), 0), 0)
         AS user_space_channel_view_preferences,
-      (SELECT count(*) FROM data.user_space_locale_preferences)
+      GREATEST(COALESCE(pg_stat_get_live_tuples('data.user_space_locale_preferences'::regclass), 0), 0)
         AS user_space_locale_preferences`),
   ]);
   const pendingMigrations = reconcileMigrationState(manifest, ledger.rows)

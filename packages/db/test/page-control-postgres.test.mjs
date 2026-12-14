@@ -1455,6 +1455,57 @@ integration("an Agent message shows the page revisions its Instance committed th
       "own-message cursor anchors bind revisions strictly to the anchored Agent block with paragraph excerpt, while human-block anchors fall back cleanly to time windows",
     );
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits.map((item) => item.pageId), [page.pageId]);
+    // Verify page_message_edits_v5 can use the conversation_ids GIN index with materialized CTEs (no N× Seq Scan).
+    await client.query("BEGIN READ ONLY");
+    let planText;
+    try {
+      await client.query("SET LOCAL enable_seqscan = off");
+      const explainTx = await client.query(`EXPLAIN (FORMAT JSON)
+        WITH sent AS (
+          SELECT message_id, author_id, sent_at, edited_at FROM data.messages
+          WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
+            AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
+        ), spans AS MATERIALIZED (
+          SELECT sent.message_id, sent.author_id,
+            (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
+              FROM data.messages before
+              WHERE before.space_id=$1 AND before.author_kind='agent' AND before.author_id=sent.author_id
+                AND before.sent_at < sent.sent_at AND before.channel_id=$2
+                AND before.message_kind='xmatrix.message.text' AND before.deleted_at IS NULL
+              ORDER BY before.sent_at DESC LIMIT 1) AS since,
+            COALESCE(
+              (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
+                FROM data.messages after
+                WHERE after.space_id=$1 AND after.author_kind='agent' AND after.author_id=sent.author_id
+                  AND after.sent_at > sent.sent_at AND after.channel_id=$2
+                  AND after.message_kind='xmatrix.message.text' AND after.deleted_at IS NULL
+                ORDER BY after.sent_at ASC LIMIT 1),
+              GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
+            ) AS until
+          FROM sent
+        ), revs AS MATERIALIZED (
+          SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
+            r.authors_json, r.cursor_anchor_json
+          FROM data.page_revisions r
+          WHERE r.space_id=$1 AND r.page_id = ANY($4::text[])
+            AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
+        )
+        SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
+          pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
+        FROM spans JOIN revs r
+          ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
+        LEFT JOIN data.page_results pr
+          ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
+        ORDER BY spans.message_id, r.page_id, r.revision
+        LIMIT 64`, [ids.space, ids.open, ["first-reply", "live-reply"], [page.pageId]]);
+      planText = JSON.stringify(explainTx.rows[0]["QUERY PLAN"]);
+    } finally {
+      await client.query("ROLLBACK");
+    }
+    assert.match(planText, /page_revisions_conversation_idx|page_revisions_pkey/u,
+      "page_message_edits_v5 must use an index on data.page_revisions");
+    assert.match(planText, /"Subplan Name":"CTE spans"/u, "spans CTE must stay materialized");
+    assert.match(planText, /"Subplan Name":"CTE revs"/u, "revs CTE must stay materialized");
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, accessMode: "restricted" });
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits, [], "a page the reader cannot open is not named");
     await assert.rejects(pages.conversationPageEdits({ requestId: r(), conversationId: ids.closed, messageIds: [],
