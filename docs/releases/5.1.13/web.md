@@ -1,0 +1,1 @@
+- Your browser can now reuse the tools it downloads to draw Mermaid diagrams across xMatrix Web updates. When the Mermaid version changes, xMatrix loads the new files the next time you view a diagram.
