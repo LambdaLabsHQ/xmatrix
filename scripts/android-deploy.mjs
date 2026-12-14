@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { androidDir, androidVersion, rootDir, splitTasks, walk } from "./android-common.mjs";
+import { verifiedAndroidReleaseFiles } from "./android-release-assets.mjs";
 import { runGradleWithRetry } from "./android-gradle-retry.mjs";
 
 const runnerTemp = process.env.RUNNER_TEMP || os.tmpdir();
@@ -209,6 +210,7 @@ try {
     await runGradle(wrapper, buildTask);
   }
   if (deployTask) {
+    verifiedAndroidReleaseFiles();
     await runGradle(wrapper, deployTask);
   } else {
     console.log("Android Play deployment skipped; set ANDROID_DEPLOY_TASK and leave SKIP_ANDROID_DEPLOY unset.");
