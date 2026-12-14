@@ -11,13 +11,17 @@ import {
 } from "prosemirror-tables";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import {
-  relativePositionToAbsolutePosition, yCursorPlugin, ySyncPlugin, ySyncPluginKey,
+  absolutePositionToRelativePosition,
+  relativePositionToAbsolutePosition,
+  yCursorPluginKey,
+  ySyncPlugin,
+  ySyncPluginKey,
 } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 import { buildPageCursorElement } from "@/components/pages/collaborative-cursor";
-import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS } from "@/components/pages/cursor-motion";
+import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS, findVerticalScrollContainer } from "@/components/pages/cursor-motion";
 import { codeHighlight } from "@/components/pages/page-code-highlight";
 import {
   buildUnifiedPageSelectionAttrs,
@@ -32,6 +36,30 @@ import { markdownShortcuts, typoraKeymap } from "@/components/pages/page-editor-
 import { referenceChips, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { tableCells } from "@/components/pages/page-table-cells-plugin";
 import { observeAnimationVisibility } from "@/components/ui/animation-visibility";
+import {
+  findFocusedTaskItemIndex,
+  resolveTaskHeaderTone,
+  resolveTaskStepState,
+  summarizeTaskItems,
+  type TaskItemPosRange,
+  type TaskListSummary,
+  type TaskStepState,
+} from "./task-list-model";
+import {
+  TASK_CARD_CLASS,
+  TASK_LIST_CLASS,
+  TASK_LIST_HAS_ACTIVE_CLASS,
+  TASK_SUBLIST_CLASS,
+  taskCheckboxClass,
+} from "./task-card-classes";
+import {
+  createTaskCardHeaderDom,
+  syncTaskCardHeaderDom,
+  type TaskCardHeaderRefs,
+} from "./task-card-dom";
+import { taskListFoldKey, type DocumentBlockFoldStore } from "./block-fold-store";
+import { attributedQuotePlugin } from "./attributed-quote-dom";
+import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -218,6 +246,125 @@ export const taskShortcut = new Plugin({
   },
 });
 
+export interface TaskPlanLiveState {
+  readonly liveWorking: boolean;
+  readonly focusedAgentPmPos: number | null;
+}
+
+export const EMPTY_TASK_PLAN_LIVE_STATE: TaskPlanLiveState = {
+  liveWorking: false,
+  focusedAgentPmPos: null,
+};
+
+export const taskPlanLiveKey = new PluginKey<TaskPlanLiveState>("task-plan-live");
+
+const bulletListViewsByEditor = new WeakMap<EditorView, Set<BulletListView>>();
+
+function registerBulletListView(view: EditorView, instance: BulletListView): void {
+  let set = bulletListViewsByEditor.get(view);
+  if (!set) {
+    set = new Set();
+    bulletListViewsByEditor.set(view, set);
+  }
+  set.add(instance);
+}
+
+function unregisterBulletListView(view: EditorView, instance: BulletListView): void {
+  const set = bulletListViewsByEditor.get(view);
+  if (!set) return;
+  set.delete(instance);
+  if (set.size === 0) bulletListViewsByEditor.delete(view);
+}
+
+function taskPlanLiveStatesEqual(a: TaskPlanLiveState, b: TaskPlanLiveState): boolean {
+  return a.liveWorking === b.liveWorking && a.focusedAgentPmPos === b.focusedAgentPmPos;
+}
+
+/**
+ * Tracks whether a live Agent is working on the current editor block (and any
+ * explicit mid-block ProseMirror position it is editing) so `BulletListView`
+ * and `ListItemView` render the exact same `In progress` header and pulsing
+ * active step indicator as Read-mode `TaskPlanCard`.
+ */
+export function taskPlanLivePlugin(
+  getLiveState?: (doc: DocNode) => TaskPlanLiveState,
+): Plugin<TaskPlanLiveState> {
+  return new Plugin<TaskPlanLiveState>({
+    key: taskPlanLiveKey,
+    state: {
+      init(_config, state) {
+        return getLiveState ? getLiveState(state.doc) : EMPTY_TASK_PLAN_LIVE_STATE;
+      },
+      apply(tr, prev, _oldState, newState) {
+        const meta = tr.getMeta(taskPlanLiveKey) as TaskPlanLiveState | undefined;
+        const next = meta ?? (tr.docChanged && getLiveState ? getLiveState(newState.doc) : prev);
+        return taskPlanLiveStatesEqual(prev, next) ? prev : next;
+      },
+    },
+    view() {
+      return {
+        update(view, prevState) {
+          const prevLive = taskPlanLiveKey.getState(prevState) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+          const nextLive = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+          if (taskPlanLiveStatesEqual(prevLive, nextLive) && view.state.doc.eq(prevState.doc)) {
+            return;
+          }
+          const views = bulletListViewsByEditor.get(view);
+          if (!views) return;
+          for (const listView of views) listView.syncLiveState();
+        },
+      };
+    },
+  });
+}
+
+function resolveBulletListTaskSummary(
+  view: EditorView,
+  bulletListNode: DocNode,
+  bulletListPos: number | undefined,
+  nested: boolean,
+): TaskListSummary {
+  const states = checkedStatesOfBulletList(bulletListNode);
+  const live = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+  let preferredActiveIndex: number | null = null;
+  if (live.liveWorking && live.focusedAgentPmPos !== null && typeof bulletListPos === "number") {
+    const itemRanges: TaskItemPosRange[] = [];
+    let childPos = bulletListPos + 1;
+    bulletListNode.forEach((child) => {
+      itemRanges.push({ start: childPos, end: childPos + child.nodeSize });
+      childPos += child.nodeSize;
+    });
+    preferredActiveIndex = findFocusedTaskItemIndex(itemRanges, live.focusedAgentPmPos);
+  }
+  return summarizeTaskItems(states, {
+    liveWorking: live.liveWorking,
+    preferredActiveIndex,
+    nested,
+  });
+}
+
+function resolveListItemTaskStepState(
+  view: EditorView,
+  getPos: () => number | undefined,
+  node: DocNode,
+): TaskStepState {
+  if (node.attrs.checked === true) return "done";
+  if (node.attrs.checked !== false) return "pending";
+  const pos = getPos();
+  if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return "pending";
+  const $pos = view.state.doc.resolve(pos);
+  if ($pos.depth < 1 || $pos.parent.type !== nodes.bullet_list) return "pending";
+  let nested = false;
+  for (let depth = $pos.depth - 1; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type === nodes.list_item) {
+      nested = true;
+      break;
+    }
+  }
+  const summary = resolveBulletListTaskSummary(view, $pos.parent, $pos.before(), nested);
+  return resolveTaskStepState(false, $pos.index(), summary.activeIndex);
+}
+
 /** A task item draws a checkbox that anyone who can edit may tick. */
 export class ListItemView implements NodeView {
   dom: HTMLLIElement;
@@ -233,21 +380,28 @@ export class ListItemView implements NodeView {
   private render() {
     this.dom.replaceChildren();
     const task = this.node.attrs.checked !== null;
+    const stepState = task ? resolveListItemTaskStepState(this.view, this.getPos, this.node) : null;
     this.dom.className = task ? "page-task" : "";
     this.dom.dataset.checked = task ? String(this.node.attrs.checked) : "";
+    this.dom.dataset.stepState = stepState ?? "";
     this.box = null;
-    if (task) {
+    if (task && stepState) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
+      box.dataset.taskCheckbox = this.node.attrs.checked === true ? "checked" : "unchecked";
       box.checked = this.node.attrs.checked === true;
+      box.dataset.stepState = stepState;
+      box.className = taskCheckboxClass(stepState) ?? "";
       box.addEventListener("mousedown", (event) => event.preventDefault());
       box.addEventListener("click", (event) => {
         event.preventDefault();
         const pos = this.getPos();
         if (pos === undefined || !this.view.editable) return;
         this.view.dispatch(
-          this.view.state.tr.setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked }),
+          this.view.state.tr
+            .setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked })
+            .setMeta("liveBlockTaskToggle", true),
         );
       });
       this.box = box;
@@ -260,14 +414,232 @@ export class ListItemView implements NodeView {
     if (node.type !== this.node.type) return false;
     const wasTask = this.node.attrs.checked !== null;
     this.node = node;
-    if (wasTask !== (node.attrs.checked !== null)) this.render();
-    else if (this.box) this.box.checked = node.attrs.checked === true;
-    this.dom.dataset.checked = node.attrs.checked === null ? "" : String(node.attrs.checked);
+    const task = node.attrs.checked !== null;
+    const stepState = task ? resolveListItemTaskStepState(this.view, this.getPos, node) : null;
+    if (wasTask !== task) this.render();
+    else if (this.box && stepState) {
+      this.box.checked = node.attrs.checked === true;
+      this.box.dataset.taskCheckbox = node.attrs.checked === true ? "checked" : "unchecked";
+      this.box.dataset.stepState = stepState;
+      this.box.className = taskCheckboxClass(stepState) ?? "";
+    }
+    this.dom.dataset.checked = task ? String(node.attrs.checked) : "";
+    this.dom.dataset.stepState = stepState ?? "";
     return true;
   }
 
   ignoreMutation(mutation: { type: string; target: Node }) {
     return mutation.type === "attributes" || mutation.target === this.box;
+  }
+}
+
+function checkedStatesOfBulletList(node: DocNode): (boolean | null)[] {
+  const states: (boolean | null)[] = [];
+  node.forEach((child) => {
+    if (child.type === nodes.list_item) {
+      states.push(child.attrs.checked === true ? true : child.attrs.checked === false ? false : null);
+    } else {
+      states.push(null);
+    }
+  });
+  return states;
+}
+
+function isBulletListNested(view: EditorView, getPos: () => number | undefined): boolean {
+  const pos = getPos();
+  if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return false;
+  const $pos = view.state.doc.resolve(pos);
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type === nodes.list_item) return true;
+  }
+  return false;
+}
+
+function previewsOfBulletList(node: DocNode): string[] {
+  const previews: string[] = [];
+  node.forEach((child) => {
+    if (child.type === nodes.list_item) {
+      previews.push(child.textContent.replace(/\s+/gu, " ").trim().slice(0, 140));
+    }
+  });
+  return previews;
+}
+
+/**
+ * Shared NodeView for `bullet_list`: plain bullet lists stay bare `<ul>`, while
+ * pure GFM task lists render as the exact same editorial `.page-task-card` +
+ * `.page-task-header` progress strip used in Read mode (`TaskPlanCard`) for 0px
+ * Read <-> Edit parity, preserving per-block collapse state across Read <-> Edit.
+ */
+export class BulletListView implements NodeView {
+  dom: HTMLElement;
+  contentDOM: HTMLUListElement;
+  private isTaskList: boolean;
+  private nested: boolean;
+  private showHeader: boolean;
+  private collapsed = false;
+  private foldKey: string;
+  private headerRefs: TaskCardHeaderRefs | null = null;
+  private getFoldStore?: () => DocumentBlockFoldStore | undefined;
+
+  constructor(
+    private node: DocNode,
+    private view: EditorView,
+    private getPos: () => number | undefined,
+    getFoldStore?: () => DocumentBlockFoldStore | undefined,
+  ) {
+    this.getFoldStore = getFoldStore;
+    this.nested = isBulletListNested(view, getPos);
+    const summary = resolveBulletListTaskSummary(view, node, getPos(), this.nested);
+    this.isTaskList = summary.isTaskList;
+    this.showHeader = summary.showHeader;
+    const previews = previewsOfBulletList(node);
+    this.foldKey = taskListFoldKey(previews);
+
+    const ul = document.createElement("ul");
+    this.contentDOM = ul;
+    if (!this.isTaskList) {
+      this.dom = ul;
+      return;
+    }
+    registerBulletListView(view, this);
+    if (this.nested) {
+      ul.className = TASK_SUBLIST_CLASS;
+      this.dom = ul;
+      return;
+    }
+
+    const foldStore = this.getFoldStore?.();
+    this.collapsed = Boolean(this.showHeader && foldStore?.collapsedTaskLists.has(this.foldKey));
+
+    const card = document.createElement("div");
+    card.className = TASK_CARD_CLASS;
+    card.dataset.taskCard = "true";
+    ul.className = TASK_LIST_CLASS;
+
+    if (this.showHeader) {
+      this.headerRefs = createTaskCardHeaderDom(
+        document,
+        summary,
+        foldStore
+          ? {
+              onToggleCollapse: () => {
+                this.collapsed = !this.collapsed;
+                const store = this.getFoldStore?.();
+                if (store) {
+                  if (this.collapsed) store.collapsedTaskLists.add(this.foldKey);
+                  else store.collapsedTaskLists.delete(this.foldKey);
+                }
+                this.syncVisualState(
+                  resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested),
+                  previewsOfBulletList(this.node),
+                );
+              },
+            }
+          : undefined,
+      );
+      card.append(this.headerRefs.header);
+    }
+    card.append(ul);
+    this.dom = card;
+    this.syncVisualState(summary, previews);
+  }
+
+  private syncChildStepStates(summary: TaskListSummary) {
+    const states = checkedStatesOfBulletList(this.node);
+    const children = this.contentDOM.children;
+    if (children.length !== states.length) return;
+    for (let i = 0; i < states.length; i += 1) {
+      const li = children[i];
+      if (!(li instanceof HTMLLIElement) || !li.classList.contains("page-task")) continue;
+      const stepState = resolveTaskStepState(states[i] === true, i, summary.activeIndex);
+      if (li.dataset.stepState !== stepState) li.dataset.stepState = stepState;
+      const input = li.firstElementChild;
+      if (input instanceof HTMLInputElement && input.type === "checkbox") {
+        if (input.dataset.stepState !== stepState) input.dataset.stepState = stepState;
+        const nextClass = taskCheckboxClass(stepState) ?? "";
+        if (input.className !== nextClass) input.className = nextClass;
+      }
+    }
+  }
+
+  private syncVisualState(summary: TaskListSummary, previews: readonly string[]) {
+    this.syncChildStepStates(summary);
+    if (this.nested) return;
+    const hasActive = summary.activeIndex !== null;
+    this.dom.dataset.taskTone = resolveTaskHeaderTone(summary);
+    if (hasActive) this.dom.dataset.hasActive = "true";
+    else delete this.dom.dataset.hasActive;
+    const nextListClass = hasActive ? `${TASK_LIST_CLASS} ${TASK_LIST_HAS_ACTIVE_CLASS}` : TASK_LIST_CLASS;
+    if (this.contentDOM.className !== nextListClass) this.contentDOM.className = nextListClass;
+    if (this.collapsed) {
+      this.dom.dataset.collapsed = "true";
+      this.contentDOM.hidden = true;
+    } else {
+      delete this.dom.dataset.collapsed;
+      this.contentDOM.hidden = false;
+    }
+    if (this.headerRefs) {
+      const states = checkedStatesOfBulletList(this.node);
+      const firstOpenIndex = states.findIndex((s) => s === false);
+      const previewText = hasActive
+        ? previews[summary.activeIndex!]
+        : firstOpenIndex >= 0
+          ? previews[firstOpenIndex]
+          : previews[0];
+      syncTaskCardHeaderDom(this.headerRefs, summary, {
+        collapsed: this.collapsed,
+        previewText,
+      });
+    }
+  }
+
+  syncLiveState() {
+    if (!this.isTaskList) return;
+    const summary = resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested);
+    this.syncVisualState(summary, previewsOfBulletList(this.node));
+  }
+
+  update(node: DocNode) {
+    if (node.type !== this.node.type) return false;
+    const nextNested = isBulletListNested(this.view, this.getPos);
+    const summary = resolveBulletListTaskSummary(this.view, node, this.getPos(), nextNested);
+    if (
+      summary.isTaskList !== this.isTaskList
+      || nextNested !== this.nested
+      || summary.showHeader !== this.showHeader
+    ) {
+      return false;
+    }
+    this.node = node;
+    if (this.isTaskList) {
+      const previews = previewsOfBulletList(node);
+      if (!this.nested) {
+        const nextKey = taskListFoldKey(previews);
+        if (nextKey !== this.foldKey) {
+          const store = this.getFoldStore?.();
+          if (store && this.collapsed) {
+            store.collapsedTaskLists.delete(this.foldKey);
+            store.collapsedTaskLists.add(nextKey);
+          }
+          this.foldKey = nextKey;
+        }
+      }
+      this.syncVisualState(summary, previews);
+    }
+    return true;
+  }
+
+  destroy() {
+    unregisterBulletListView(this.view, this);
+  }
+
+  ignoreMutation(mutation: { type: string; target: Node }) {
+    const header = this.headerRefs?.header;
+    if (header && (mutation.target === header || header.contains(mutation.target))) {
+      return true;
+    }
+    return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.contentDOM);
   }
 }
 
@@ -315,6 +687,8 @@ export function buildSharedMarkdownPlugins(options: {
     taskShortcut,
     pasteLink,
     codeHighlight(),
+    calloutMarkerPlugin(),
+    attributedQuotePlugin(),
     tableEditing(),
     tableCells(),
     tableHorizontalScrollPlugin(),
@@ -327,11 +701,17 @@ export function buildSharedMarkdownPlugins(options: {
   ];
 }
 
-/** Shared NodeView map (`list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
+/** Shared NodeView map (`blockquote` callout + `bullet_list` plan card + `list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
 export function createSharedDocumentNodeViews<
   TExtra extends Record<string, (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView>,
->(extra: TExtra) {
+>(
+  extra: TExtra,
+  options?: { readonly getBlockFoldStore?: () => DocumentBlockFoldStore | undefined },
+) {
   return {
+    blockquote: (node: DocNode) => new BlockquoteCalloutView(node),
+    bullet_list: (node: DocNode, view: EditorView, getPos: () => number | undefined) =>
+      new BulletListView(node, view, getPos, options?.getBlockFoldStore),
     list_item: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new ListItemView(node, view, getPos),
     table: liveBlockTableView(),
     ...extra,
@@ -379,12 +759,254 @@ function cursorStatus(awareness: Awareness, defaultActivity?: string): Plugin {
   });
 }
 
+function hasRemoteAwarenessChange(
+  changes: { readonly added: readonly number[]; readonly updated: readonly number[]; readonly removed: readonly number[] },
+  ownClientId: number,
+): boolean {
+  for (const id of changes.added) if (id !== ownClientId) return true;
+  for (const id of changes.updated) if (id !== ownClientId) return true;
+  for (const id of changes.removed) if (id !== ownClientId) return true;
+  return false;
+}
+
+const VALID_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/u;
+const LOCAL_CURSOR_AWARENESS_COALESCE_MS = 60;
+
+function buildSharedYjsCursorDecorations(
+  state: EditorState,
+  awareness: Awareness,
+  awarenessFilter: (ownClientId: number, clientId: number, state: Record<string, unknown>) => boolean,
+  cursorBuilder: (user: Record<string, unknown>, clientId: number) => HTMLElement,
+  selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>,
+): DecorationSet {
+  const ystate = ySyncPluginKey.getState(state) as {
+    doc?: Y.Doc;
+    type?: Y.XmlFragment;
+    snapshot?: unknown;
+    prevSnapshot?: unknown;
+    binding?: { mapping: Map<unknown, unknown> };
+  } | undefined;
+  if (
+    !ystate?.doc
+    || !ystate.type
+    || !ystate.binding
+    || ystate.snapshot != null
+    || ystate.prevSnapshot != null
+    || ystate.binding.mapping.size === 0
+  ) {
+    return DecorationSet.empty;
+  }
+  const y = ystate.doc;
+  const mapping = ystate.binding.mapping;
+  const maxsize = Math.max(state.doc.content.size - 1, 0);
+  const decorations: Decoration[] = [];
+  awareness.getStates().forEach((rawAw, clientId) => {
+    const aw = rawAw as Record<string, unknown>;
+    if (!awarenessFilter(y.clientID, clientId, aw)) return;
+    const cursor = aw.cursor as { anchor?: unknown; head?: unknown } | null | undefined;
+    if (!cursor?.anchor || !cursor.head) return;
+    const rawUser = (aw.user as Record<string, unknown> | undefined) ?? {};
+    const user = rawUser.color == null || rawUser.name == null
+      ? {
+          ...rawUser,
+          color: typeof rawUser.color === "string" && VALID_HEX_COLOR_RE.test(rawUser.color)
+            ? rawUser.color
+            : (rawUser.color ?? "#ffa500"),
+          name: rawUser.name ?? `User: ${clientId}`,
+        }
+      : rawUser;
+    let anchor = relativePositionToAbsolutePosition(
+      y,
+      ystate.type!,
+      Y.createRelativePositionFromJSON(cursor.anchor),
+      mapping as never,
+    );
+    let head = relativePositionToAbsolutePosition(
+      y,
+      ystate.type!,
+      Y.createRelativePositionFromJSON(cursor.head),
+      mapping as never,
+    );
+    if (anchor === null || head === null) return;
+    anchor = Math.min(anchor, maxsize);
+    head = Math.min(head, maxsize);
+    decorations.push(
+      Decoration.widget(head, () => cursorBuilder(user, clientId), {
+        key: String(clientId),
+        side: 10,
+      }),
+    );
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    if (to > from) {
+      decorations.push(
+        Decoration.inline(from, to, selectionBuilder(user, clientId), {
+          inclusiveEnd: true,
+          inclusiveStart: false,
+        }),
+      );
+    }
+  });
+  return decorations.length > 0 ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+}
+
+/**
+ * High-throughput drop-in replacement for `y-prosemirror`'s `yCursorPlugin` keyed by the exact
+ * same `yCursorPluginKey`:
+ * - Ignores local-only awareness mutations in `awarenessListener` (eliminating the redundant
+ *   synchronous 2nd ProseMirror transaction that stock `yCursorPlugin` dispatches on every
+ *   local arrow keystroke).
+ * - Coalesces rapid local cursor awareness broadcasts during continuous key-repeat while keeping
+ *   edits, focus/blur, and initial moves immediate.
+ * - Skips `DecorationSet.map()` on selection-only transactions (`!tr.docChanged`).
+ */
+function sharedYjsCursorPlugin(
+  awareness: Awareness,
+  options: {
+    readonly awarenessStateFilter: (ownClientId: number, clientId: number, state: Record<string, unknown>) => boolean;
+    readonly cursorBuilder: (user: Record<string, unknown>, clientId: number) => HTMLElement;
+    readonly selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>;
+  },
+): Plugin<DecorationSet> {
+  return new Plugin<DecorationSet>({
+    key: yCursorPluginKey,
+    state: {
+      init: (_config, state) =>
+        buildSharedYjsCursorDecorations(
+          state,
+          awareness,
+          options.awarenessStateFilter,
+          options.cursorBuilder,
+          options.selectionBuilder,
+        ),
+      apply: (tr, prevState, _oldState, newState) => {
+        const ystate = ySyncPluginKey.getState(newState) as { isChangeOrigin?: boolean } | undefined;
+        const yCursorMeta = tr.getMeta(yCursorPluginKey) as { awarenessUpdated?: boolean } | undefined;
+        if ((ystate && ystate.isChangeOrigin) || (yCursorMeta && yCursorMeta.awarenessUpdated)) {
+          return buildSharedYjsCursorDecorations(
+            newState,
+            awareness,
+            options.awarenessStateFilter,
+            options.cursorBuilder,
+            options.selectionBuilder,
+          );
+        }
+        return tr.docChanged ? prevState.map(tr.mapping, tr.doc) : prevState;
+      },
+    },
+    props: {
+      decorations: (state) => yCursorPluginKey.getState(state) as DecorationSet | undefined,
+    },
+    view: (view) => {
+      let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastPublishedAt = 0;
+
+      const clearCoalesceTimer = () => {
+        if (coalesceTimer !== null) {
+          clearTimeout(coalesceTimer);
+          coalesceTimer = null;
+        }
+      };
+
+      const awarenessListener = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (!hasRemoteAwarenessChange(changes, awareness.clientID)) return;
+        if ((view as EditorView & { docView?: unknown }).docView && !view.isDestroyed) {
+          view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+        }
+      };
+
+      const publishCursorNow = () => {
+        clearCoalesceTimer();
+        if (view.isDestroyed) return;
+        const ystate = ySyncPluginKey.getState(view.state) as {
+          doc?: Y.Doc;
+          type?: Y.XmlFragment;
+          binding?: { mapping: Map<unknown, unknown> };
+        } | undefined;
+        if (!ystate?.doc || !ystate.type || !ystate.binding) return;
+        const current = (awareness.getLocalState() ?? {}) as { cursor?: { anchor?: unknown; head?: unknown } | null };
+        if (view.hasFocus()) {
+          const selection = view.state.selection;
+          const head = absolutePositionToRelativePosition(
+            selection.head,
+            ystate.type,
+            ystate.binding.mapping as never,
+          );
+          const anchor = selection.anchor === selection.head
+            ? head
+            : absolutePositionToRelativePosition(
+                selection.anchor,
+                ystate.type,
+                ystate.binding.mapping as never,
+              );
+          if (
+            current.cursor == null
+            || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(current.cursor.anchor), anchor)
+            || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(current.cursor.head), head)
+          ) {
+            lastPublishedAt = Date.now();
+            awareness.setLocalStateField("cursor", { anchor, head });
+          }
+        } else if (
+          current.cursor != null
+          && relativePositionToAbsolutePosition(
+            ystate.doc,
+            ystate.type,
+            Y.createRelativePositionFromJSON(current.cursor.anchor),
+            ystate.binding.mapping as never,
+          ) !== null
+        ) {
+          lastPublishedAt = Date.now();
+          awareness.setLocalStateField("cursor", null);
+        }
+      };
+
+      const scheduleCursorPublish = (immediate: boolean) => {
+        if (immediate) {
+          publishCursorNow();
+          return;
+        }
+        const elapsed = Date.now() - lastPublishedAt;
+        if (elapsed >= LOCAL_CURSOR_AWARENESS_COALESCE_MS) {
+          publishCursorNow();
+          return;
+        }
+        if (coalesceTimer === null) {
+          coalesceTimer = setTimeout(publishCursorNow, LOCAL_CURSOR_AWARENESS_COALESCE_MS - elapsed);
+        }
+      };
+
+      const onFocusChange = () => publishCursorNow();
+      awareness.on("change", awarenessListener);
+      view.dom.addEventListener("focusin", onFocusChange);
+      view.dom.addEventListener("focusout", onFocusChange);
+      return {
+        update: (_currentView, prevState) => {
+          const docChanged = _currentView.state.doc !== prevState.doc;
+          if (!docChanged && _currentView.state.selection.eq(prevState.selection)) return;
+          scheduleCursorPublish(docChanged);
+        },
+        destroy: () => {
+          clearCoalesceTimer();
+          view.dom.removeEventListener("focusin", onFocusChange);
+          view.dom.removeEventListener("focusout", onFocusChange);
+          awareness.off("change", awarenessListener);
+          awareness.setLocalStateField("cursor", null);
+        },
+      };
+    },
+  });
+}
+
 function cursorActivity(awareness: Awareness): Plugin {
   return new Plugin({
     view: (view) => {
+      const liveCursors = view.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const changed = ({ updated, added }: { updated: number[]; added: number[] }) => {
         if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
+        if (liveCursors.length === 0) return;
         for (const clientId of [...added, ...updated]) {
+          if (clientId === awareness.clientID) continue;
           for (const cursor of view.dom.querySelectorAll<HTMLElement>(`.ProseMirror-yjs-cursor[data-client="${clientId}"]`)) {
             cursor.classList.remove("is-active");
             requestAnimationFrame(() => {
@@ -401,13 +1023,7 @@ function cursorActivity(awareness: Awareness): Plugin {
 }
 
 function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
-  let node = el.parentElement;
-  while (node && node !== document.body && node !== document.documentElement) {
-    const overflowY = getComputedStyle(node).overflowY;
-    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return node;
-    node = node.parentElement;
-  }
-  return null;
+  return findVerticalScrollContainer(el);
 }
 
 function hasTextAfterCursorOnSameLine(cursor: HTMLElement, cursorRect: DOMRect): boolean {
@@ -481,7 +1097,8 @@ function cursorGlide(awareness: Awareness): Plugin {
       let scrollElRef: HTMLElement | null = null;
       let awarenessDirty = true;
 
-      const onAwarenessChange = () => {
+      const onAwarenessChange = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (!hasRemoteAwarenessChange(changes, awareness.clientID)) return;
         awarenessDirty = true;
       };
       awareness.on("change", onAwarenessChange);
@@ -718,7 +1335,7 @@ export function buildSharedYjsCursorPlugins(
 
   return [
     ySyncPlugin(fragment),
-    yCursorPlugin(awareness, {
+    sharedYjsCursorPlugin(awareness, {
       awarenessStateFilter: (own: number, clientId: number) => {
         if (
           !isPrimaryAgentAwarenessClient(awareness.getStates(), clientId, {
@@ -889,8 +1506,8 @@ export function documentRemoteChanges(fragment: Y.XmlFragment, awareness: Awaren
         if (changes.length > 400) changes = changes.slice(-400);
         refresh();
       };
-      const presenceChanged = () => {
-        if (changes.length > 0) refresh();
+      const presenceChanged = (changesObj: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (changes.length > 0 && hasRemoteAwarenessChange(changesObj, awareness.clientID)) refresh();
       };
       fragment.observeDeep(observe);
       awareness.on("change", presenceChanged);

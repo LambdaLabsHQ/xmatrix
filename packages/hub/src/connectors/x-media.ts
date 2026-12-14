@@ -4,7 +4,6 @@ import { base64UrlDecodeBytes, base64UrlEncodeValue } from "../relay-v2-primitiv
 import { ProviderRequestError } from "./http";
 import type { XAccountView, XActionCapability } from "./x-accounts";
 
-const MAX_BYTES = 64 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 const MAX_RECEIPT_MS = 60 * 60 * 1000;
 const MAX_UPLOAD_MS = 120_000;
@@ -14,48 +13,117 @@ const HASH = /^[a-f0-9]{64}$/u;
 const RECEIPT = /^xm1\.([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/u;
 const DOMAIN = "xmatrix:x-media:v1\n";
 
+export type XMediaKind = "image" | "gif" | "video";
+export type XMediaCategory = "tweet_image" | "tweet_gif" | "tweet_video";
+export type XMediaAllow = "video" | "image" | "any";
+
+export interface XMediaSpec {
+  readonly mimeType: string;
+  readonly kind: XMediaKind;
+  readonly category: XMediaCategory;
+  readonly maxBytes: number;
+}
+
+const MEDIA_SPECS: Readonly<Record<string, XMediaSpec>> = {
+  "image/png": { mimeType: "image/png", kind: "image", category: "tweet_image", maxBytes: 5 * 1024 * 1024 },
+  "image/jpeg": { mimeType: "image/jpeg", kind: "image", category: "tweet_image", maxBytes: 5 * 1024 * 1024 },
+  "image/webp": { mimeType: "image/webp", kind: "image", category: "tweet_image", maxBytes: 5 * 1024 * 1024 },
+  "image/gif": { mimeType: "image/gif", kind: "gif", category: "tweet_gif", maxBytes: 15 * 1024 * 1024 },
+  "video/mp4": { mimeType: "video/mp4", kind: "video", category: "tweet_video", maxBytes: 64 * 1024 * 1024 },
+};
+
+export function xMediaSpec(mimeType: string | undefined): XMediaSpec | undefined {
+  return mimeType ? MEDIA_SPECS[mimeType] : undefined;
+}
+
+function allowMatches(allow: XMediaAllow, spec: XMediaSpec): boolean {
+  if (allow === "video") return spec.kind === "video";
+  if (allow === "image") return spec.kind === "image";
+  return true;
+}
+
+function invalidSourceMessage(allow: XMediaAllow): string {
+  if (allow === "video") {
+    return "Select a nonempty MP4 Channel attachment no larger than 64 MiB, with a filename at most 255 bytes";
+  }
+  if (allow === "image") {
+    return "Select a nonempty PNG, JPEG, or WebP Channel image no larger than 5 MiB, with a filename at most 255 bytes";
+  }
+  return "Select a nonempty PNG/JPEG/WebP image (at most 5 MiB), GIF (at most 15 MiB), or MP4 video (at most 64 MiB) Channel attachment, with a filename at most 255 bytes";
+}
+
+/** X allows up to 4 static images, OR 1 GIF, OR 1 video per post — never mixed. */
+export function validateXMediaCombination(categories: readonly XMediaCategory[]): string | undefined {
+  if (!categories.length) return "attach at least one media item";
+  if (categories.every(category => category === "tweet_image")) {
+    return categories.length <= 4 ? undefined : "X allows at most 4 images per post";
+  }
+  if (categories.length === 1 && (categories[0] === "tweet_gif" || categories[0] === "tweet_video")) {
+    return undefined;
+  }
+  return "X allows either up to 4 static images, or 1 GIF, or 1 video per post (media types cannot be mixed)";
+}
+
 export interface XMediaSourceReference { messageId: string; attachmentId: string }
-interface Source extends XMediaSourceReference { name: string; size: number; hash: string; version: number }
+interface Source extends XMediaSourceReference {
+  name: string; size: number; hash: string; version: number; mimeType: string;
+}
 export interface XMediaStatus {
   mediaId: string;
   state: "pending" | "in_progress" | "succeeded" | "failed";
   checkAfterSeconds?: number;
 }
+export interface XReadyMedia {
+  mediaId: string;
+  kind: XMediaKind;
+  mediaCategory: XMediaCategory;
+}
 export interface XMediaCapability {
-  prepareUpload(account: XAccountView, source: XMediaSourceReference): Promise<Record<string, string>>;
-  upload(account: XAccountView, prepared: Record<string, string>): Promise<XMediaStatus & { receipt: string }>;
+  prepareUpload(account: XAccountView, source: XMediaSourceReference, options?: { allow?: XMediaAllow }): Promise<Record<string, string>>;
+  upload(account: XAccountView, prepared: Record<string, string>): Promise<XMediaStatus & { receipt: string; kind: XMediaKind; mediaCategory: XMediaCategory }>;
   status(account: XAccountView, receipt: string): Promise<XMediaStatus>;
   ready(account: XAccountView, receipt: string): Promise<string>;
+  readyInfo?(account: XAccountView, receipt: string): Promise<XReadyMedia>;
 }
 interface ReceiptClaims {
   version: 1; spaceId: string; channelId: string; actorUserId: string;
   accountId: string; accountGeneration: string; mediaId: string;
-  issuedAt: number; expiresAt: number; source: Source;
+  mediaCategory?: XMediaCategory;
+  issuedAt: number; expiresAt: number; source: Omit<Source, "mimeType"> & { mimeType?: string };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-function validSource(value: unknown): value is Source {
-  return record(value) && typeof value.messageId === "string" && REF.test(value.messageId) &&
+function validSource(value: unknown, allow: XMediaAllow = "any"): value is Source {
+  if (!record(value)) return false;
+  const spec = xMediaSpec(typeof value.mimeType === "string" ? value.mimeType : undefined);
+  return Boolean(spec) && allowMatches(allow, spec!) &&
+    typeof value.messageId === "string" && REF.test(value.messageId) &&
     typeof value.attachmentId === "string" && REF.test(value.attachmentId) &&
     typeof value.name === "string" && value.name.length > 0 && utf8ByteLength(value.name) <= 255 && !/\p{Cc}/u.test(value.name) &&
-    Number.isSafeInteger(value.size) && Number(value.size) > 0 && Number(value.size) <= MAX_BYTES &&
+    Number.isSafeInteger(value.size) && Number(value.size) > 0 && Number(value.size) <= spec!.maxBytes &&
     typeof value.hash === "string" && HASH.test(value.hash) && Number.isSafeInteger(value.version) && Number(value.version) >= 1;
 }
 function sourceFields(source: Source): Record<string, string> {
-  return { messageId: source.messageId, attachmentId: source.attachmentId, sourceName: source.name,
-    sourceSize: String(source.size), sourceHash: source.hash, sourceVersion: String(source.version) };
+  return {
+    messageId: source.messageId, attachmentId: source.attachmentId, sourceName: source.name,
+    sourceSize: String(source.size), sourceHash: source.hash, sourceVersion: String(source.version),
+    ...(source.mimeType !== "video/mp4" ? { sourceMimeType: source.mimeType } : {}),
+  };
 }
 function preparedSource(input: Record<string, string>): Source {
-  const value = { messageId: input.messageId, attachmentId: input.attachmentId, name: input.sourceName,
-    size: Number(input.sourceSize), hash: input.sourceHash, version: Number(input.sourceVersion) };
-  if (!validSource(value)) throw new ProviderRequestError(409, "The approved video source is incomplete; request a new approval");
+  const value = {
+    messageId: input.messageId, attachmentId: input.attachmentId, name: input.sourceName,
+    size: Number(input.sourceSize), hash: input.sourceHash, version: Number(input.sourceVersion),
+    mimeType: input.sourceMimeType ?? "video/mp4",
+  };
+  if (!validSource(value, "any")) throw new ProviderRequestError(409, "The approved media source is incomplete; request a new approval");
   return value;
 }
 function sameSource(left: Source, right: Source): boolean {
   return left.messageId === right.messageId && left.attachmentId === right.attachmentId && left.name === right.name &&
-    left.size === right.size && left.hash === right.hash && left.version === right.version;
+    left.size === right.size && left.hash === right.hash && left.version === right.version && left.mimeType === right.mimeType;
 }
 function providerData(payload: Record<string, unknown>): Record<string, unknown> {
   if ((payload.errors !== undefined && (!Array.isArray(payload.errors) || payload.errors.length > 0)) || !record(payload.data)) {
@@ -111,7 +179,7 @@ export function createXMediaCapability(input: {
     const matches = (await input.x.accounts()).filter(item => item.id === account.id && item.generation === account.generation);
     if (matches.length !== 1) throw new ProviderRequestError(409, "The approved X account changed; request a new approval");
   }
-  async function sourceRead(reference: XMediaSourceReference): Promise<{ response: Response; source: Source }> {
+  async function sourceRead(reference: XMediaSourceReference, allow: XMediaAllow): Promise<{ response: Response; source: Source }> {
     if (!REF.test(reference.messageId) || !REF.test(reference.attachmentId)) {
       throw new ProviderRequestError(400, "Name one message ID and attachment ID in this Channel");
     }
@@ -123,82 +191,99 @@ export function createXMediaCapability(input: {
     });
     let name: string;
     try { name = decodeURIComponent(response.headers.get("x-xmatrix-attachment-name") ?? ""); } catch { name = ""; }
-    const source = { ...reference, name, size: Number(response.headers.get("x-xmatrix-attachment-size")),
+    const mimeType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    const source = { ...reference, name, mimeType, size: Number(response.headers.get("x-xmatrix-attachment-size")),
       hash: response.headers.get("x-xmatrix-content-hash") ?? "", version: Number(response.headers.get("x-xmatrix-attachment-version")) };
-    if (response.headers.get("content-type") !== "video/mp4" || !validSource(source) ||
-        Number(response.headers.get("content-length")) !== source.size) {
+    if (!validSource(source, allow) || Number(response.headers.get("content-length")) !== source.size) {
       await response.body?.cancel();
-      throw new ProviderRequestError(400, "Select a nonempty MP4 Channel attachment no larger than 64 MiB, with a filename at most 255 bytes");
+      throw new ProviderRequestError(400, invalidSourceMessage(allow));
     }
     return { response, source };
   }
-  async function inspect(reference: XMediaSourceReference): Promise<Source> {
-    const read = await sourceRead(reference);
+  async function inspect(reference: XMediaSourceReference, allow: XMediaAllow): Promise<Source> {
+    const read = await sourceRead(reference, allow);
     await read.response.body?.cancel();
     return read.source;
   }
   async function validateSource(source: Source): Promise<void> {
-    if (!sameSource(source, await inspect(source))) {
-      throw new ProviderRequestError(409, "The approved video attachment changed; request a new approval");
+    if (!sameSource(source, await inspect(source, "any"))) {
+      throw new ProviderRequestError(409, "The approved media attachment changed; request a new approval");
     }
   }
   async function signed(claims: ReceiptClaims): Promise<string> {
     const payload = base64UrlEncodeValue(JSON.stringify(claims));
     return `xm1.${payload}.${await hmacHex("SHA-256", secret(), DOMAIN + payload)}`;
   }
-  async function verified(account: XAccountView, receipt: string): Promise<ReceiptClaims> {
+  async function verified(account: XAccountView, receipt: string): Promise<{ claims: ReceiptClaims; source: Source; spec: XMediaSpec }> {
     const match = typeof receipt === "string" && receipt.length <= 4096 ? receipt.match(RECEIPT) : null;
     if (!match || !timingSafeEqual(match[2]!, await hmacHex("SHA-256", secret(), DOMAIN + match[1]!))) {
-      throw new ProviderRequestError(400, "Use an unmodified video receipt returned by this Channel's upload_video action");
+      throw new ProviderRequestError(400, "Use an unmodified video receipt returned by this Channel's upload_media or upload_video action");
     }
     let claims: unknown;
     try { claims = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(base64UrlDecodeBytes(match[1]!))); } catch { claims = undefined; }
+    const rawSource = record(claims) && record(claims.source) ? { ...claims.source, mimeType: claims.source.mimeType ?? "video/mp4" } : undefined;
+    const spec = rawSource ? xMediaSpec(typeof rawSource.mimeType === "string" ? rawSource.mimeType : undefined) : undefined;
     if (!record(claims) || claims.version !== 1 || claims.spaceId !== input.spaceId || claims.channelId !== input.channelId ||
         claims.actorUserId !== input.actorUserId || claims.accountId !== account.id || claims.accountGeneration !== account.generation ||
-        typeof claims.mediaId !== "string" || !ID.test(claims.mediaId) || !validSource(claims.source) ||
+        typeof claims.mediaId !== "string" || !ID.test(claims.mediaId) || !validSource(rawSource, "any") || !spec ||
+        (claims.mediaCategory !== undefined && claims.mediaCategory !== spec.category) ||
         !Number.isSafeInteger(claims.issuedAt) || !Number.isSafeInteger(claims.expiresAt) ||
         Number(claims.issuedAt) > Date.now() + 30_000 || Number(claims.expiresAt) > Number(claims.issuedAt) + MAX_RECEIPT_MS ||
         Number(claims.expiresAt) <= Date.now()) {
-      throw new ProviderRequestError(409, "The video receipt expired or belongs to a different Channel or X account; upload again");
+      throw new ProviderRequestError(409, "The media receipt expired or belongs to a different Channel or X account; upload again");
     }
     await currentAccount(account);
-    await validateSource(claims.source);
-    return claims as unknown as ReceiptClaims;
+    await validateSource(rawSource);
+    return { claims: claims as unknown as ReceiptClaims, source: rawSource, spec };
+  }
+  async function liveStatus(account: XAccountView, receipt: string): Promise<{ status: XMediaStatus; spec: XMediaSpec }> {
+    const { claims, spec } = await verified(account, receipt);
+    const result: XMediaStatus = spec.kind === "image"
+      ? { mediaId: claims.mediaId, state: "succeeded" }
+      : processing(providerData(await input.x.request(account, "GET", `/2/media/upload?command=STATUS&media_id=${claims.mediaId}`)), claims.mediaId);
+    if (Date.now() >= claims.expiresAt) throw new ProviderRequestError(409, "The media receipt expired; upload again");
+    return { status: result, spec };
   }
   async function status(account: XAccountView, receipt: string): Promise<XMediaStatus> {
-    const claims = await verified(account, receipt);
-    const data = providerData(await input.x.request(account, "GET", `/2/media/upload?command=STATUS&media_id=${claims.mediaId}`));
-    const result = processing(data, claims.mediaId);
-    if (Date.now() >= claims.expiresAt) throw new ProviderRequestError(409, "The video receipt expired; upload again");
-    return result;
+    return (await liveStatus(account, receipt)).status;
+  }
+  async function readyInfo(account: XAccountView, receipt: string): Promise<XReadyMedia> {
+    const { status: result, spec } = await liveStatus(account, receipt);
+    if (result.state !== "succeeded") {
+      throw new ProviderRequestError(409,
+        result.state === "failed" ? "X media processing failed; upload another attachment" :
+          `X is still processing this media; check media_status${result.checkAfterSeconds ? ` after ${result.checkAfterSeconds} seconds` : ""}`);
+    }
+    return { mediaId: result.mediaId, kind: spec.kind, mediaCategory: spec.category };
   }
   return {
-    async prepareUpload(account, reference) {
+    async prepareUpload(account, reference, options) {
       secret();
       await currentAccount(account);
-      return sourceFields(await inspect(reference));
+      return sourceFields(await inspect(reference, options?.allow ?? "video"));
     },
     async upload(account, prepared) {
       secret();
       const approved = preparedSource(prepared);
+      const spec = xMediaSpec(approved.mimeType)!;
       await currentAccount(account);
-      const { response, source } = await sourceRead(approved);
+      const { response, source } = await sourceRead(approved, "any");
       const reader = response.body?.getReader();
       if (!reader || !sameSource(source, approved)) {
         await reader?.cancel();
-        throw new ProviderRequestError(409, "The approved video attachment changed; request a new approval");
+        throw new ProviderRequestError(409, "The approved media attachment changed; request a new approval");
       }
       const startedAt = Date.now();
       let settleCredits: (() => Promise<void>) | undefined;
       function withinDeadline() {
         if (Date.now() - startedAt >= MAX_UPLOAD_MS) throw new ProviderRequestError(504,
-          "The bounded X video upload timed out; its uncertain writes are not retried");
+          "The bounded X media upload timed out; its uncertain writes are not retried");
       }
       try {
         await input.authorizeWrite();
         settleCredits = await input.x.reserveMedia?.(Math.ceil(source.size / CHUNK_BYTES) + 2);
         const initialized = providerData(await input.x.request(account, "POST", "/2/media/upload/initialize", {
-          media_type: "video/mp4", media_category: "tweet_video", total_bytes: source.size,
+          media_type: spec.mimeType, media_category: spec.category, total_bytes: source.size,
         }));
         const id = mediaId(initialized);
         let expiresAt = Math.min(startedAt + MAX_RECEIPT_MS, expiration(initialized, startedAt));
@@ -206,14 +291,14 @@ export function createXMediaCapability(input: {
         const buffer = new Uint8Array(Math.min(CHUNK_BYTES, source.size));
         async function append() {
           withinDeadline();
-          if (segment >= 64 || Date.now() >= expiresAt) throw new ProviderRequestError(409, "The bounded video upload expired; upload again");
+          if (segment >= 64 || Date.now() >= expiresAt) throw new ProviderRequestError(409, "The bounded media upload expired; upload again");
           await validateSource(approved);
           await input.authorizeWrite();
           const appended = await input.x.request(account, "POST", `/2/media/upload/${id}/append`, {
             media: base64(buffer.subarray(0, filled)), segment_index: segment,
           });
           if (appended.errors !== undefined && (!Array.isArray(appended.errors) || appended.errors.length)) {
-            throw new ProviderRequestError(502, "X rejected a video segment");
+            throw new ProviderRequestError(502, "X rejected a media segment");
           }
           segment += 1;
           filled = 0;
@@ -222,13 +307,13 @@ export function createXMediaCapability(input: {
           withinDeadline();
           const timeout = AbortSignal.timeout(10_000);
           const read = await new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
-            const aborted = () => reject(new ProviderRequestError(504, "Reading the Channel video timed out"));
+            const aborted = () => reject(new ProviderRequestError(504, "Reading the Channel media timed out"));
             timeout.addEventListener("abort", aborted, { once: true });
             void reader.read().then(resolve, reject).finally(() => timeout.removeEventListener("abort", aborted));
           });
           if (read.done) break;
           received += read.value.byteLength;
-          if (received > source.size) throw new ProviderRequestError(502, "The Channel video size failed immutable storage verification");
+          if (received > source.size) throw new ProviderRequestError(502, "The Channel media size failed immutable storage verification");
           for (let offset = 0; offset < read.value.byteLength;) {
             const count = Math.min(buffer.byteLength - filled, read.value.byteLength - offset);
             buffer.set(read.value.subarray(offset, offset + count), filled);
@@ -237,7 +322,7 @@ export function createXMediaCapability(input: {
             if (filled === buffer.byteLength) await append();
           }
         }
-        if (received !== source.size) throw new ProviderRequestError(502, "The Channel video size failed immutable storage verification");
+        if (received !== source.size) throw new ProviderRequestError(502, "The Channel media size failed immutable storage verification");
         if (filled) await append();
         await validateSource(approved);
         withinDeadline();
@@ -246,11 +331,15 @@ export function createXMediaCapability(input: {
         const data = providerData(await input.x.request(account, "POST", `/2/media/upload/${id}/finalize`));
         const result = processing(data, id);
         expiresAt = Math.min(expiresAt, expiration(data, finalizedAt));
-        if (result.state === "failed") throw new ProviderRequestError(422, "X could not process this video; select another MP4 attachment");
-        if (Date.now() >= expiresAt) throw new ProviderRequestError(409, "The video upload expired; upload again");
-        return { ...result, receipt: await signed({ version: 1, spaceId: input.spaceId, channelId: input.channelId,
-          actorUserId: input.actorUserId, accountId: account.id, accountGeneration: account.generation, mediaId: id,
-          source: approved, issuedAt: startedAt, expiresAt }) };
+        if (result.state === "failed") throw new ProviderRequestError(422, "X could not process this media; select another attachment");
+        if (Date.now() >= expiresAt) throw new ProviderRequestError(409, "The media upload expired; upload again");
+        const receipt = await signed({
+          version: 1, spaceId: input.spaceId, channelId: input.channelId,
+          actorUserId: input.actorUserId, accountId: account.id, accountGeneration: account.generation,
+          mediaId: id, mediaCategory: spec.category,
+          source: approved, issuedAt: startedAt, expiresAt,
+        });
+        return { ...result, kind: spec.kind, mediaCategory: spec.category, receipt };
       } finally {
         await reader.cancel().catch(() => undefined);
         reader.releaseLock();
@@ -258,12 +347,9 @@ export function createXMediaCapability(input: {
       }
     },
     status,
+    readyInfo,
     async ready(account, receipt) {
-      const result = await status(account, receipt);
-      if (result.state !== "succeeded") throw new ProviderRequestError(409,
-        result.state === "failed" ? "X video processing failed; upload another video" :
-          `X is still processing this video; check media_status${result.checkAfterSeconds ? ` after ${result.checkAfterSeconds} seconds` : ""}`);
-      return result.mediaId;
+      return (await readyInfo(account, receipt)).mediaId;
     },
   };
 }

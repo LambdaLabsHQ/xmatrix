@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-struct MobileTabState: Equatable {
+struct MobileTabState: Equatable, Sendable {
     /// The native shell owns the bottom dock and keeps it visible from launch
     /// across workspace screens; only unauthenticated or gate pages hide it.
     var visible: Bool = true
@@ -31,6 +31,99 @@ extension Notification.Name {
     static let xmatrixBackSwipeFollow = Notification.Name("xmatrixBackSwipeFollow")
 }
 
+/// Owns block-based `NotificationCenter` observer tokens and automatically
+/// unregisters them on `deinit` from any thread without `@MainActor` conflicts.
+final class NotificationObserverBag: @unchecked Sendable {
+    private let center: NotificationCenter
+    private let tokens: [NSObjectProtocol]
+
+    init(center: NotificationCenter, tokens: [NSObjectProtocol]) {
+        self.center = center
+        self.tokens = tokens
+    }
+
+    deinit {
+        for token in tokens {
+            center.removeObserver(token)
+        }
+    }
+}
+
+extension NotificationCenter {
+    /// Observes notifications and always invokes `handler` on the main actor.
+    /// Using `queue: nil` + `DispatchQueue.main.async` avoids both off-main
+    /// UIKit/WKWebView/`@MainActor` crashes and synchronous `OperationQueue.main`
+    /// waits inside `NotificationCenter.post`.
+    func observeOnMainActor(
+        names: [Notification.Name],
+        using handler: @escaping @MainActor () -> Void
+    ) -> NotificationObserverBag {
+        let tokens = names.map { name in
+            addObserver(forName: name, object: nil, queue: nil) { _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        handler()
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            handler()
+                        }
+                    }
+                }
+            }
+        }
+        return NotificationObserverBag(center: self, tokens: tokens)
+    }
+
+    func observeOnMainActor(
+        name: Notification.Name,
+        using handler: @escaping @MainActor () -> Void
+    ) -> NotificationObserverBag {
+        observeOnMainActor(names: [name], using: handler)
+    }
+
+    func observeOnMainActor<Payload: Sendable>(
+        name: Notification.Name,
+        extract: @escaping @Sendable (Notification) -> Payload?,
+        using handler: @escaping @MainActor (Payload) -> Void
+    ) -> NotificationObserverBag {
+        let token = addObserver(forName: name, object: nil, queue: nil) { notification in
+            guard let payload = extract(notification) else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    handler(payload)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        handler(payload)
+                    }
+                }
+            }
+        }
+        return NotificationObserverBag(center: self, tokens: [token])
+    }
+
+    /// Observes thermal state and Low Power Mode changes and always invokes
+    /// `handler` on the main actor. Foundation posts both notifications on
+    /// background dispatch queues.
+    func observeThermalAndPowerState(
+        using handler: @escaping @MainActor () -> Void
+    ) -> NotificationObserverBag {
+        // Touching ProcessInfo properties ensures thermal/power monitoring is armed.
+        _ = ProcessInfo.processInfo.thermalState
+        _ = ProcessInfo.processInfo.isLowPowerModeEnabled
+        return observeOnMainActor(
+            names: [
+                ProcessInfo.thermalStateDidChangeNotification,
+                .NSProcessInfoPowerStateDidChange,
+            ],
+            using: handler
+        )
+    }
+}
+
 private func screenMetricCacheKey(prefix: String, screenSize: CGSize, scale: CGFloat) -> String? {
     guard screenSize.width > 0, screenSize.height > 0, scale > 0 else { return nil }
     let short = Int(min(screenSize.width, screenSize.height).rounded())
@@ -41,6 +134,7 @@ private func screenMetricCacheKey(prefix: String, screenSize: CGSize, scale: CGF
 
 /// The display corner radius as last measured, for observers that start
 /// after the measurement (the web container, a reloaded page). 0 = not yet.
+@MainActor
 enum DisplayCorner {
     static var radius: CGFloat = 0
 
@@ -74,6 +168,7 @@ enum DisplayCorner {
 /// report (the web container, a reloaded page). A notification is not sticky:
 /// a container that subscribed after the dock first laid out never heard it,
 /// and the page then placed the + by its own fallback, off the dock's edge.
+@MainActor
 enum DockBand {
     /// The part of the dock above the home indicator. 0 = not yet measured.
     static var height: CGFloat = 0
@@ -134,7 +229,7 @@ enum DockGeometry {
 /// Follow-ups tab shipped inert: visible, and doing nothing when tapped.
 /// Follow-ups is now Focus, a personal view *inside* Channels, not a
 /// destination of its own.
-enum MobileTabView: String, CaseIterable {
+enum MobileTabView: String, CaseIterable, Sendable {
     // Flow comes first (hosting the mobile Overview digest above active work),
     // followed by Memory (pure knowledge tree), Agents, and More. The order and
     // labels match the web dock; Agents' web address stays `status`, which builds
@@ -198,6 +293,7 @@ struct MobileTabBarView: UIViewControllerRepresentable {
         controller.apply(state)
     }
 
+    @MainActor
     final class Coordinator {
         func select(_ tab: MobileTabView) {
             NotificationCenter.default.post(
@@ -227,9 +323,11 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     private var appActive = true
     private weak var cachedGlassPlatter: UIView?
     private var pulseAttached = false
+    private var observers: [NotificationObserverBag] = []
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+    private enum BackSwipeFollowEvent: Sendable {
+        case progress(CGFloat)
+        case settle(Bool)
     }
 
     override func loadView() {
@@ -247,13 +345,14 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     /// in over the last part of the way, as the list's web controls do, and
     /// stays once the page lands there and reports it. A swipe let go short of
     /// Back takes it away again.
-    @objc private func followBackSwipe(_ notification: Notification) {
+    private func followBackSwipe(_ event: BackSwipeFollowEvent) {
         guard isViewLoaded, !mobileTabState.visible else { return }
-        if let progress = notification.userInfo?["progress"] as? CGFloat {
+        switch event {
+        case let .progress(progress):
             followingBackSwipe = true
             view.isHidden = false
             view.alpha = min(1, max(0, 1.8 * progress - 0.8))
-        } else if let back = notification.userInfo?["settle"] as? Bool {
+        case let .settle(back):
             followingBackSwipe = true
             view.isHidden = false
             UIView.animate(withDuration: 0.3, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
@@ -263,10 +362,12 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
                 // lands; if it never does, the reported state wins.
                 let wait: TimeInterval = back ? 1.5 : 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                    guard let self, self.followingBackSwipe, !self.mobileTabState.visible else { return }
-                    self.followingBackSwipe = false
-                    self.view.isHidden = true
-                    self.view.alpha = 1
+                    MainActor.assumeIsolated {
+                        guard let self, self.followingBackSwipe, !self.mobileTabState.visible else { return }
+                        self.followingBackSwipe = false
+                        self.view.isHidden = true
+                        self.view.alpha = 1
+                    }
                 }
             }
         }
@@ -274,24 +375,31 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(followBackSwipe(_:)),
-            name: .xmatrixBackSwipeFollow,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleWillResignActive),
-            name: UIApplication.willResignActiveNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleDidBecomeActive),
-            name: UIApplication.didBecomeActiveNotification,
-            object: nil
-        )
+        observers = [
+            NotificationCenter.default.observeOnMainActor(
+                name: .xmatrixBackSwipeFollow,
+                extract: { notification -> BackSwipeFollowEvent? in
+                    if let progress = notification.userInfo?["progress"] as? CGFloat {
+                        return .progress(progress)
+                    }
+                    if let back = notification.userInfo?["settle"] as? Bool {
+                        return .settle(back)
+                    }
+                    return nil
+                }
+            ) { [weak self] event in
+                self?.followBackSwipe(event)
+            },
+            NotificationCenter.default.observeOnMainActor(name: UIApplication.willResignActiveNotification) { [weak self] in
+                self?.handleWillResignActive()
+            },
+            NotificationCenter.default.observeOnMainActor(name: UIApplication.didBecomeActiveNotification) { [weak self] in
+                self?.handleDidBecomeActive()
+            },
+            NotificationCenter.default.observeThermalAndPowerState { [weak self] in
+                self?.applyStatusPulse()
+            },
+        ]
 
         // This controller is layered over the web view only to host the
         // system tab bar. It deliberately has no child content controller:
@@ -482,14 +590,28 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         applyStatusPulse()
     }
 
-    @objc private func handleWillResignActive() {
+    private func handleWillResignActive() {
         appActive = false
         applyStatusPulse()
     }
 
-    @objc private func handleDidBecomeActive() {
+    private func handleDidBecomeActive() {
         appActive = true
         applyStatusPulse()
+    }
+
+    /// Defense-in-depth thermal/power gate: never attach a 30 Hz rasterized
+    /// gradient animation inside iOS 26 Liquid Glass under Low Power Mode or
+    /// elevated thermal pressure.
+    static func shouldAnimateStatusPulse(
+        appActive: Bool,
+        visible: Bool,
+        statusLive: Bool,
+        reduceMotion: Bool,
+        lowPowerMode: Bool,
+        thermalState: ProcessInfo.ThermalState
+    ) -> Bool {
+        appActive && visible && statusLive && !reduceMotion && !lowPowerMode && thermalState == .nominal
     }
 
     /// While an Agent works, a break runs along the Status line left to right,
@@ -497,7 +619,15 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     /// break is a mask swept over the item's symbol; if UIKit's layout hides
     /// the symbol from us, the line just stays whole.
     private func applyStatusPulse(platter: UIView? = nil) {
-        let live = appActive && mobileTabState.visible && mobileTabState.statusLive && !UIAccessibility.isReduceMotionEnabled
+        let info = ProcessInfo.processInfo
+        let live = Self.shouldAnimateStatusPulse(
+            appActive: appActive,
+            visible: mobileTabState.visible,
+            statusLive: mobileTabState.statusLive,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled,
+            lowPowerMode: info.isLowPowerModeEnabled,
+            thermalState: info.thermalState
+        )
         if !live && !pulseAttached {
             return
         }
@@ -610,6 +740,8 @@ private final class TabBarPassthroughView: UIView {
 /// whenever it changes rather than when someone happens to ask; a hidden
 /// dock still keeps this view in the window and laid out.
 private final class DisplayCornerReader: UIView {
+    private var lastMeasuredBounds: CGRect = .zero
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
@@ -638,10 +770,13 @@ private final class DisplayCornerReader: UIView {
     private func reportRadius() {
         guard window != nil else { return }
         guard #available(iOS 26.0, *) else { return }
+        if lastMeasuredBounds.equalTo(bounds) && DisplayCorner.radius > 1 { return }
         let radius = effectiveRadius(corner: .bottomLeft)
         // 0 means "not resolved yet" as often as "square corners"; a square
         // display needs no report, since the web floor already applies.
-        guard radius > 1, abs(radius - DisplayCorner.radius) > 0.5 else { return }
+        guard radius > 1 else { return }
+        lastMeasuredBounds = bounds
+        guard abs(radius - DisplayCorner.radius) > 0.5 else { return }
         DisplayCorner.record(radius, for: window?.windowScene?.screen)
         NotificationCenter.default.post(name: .xmatrixDisplayCornerRadiusChanged, object: nil)
     }

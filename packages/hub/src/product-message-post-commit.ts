@@ -18,7 +18,6 @@ import {
 } from "./product-agent-mention-authority-adapter";
 import { startNornProgram, syncChannelMessageNornPrograms } from "./norn-programs";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
 import {
@@ -34,8 +33,9 @@ import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, mes
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, pageShortIdReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
+import { shareLinkOrigins } from "./deployment-origins";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
 import { attachConversationToPage } from "./product-page-attachment";
@@ -73,6 +73,9 @@ export interface ProductMessagePostCommitInput {
   /** Explicit `launch: false` from the author: skip first-message auto-start
    * and record the author's "none" decision so no 3-second countdown opens. */
   skipFirstMessageAutoStart?: boolean;
+  /** False only when append committed cleanly with no picker `invocationSelections`,
+   * allowing unmentioned turns to skip empty launch dispatch. */
+  hasInvocationSelections?: boolean;
   /** Keeps the quota probe running after this decision returns. */
   scheduleBackground?: (task: Promise<unknown>) => void;
   /** Set by the append when this message replies to a cross-Channel link. */
@@ -212,13 +215,14 @@ async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refu
 }
 
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
-  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
+  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind" | "scheduleBackground">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
   const { harness, declaration, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, body: input.body, actorUserId: input.actorUserId,
     authorKind: input.senderKind === "agent" ? "agent" : "user" });
   if (harness) await summonFirstMessageHarness({ env: input.env, channelId: input.channelId,
-    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}) });
+    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}),
+    ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   else if (refused === "registration_not_found" && input.senderKind === "user") await guide(input.env, input);
 }
 
@@ -230,14 +234,15 @@ export async function startNewConversation(input: Pick<ProductMessagePostCommitI
  * line in place via `Runtime = f(Doc)`.
  */
 export async function summonFirstMessageHarness(input: { env: ProductMessagePostCommitEnv; channelId: string;
-  messageId: string; actorUserId: string; harness: string; declaration?: string },
+  messageId: string; actorUserId: string; harness: string; declaration?: string;
+  scheduleBackground?: (task: Promise<unknown>) => void },
   dependencies: { append: typeof dispatchProductMessageAppend; postCommit: typeof dispatchProductMessagePostCommit;
     summoned: typeof markFirstMessageSummoned } =
     { append: dispatchProductMessageAppend, postCommit: dispatchProductMessagePostCommit, summoned: markFirstMessageSummoned },
 ): Promise<void> {
   const body = input.declaration?.trim() || `@${input.harness}`;
   const messageId = firstMessageSummonId(input.messageId);
-  const response = await dependencies.append(input.env, input.channelId, {
+  const appendCommand: Record<string, unknown> = {
     commandId: `first-message-summon:${input.messageId}`.slice(0, 200),
     messageId,
     channelId: input.channelId,
@@ -245,11 +250,15 @@ export async function summonFirstMessageHarness(input: { env: ProductMessagePost
     principal: { kind: "user", id: input.actorUserId },
     launch: true,
     afterMessageId: input.messageId,
-  });
+  };
+  const response = input.scheduleBackground
+    ? await dependencies.append(input.env, input.channelId, appendCommand, { scheduleBackground: input.scheduleBackground })
+    : await dependencies.append(input.env, input.channelId, appendCommand);
   if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body,
     actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId,
-    committedAt: new Date().toISOString() });
+    committedAt: new Date().toISOString(),
+    ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
 
@@ -264,7 +273,7 @@ async function publishLaunchRejectionNotices(
     rejected.some(item => item.code === "registration_not_found") &&
     await agentlessGuide(input.env, { channelId: input.channelId,
       messageId: input.messageId, body: input.body, actorUserId: input.actorUserId, summon: true });
-  const notices = new Map<string, Record<string, unknown> | undefined>();
+  const notices = new Map<string, { body: string; metadata?: Record<string, unknown> }>();
   for (const item of rejected) {
     if (isMentionOnlyRejection(item.code)) continue;
     if (agentless && item.code === "registration_not_found") continue;
@@ -281,18 +290,25 @@ async function publishLaunchRejectionNotices(
     const body = `Agent launch failed: ${reason} (${code})`;
     const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
     const specializedNoticeCode = code === "registration_daemon_offline" || code === "registration_quota_exhausted";
-    if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
-      ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
-      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline,
-        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) }
+    const key = JSON.stringify([noticeBody, item.sourceMention]);
+    const target = item.sourceMention ? { sourceMention: item.sourceMention } : {};
+    const metadata = item.quotaRetryId
+      ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId, ...target }
+      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline, ...target }
       : specializedNoticeCode ? undefined
-      : { kind: LAUNCH_REJECTION_NOTICE_KIND, code,
-        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) });
+      : { kind: LAUNCH_REJECTION_NOTICE_KIND, code, ...target };
+    if (!notices.has(key)) notices.set(key, { body: noticeBody, metadata });
   }
-  for (const [body, metadata] of notices) {
+  const issued = new Set<string>();
+  for (const { body, metadata } of notices.values()) {
+    // Preserve historical receipt ids for the first target. A second target
+    // with the same rejection needs an independent resend binding.
+    const disambiguate = issued.has(body) ? metadata?.sourceMention : undefined;
+    issued.add(body);
     // xMatrix's first-message summon is a system message, which is not a
     // Human/Agent reply target. Keep it as the idempotent receipt's source.
     await notice({ ...input, sourceMessageId: input.messageId, body,
+      ...(typeof disambiguate === "string" ? { receiptTarget: disambiguate } : {}),
       ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
       ...(metadata ? { metadata } : {}),
     }).catch(error => {
@@ -370,27 +386,23 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
   };
   try {
-    const { selectionCount, prepared, rejected } = await registration();
-    if (prepared?.length) {
-      await backfillBirthplaceLaunchConditionsFromPrepared({
-        env: input.env as Env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        commandId: input.messageId,
-        prepared,
-      });
+    let selectionCount = 0;
+    let rejected: readonly MessageLaunchRejection[] | undefined;
+    if (directMention || input.hasInvocationSelections !== false) {
+      ({ selectionCount, rejected } = await registration());
+      // Unidirectional document integrity: Hub never rewrites user-authored message
+      // bodies with inferred launch metadata; runtime records project presentation.
+      // A successful dispatch can contain terminal preparation refusals without
+      // allocating any Run. Persisted diagnose evidence alone is not a receipt.
+      // The system notice is source-bound and idempotent across message retries.
+      // A mention its send did not ask to start lives on its card alone. Every
+      // summon that asked to start and did not, including one that must name its
+      // machine, tells the Channel: an Agent or CLI sender never sees the card.
+      // A too-old program is named, and an offline machine's notice carries the summon to send again.
+      // A person with no agent at all cannot act on "no registered environment":
+      // xMatrix answers their summon with the step that brings one in instead.
+      await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     }
-    // A successful dispatch can contain terminal preparation refusals without
-    // allocating any Run. Persisted diagnose evidence alone is not a receipt.
-    // The system notice is source-bound and idempotent across message retries.
-    // A mention its send did not ask to start lives on its card alone. Every
-    // summon that asked to start and did not, including one that must name its
-    // machine, tells the Channel: an Agent or CLI sender never sees the card.
-    // A too-old program is named, and an offline machine's notice carries the summon to send again.
-    // A person with no agent at all cannot act on "no registered environment":
-    // xMatrix answers their summon with the step that brings one in instead.
-    await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     if (selectionCount > 0 || directMention) return selectionCount > 0;
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
@@ -423,6 +435,18 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // Committed launch work its Channel was not told about: fail the message
     // request instead, so its idempotent retry prepares nothing new and tells it.
     if (error instanceof AgentLaunchHandoverUnavailable) throw error;
+    // XMATRIX-HUB-FY: readMessageInvocationSelections checks the message body hash
+    // before any launch is prepared. A concurrent edit or recall makes this older
+    // post-commit dispatch stale; the newer edit's own dispatch owns any summons.
+    if (error instanceof ControlError &&
+      (error.code === "invocation_selection_stale" || error.code === "invocation_source_unavailable")) {
+      console.warn("Registration launch dispatch skipped because invocation source changed", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        code: error.code,
+      });
+      return false;
+    }
     if (!directMention) {
       logPostCommitFailure("post_commit.launch_dispatch", input, error);
       return false;
@@ -484,21 +508,25 @@ export async function dispatchProductMessagePostCommit(
       logPostCommitFailure("post_commit.first_reply", input, error);
     }));
   }
+  const allowedShareOrigins = shareLinkOrigins(input.env);
   const pageReferences = pageReferencesIn(input.body);
-  if (pageReferences.length > 0) {
+  const shortPageReferences = pageShortIdReferencesIn(input.body, { allowedOrigins: allowedShareOrigins });
+  if (pageReferences.length > 0 || shortPageReferences.length > 0) {
     // A message that refers to a page links it to this conversation, as its author.
     sideTasks.push(new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
       applicationName: "xmatrix-page-references", statementTimeoutMs: 5_000,
       transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
     })).linkReferences({ requestId: crypto.randomUUID(), conversationId: input.channelId,
-      principal: { kind: "user", id: input.actorUserId }, pageIds: pageReferences,
+      principal: { kind: "user", id: input.actorUserId },
+      pageIds: pageReferences,
+      shortPageIds: shortPageReferences,
     }).catch((error) => {
       logPostCommitFailure("post_commit.page_references", input, error);
     }));
   }
   // Jev attaches a new conversation to the page it is about, from its first human messages.
   if (input.senderKind === "user" && input.sequence !== undefined && input.sequence <= 3 &&
-      pageReferences.length === 0) {
+      pageReferences.length === 0 && shortPageReferences.length === 0) {
     sideTasks.push(attachConversationToPage({ env: input.env, conversationId: input.channelId,
       body: input.body, actorUserId: input.actorUserId,
     }).catch((error) => {
@@ -707,9 +735,13 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
+  const allowedShareOrigins = shareLinkOrigins(input.env);
   const prevPageReferences = new Set(pageReferencesIn(input.previousBody));
   const addedPageReferences = pageReferencesIn(input.body).filter((pageId) => !prevPageReferences.has(pageId));
-  if (addedPageReferences.length > 0) {
+  const prevShortPageReferences = new Set(pageShortIdReferencesIn(input.previousBody, { allowedOrigins: allowedShareOrigins }));
+  const addedShortPageReferences = pageShortIdReferencesIn(input.body, { allowedOrigins: allowedShareOrigins })
+    .filter((publicId) => !prevShortPageReferences.has(publicId));
+  if (addedPageReferences.length > 0 || addedShortPageReferences.length > 0) {
     tasks.push(
       new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
         applicationName: "xmatrix-page-references", statementTimeoutMs: 5_000,
@@ -719,6 +751,7 @@ export async function dispatchProductMessageEditPostCommit(
         conversationId: input.channelId,
         principal: { kind: "user", id: input.actorUserId },
         pageIds: addedPageReferences,
+        shortPageIds: addedShortPageReferences,
       }).catch((error) => {
         logPostCommitFailure("edit_post_commit.page_references", baseInput, error);
       }),

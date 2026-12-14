@@ -4,6 +4,7 @@ import PhotosUI
 import WebKit
 import StoreKit
 import AuthenticationServices
+import UserNotifications
 @testable import xMatrix
 
 @MainActor
@@ -36,9 +37,15 @@ final class WebContainerTests: XCTestCase {
         override var shouldPerformDownload: Bool { true }
     }
 
+    @MainActor
+    private final class MainActorBox<T> {
+        var value: T
+        init(_ value: T) { self.value = value }
+    }
+
     private func makeCoordinator(
         runScript: @escaping (WKWebView, String) -> Void = { _, _ in },
-        askScript: @escaping (WKWebView, String, @escaping (Bool) -> Void) -> Void = { _, _, answer in answer(false) }
+        askScript: @escaping (WKWebView, String, @escaping @MainActor (Bool) -> Void) -> Void = { _, _, answer in answer(false) }
     ) -> (WebContainerView.Coordinator, UIView) {
         let coordinator = WebContainerView.Coordinator(
             webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
@@ -568,12 +575,12 @@ final class WebContainerTests: XCTestCase {
     }
 
     func testABuildLoadsAndTrustsOnlyItsOwnChannelsWeb() {
-        let stable = "https://xmatrix.sh/app"
-        let beta = AppWeb(configured: "https://beta.xmatrix.sh/app")
-        XCTAssertEqual(beta.startURL.absoluteString, "https://beta.xmatrix.sh/app")
+        let stable = "https://xmatrix.page/app"
+        let beta = AppWeb(configured: "https://beta.xmatrix.page/app")
+        XCTAssertEqual(beta.startURL.absoluteString, "https://beta.xmatrix.page/app")
         // This build's own configuration, and a build without a usable one, load the stable Web.
         let stableBuilds = [AppConfiguration.web, AppWeb(configured: stable), AppWeb(configured: nil),
-                            AppWeb(configured: ""), AppWeb(configured: "beta.xmatrix.sh/app")]
+                            AppWeb(configured: ""), AppWeb(configured: "beta.xmatrix.page/app")]
         for web in stableBuilds {
             XCTAssertEqual(web.startURL.absoluteString, stable)
         }
@@ -604,6 +611,7 @@ final class WebContainerTests: XCTestCase {
     func testInPlaceSignInOpensOnlyTheHubSignInStartPage() {
         XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://xmatrix-hub.xmatrix.sh/api/auth/app/start?state=s")!))
         XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://auth.xmatrix.page/api/auth/app/start?state=s")!))
+        XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://hub.xmatrix.page/api/auth/app/start?state=s")!))
         // The Hub itself only: neither Web, no other host under xmatrix.sh, no other port or scheme.
         for page in ["https://xmatrix.sh/api/auth/app/start", "https://beta.xmatrix.sh/api/auth/app/start",
                      "https://other.xmatrix.sh/api/auth/app/start", "https://xmatrix-hub.xmatrix.sh.evil.example/api/auth/app/start",
@@ -860,7 +868,7 @@ final class WebContainerTests: XCTestCase {
 
     func testEdgeSwipeMoveCoalescesWhilePreviousScriptIsInFlight() {
         var ran: [String] = []
-        var completions: [() -> Void] = []
+        var completions: [@MainActor () -> Void] = []
         let coordinator = WebContainerView.Coordinator(
             webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
             runScript: { _, script in ran.append(script) },
@@ -991,28 +999,25 @@ final class WebContainerTests: XCTestCase {
         XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/channels/general--ch1")))
         XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/pages?page=p1")))
 
-        var states: [MobileTabState] = []
-        let token = NotificationCenter.default.addObserver(
-            forName: .xmatrixMobileTabStateChanged,
-            object: nil,
-            queue: nil
-        ) { notification in
-            if let state = notification.object as? MobileTabState {
-                states.append(state)
-            }
+        let states = MainActorBox<[MobileTabState]>([])
+        let observer = NotificationCenter.default.observeOnMainActor(
+            name: .xmatrixMobileTabStateChanged,
+            extract: { $0.object as? MobileTabState }
+        ) { state in
+            states.value.append(state)
         }
-        defer { NotificationCenter.default.removeObserver(token) }
+        defer { withExtendedLifetime(observer) {} }
 
         let (coordinator, container) = makeCoordinator()
         defer { withExtendedLifetime(container) {} }
         coordinator.load(AppConfiguration.mobileTabURL(.messages))
-        XCTAssertTrue(states.isEmpty)
+        XCTAssertTrue(states.value.isEmpty)
 
         coordinator.load(AppConfiguration.appURL(path: "/login"))
-        XCTAssertEqual(states.last?.visible, false)
+        XCTAssertEqual(states.value.last?.visible, false)
 
         coordinator.load(AppConfiguration.mobileTabURL(.messages))
-        XCTAssertEqual(states.last?.visible, true)
+        XCTAssertEqual(states.value.last?.visible, true)
     }
 
     func testVideoCompressionPolicyTargetsLarge4KAndRemuxesMovWhileSkippingSmallMP4() {
@@ -1072,5 +1077,204 @@ final class WebContainerTests: XCTestCase {
             originalExtension: "mov",
             presetName: AVAssetExportPresetPassthrough
         ))
+    }
+
+    func testBackgroundDispatchesNativeSuspendAndForegroundPublishesThermalState() {
+        var scripts: [String] = []
+        let (coordinator, container) = makeCoordinator { _, script in scripts.append(script) }
+        defer { withExtendedLifetime(container) {} }
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(scripts.contains("window.dispatchEvent(new Event('xmatrix:native-suspend'));"))
+
+        scripts.removeAll()
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertTrue(scripts.contains("window.dispatchEvent(new Event('xmatrix:native-resume'));"))
+        XCTAssertTrue(scripts.contains { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
+    }
+
+    func testStatusPulseRespectsLowPowerAndThermalStateGuards() {
+        XCTAssertTrue(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .nominal
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: true, thermalState: .nominal
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .fair
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .serious
+        ))
+    }
+
+    func testBridgeInjectionUsesOneWayPostForHighFrequencyStateMethods() {
+        let script = NativeBridge.injectionScript
+        XCTAssertTrue(script.contains("setMobileTabState: (state) => post(\"setMobileTabState\", state)"))
+        XCTAssertTrue(script.contains("setBadge: (state) => post(\"setBadge\""))
+    }
+
+    func testThermalAndPowerNotificationsFromBackgroundThreadDeliverOnMainThread() {
+        var observedMainThread: [Bool] = []
+        var scripts: [String] = []
+        var expectedCount = 0
+        var onReachExpectedCount: (() -> Void)?
+        let (coordinator, container) = makeCoordinator { _, script in
+            guard script.contains("window.__xmatrixThermalState=") else { return }
+            observedMainThread.append(Thread.isMainThread)
+            scripts.append(script)
+            if scripts.count >= expectedCount {
+                let done = onReachExpectedCount
+                onReachExpectedCount = nil
+                done?()
+            }
+        }
+        defer {
+            withExtendedLifetime(coordinator) {}
+            withExtendedLifetime(container) {}
+        }
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        let controller = NativeMobileTabBarController()
+        controller.loadViewIfNeeded()
+        controller.apply(MobileTabState(visible: true, activeView: "messages", statusLive: true))
+        defer { withExtendedLifetime(controller) {} }
+
+        let thermalDelivered = expectation(description: "thermal state delivered on main thread")
+        expectedCount = 1
+        onReachExpectedCount = { thermalDelivered.fulfill() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        }
+        wait(for: [thermalDelivered], timeout: 10.0)
+
+        let powerDelivered = expectation(description: "power state delivered on main thread")
+        expectedCount = 2
+        onReachExpectedCount = { powerDelivered.fulfill() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        }
+        wait(for: [powerDelivered], timeout: 10.0)
+
+        XCTAssertEqual(observedMainThread, [true, true])
+        XCTAssertEqual(scripts.count, 2)
+        XCTAssertTrue(scripts.allSatisfy { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
+    }
+
+    func testThermalAndPowerObserverUnregistersOnDeinit() async {
+        var callCount = 0
+        weak var weakCoordinator: WebContainerView.Coordinator?
+        weak var weakController: NativeMobileTabBarController?
+
+        autoreleasepool {
+            let (coordinator, container) = makeCoordinator { _, _ in
+                callCount += 1
+            }
+            coordinator.load(AppConfiguration.mobileTabURL(.messages))
+            weakCoordinator = coordinator
+
+            let controller = NativeMobileTabBarController()
+            controller.loadViewIfNeeded()
+            weakController = controller
+
+            withExtendedLifetime(container) {}
+        }
+
+        XCTAssertNil(weakCoordinator)
+        XCTAssertNil(weakController)
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+                NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
+            }
+        }
+        XCTAssertEqual(callCount, 0)
+    }
+
+    func testObserveOnMainActorDeliversTypedPayloadFromBackgroundThread() async {
+        let observerBox = MainActorBox<NotificationObserverBag?>(nil)
+        let delivered: (MobileTabView, Bool) = await withCheckedContinuation { continuation in
+            let resumed = MainActorBox(false)
+            observerBox.value = NotificationCenter.default.observeOnMainActor(
+                name: .xmatrixMobileTabSelected,
+                extract: { notification -> MobileTabView? in
+                    guard let raw = notification.userInfo?["view"] as? String else { return nil }
+                    return MobileTabView(rawValue: raw)
+                }
+            ) { tab in
+                guard !resumed.value else { return }
+                resumed.value = true
+                continuation.resume(returning: (tab, Thread.isMainThread))
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                NotificationCenter.default.post(
+                    name: .xmatrixMobileTabSelected,
+                    object: nil,
+                    userInfo: ["view": MobileTabView.pages.rawValue]
+                )
+            }
+        }
+        observerBox.value = nil
+        XCTAssertEqual(delivered.0, .pages)
+        XCTAssertEqual(delivered.1, true)
+    }
+
+    func testNotificationTapDeliversSynchronouslyAndCompletesOnMainThread() {
+        let taps = NotificationTaps()
+        var completed = false
+        var completedOnMain = false
+        AppDelegate.deliverNotificationTap(["channelId": "chan-99", "count": 42], to: taps) {
+            completed = true
+            completedOnMain = Thread.isMainThread
+        }
+        XCTAssertTrue(completed)
+        XCTAssertTrue(completedOnMain)
+        let pending = taps.takePending()
+        XCTAssertEqual(pending?["channelId"] as? String, "chan-99")
+        XCTAssertNil(pending?["count"])
+    }
+
+    func testNotificationTapFromBackgroundThreadCompletesOnMainThread() async {
+        let taps = NotificationTaps()
+        let completedOnMain: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                AppDelegate.deliverNotificationTap(["channelId": "chan-bg"], to: taps) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(completedOnMain)
+        XCTAssertEqual(taps.takePending()?["channelId"] as? String, "chan-bg")
+    }
+
+    func testNotificationPresentationCompletesOnMainThreadForPushAndLocal() async {
+        var pushOptionsRaw: UInt?
+        var pushCompletedOnMain = false
+        AppDelegate.completePresentation(isPushTrigger: true) { options in
+            pushOptionsRaw = options.rawValue
+            pushCompletedOnMain = Thread.isMainThread
+        }
+        XCTAssertEqual(pushOptionsRaw, UNNotificationPresentationOptions([]).rawValue)
+        XCTAssertTrue(pushCompletedOnMain)
+
+        let localResult: (UInt, Bool) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                AppDelegate.completePresentation(isPushTrigger: false) { options in
+                    continuation.resume(returning: (options.rawValue, Thread.isMainThread))
+                }
+            }
+        }
+        let expectedLocal: UNNotificationPresentationOptions = [.banner, .list, .sound, .badge]
+        XCTAssertEqual(localResult.0, expectedLocal.rawValue)
+        XCTAssertTrue(localResult.1)
     }
 }

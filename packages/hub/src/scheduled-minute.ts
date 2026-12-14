@@ -11,6 +11,7 @@ import { answerHarnessReleaseWatch, watchHarnessReleasesBesidePostgres } from ".
 import { maintainAccountDeletions } from "./index-routes-account-deletion";
 import { maintainMachineResourceHistoryOnSchedule } from "./index-routes-machine-resources";
 import { writeDueBriefings } from "./page-briefing";
+import { retireCompletedPageNornPrograms } from "./norn-page-retire";
 import { runDueSpaceDreams } from "./space-dream";
 import { rollUpAdminActivityOnSchedule } from "./postgres-admin-activity-rollup";
 import { redeliverOwedQuotaWakes } from "./quota-waits";
@@ -61,6 +62,8 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
     { name: "Page briefings due", work: () => writeDueBriefings(env) },
     // Space-wide Memory Dream consolidation: runs once an hour for active Spaces whose open Memory tree changed.
     { name: "Space Memory dreams due", hourlyAtMinute: 17, work: () => runDueSpaceDreams(env) },
+    // Completed one-shot page Norn fences: strip after 24h grace (Z3 auto-retire gate).
+    { name: "Completed page Norn retirement", hourlyAtMinute: 23, work: () => retireCompletedPageNornPrograms(env) },
   ];
   // A pass that fails after its lane stopped waiting still sends its report.
   // Each pass is timed for do-wake-observation.ts; the timing never changes its outcome.

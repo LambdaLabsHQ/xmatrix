@@ -133,17 +133,24 @@ test("block revision history and undo proxy routes forward safely with query all
   await call(route, "GET", "/api/xmatrix/channels/ch-1/messages/m-1/revisions?limit=10&extra=drop", {
     headers: { authorization: "Bearer test-token" },
   });
+  await call(route, "GET", "/api/xmatrix/channels/ch-1/messages/m-1/settled-ops?opIds=op-1,op-2&extra=drop", {
+    headers: { authorization: "Bearer test-token" },
+  });
   await call(route, "POST", "/api/xmatrix/channels/ch-1/messages/m-1/undo", {
     headers: { authorization: "Bearer test-token", "content-type": "application/json" },
     body: JSON.stringify({ targetRevision: 1, expectedEntityVersion: 2 }),
   });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const revUrl = new URL(calls[0].route, "https://hub.test");
   assert.equal(revUrl.pathname, protocol.HUB_ROUTES.channel_message_revisions("ch-1", "m-1"));
   assert.equal(revUrl.searchParams.get("limit"), "10");
   assert.equal(revUrl.searchParams.get("extra"), null);
-  assert.equal(calls[1].method, "POST");
-  assert.equal(calls[1].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
+  const settledUrl = new URL(calls[1].route, "https://hub.test");
+  assert.equal(settledUrl.pathname, protocol.HUB_ROUTES.channel_message_settled_ops("ch-1", "m-1"));
+  assert.equal(settledUrl.searchParams.get("opIds"), "op-1,op-2");
+  assert.equal(settledUrl.searchParams.get("extra"), null);
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
 });
 
 test("product-media stream ticket and stream proxy routes forward Range/query allowlist and skip cookie auth on signed streams", async () => {
@@ -177,4 +184,56 @@ test("product-media stream ticket and stream proxy routes forward Range/query al
   assert.deepEqual({ ...calls[1].headers }, { range: "bytes=0-1023" });
   assert.equal(calls[2].method, "HEAD");
   assert.equal(calls[2].skipAuthorization, true);
+});
+
+test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE", async () => {
+  const calls = [];
+  const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
+    "@xmatrix/protocol": protocol,
+    "@/lib/xmatrix-proxy": {
+      proxyXMatrixRequest: (input) => {
+        calls.push(input);
+        return new Response("{}", { status: 200 });
+      },
+    },
+  });
+
+  const postReq = new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer avatar-token",
+      "content-type": "image/webp; charset=binary",
+    },
+    body: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+  });
+  const postRes = await avatarRoute.POST(postReq);
+  assert.equal(postRes.status, 200);
+
+  const deleteReq = new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "DELETE",
+    headers: { authorization: "Bearer avatar-token" },
+  });
+  const deleteRes = await avatarRoute.DELETE(deleteReq);
+  assert.equal(deleteRes.status, 200);
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].route, protocol.HUB_ROUTES.me_avatar);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].authorization, "Bearer avatar-token");
+  assert.deepEqual({ ...calls[0].headers }, { "content-type": "image/webp" });
+  assert.equal(calls[0].signal, postReq.signal);
+  assert.equal(calls[0].body.byteLength, 4);
+
+  assert.equal(calls[1].route, protocol.HUB_ROUTES.me_avatar);
+  assert.equal(calls[1].method, "DELETE");
+  assert.equal(calls[1].authorization, "Bearer avatar-token");
+  assert.equal(calls[1].signal, deleteReq.signal);
+
+  const badType = await avatarRoute.POST(new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "POST",
+    headers: { "content-type": "image/svg+xml" },
+    body: "<svg/>",
+  }));
+  assert.equal(badType.status, 415);
+  assert.equal(calls.length, 2);
 });

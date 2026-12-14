@@ -49,6 +49,7 @@ export const receiveCloudflareDelivery = createSignedJsonReceiver({
     : `${alertType || "test"}:${text(payload.ts)}:${text(payload.policy_id)}`;
   return { ok: true, events: [connectorEvent({
     eventId: `cloudflare:${occurrence}`.slice(0, 160),
+    ...(correlation ? { factKey: `alert:${correlation}`, factRank: resolved ? 20 : 10 } : {}),
     sourceRef: `cloudflare:${alertType ? cloudflareSource(delivery.credentials, account, alertType) : "test"}`,
     feature: resolved ? "resolved" : "fired",
     summary: `${resolved ? "Resolved" : "Fired"}: ${name}`,

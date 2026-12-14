@@ -2,15 +2,23 @@ import type { Context, Hono } from "hono";
 import {
   PostgresChannelSharingRepository,
   SpaceControlError,
+  type ChannelPublicHistoryData,
   type ChannelReaderMeta,
 } from "@xmatrix/db";
 import {
   CHANNEL_DOCUMENT_SEPARATOR,
+  parseSupersededBlock,
+  unifiedSharePath,
   type PublicPage,
   type SharedPageRead,
 } from "@xmatrix/protocol";
 import { isVisibleDocumentChunk } from "./channel-document-adapter";
-import { appOrigin, appOrigins } from "./deployment-origins";
+import {
+  buildChannelDocumentHistory,
+  type ChannelBlockRevisionInput,
+  type ChannelDocumentHistoryMessage,
+} from "./channel-document-history";
+import { appOrigin, shareSiteOrigin } from "./deployment-origins";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { sendPageShareEmails } from "./page-share-email";
@@ -27,9 +35,46 @@ import type { AuthUser } from "./auth";
 import type { Env } from "./types";
 
 const NO_STORE = { "cache-control": "private, no-store" };
+const PUBLIC_HISTORY_HEADERS = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow" };
 
 function sharingRepo(env: Env): PostgresChannelSharingRepository {
   return new PostgresChannelSharingRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions));
+}
+
+function decodeVisiblePublicBlock(
+  row: ChannelReaderMeta["blocks"][number],
+  fallbackAuthorLabel: (kind: "user" | "agent") => string,
+): {
+  readonly body: string;
+  readonly metadata: Record<string, unknown> | null;
+  readonly kind: "user" | "agent";
+  readonly label: string;
+} | null {
+  try {
+    const bundle = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(row.payloadBundleBase64));
+    const rich = relayV2MessageRichFieldsFromBundle(bundle);
+    const metadata = rich.appMetadata ?? null;
+    if (!isVisibleDocumentChunk({
+      messageId: row.messageId,
+      sequence: row.sequence,
+      position: row.position,
+      body: bundle.body,
+      metadata,
+    })) {
+      return null;
+    }
+    if (!bundle.body.trim() || parseSupersededBlock(bundle.body)) return null;
+    const kind: "user" | "agent" = row.authorKind === "agent" ? "agent" : "user";
+    const snapshotName = typeof bundle.senderSnapshot?.name === "string" ? bundle.senderSnapshot.name.trim() : "";
+    return {
+      body: bundle.body,
+      metadata,
+      kind,
+      label: snapshotName || fallbackAuthorLabel(kind),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Projects a channel's decoded visible blocks into a `PublicPage` payload for `/f/<space>/<channel>`. */
@@ -38,27 +83,14 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
   const seenAuthors = new Map<string, { kind: "user" | "agent"; label: string }>();
 
   for (const row of meta.blocks) {
-    try {
-      const bundle = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(row.payloadBundleBase64));
-      const rich = relayV2MessageRichFieldsFromBundle(bundle);
-      if (!isVisibleDocumentChunk({
-        messageId: row.messageId,
-        sequence: row.sequence,
-        position: row.position,
-        body: bundle.body,
-        metadata: rich.appMetadata ?? null,
-      })) {
-        continue;
-      }
-      if (!bundle.body.trim()) continue;
-      parts.push(bundle.body);
-      const kind: "user" | "agent" = row.authorKind === "agent" ? "agent" : "user";
-      const snapshotName = typeof bundle.senderSnapshot?.name === "string" ? bundle.senderSnapshot.name.trim() : "";
-      const label = snapshotName || row.authorId;
-      seenAuthors.set(`${kind}:${label}`, { kind, label });
-    } catch {
-      // Skip unreadable archived/corrupt payload rows in public projection.
-    }
+    const decoded = decodeVisiblePublicBlock(row, () => row.authorId);
+    if (!decoded) continue;
+    parts.push(decoded.body);
+    seenAuthors.set(`${decoded.kind}:${decoded.label}`, { kind: decoded.kind, label: decoded.label });
+  }
+
+  if (meta.truncated) {
+    parts.push("> *This Flow exceeds the single-page public view limit. Open it in xMatrix to read the remaining content.*");
   }
 
   return {
@@ -67,6 +99,7 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     pageId: meta.channelId,
     publicId: meta.publicId ?? null,
     publicSlug: meta.publicSlug ?? null,
+    publicHistoryEnabled: meta.publicHistoryEnabled === true,
     title: meta.title,
     body: parts.join(CHANNEL_DOCUMENT_SEPARATOR),
     headRevision: Math.max(1, parts.length),
@@ -75,6 +108,48 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     children: [],
     openToJoin: false,
   };
+}
+
+/** Projects a public Flow's visible document chunks and block revisions into sanitized public history. */
+function buildPublicChannelHistory(data: ChannelPublicHistoryData) {
+  const messages: ChannelDocumentHistoryMessage[] = [];
+  const blockRevisions = new Map<string, readonly ChannelBlockRevisionInput[]>();
+
+  for (const row of data.blocks) {
+    const decoded = decodeVisiblePublicBlock(row, (kind) => (kind === "agent" ? "Agent" : "Member"));
+    if (!decoded) continue;
+    messages.push({
+      messageId: row.messageId,
+      sequence: row.sequence,
+      position: row.position,
+      body: decoded.body,
+      metadata: decoded.metadata,
+      sentAt: row.sentAt,
+      editedAt: row.updatedAt && row.updatedAt !== row.sentAt ? row.updatedAt : null,
+      entityVersion: row.entityVersion ?? 1,
+      from: { kind: decoded.kind, id: `${decoded.kind}:${decoded.label}`, name: decoded.label },
+    });
+    const rawRevs = data.blockRevisionsByMessageId.get(row.messageId);
+    if (rawRevs && rawRevs.length > 0) {
+      blockRevisions.set(
+        row.messageId,
+        rawRevs.map((rev) => ({
+          revision: rev.revision,
+          kind: rev.kind,
+          body: rev.body,
+          authors: rev.authors.map((author) => {
+            const authorKind = author.kind === "agent" ? "agent" : "user";
+            const authorLabel = (author.label || decoded.label).trim() || decoded.label;
+            return { kind: authorKind, id: `${authorKind}:${authorLabel}`, label: authorLabel };
+          }),
+          createdAt: rev.createdAt,
+          updatedAt: rev.updatedAt,
+        })),
+      );
+    }
+  }
+
+  return buildChannelDocumentHistory(messages, blockRevisions);
 }
 
 interface ResolvedChannelShareCall {
@@ -131,8 +206,9 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
       const publicSlug = "publicSlug" in body
         ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
         : undefined;
-      if (published === undefined && publicSlug === undefined) {
-        throw new SpaceControlError("invalid_request", 400, "published or publicSlug is required");
+      const publicHistoryEnabled = typeof body.publicHistoryEnabled === "boolean" ? body.publicHistoryEnabled : undefined;
+      if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
+        throw new SpaceControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
       }
       return {
         sharing: await repo.setPublication({
@@ -142,6 +218,7 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
           actorUserId: authUser.id,
           ...(published !== undefined ? { published } : {}),
           ...(publicSlug !== undefined ? { publicSlug } : {}),
+          ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
         }),
       };
     }),
@@ -167,10 +244,14 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
       const shared = await repo.addGuests({
         requestId, spaceId, channelId, actorUserId: authUser.id, emails,
       });
-      const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin)
-        ? body.origin
-        : appOrigin(c.env);
-      const url = `${origin}/f/${encodeURIComponent(spaceId)}/${encodeURIComponent(channelId)}`;
+      const url = shared.sharing.publicId
+        ? `${shareSiteOrigin(c.env)}${unifiedSharePath("channel", {
+            publicId: shared.sharing.publicId,
+            publicSlug: shared.sharing.publicSlug,
+            title: shared.title,
+            published: shared.sharing.published,
+          })}`
+        : `${appOrigin(c.env)}/f/${encodeURIComponent(spaceId)}/${encodeURIComponent(channelId)}`;
       const told = shared.added.length > 0
         ? await sendPageShareEmails(c.env, [...shared.added], {
             sharedBy: authUser.name?.trim() || authUser.email,
@@ -250,24 +331,100 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     },
   );
 
-  // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
-  app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const spaceId = c.req.param("spaceId");
-    const channelId = c.req.param("channelId");
-    const meta = await sharingRepo(c.env).readSharedMeta({
+  const servePublicChannelHistory = (
+    historyRoute: string,
+    revisionRoute: string,
+    loadData: (c: Context<{ Bindings: Env }>) => Promise<ChannelPublicHistoryData | null>,
+  ) => {
+    app.get(historyRoute, (c) => jsonErrors(c, async () => {
+      const data = await loadData(c);
+      if (!data) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, PUBLIC_HISTORY_HEADERS);
+      const history = buildPublicChannelHistory(data);
+      return c.json({ headRevision: history.headRevision, revisions: history.revisions }, 200, PUBLIC_HISTORY_HEADERS);
+    }));
+    app.get(revisionRoute, (c) => jsonErrors(c, async () => {
+      const revision = Number.parseInt(c.req.param("revision") ?? "", 10);
+      if (!Number.isSafeInteger(revision) || revision < 1) {
+        return c.json({ error: "revision must be a positive integer", code: "invalid_request" }, 400, PUBLIC_HISTORY_HEADERS);
+      }
+      const data = await loadData(c);
+      if (!data) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, PUBLIC_HISTORY_HEADERS);
+      const snapshot = buildPublicChannelHistory(data).snapshotBody(revision);
+      if (!snapshot) return c.json({ error: "Revision not found", code: "revision_not_found" }, 404, PUBLIC_HISTORY_HEADERS);
+      return c.json({ revision, body: snapshot.body, createdAt: snapshot.createdAt }, 200, PUBLIC_HISTORY_HEADERS);
+    }));
+  };
+
+  servePublicChannelHistory(
+    "/api/public/channels/:publicId/history",
+    "/api/public/channels/:publicId/revisions/:revision",
+    (c) => sharingRepo(c.env).readPublicHistoryDataByPublicId({
       requestId: crypto.randomUUID(),
-      spaceId,
-      channelId,
-      userId: authUser.id,
-      email: authUser.email,
-    });
-    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
+      publicId: c.req.param("publicId") ?? "",
+    }),
+  );
+  servePublicChannelHistory(
+    "/api/public/spaces/:spaceId/channels/:channelId/history",
+    "/api/public/spaces/:spaceId/channels/:channelId/revisions/:revision",
+    (c) => sharingRepo(c.env).readPublicHistoryData({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId") ?? "",
+      channelId: c.req.param("channelId") ?? "",
+    }),
+  );
+
+  const respondSharedChannelReader = (c: Context<{ Bindings: Env }>, meta: ChannelReaderMeta | null) => {
+    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
     const response: SharedPageRead & { present: [] } = {
       page: buildPublicChannelDocument(meta),
       audience: meta.role,
       present: [],
     };
     return c.json(response, 200, NO_STORE);
+  };
+
+  // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
+  app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const meta = await sharingRepo(c.env).readSharedMeta({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      channelId: c.req.param("channelId"),
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    return respondSharedChannelReader(c, meta);
+  }));
+
+  // Authorized short-ID resolution for `/f/<seg>` links (humans and Agent Runs).
+  // Missing and unauthorized targets both answer 404 so existence is never leaked.
+  app.get("/api/share/resolve/channel/:publicId", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const run = authUser.agentRun;
+    const principalKind = run ? "agent" : "user";
+    const principalId = run ? (run.instanceId ?? "") : authUser.id;
+    const target = principalId
+      ? await sharingRepo(c.env).resolveByPublicId({
+          requestId: crypto.randomUUID(),
+          publicId: c.req.param("publicId") ?? "",
+          principalKind,
+          principalId,
+          email: authUser.email,
+        })
+      : null;
+    if (!target) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
+    return c.json({ target }, 200, NO_STORE);
+  }));
+
+  // Signed-in reader view by opaque 12-char `publicId` (`/f/<seg>`).
+  app.get("/api/channels/:publicId/reader", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const meta = await sharingRepo(c.env).readSharedMetaByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId") ?? "",
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    return respondSharedChannelReader(c, meta);
   }));
 }

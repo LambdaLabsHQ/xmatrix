@@ -275,7 +275,7 @@ export async function createConversation(
 export async function sendMessage(
   deps,
   token,
-  { channelId, body, clientMessageId, invocationSelections, metadata, replyToMessageId, appMentions },
+  { channelId, body, clientMessageId, invocationSelections, metadata, replyToMessageId, appMentions, launch },
   retry = {},
 ) {
   // The same clientMessageId on every attempt: a retry lands the message once.
@@ -285,7 +285,7 @@ export async function sendMessage(
     body: {
       body,
       clientMessageId,
-      launch: true,
+      launch: launch !== false,
       ...(replyToMessageId ? { replyToMessageId } : {}),
       ...(Array.isArray(appMentions) && appMentions.length > 0 ? { appMentions } : {}),
       ...(invocationSelections ? { invocationSelections } : {}),

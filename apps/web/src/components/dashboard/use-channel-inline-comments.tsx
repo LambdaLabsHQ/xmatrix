@@ -1,11 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
-import { channelPresenceInstances, formatChannelDocumentHash, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
+import {
+  channelPresenceInstances,
+  formatChannelDocumentHash,
+  WEB_PROXY_ROUTES,
+  type ChannelAttachment,
+  type LiveChannel,
+} from "@xmatrix/protocol";
+import { appAddressOrigin } from "@/lib/app-address";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { UserFacingProblem } from "@/lib/user-facing-error";
+import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
+import { resolveChannelAttachmentMedia } from "./message-attachment-media-loader";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
 import {
   commentThreadMountKey,
@@ -55,7 +65,7 @@ export function useChannelInlineComments(options: {
     message: TimelineItem,
     nextBody: string,
     opts?: { readonly notifyAgents?: boolean; readonly baseBody?: string },
-  ) => void | Promise<void>;
+  ) => void | Promise<unknown>;
   readonly onUnsentAction?: (message: TimelineItem, action: "retry" | "discard") => void;
   readonly onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   readonly onOpenInternalAppLink: (href: string) => boolean;
@@ -129,11 +139,30 @@ export function useChannelInlineComments(options: {
     return await commitCommentPlacement(placementForReductionRequest(anchor), body, attachments, clientMessageId);
   });
 
+  const mutateAnnotationComment = useStableCallback(async (
+    thread: InlineCommentThread<TimelineItem>,
+    payload: { readonly action: "reply" | "resolving" | "resolve" | "reopen"; readonly body?: string },
+  ) => {
+    if (!channel?.id || !token) {
+      throw new UserFacingProblem("当前频道暂不支持更新此批注。");
+    }
+    await xmatrixApiRequest({
+      url: WEB_PROXY_ROUTES.channel_document_comment(channel.id, thread.id),
+      token,
+      method: "POST",
+      body: payload,
+    });
+  });
+
   const commitCommentReply = useStableCallback(async (
     thread: InlineCommentThread<TimelineItem>,
     body: string,
     attachments?: readonly ChannelAttachment[],
   ) => {
+    if (thread.source === "annotation") {
+      await mutateAnnotationComment(thread, { action: "reply", body });
+      return;
+    }
     await commitCommentPlacement(placementForCommentReply(thread), body, attachments);
   });
 
@@ -166,16 +195,29 @@ export function useChannelInlineComments(options: {
     }
   });
 
-  const resolveCommentAttachmentUrl = useStableCallback(async (
+  const resolveCommentAttachment = useStableCallback(async (
     messageId: string,
     attachment: ChannelAttachment,
-  ): Promise<string | null> => {
+  ): Promise<ChannelAttachment | null> => {
     const identity = relayV2AttachmentMediaIdentity(attachment);
     if (identity) {
-      const cached = mediaStore.resolved.get(identity);
-      const cachedUrl = cached ? attachmentSource(cached) : null;
-      if (cachedUrl) return cachedUrl;
+      try {
+        return await resolveChannelAttachmentMedia(
+          {
+            client: productMessageAttachmentMediaClient,
+            mediaStore,
+            token,
+            channelId: channel?.id,
+            messageId,
+            onUpdate: () => undefined,
+          },
+          attachment,
+        );
+      } catch {
+        return null;
+      }
     }
+    if (attachmentSource(attachment)) return attachment;
     if (!token || !channel?.id) return null;
     try {
       const result = await productMessageAttachmentMediaClient.loadMessageAttachment(
@@ -184,23 +226,29 @@ export function useChannelInlineComments(options: {
       );
       if (!mediaStore.active || mediaStore.released) return null;
       const objectUrl = URL.createObjectURL(result.body);
-      if (identity) {
-        mediaStore.resolved.set(identity, { ...attachment, url: objectUrl });
-        mediaStore.objectUrls.add(objectUrl);
-      }
-      return objectUrl;
+      mediaStore.objectUrls.add(objectUrl);
+      return {
+        ...attachment,
+        ...result.attachment,
+        url: objectUrl,
+        localMediaBlob: result.body,
+      } as ChannelAttachment;
     } catch {
       return null;
     }
   });
 
   const initiateCommentResolve = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
+    if (thread.source === "annotation") {
+      await mutateAnnotationComment(thread, { action: "resolve" });
+      return;
+    }
     await initiateChannelCommentResolve({
       thread,
       instances: channel ? channelPresenceInstances(channel.presence) : [],
       targetMessage: messageById.get(thread.targetMessageId),
       editRoot: (root, nextBody, notifyAgents, baseBody) =>
-        onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body }),
+        Promise.resolve(onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body })).then(() => undefined),
       postReply: composeContext?.commitInlineBlock
         ? (placement, replyBody) => commitCommentPlacement(placement, replyBody)
         : undefined,
@@ -209,10 +257,12 @@ export function useChannelInlineComments(options: {
 
   const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
     if (!channel?.id || !onPromoteCommentToChannel) return;
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://xmatrix.sh";
-    const sourceMessageUrl = channel.spaceId
-      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
-      : undefined;
+    const share = effectiveChannelShareState(channel);
+    const sourceMessageUrl = share.publicId
+      ? absoluteChannelDocumentUrl(channel, [], { kind: "block", blockId: thread.targetMessageId })
+      : channel.spaceId
+        ? `${appAddressOrigin()}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
+        : undefined;
     const openingBody = formatPromotedCommentOpeningMessage({
       quote: thread.quote,
       sourceChannelId: channel.id,
@@ -298,6 +348,9 @@ export function useChannelInlineComments(options: {
     openReductionAnchors: messageId ? openReductionAnchorsByTarget.get(messageId) : undefined,
   }), [openReductionAnchorsByTarget]);
 
+  const messageByIdRef = useRef(messageById);
+  messageByIdRef.current = messageById;
+
   const renderInlineCommentSlot = useCallback((
     commentIds: readonly string[],
     anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
@@ -306,7 +359,7 @@ export function useChannelInlineComments(options: {
       commentIds,
       anchorAlignments,
       activeComposer: activeReductionComposer,
-      getMessageById: (id) => messageById.get(id),
+      getMessageById: (id) => messageByIdRef.current.get(id),
       threadById,
       cursorsByThread,
       localCursor,
@@ -315,12 +368,18 @@ export function useChannelInlineComments(options: {
       canEdit: Boolean(isJoined && !inPageMargin),
       renderBody: (markdown) => <RichMessageContent body={markdown} onOpenInternalAppLink={onOpenInternalAppLink} />,
       onUploadImage: composeContext?.uploadInlineImage,
-      resolveAttachmentUrl: resolveCommentAttachmentUrl,
+      resolveAttachment: resolveCommentAttachment,
       onCancelComposer: () => setActiveReductionComposer(null),
       onCommitComposerDraft: commitComposerDraft,
       onReplyToThread: commitCommentReply,
       onInitiateResolveThread: initiateCommentResolve,
-      onDismissThread: (root, nextBody) => onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body }),
+      onDismissThread: (root, nextBody) => {
+        const thread = root.messageId ? threadById.get(root.messageId) : undefined;
+        if (thread?.source === "annotation") {
+          return mutateAnnotationComment(thread, { action: "resolve" });
+        }
+        return Promise.resolve(onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body })).then(() => undefined);
+      },
       onPromoteThreadToChannel: onPromoteCommentToChannel ? promoteThreadToChannel : undefined,
       onUnsentAction,
       canReply: Boolean(composeContext?.commitInlineBlock),
@@ -337,13 +396,13 @@ export function useChannelInlineComments(options: {
     initiateCommentResolve,
     isJoined,
     localCursor,
-    messageById,
+    mutateAnnotationComment,
     onCursorClick,
     onEdit,
     onPromoteCommentToChannel,
     onUnsentAction,
     promoteThreadToChannel,
-    resolveCommentAttachmentUrl,
+    resolveCommentAttachment,
     setActiveReductionComposer,
     threadById,
   ]);

@@ -22,10 +22,10 @@ import { verifyStripeAccounts } from "./stripe-accounts";
 
 /** Throws, with what to fix, unless the stored credentials are complete and the provider accepts them. */
 export async function verifyConnectorConnection(env: Env, spaceId: string, providerId: string,
-  commandId: string): Promise<string | void> {
+  _commandId?: string): Promise<string | void> {
   const manifest = getAppConnectorProvider(providerId);
   if (!manifest) throw new Error("Unknown app");
-  if (providerId === "x") return verifyXConnection(env, spaceId, commandId);
+  if (providerId === "x") return verifyXConnection(env, spaceId);
   if (providerId === "stripe" && await verifyStripeAccounts(env, spaceId)) return;
   if (providerId === "teams" && await verifyTeamsNativeConnection(env, spaceId)) return;
   if (providerId === "dingtalk" && await verifyDingTalkNativeConnection(env, spaceId)) return;

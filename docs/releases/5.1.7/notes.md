@@ -1,0 +1,2 @@
+- **If installation failed because npm was missing**, update Desktop or run `xmatrix update` on the machine that will run the Agent. Once it reconnects, open **Agents**, select that machine and choose **Install** again. Your machine needs access to the publisher's download service. Sign in to the Agent separately if prompted.
+- If Desktop cannot update automatically, get the [latest installer](https://xmatrix.page/download). The iOS and Android apps remain on 5.1.5.

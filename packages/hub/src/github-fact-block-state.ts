@@ -93,7 +93,7 @@ export type PullRequestPendingReviewEvent =
 
 export type PullRequestStatusUpdate =
   | (PullRequestRefBase & { kind: "subscribed" })
-  | (PullRequestRefBase & { kind: "ci_running"; sha: string })
+  | (PullRequestRefBase & { kind: "ci_running"; sha: string; startedAt?: string })
   | (PullRequestRefBase & {
       kind: "ci_settled";
       sha: string;
@@ -111,6 +111,15 @@ export type PullRequestStatusUpdate =
       mergeCommitSha?: string;
     })
   | (PullRequestRefBase & { kind: "released"; releaseLabel: string });
+
+function earliestIsoTimestamp(a: string | undefined, b: string | undefined): string | undefined {
+  const aMs = a ? Date.parse(a) : NaN;
+  const bMs = b ? Date.parse(b) : NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs <= bMs ? a : b;
+  if (Number.isFinite(aMs)) return a;
+  if (Number.isFinite(bMs)) return b;
+  return undefined;
+}
 
 function existingPullRequestStatus(metadata: Record<string, unknown> | undefined): GitHubPullRequestStatusFact | undefined {
   const fact = githubPullRequestFactOf(metadata);
@@ -239,10 +248,14 @@ export function mergeGitHubPullRequestStatusFact(
       break;
     case "ci_running": {
       const sha = update.sha.trim().slice(0, 7);
+      const priorStartedAt = base.latestCi?.sha === sha && base.latestCi.state === "running"
+        ? base.latestCi.startedAt
+        : undefined;
+      const startedAt = earliestIsoTimestamp(priorStartedAt, update.startedAt);
       next = {
         ...base,
         state: ghPrNextStateCiRunning(base.state),
-        latestCi: { sha, state: "running" },
+        latestCi: { sha, state: "running", ...(startedAt ? { startedAt } : {}) },
       };
       break;
     }
@@ -252,6 +265,7 @@ export function mergeGitHubPullRequestStatusFact(
       const more = update.more && update.more > 0 ? update.more : 0;
       const isFailure = update.verdict === "failed";
       const sameSha = base.lastAlertedCiSha === sha;
+      const startedAt = base.latestCi?.sha === sha ? base.latestCi.startedAt : undefined;
       shouldAlertFailure = ghPrCiShouldAlert(isFailure, sameSha);
       if (shouldAlertFailure) {
         failureAlertBody = formatCiFailureAlert(update.repository, update.number, update.url, sha, failed, more);
@@ -265,6 +279,7 @@ export function mergeGitHubPullRequestStatusFact(
           state: update.verdict,
           ...(failed.length > 0 ? { failed } : {}),
           ...(more > 0 ? { more } : {}),
+          ...(startedAt ? { startedAt } : {}),
           ...(update.settledAt ? { settledAt: update.settledAt } : {}),
         },
         lastCiState: update.verdict,
@@ -487,7 +502,15 @@ function upsertRunEntry(
 ): GitHubWorkflowRunGroupEntry[] {
   const index = runs.findIndex((candidate) => candidate.runId === entry.runId);
   if (index < 0) return [...runs, entry];
-  return runs.map((candidate, idx) => (idx === index ? { ...candidate, ...entry } : candidate));
+  return runs.map((candidate, idx) => {
+    if (idx !== index) return candidate;
+    const sameAttempt = (candidate.attempt ?? 1) === (entry.attempt ?? 1);
+    const merged: GitHubWorkflowRunGroupEntry = { ...candidate, ...entry };
+    if (!sameAttempt && entry.startedAt === undefined) {
+      delete merged.startedAt;
+    }
+    return merged;
+  });
 }
 
 function computeGroupState(runs: readonly GitHubWorkflowRunGroupEntry[]): GitHubWorkflowRunGroupState {
@@ -507,6 +530,7 @@ export interface WorkflowRunGroupUpdate {
     url: string;
     status: GitHubWorkflowRunEntryStatus;
     verdict?: string;
+    startedAt?: string;
   };
   successor?: {
     runId: number;
@@ -515,6 +539,7 @@ export interface WorkflowRunGroupUpdate {
     url: string;
     status: GitHubWorkflowRunEntryStatus;
     verdict?: string;
+    startedAt?: string;
   };
 }
 
@@ -530,6 +555,9 @@ export function mergeGitHubWorkflowRunGroupFact(
   const prior = existingWorkflowRunGroup(existingMetadata);
   const commitSha = update.commitSha ?? prior?.commitSha;
   let runs = prior?.runs ? [...prior.runs] : [];
+  const mainStartedAt = update.run.startedAt && Number.isFinite(Date.parse(update.run.startedAt))
+    ? update.run.startedAt
+    : undefined;
   const mainEntry: GitHubWorkflowRunGroupEntry = {
     runId: update.run.runId,
     ...(update.run.attempt && update.run.attempt > 1 ? { attempt: update.run.attempt } : {}),
@@ -539,11 +567,15 @@ export function mergeGitHubWorkflowRunGroupFact(
     status: update.successor ? "handed_off" : update.run.status,
     ...(update.run.verdict && !update.successor ? { verdict: update.run.verdict } : {}),
     ...(update.successor ? { replacedByRunId: update.successor.runId } : {}),
+    ...(mainStartedAt ? { startedAt: mainStartedAt } : {}),
   };
   runs = upsertRunEntry(runs, mainEntry);
 
   let effectiveEntry = mainEntry;
   if (update.successor) {
+    const successorStartedAt = update.successor.startedAt && Number.isFinite(Date.parse(update.successor.startedAt))
+      ? update.successor.startedAt
+      : undefined;
     const successorEntry: GitHubWorkflowRunGroupEntry = {
       runId: update.successor.runId,
       name: normalizeGitHubWorkflowRunName(update.successor.name),
@@ -551,6 +583,7 @@ export function mergeGitHubWorkflowRunGroupFact(
       url: update.successor.url,
       status: update.successor.status,
       ...(update.successor.verdict ? { verdict: update.successor.verdict } : {}),
+      ...(successorStartedAt ? { startedAt: successorStartedAt } : {}),
     };
     runs = upsertRunEntry(runs, successorEntry);
     effectiveEntry = successorEntry;

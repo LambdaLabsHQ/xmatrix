@@ -50,7 +50,7 @@ library module (with an uppercase ASCII module name such as `Products` or
 `Loops`). Space libraries are resolved Space-wide across every Page the
 program's authority can read (`PostgresPageRepository.libraryPages`): restricted
 Pages unreadable by the authority are never visible as libraries, built-in
-module names (`Std`, `Events`, `Actions`, `Holds`, `GitHub`, `Gmail`, `X`)
+module names (`Std`, `Events`, `Actions`, `Holds`, `GitHub`, `Gmail`, `X`, `AppStoreConnect`)
 cannot be shadowed, and a name declared on more than one readable Page is
 reported as a conflict. Libraries may depend on other Space libraries; only
 transitively referenced libraries are loaded (in topological order, with cycle

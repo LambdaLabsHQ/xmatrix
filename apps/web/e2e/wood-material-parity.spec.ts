@@ -23,6 +23,15 @@ for (const mobile of [false, true]) {
     const regenerate = summary.getByRole('button', { name: 'Regenerate Summary' });
     if (!mobile) await regenerate.hover();
     await expect(summary.locator('.identity-avatar-face')).toBeVisible();
+    const detailAvatarFaces = page.locator('.app-detail-sheet .identity-avatar-face');
+    expect(await detailAvatarFaces.count()).toBeGreaterThanOrEqual(2);
+    const detailAvatarMaterials = await detailAvatarFaces.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const cs = getComputedStyle(node);
+        return { cls: node.className, boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter };
+      })
+    );
+    expect(detailAvatarMaterials).toEqual(detailAvatarMaterials.map((m) => ({ ...m, boxShadow: 'none', backdropFilter: 'none' })));
     const paperType = await summary.evaluate((node) => {
       const prose = node.querySelector('p')!;
       const sequence = Array.from(node.querySelectorAll('span')).find((el) => el.textContent?.trim() === '#12')!;

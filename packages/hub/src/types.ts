@@ -141,9 +141,12 @@ export interface Env {
   APP_URL?: string;
   /** The Web every beta deploys (e.g. https://beta.xmatrix.sh); links still go to APP_URL. */
   APP_BETA_URL?: string;
+  /** Canonical public/share site origin (e.g. https://xmatrix.page); defaults to APP_URL. */
+  SHARE_SITE_URL?: string;
   /** Verified console protocol/delivery/identifiers and approved template; absent keeps company installation closed. */
   CONNECTOR_DINGTALK_COMPANY_CONFIG?: string;
   /** Set to "1" once Google OAuth verification approves devstorage.read_only for Google Play bulk reports. */
+  CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE?: string;
   CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE?: string;
   /** Server-only Stripe API key. A public Payment Link is never an entitlement. */
   APPLE_SUBSCRIPTIONS_CONFIG?: string;
@@ -158,6 +161,13 @@ export interface Env {
   JEV_AI_GATEWAY_API_KEY?: string;
   /** Deployment-owned comma-separated Human ids allowed to use this key. */
   HUB_URL?: string;
+  /**
+   * Optional comma-separated additional/legacy Hub origins kept mounted on the
+   * Hub Worker during a domain transition (e.g. `https://hub.xmatrix.page`
+   * pre-cutover or `https://xmatrix-hub.xmatrix.sh` post-cutover). Accepted for
+   * JWT issuer/audience, MCP resource, CORS, and inbound webhook verification.
+   */
+  LEGACY_HUB_URLS?: string;
   /**
    * Optional dedicated browser-auth origin on the App's root domain (e.g.
    * https://auth.xmatrix.page) when APP_URL lives on a different root domain

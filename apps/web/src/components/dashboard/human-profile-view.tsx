@@ -215,6 +215,7 @@ export function HumanProfileView({
 }) {
   const [editing, setEditing] = useState(false);
   const canEdit = self && Boolean(onSave);
+  const avatarErrorMessage = !editing ? (saveError?.message ?? null) : null;
 
   /* The paper, not a card: Settings' Account section reads the same way, and
      the person is the page's heading rather than a box placed on it. */
@@ -265,6 +266,12 @@ export function HumanProfileView({
           />
         </div>
       </header>
+
+      {avatarErrorMessage ? (
+        <p role="alert" className="mt-4 text-sm font-semibold text-destructive">
+          {avatarErrorMessage}
+        </p>
+      ) : null}
 
       {canEdit && editing && onSave ? (
         <HumanProfileEditor

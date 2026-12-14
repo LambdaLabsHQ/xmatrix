@@ -26,7 +26,7 @@ const google: Identify = async (credentials) => {
 };
 
 const IDENTIFY: Record<string, Identify> = {
-  ...Object.fromEntries(["google", "googlesearchconsole", "googleadsense", "googlecalendar", "googleanalytics", "googleads",
+  ...Object.fromEntries(["google", "googlesearchconsole", "googleadsense", "googleadmob", "googlecalendar", "googleanalytics", "googleads",
     "googlebusinessprofile", "gcp", "googleplay"].map((id) => [id, google])),
   linear: async (credentials) => {
     if (!credentials.oauthToken && !credentials.apiKey) return undefined;

@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { draftValue, setDraftSelection } from "./composer-draft";
 import { fixtureJson, fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
@@ -62,7 +63,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const send = await openWorkingAgentsSpace(page, space, history, "Agent 撰写的第三段分析", {
       routeSocket: (target, onFrame) => routeHumanSocket(target, (frame, reply, connection) => {
         sent.push(frame as TrackB2Frame);
-        onFrame(frame, reply, connection);
+        onFrame?.(frame, reply, connection);
       }),
       fixtures: async () => {
         await fixtureRule(page, {
@@ -70,7 +71,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/b2-agent-block`,
           method: "PATCH",
           responder: {
-            kind: "json",
+            kind: "static",
             json: {
               message: {
                 ...history[2],
@@ -85,7 +86,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
           method: "POST",
           responder: {
-            kind: "json",
+            kind: "static",
             status: 201,
             json: {
               message: {
@@ -124,6 +125,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(Math.abs(editorBox.height - proseBoxBefore.height)).toBeLessThanOrEqual(4);
 
     // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then auto-commits after 1.5s pause with `notifyAgents: true`.
+    await expect(liveEditor).toBeFocused();
     await page.keyboard.type("（人已直接补充）");
     await expect.poll(() => sent.some((frame) => (
       frame.type === "user_live_block_draft"
@@ -133,11 +135,15 @@ test.describe("Track B2 desktop borderless live editing", () => {
       && frame.draft?.body?.includes("（人已直接补充）")
     ))).toBe(true);
 
-    // Pause ~1.5s -> automatic PATCH with `notifyAgents: true` (no Save button clicked!).
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-agent-block")).length, {
-      timeout: 5_000,
-    }).toBeGreaterThanOrEqual(1);
-    const patchBody = (await fixtureRequestBodies(page, "track-b2-patch-agent-block"))[0] as Record<string, unknown>;
+    // Pause persists silently first (450ms), then settles with `notifyAgents: true` after the calm edit window (no Save button clicked!).
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>;
+      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("（人已直接补充）"));
+    }, {
+      timeout: 8_000,
+    }).toBe(true);
+    const patchBody = (await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>)
+      .find((p) => p.notifyAgents === true)!;
     expect(patchBody.notifyAgents).toBe(true);
     expect(String(patchBody.body)).toContain("（人已直接补充）");
 
@@ -266,9 +272,9 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     // 1. Click into non-canonical Markdown (`__加粗标题__`) and blur without typing -> ZERO PATCH sent!
     await firstRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toBeVisible();
     await page.locator("header, main").first().click({ position: { x: 10, y: 10 } });
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
     await page.waitForTimeout(200);
     expect((await fixtureRequestBodies(page, "track-b2-patch-first")).length).toBe(0);
 
@@ -282,40 +288,51 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await page.keyboard.press("Backspace");
     await page.keyboard.press("End");
     await page.keyboard.type(" 首块不僵尸");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
-      timeout: 5_000,
-    }).toBe(1);
-    const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[0] as Record<string, unknown>;
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
+      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"));
+    }, {
+      timeout: 8_000,
+    }).toBe(true);
+    const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
+      .find((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"))!;
     expect(String(firstPatch.body)).toContain("首块不僵尸");
     expect(firstPatch.notifyAgents).toBe(true);
 
     // 3. Last block boundary ArrowDown must NOT zombie; start-of-block Backspace on own block merges cleanly into first block,
     //    recalls second block, and keeps merged text live in first block's editor (no stale prev.body overwrite).
     await secondRow.locator(".rich-message").click({ position: { x: 12, y: 12 } });
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    const secondEditor = secondRow.locator('[data-live-block-editor="edit"]');
+    await expect(secondEditor).toBeVisible();
+    await expect(secondEditor).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowDown");
-    // Move deterministically back to offset 0 of the 8-char block across Linux/macOS keymaps
-    // without crossing into the previous block before testing start-of-block Backspace merge.
-    await secondRow.locator('[data-live-block-editor="edit"] p').click({ position: { x: 1, y: 8 } });
+    await expect(secondEditor).toBeFocused();
+    // Pin the merge boundary independently of glyph widths and native keymaps.
+    await setDraftSelection(secondEditor, 0);
     await page.keyboard.press("Backspace");
 
     await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
       timeout: 5_000,
     }).toBe(1);
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
+      return patches.some((p) => String(p.body).includes("第二段可合并正文"));
+    }, {
       timeout: 5_000,
-    }).toBe(2);
-    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[1] as Record<string, unknown>;
+    }).toBe(true);
+    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
+      .find((p) => String(p.body).includes("第二段可合并正文"))!;
     expect(String(mergedPatch.body)).toContain("第二段可合并正文");
 
     // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
-    for (let i = 0; i < 8; i += 1) {
-      await page.keyboard.press("ArrowRight");
-    }
+    await expect(reopenedFirstEditor).toBeFocused();
+    const mergedDraft = await draftValue(reopenedFirstEditor);
+    expect(mergedDraft).toMatch(/第二段可合并正文$/u);
+    await setDraftSelection(reopenedFirstEditor, mergedDraft!.length);
     await page.keyboard.type(" 继续写");
     await page.keyboard.press("ControlOrMeta+Enter");
 
@@ -335,7 +352,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const richBody = [
       "## 实时共编对齐方案",
       "",
-      "为什么 **PR CI** 没拦住：`tier == 'fast'` 与 [查看详情](https://example.com/pr/2524) 以及 @agent0:1 都应保持一致。",
+      "为什么 **PR CI** 没拦住：`tier == 'fast'` 与 [查看详情](https://example.com/pr/2524) 以及 @agent0:1 在读写切换时都应保持一致。",
       "",
       "- 无序列表第一条",
       "- 无序列表第二条",
@@ -360,8 +377,13 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const row = page.locator(`[id="message:${blockId}"]`);
     const readContainer = row.locator(".rich-message");
     await expect(readContainer).toBeVisible();
-    // Wait for the desktop Collaborators rail to settle so column width does not change between view and edit measurements.
+    // Wait for the desktop Collaborators rail and webfonts to settle so column width
+    // and glyph metrics cannot shift between view and edit measurements.
     await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
+    await page.evaluate(async () => {
+      await document.fonts?.ready;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
 
     const measureStyles = async (selectorRoot: string) =>
       page.evaluate((rootSel) => {
@@ -375,14 +397,21 @@ test.describe("Track B2 desktop borderless live editing", () => {
         };
         const mentionEl = root.querySelector<HTMLElement>(".app-mention-chip");
         if (!mentionEl) throw new Error(`missing .app-mention-chip in ${rootSel}`);
+        // In edit mode, the leading avatar widget (`.app-composer-chip-lead`) owns
+        // the pill's left cap (`border-top-left-radius` + `padding-left`) and joins
+        // seamlessly onto `.app-mention-chip` so the combined pill matches Read mode.
+        const leadEl = mentionEl.previousElementSibling?.classList.contains("app-composer-chip-lead")
+          ? (mentionEl.previousElementSibling as HTMLElement)
+          : null;
         const mentionStyle = getComputedStyle(mentionEl);
+        const leftCapStyle = leadEl ? getComputedStyle(leadEl) : mentionStyle;
         const mention = {
           color: mentionStyle.getPropertyValue("color"),
           "background-color": mentionStyle.getPropertyValue("background-color"),
           "font-weight": mentionStyle.getPropertyValue("font-weight"),
-          "border-top-left-radius": mentionStyle.getPropertyValue("border-top-left-radius"),
+          "border-top-left-radius": leftCapStyle.getPropertyValue("border-top-left-radius"),
           "border-top-right-radius": mentionStyle.getPropertyValue("border-top-right-radius"),
-          "padding-left": mentionStyle.getPropertyValue("padding-left"),
+          "padding-left": leftCapStyle.getPropertyValue("padding-left"),
           "padding-right": mentionStyle.getPropertyValue("padding-right"),
         };
         const codeContainerSel = root.querySelector(".message-code-block") ? ".message-code-block" : "pre";
@@ -454,17 +483,17 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     // 2. Single-click block 2 below it (simulating a realistic mouse hold >0ms between mousedown and mouseup).
     await secondRow.locator(".rich-message").click({ position: { x: 40, y: 12 }, delay: 60 });
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(secondRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
 
-    // 3. Single-click the tail area below the last block while the last block is still in edit mode:
-    //    closes the block edit and opens the tail input box in one click.
+    // 3. Single-click the tail area below the last block while the last block is still focused:
+    //    blurs the block and opens the tail input box in one click.
     const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
     await tailTrigger.click({ delay: 60 });
     const tailEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
     await expect(tailEditor).toBeVisible();
     await expect(tailEditor).toBeFocused();
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(secondRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
 
     // 4. After closing the tail input box via Escape, clicking open space below the last line reopens it in one click.
     await page.keyboard.press("Escape");

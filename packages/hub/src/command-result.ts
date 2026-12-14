@@ -5,6 +5,7 @@ import {
   type CommandResultConnectorReceipt,
   type CommandResultInterrupt,
   type CommandResultNote,
+  type CommandResultReusedInstance,
 } from "@xmatrix/protocol";
 import { publishChannelMessageCommandResult } from "./channel-live-judgment";
 import {
@@ -17,11 +18,12 @@ import {
 } from "./product-agent-model-effort";
 import type { Env } from "./types";
 
-/** What one recording says: every statement's outcome, one note, interrupted live Instances, or a connector receipt. */
+/** What one recording says: every statement's outcome, one note, interrupted live Instances, reused Instances, or a connector receipt. */
 export type CommandResultEntry =
   | { controls: readonly AgentControlOutcomeRecord[] }
   | { note: Omit<CommandResultNote, "id" | "at"> }
   | { interrupts: readonly Omit<CommandResultInterrupt, "at">[] }
+  | { reusedInstances: readonly Omit<CommandResultReusedInstance, "at">[] }
   | { connectorReceipt: Omit<CommandResultConnectorReceipt, "at"> };
 
 export interface CommandResultDependencies {
@@ -91,9 +93,11 @@ export async function recordCommandResult(env: Env, input: {
     ? { controls: input.entry.controls }
     : "interrupts" in input.entry
       ? { interrupts: input.entry.interrupts.map((item) => ({ ...item, at })) }
-      : "connectorReceipt" in input.entry
-        ? { connectorReceipt: { ...input.entry.connectorReceipt, at } }
-        : { note: { ...input.entry.note, at } };
+      : "reusedInstances" in input.entry
+        ? { reusedInstances: input.entry.reusedInstances.map((item) => ({ ...item, at })) }
+        : "connectorReceipt" in input.entry
+          ? { connectorReceipt: { ...input.entry.connectorReceipt, at } }
+          : { note: { ...input.entry.note, at } };
   const annotation = await (dependencies.annotate ?? postgresMessageSystemAnnotation)(env, {
     channelId: input.channelId,
     ...(input.spaceId ? { spaceId: input.spaceId } : {}),

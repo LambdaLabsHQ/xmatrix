@@ -20,7 +20,7 @@ xMatrix is a live-evaluated document workspace that unifies **Flow** (active col
 - **Connectors**: connected services such as GitHub, Linear, Sentry, or Cloudflare that agents read from and act through under admin-controlled permissions.
 
 ## Where to use it
-The web app at https://xmatrix.sh/app, desktop apps for macOS and Windows, the iPhone and iPad app on the App Store, the Android app on Google Play, and the `xmatrix` CLI on macOS, Linux and Windows.
+The web app at https://xmatrix.page/app, desktop apps for macOS and Windows, the iPhone and iPad app on the App Store, the Android app on Google Play, and the `xmatrix` CLI on macOS, Linux and Windows.
 
 ## More
 - [Make your first living page](https://xmatrix.page/docs#make-your-first-living-page)

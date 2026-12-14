@@ -3,6 +3,7 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { useChannelReadCounts, type ChannelReadCounts } from "./channel-read-counts";
 import { useRealtimeChannel } from "./realtime-channels";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { MobileInlineActions } from "./mobile-inline-actions";
@@ -39,7 +40,6 @@ import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_H
 import {
   ChannelPinState,
   type ChannelPinLookup,
-  readStoredDesktopChannelDetailsOpen,
   readStoredDesktopSidebarWidth,
   usePointerFirstSelect,
   useStableCallback,
@@ -85,14 +85,18 @@ import {
   channelHasUnreadMention,
   channelUnreadCount,
   rowUnreadCount,
-  channelUnreadMentionJumpId,
   rankCatalogChannels,
 } from "./workspace-shell-helpers-extra";
 
-import { ChannelRowPreview } from "./channel-row-preview";
+import {
+  ChannelRowPreview,
+  channelWaitsOnReader,
+  resolveChannelRowJumpTarget,
+  rowPreviewChannel,
+} from "./channel-row-preview";
 import { useChannelAsTimelineShows } from "./presented-channel-tail";
 import { MentionMark } from "./mention-mark";
-import { CONVERSATION_QUERY, INTAKE_QUERY, type SpaceChannelCatalog } from "./use-channel-catalog-paging";
+import { CONVERSATION_QUERY, INTAKE_QUERY, useCatalogPage, type SpaceChannelCatalog } from "./use-channel-catalog-paging";
 
 import {
   dockTabOf,
@@ -101,6 +105,7 @@ import {
   SPLIT_TOOL_VIEWS,
   viewLabels,
   type AppView,
+  type ChannelNavigationOptions,
 } from "./workspace-shell-navigation";
 
 import {
@@ -230,7 +235,7 @@ export type ChannelSidebarProps = {
   loading: boolean;
   error: string | null;
   view: AppView;
-  readCounts: Record<string, number>;
+  readCounts: ChannelReadCounts;
   mentionClearedAt: Record<string, number>;
   pinState: ChannelPinState;
   readCountsBaselineReady: boolean;
@@ -245,7 +250,7 @@ export type ChannelSidebarProps = {
   onMarkDone: (channelId: string) => void;
   onCopyChannelLink: (channel: ChannelSnapshot) => Promise<void>;
   onSelectSpace: (spaceId: string) => void;
-  onSelect: (channelId: string, messageId?: string) => void;
+  onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
   catalogPaging: SpaceChannelCatalog;
   /** Durable catalog rows, painted until this Space's live answer arrives. */
   fallbackChannels?: readonly ChannelSnapshot[];
@@ -271,7 +276,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   loading,
   error,
   view,
-  readCounts,
+  readCounts: countsStore,
   mentionClearedAt,
   pinState,
   readCountsBaselineReady,
@@ -294,6 +299,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   linkedChannelIds,
   onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
+  const readCounts = useChannelReadCounts(countsStore);
   const [unifiedMarkAllArmed, setUnifiedMarkAllArmed] = useMarkAllDoneArmed();
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: ChannelSnapshot;
@@ -301,7 +307,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     y: number;
     state: "idle" | "copied" | "failed";
   } | null>(null);
-  const rootCatalogPage = catalogPaging.page(CONVERSATION_QUERY);
+  const rootCatalogPage = useCatalogPage(catalogPaging, CONVERSATION_QUERY);
   useEffect(() => {
     void catalogPaging.load(CONVERSATION_QUERY);
   }, [catalogPaging]);
@@ -312,7 +318,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       ?.find((member) => member.userId === currentUserId)?.role;
     return role === "owner" || role === "admin";
   }, [currentSpaceId, currentUserId, spaces]);
-  const intakeCatalogPage = catalogPaging.page(INTAKE_QUERY);
+  const intakeCatalogPage = useCatalogPage(catalogPaging, INTAKE_QUERY);
   // After the conversations themselves: intake never delays the first list.
   const conversationsLoaded = rootCatalogPage.loaded;
   useEffect(() => {
@@ -350,15 +356,23 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   );
 
   const unifiedDesktop = Boolean(memorySection);
-  const { orderedUnifiedFlows, waitingUnifiedFlows } = useMemo(() => {
+  const { orderedUnifiedFlows, waitingUnifiedFlows, lastPinnedBoundaryChannelId } = useMemo(() => {
     if (!unifiedDesktop) {
-      return { orderedUnifiedFlows: visibleChannels, waitingUnifiedFlows: [] as ChannelSnapshot[] };
+      return {
+        orderedUnifiedFlows: visibleChannels,
+        waitingUnifiedFlows: [] as ChannelSnapshot[],
+        lastPinnedBoundaryChannelId: null as string | null,
+      };
     }
-    const { orderedChannels, waitingChannels } = orderUnifiedDesktopFlowChannels({
+    const { orderedChannels, waitingChannels, lastPinnedBoundaryChannelId: boundaryId } = orderUnifiedDesktopFlowChannels({
       channels: visibleChannels,
       pinnedChannelIds: channelPinLookup.pinnedChannelIds,
     });
-    return { orderedUnifiedFlows: orderedChannels, waitingUnifiedFlows: waitingChannels };
+    return {
+      orderedUnifiedFlows: orderedChannels,
+      waitingUnifiedFlows: waitingChannels,
+      lastPinnedBoundaryChannelId: boundaryId,
+    };
   }, [channelPinLookup.pinnedChannelIds, unifiedDesktop, visibleChannels]);
   const displayedChannels = unifiedDesktop ? orderedUnifiedFlows : visibleChannels;
 
@@ -445,9 +459,14 @@ export const ChannelSidebar = memo(function ChannelSidebar({
      re-renders the rows it concerns instead of the whole list. */
   const selectConversationRow = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    onSelect(channel.id, channelUnreadMentionJumpId(channel, events, mentionClearedAt, unreadCount));
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
-  const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => onSelect(channel.id));
+  const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => {
+    invokeChannelRowSelect(channel, { onSelect, hasUnreadMention: false });
+  });
   const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => onTogglePinned(channel.id));
   const markDoneRow = useStableCallback((channel: ChannelSnapshot) => onMarkDone(channel.id));
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());
@@ -509,6 +528,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         readCountsBaselineReady={readCountsBaselineReady}
         hasUnreadMention={hasUnreadMention}
         isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
+        pinnedSectionEnd={unifiedDesktop && channel.id === lastPinnedBoundaryChannelId}
         onSelect={selectConversationRow}
         onTogglePinned={togglePinnedRow}
         onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
@@ -670,7 +690,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
                   <button
                     type="button"
                     onClick={unifiedMarkAllDone.onClick}
-                    className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                    className="border-0! bg-transparent! px-0 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
                   >
                     {unifiedMarkAllDone.label}
                   </button>
@@ -915,7 +935,7 @@ export function SidebarSpaceHeader({
         onClick={onClick}
         className="app-space-switcher-action flex min-w-0 flex-1 flex-col items-center gap-1 border-transparent! bg-transparent! text-[11.5px] font-semibold text-[var(--app-panel-ink-muted)]! shadow-none! backdrop-blur-none! hover:text-[var(--app-panel-ink)]! focus-visible:text-[var(--app-panel-ink)]! disabled:opacity-50"
       >
-        <LiquidGlassPill as="span" className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full text-[var(--app-panel-ink)]">
+        <LiquidGlassPill as="span" enabled={open || closing} fill={open || closing} className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full text-[var(--app-panel-ink)]">
           {icon}
         </LiquidGlassPill>
         <span className="truncate">{label}</span>
@@ -1057,20 +1077,23 @@ export function SidebarSpaceHeader({
 export { SpaceAvatar, spaceAvatarStyle, spaceDisambiguatorId } from "./workspace-shell-chrome";
 import { SpaceAvatar, spaceDisambiguatorId } from "./workspace-shell-chrome";
 
-/** The conversation holds a mention, reply or broadcast its reader has not dealt with. */
-export function channelWaitsOnReader(channel: ChannelSnapshot): boolean {
-  return (channel.attention?.unreadAttentionCount ?? 0) > 0;
+function invokeChannelRowSelect(
+  channel: ChannelSnapshot,
+  params: {
+    readonly onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
+    readonly hasUnreadMention: boolean;
+  },
+): void {
+  const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention: params.hasUnreadMention });
+  params.onSelect(
+    channel.id,
+    target?.messageId,
+    target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
+  );
 }
 
-/**
- * A conversation that waits on the reader previews the message that waits,
- * who is waiting and on what, rather than whatever was said last.
- */
-function rowPreviewChannel(channel: ChannelSnapshot): ChannelSnapshot {
-  const waiting = channel.attention?.lastMessage;
-  return channelWaitsOnReader(channel) && waiting && waiting.messageId === channel.attention?.lastMessageId
-    ? { ...channel, lastMessage: waiting } : channel;
-}
+/** The conversation holds a mention, reply or broadcast its reader has not dealt with. */
+export { channelWaitsOnReader };
 
 /**
  * A conversation list's sections: the conversations waiting on the reader
@@ -1226,10 +1249,8 @@ export function StartupShell({
      when the shell lands. The server cannot read it: the first frame uses the
      default and the stored width replaces it before the hydrated paint. */
   const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   useLayoutEffect(() => {
     setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
-    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
   }, []);
   if (isExtensionCompanion()) {
     return (
@@ -1265,7 +1286,7 @@ export function StartupShell({
       {desktopFrameClass === "xmatrix-desktop-windows" && (
         <div className="app-windows-caption-band" aria-hidden="true" />
       )}
-      <div className="app-ambient pointer-events-none fixed inset-0" />
+      <div className="app-ambient pointer-events-none absolute inset-0" />
       {showMobileTabDock && <MobileTabDock activeView={dockView} disabled onChangeView={inert} />}
       {/* Rail and sidebar keep the desktop silhouette so the signed-in
           shell drops in without a layout jump. */}
@@ -1288,9 +1309,6 @@ export function StartupShell({
             <div className="flex min-h-0 flex-1 flex-col" data-testid="page-tree">
               <div className="app-band-header flex items-center px-5 pt-3 pb-2">
                 <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Memory</span>
-              </div>
-              <div className="pointer-events-none" aria-hidden>
-                <ListCreate action={{ label: "New memory", onCreate: inert, disabled: true }} />
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto pb-4">
                 <PageListSkeleton label="Loading memory" rows={6} />
@@ -1358,16 +1376,11 @@ export function StartupShell({
               {/* The desktop Channel shell, matching WorkspaceShellView's own header,
                   reading column skeleton and docked details drawer so nothing jumps
                   when the signed-in shell lands. */}
-              <div
-                className={cn(
-                  "hidden min-h-0 min-w-0 flex-1 overflow-hidden md:flex",
-                  desktopDetailsOpen && "app-has-details-rail",
-                )}
-              >
+              <div className="app-has-details-rail hidden min-h-0 min-w-0 flex-1 overflow-hidden md:flex">
                 <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
                   <ChannelHeaderSkeleton />
                   <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
-                    <div className="app-message-timeline min-h-0 flex-1 overflow-hidden">
+                    <div className="app-message-timeline min-h-0 flex-1 overflow-hidden [scrollbar-gutter:stable]">
                       <MessageTimelineSkeleton reserveDesktopTail />
                     </div>
                   </div>
@@ -1375,7 +1388,7 @@ export function StartupShell({
                     <StartupStatus />
                   </div>
                 </section>
-                {desktopDetailsOpen && <ChannelDetailsSkeleton />}
+                <ChannelDetailsSkeleton />
               </div>
             </>
           ) : view === "pages" ? (
@@ -1489,6 +1502,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   displayChannel: catalogChannel,
   events,
   active,
+  pinned = false,
   badgeCount: listedBadgeCount,
   readCount,
   readCountsBaselineReady,
@@ -1500,6 +1514,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   /** This Channel's events only (`channelEventViews`), so other Channels' events do not re-render the row. */
   events: readonly ObservabilityEvent[];
   active: boolean;
+  pinned?: boolean;
   badgeCount: number;
   /** See `ChannelNavItemProps`: the row counts a message that has reached only it so far. */
   readCount?: number;
@@ -1641,6 +1656,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
       )}
       style={{ paddingLeft: `${channelRowIndentPx(0)}px` }}
       data-mobile-channel-row-id={displayChannel.id}
+      data-pinned={pinned ? "true" : undefined}
       data-unread-mention={hasMention ? "true" : undefined}
       aria-label={`Open #${channelTitle(displayChannel)}`}
       onClick={(event) => {
@@ -1697,7 +1713,14 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
           line, who said what, who is here and what is unread on the second. */}
       <span className={CHANNEL_ROW_TITLE_LINE_CLASS_NAME}>
         <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
-          <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
+          {pinned ? (
+            <Pin
+              className="mr-1 size-3 shrink-0 self-center rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+              aria-hidden="true"
+            />
+          ) : (
+            <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
+          )}
           <span className={cn("app-mobile-chat-title", CHANNEL_ROW_NAME_CLASS_NAME)}>
             {channelTitle(displayChannel)}
           </span>
@@ -1794,7 +1817,7 @@ export function MobileChannelChatList({
   pinState,
   selectedChannelId,
   pendingChannelId = null,
-  readCounts,
+  readCounts: countsStore,
   mentionClearedAt,
   readCountsBaselineReady,
   events,
@@ -1814,7 +1837,7 @@ export function MobileChannelChatList({
   /** Tapped while the list was still the cold-start catalog; opens once the
       authenticated channel lands, and stays highlighted until it does. */
   pendingChannelId?: string | null;
-  readCounts: Record<string, number>;
+  readCounts: ChannelReadCounts;
   mentionClearedAt: Record<string, number>;
   readCountsBaselineReady: boolean;
   events: ObservabilityEvent[];
@@ -1826,14 +1849,15 @@ export function MobileChannelChatList({
   /** The reader is done with what waits on them in this conversation. */
   onMarkDone: (channelId: string) => void;
   onCopyChannelLink: (channel: ChannelSnapshot) => Promise<void>;
-  onSelect: (channelId: string, messageId?: string) => void;
+  onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
 }) {
+  const readCounts = useChannelReadCounts(countsStore);
   const [actionChannelId, setActionChannelId] = useState<string | null>(null);
   const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
   useEffect(() => {
     setEarlierFlowsOpen(false);
   }, [currentSpaceId]);
-  const page = catalogPaging.page(CONVERSATION_QUERY);
+  const page = useCatalogPage(catalogPaging, CONVERSATION_QUERY);
   useEffect(() => {
     void catalogPaging.load(CONVERSATION_QUERY);
   }, [catalogPaging]);
@@ -1852,7 +1876,10 @@ export function MobileChannelChatList({
   const closeChannelActions = useCallback(() => setActionChannelId(null), []);
   const openConversation = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    onSelect(channel.id, channelUnreadMentionJumpId(channel, events, mentionClearedAt, unreadCount));
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
   const openConversationActions = useCallback((channel: ChannelSnapshot) => setActionChannelId(channel.id), []);
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());
@@ -1930,6 +1957,7 @@ export function MobileChannelChatList({
                       active={channel.id === selectedChannelId
                         || channel.id === actionChannelId
                         || channel.id === pendingChannelId}
+                      pinned={pinnedChannelIds.has(channel.id)}
                       badgeCount={Math.max(unreadCount, channel.attention?.unreadAttentionCount || 0)}
                       readCount={readCounts[channel.id]}
                       readCountsBaselineReady={readCountsBaselineReady}
@@ -2003,6 +2031,8 @@ function ChannelCatalogPageSentinel({
   onVisible: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onVisibleRef = useRef(onVisible);
+  onVisibleRef.current = onVisible;
   // A page-1 refresh also sets loading. A channel-shaped skeleton here reads
   // as a new conversation flickering in. Wait, then a single quiet line.
   const showSkeleton = useEmptySurfaceSkeleton(loading);
@@ -2010,11 +2040,11 @@ function ChannelCatalogPageSentinel({
     const element = ref.current;
     if (!element || loading || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) onVisible();
+      if (entries.some((entry) => entry.isIntersecting)) onVisibleRef.current();
     }, { rootMargin: "160px" });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [loading, onVisible]);
+  }, [loading]);
   return (
     <div ref={ref}>
       {showSkeleton ? (
@@ -2041,6 +2071,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   readCountsBaselineReady,
   hasUnreadMention = false,
   isPinnedRoot,
+  pinnedSectionEnd = false,
   onSelect,
   onTogglePinned,
   onMarkDone,
@@ -2064,6 +2095,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
       enabled={active}
       fill={active}
       data-channel-row-id={channel.id}
+      data-pinned={isPinnedRoot ? "true" : undefined}
+      data-pinned-boundary={unifiedDesktop && pinnedSectionEnd ? "true" : undefined}
       data-unread-mention={hasUnreadMention ? "true" : undefined}
       data-linked-peer={unifiedDesktop && linkedPeer ? "true" : undefined}
       data-waiting={unifiedDesktop && waitsOnReader ? "true" : undefined}
@@ -2072,6 +2105,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         CHANNEL_CHAT_ROW_CLASS_NAME,
         unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
         unifiedDesktop && active && "[--app-row-title-weight:670]",
+        !active && isPinnedRoot && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
       style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
@@ -2089,6 +2123,13 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         {unifiedDesktop && waitsOnReader && (
           <span
             className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[oklch(0.53_0.135_65)] shadow-[0_0_0_2.5px_oklch(0.54_0.13_66/0.14)]"
+            aria-hidden="true"
+          />
+        )}
+        {unifiedDesktop && isPinnedRoot && !waitsOnReader && (
+          <Pin
+            data-channel-pin-mark="true"
+            className="pointer-events-none absolute top-1/2 -left-[18px] size-[11px] -translate-y-1/2 rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
             aria-hidden="true"
           />
         )}
@@ -2153,42 +2194,71 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             onMarkDone(channel);
           }}
           className={cn(
-            "flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+            "relative z-0 flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
             unifiedDesktop
               ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
               : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
           )}
         >
           <CheckCheck className="size-3.5" />
-        </button>}<button
-          type="button"
-          data-channel-row-action="true"
-          aria-label={pinActionLabel}
-          title={pinActionLabel}
-          onClick={(event) => {
-            event.stopPropagation();
-            onTogglePinned(channel);
-          }}
-          className={cn(
-            "group/pin-toggle relative flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-            isPinnedRoot
-              ? "text-sidebar-accent-foreground"
-              : unifiedDesktop
+        </button>}{isPinnedRoot ? (
+          <button
+            type="button"
+            data-channel-row-action="true"
+            aria-label={pinActionLabel}
+            title={pinActionLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePinned(channel);
+            }}
+            className="group/pin-toggle relative z-0 inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]"
+          >
+            {unifiedDesktop ? (
+              <span className="inline-flex h-[18px] items-center gap-1 rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] px-1.5 text-[10.5px] leading-none font-semibold tracking-[0.01em] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
+                <span className="inline-flex items-center gap-1 group-focus-visible/pin-toggle:hidden group-hover/pin-toggle:hidden">
+                  <Pin className="size-2.5 shrink-0 rotate-45 fill-current" aria-hidden="true" />
+                  <span aria-hidden="true">Pinned</span>
+                </span>
+                <span className="hidden items-center gap-1 group-focus-visible/pin-toggle:inline-flex group-hover/pin-toggle:inline-flex">
+                  <PinOff className="size-2.5 shrink-0" aria-hidden="true" />
+                  <span aria-hidden="true">Unpin</span>
+                </span>
+              </span>
+            ) : (
+              <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
+                <Pin className="size-3 rotate-45 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
+                <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
+              </span>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-channel-row-action="true"
+            aria-label={pinActionLabel}
+            title={pinActionLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePinned(channel);
+            }}
+            className={cn(
+              "group/pin-toggle relative z-0 flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+              unifiedDesktop
                 ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
                 : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
-          )}
-        >
-          <Pin
-            className={cn(
-              "size-3.5 transition-opacity",
-              isPinnedRoot && "group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0"
             )}
-          />
-          {isPinnedRoot && (
-            <PinOff className="absolute size-3.5 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" />
-          )}
-        </button></>}
+          >
+            <Pin className="size-3.5" aria-hidden="true" />
+          </button>
+        )}</>}
       />
+      {unifiedDesktop && pinnedSectionEnd && (
+        <span
+          aria-hidden="true"
+          data-channel-pin-divider="true"
+          className="pointer-events-none absolute right-3 bottom-0 left-[var(--app-channel-row-start,38px)] h-px bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_12%,transparent)]"
+        />
+      )}
     </LiquidGlassPill>
   );
 });

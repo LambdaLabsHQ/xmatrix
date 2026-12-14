@@ -202,11 +202,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
 
-    const afterAttach = await readCaret();
-    expect(afterAttach.activeEditor).toBe("edit");
-    expect(afterAttach.rowIdx).toBe(1);
-    expect(afterAttach.colIdx).toBe(2);
-    expect(afterAttach.hasTailSlot).toBe(false);
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 1, colIdx: 2, hasTailSlot: false });
 
     // 2. Type into that cell and wait past pause auto-commit.
     await page.keyboard.type("已确认");
@@ -247,17 +243,15 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     expect(afterVoice.cellText).toBe("已确认语音补充");
     expect(afterVoice.hasTailSlot).toBe(false);
 
-    // 4. Close editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
+    // 4. Blur editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
     await page.keyboard.press("Escape");
-    await expect(editEditor).toHaveCount(0);
+    await expect(tableRow.locator('[data-live-block-focused="true"]')).toHaveCount(0);
     const emptyCellRow2 = tableRow.locator("tbody tr:has(td)").nth(1).locator("td").nth(1);
     await emptyCellRow2.click();
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
-    const row2Caret = await readCaret();
-    expect(row2Caret.rowIdx).toBe(2);
-    expect(row2Caret.colIdx).toBe(1);
-    expect(row2Caret.hasTailSlot).toBe(false);
+    await expect(editEditor).toBeFocused();
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 2, colIdx: 1, hasTailSlot: false });
 
     // 5. Unified floating table toolbar (shared with Memory) appears and can add a row in place.
     const tableTools = tableRow.getByTestId("live-block-table-tools");

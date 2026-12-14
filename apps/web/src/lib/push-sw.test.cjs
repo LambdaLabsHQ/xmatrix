@@ -6,49 +6,88 @@ const vm = require("node:vm");
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "../../public/push-sw.js"), "utf8");
 
-function loadWorker({ cachedShell, freshShell }) {
+function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLine = true } = {}) {
   const listeners = new Map();
   const store = new Map(cachedShell ? [["/app", cachedShell]] : []);
   const fetched = [];
-  const response = (body) => ({
-    ok: true,
-    type: "basic",
+  const putCalls = [];
+  const clientMessages = [];
+  const response = (body, { status = 200, type = "basic", contentType = "text/html" } = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    type,
     body,
-    headers: { get: () => "text/html" },
-    clone() { return response(body); },
+    headers: { get: () => contentType },
+    clone() { return response(body, { status, type, contentType }); },
   });
+  const keyOf = (key) => (typeof key === "string" ? key : key.url);
   const context = {
     URL,
+    Response,
+    Map,
+    Set,
+    Promise,
+    Date,
+    setTimeout,
+    clearTimeout,
     self: {
       location: { origin: "https://beta.xmatrix.sh" },
+      navigator: { onLine },
+      clients: {
+        matchAll: async () => [{ postMessage: (msg) => clientMessages.push(msg) }],
+        claim: async () => {},
+      },
       addEventListener: (type, listener) => listeners.set(type, listener),
     },
     caches: {
       open: async () => ({
-        match: async (key) => (store.has(key) ? response(store.get(key)) : undefined),
-        put: async (key, value) => { store.set(key, value.body); },
+        match: async (key) => {
+          const k = keyOf(key);
+          return store.has(k) ? response(store.get(k)) : undefined;
+        },
+        put: async (key, value) => {
+          const k = keyOf(key);
+          putCalls.push({ key: k, status: value.status });
+          if (putError) throw putError;
+          store.set(k, value.body);
+        },
+        keys: async () => [...store.keys()],
+        delete: async (key) => store.delete(keyOf(key)),
       }),
     },
     Request: class { constructor(url) { this.url = url; } },
-    fetch: async (request) => {
-      fetched.push(typeof request === "string" ? request : request.url);
+    fetch: async (request, init) => {
+      fetched.push({ url: typeof request === "string" ? request : request.url, init });
+      if (fetchImpl) return fetchImpl(request, init);
       return response(freshShell);
     },
   };
   vm.runInNewContext(SOURCE, context);
-  const navigate = async (cache) => {
+  const dispatch = async (req) => {
     let responded = null;
     const waits = [];
     listeners.get("fetch")({
-      request: { method: "GET", url: "https://beta.xmatrix.sh/app", mode: "navigate", cache },
+      request: req,
       respondWith: (promise) => { responded = promise; },
-      waitUntil: (promise) => waits.push(promise),
+      waitUntil: (promise) => waits.push(Promise.resolve(promise)),
     });
     const result = await responded;
     await Promise.all(waits);
+    return result;
+  };
+  const navigate = async (cache) => {
+    const result = await dispatch({ method: "GET", url: "https://beta.xmatrix.sh/app", mode: "navigate", cache });
     return result.body;
   };
-  return { navigate, fetched, store };
+  const fetchStatic = (pathname, opts = {}) =>
+    dispatch({
+      method: "GET",
+      url: `https://beta.xmatrix.sh${pathname}`,
+      mode: "cors",
+      credentials: "same-origin",
+      ...opts,
+    });
+  return { navigate, fetchStatic, fetched, putCalls, clientMessages, store, response };
 }
 
 test("an ordinary open serves the cached shell at once and refreshes it behind", async () => {
@@ -63,4 +102,88 @@ test("a reload the person asks for (\u2318R no-cache, hard reload) gets the live
     assert.equal(await worker.navigate(mode), "new", `${mode} reload must reach the network`);
     assert.equal(worker.store.get("/app"), "new");
   }
+});
+
+test("Cache.put NetworkError never breaks static chunk delivery or shell navigation", async () => {
+  const putError = Object.assign(
+    new Error("Failed to execute 'put' on 'Cache': Cache.put() encountered a network error"),
+    { name: "NetworkError" },
+  );
+  const worker = loadWorker({
+    freshShell: "<html>shell</html>",
+    putError,
+    fetchImpl: async (req) => {
+      const url = typeof req === "string" ? req : req.url;
+      if (url.includes("/_next/static/")) {
+        return worker.response("export const chunk = 1;", { contentType: "application/javascript" });
+      }
+      return worker.response("<html>shell</html>");
+    },
+  });
+
+  const staticRes = await worker.fetchStatic("/_next/static/chunks/app-12345678.js");
+  assert.equal(staticRes.body, "export const chunk = 1;");
+  assert.equal(await worker.navigate("reload"), "<html>shell</html>");
+  assert.equal(worker.putCalls.length, 2);
+});
+
+test("deduplicates concurrent static chunk fetches and skips non-200 Cache.put", async () => {
+  let resolveFetch;
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const worker = loadWorker({
+    fetchImpl: () => new Promise((resolve) => { resolveFetch = resolve; markStarted(); }),
+  });
+
+  const p1 = worker.fetchStatic("/_next/static/chunks/main-abcdef12.js");
+  const p2 = worker.fetchStatic("/_next/static/chunks/main-abcdef12.js");
+  await started;
+  resolveFetch(worker.response("chunk-body", { contentType: "application/javascript" }));
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(worker.fetched.length, 1);
+  assert.equal(worker.putCalls.length, 1);
+  assert.equal(r1.body, "chunk-body");
+  assert.equal(r2.body, "chunk-body");
+
+  const partialWorker = loadWorker({
+    fetchImpl: async () => partialWorker.response("partial", { status: 206, contentType: "application/javascript" }),
+  });
+  const partialRes = await partialWorker.fetchStatic("/_next/static/chunks/part-abcdef12.js");
+  assert.equal(partialRes.status, 206);
+  assert.equal(partialWorker.putCalls.length, 0);
+});
+
+test("retries a transient static chunk failure once and relays throttled SW_ERROR only on persistent failure", async () => {
+  let attempts = 0;
+  const recovering = loadWorker({
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("Failed to fetch");
+      return recovering.response("recovered", { contentType: "application/javascript" });
+    },
+  });
+  const ok = await recovering.fetchStatic("/_next/static/chunks/retry-1234abcd.js");
+  assert.equal(attempts, 2);
+  assert.equal(ok.body, "recovered");
+  assert.equal(recovering.clientMessages.length, 0);
+
+  const failing = loadWorker({
+    fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+  });
+  const errRes = await failing.fetchStatic("/_next/static/chunks/broken-1234abcd.js");
+  assert.equal(errRes.type, "error");
+  assert.equal(failing.fetched.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(failing.clientMessages)), [
+    { type: "SW_ERROR", kind: "static_asset_fetch_failed", path: "/_next/static/chunks/broken-1234abcd.js" },
+  ]);
+
+  // Same path within cooldown is throttled; aborted client request skips retry and reporting.
+  await failing.fetchStatic("/_next/static/chunks/broken-1234abcd.js");
+  assert.equal(failing.clientMessages.length, 1);
+
+  const ac = new AbortController();
+  ac.abort();
+  const aborted = await failing.fetchStatic("/_next/static/chunks/aborted-1234abcd.js", { signal: ac.signal });
+  assert.equal(aborted.type, "error");
+  assert.equal(failing.clientMessages.length, 1);
 });

@@ -3,7 +3,8 @@ import { columns, report, request } from "./gcp-common";
 import { record } from "./event-format";
 
 const APIS = ["appoptimize.googleapis.com", "cloudbilling.googleapis.com", "bigquery.googleapis.com", "cloudasset.googleapis.com",
-  "cloudresourcemanager.googleapis.com", "run.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "apikeys.googleapis.com",
+  "cloudresourcemanager.googleapis.com", "compute.googleapis.com", "dns.googleapis.com", "iap.googleapis.com",
+  "osconfig.googleapis.com", "run.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "apikeys.googleapis.com",
   "calendar-json.googleapis.com", "searchconsole.googleapis.com", "siteverification.googleapis.com",
   "androidpublisher.googleapis.com", "playdeveloperreporting.googleapis.com"];
 
@@ -18,7 +19,8 @@ export const GCP_SERVICE_ACTIONS: Record<string, ConnectorAction> = {
   read_api_status: {
     effect: "read", requires: ["oauthToken"], parse: apiTarget,
     async execute({ credentials }, input) {
-      const result = await request(credentials, `https://serviceusage.googleapis.com/v1/projects/${input.project}/services/${input.api}`);
+      /* Service Usage returns the full API descriptor (hundreds of KB for Compute Engine) unless projected to name,state. */
+      const result = await request(credentials, `https://serviceusage.googleapis.com/v1/projects/${input.project}/services/${input.api}?fields=name,state`);
       return report("Google Cloud API status", [columns(result.name, result.state)], {});
     },
   },

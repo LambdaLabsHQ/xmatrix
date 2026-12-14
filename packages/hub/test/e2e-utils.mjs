@@ -36,7 +36,7 @@ const fileScopedWorkerStops = new Set();
 const PER_FILE_FD_LEAK_TOLERANCE = 32;
 const TEST_CLIENT_COMPATIBILITY_HEADERS = Object.freeze({
   "x-xmatrix-client-component": "app",
-  "x-xmatrix-client-version": "0.16.698",
+  "x-xmatrix-client-version": "5.0.2",
   "x-xmatrix-client-protocol": "2",
 });
 const TEST_CLIENT_VERSION = TEST_CLIENT_COMPATIBILITY_HEADERS["x-xmatrix-client-version"];
@@ -251,7 +251,7 @@ export function humanWsUrl(worker, userId) {
 function compatibleSocketUrl(worker, path, component, ownerUserId) {
   const url = new URL(`${wsUrl(worker)}${path}`);
   url.searchParams.set("x-xmatrix-client-component", component);
-  url.searchParams.set("x-xmatrix-client-version", "0.16.698");
+  url.searchParams.set("x-xmatrix-client-version", "5.0.2");
   url.searchParams.set("x-xmatrix-client-protocol", "2");
   if (ownerUserId) url.searchParams.set("owner", ownerUserId);
   return url.toString();

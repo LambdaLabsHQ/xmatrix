@@ -1,4 +1,4 @@
-import { boundedGitHubFactMessageId, nonEmptyFactString } from "./github-fact-common.js";
+import { boundedGitHubFactMessageId, isoFactTimestamp, nonEmptyFactString } from "./github-fact-common.js";
 
 /**
  * A fact GitHub reported about a followed workflow run or a commit's grouped
@@ -26,6 +26,8 @@ export interface GitHubWorkflowRunGroupEntry {
   status: GitHubWorkflowRunEntryStatus;
   verdict?: string;
   replacedByRunId?: number;
+  /** ISO-8601 UTC timestamp when this run attempt started (GitHub `run_started_at ?? created_at`). */
+  startedAt?: string;
 }
 
 export type GitHubWorkflowRunGroupFact = {
@@ -206,6 +208,7 @@ function parseGroupEntry(value: unknown): GitHubWorkflowRunGroupEntry | undefine
   const replacedByRunId = typeof record.replacedByRunId === "number" &&
     Number.isSafeInteger(record.replacedByRunId) && record.replacedByRunId > 0
     ? record.replacedByRunId : undefined;
+  const startedAt = isoFactTimestamp(record.startedAt);
   return {
     runId,
     ...(attempt ? { attempt } : {}),
@@ -213,6 +216,7 @@ function parseGroupEntry(value: unknown): GitHubWorkflowRunGroupEntry | undefine
     status: status as GitHubWorkflowRunEntryStatus,
     ...(verdict ? { verdict } : {}),
     ...(replacedByRunId ? { replacedByRunId } : {}),
+    ...(startedAt ? { startedAt } : {}),
   };
 }
 

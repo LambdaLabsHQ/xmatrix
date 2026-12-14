@@ -184,6 +184,7 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
   assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SITE_URL, "https://beta.acme.example");
   assert.equal(profileEnvironment(resolveProfile(profile(), env)).NEXT_PUBLIC_SITE_URL, "https://acme.example");
   assert.equal(renderHubConfig(hubBase, resolved).vars.APP_URL, "https://acme.example", "the Hub trusts only the app");
+  assert.equal(renderHubConfig(hubBase, resolved).vars.SHARE_SITE_URL, "https://acme-site.example", "the Hub learns the canonical share site origin");
 
   for (const origin of ["https://acme.example", "https://hub.acme.example", "https://beta.acme.example"]) {
     assert.throws(() => resolveProfile(profile({ web: { siteOrigin: origin, beta } }), env), /must be its own origin/u);
@@ -260,4 +261,189 @@ test("hub.authOrigin attaches a dedicated browser-auth domain while keeping HUB_
   const webEnv = profileEnvironment(resolved);
   assert.equal(webEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.acme.page");
   assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.sh");
+});
+
+test("web.legacyOrigins and web.beta.legacyOrigins keep previous domains mounted alongside the cutover origin", () => {
+  const resolved = resolveProfile(profile({
+    hub: {
+      origin: "https://hub.acme.sh",
+      authOrigin: "https://auth.acme.page",
+      vars: { AUTH_COOKIE_DOMAIN: ".acme.page", XMATRIX_EMAIL_FROM: "noreply@acme.sh" },
+    },
+    web: {
+      origin: "https://acme.page",
+      legacyOrigins: ["https://acme.sh"],
+      beta: {
+        workerName: "acme-web-beta",
+        origin: "https://beta.acme.page",
+        legacyOrigins: ["https://beta.acme.sh"],
+      },
+    },
+  }), env);
+  const webBase = { name: "xmatrix-web", main: "worker.mjs" };
+  const stableWeb = renderWebConfig(webBase, resolved, "web");
+  assert.deepEqual(stableWeb.routes, [
+    { pattern: "acme.page", custom_domain: true },
+    { pattern: "acme.sh", custom_domain: true },
+  ]);
+  assert.deepEqual(stableWeb.vars, {
+    XMATRIX_APP_ORIGIN: "https://acme.page",
+    XMATRIX_LEGACY_ORIGINS: "https://acme.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.sh",
+  });
+  const betaWeb = renderWebConfig(webBase, resolved, "web-beta");
+  assert.deepEqual(betaWeb.routes, [
+    { pattern: "beta.acme.page", custom_domain: true },
+    { pattern: "beta.acme.sh", custom_domain: true },
+  ]);
+  assert.deepEqual(betaWeb.vars, {
+    XMATRIX_APP_ORIGIN: "https://beta.acme.page",
+    XMATRIX_LEGACY_ORIGINS: "https://beta.acme.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.sh",
+  });
+  assert.equal(profileEnvironment(resolved, "web").NEXT_PUBLIC_SITE_URL, "https://acme.page");
+  assert.equal(profileEnvironment(resolved, "web").NEXT_PUBLIC_LEGACY_ORIGINS, "https://acme.sh");
+  assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_LEGACY_ORIGINS, "https://beta.acme.sh");
+  assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SHARE_SITE_URL, "https://acme.page");
+
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.page", legacyOrigins: "https://acme.sh" },
+  }), env), /web\.legacyOrigins must be a list of origins/u);
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.page", legacyOrigins: ["https://acme.page"] },
+  }), env), /web\.legacyOrigins\[0\] must be its own origin/u);
+});
+
+test("hub.legacyOrigins attaches transition Hub domains and derives LEGACY_HUB_URLS", () => {
+  const resolved = resolveProfile(profile({
+    hub: {
+      origin: "https://hub.acme.page",
+      authOrigin: "https://auth.acme.page",
+      legacyOrigins: ["https://hub.acme.sh"],
+      vars: { AUTH_COOKIE_DOMAIN: ".acme.page" },
+    },
+    web: {
+      origin: "https://acme.page",
+      legacyOrigins: ["https://acme.sh"],
+    },
+  }), env);
+  const renderedHub = renderHubConfig(hubBase, resolved);
+  assert.deepEqual(renderedHub.routes, [
+    { pattern: "hub.acme.page", custom_domain: true },
+    { pattern: "auth.acme.page", custom_domain: true },
+    { pattern: "hub.acme.sh", custom_domain: true },
+  ]);
+  assert.equal(renderedHub.vars.HUB_URL, "https://hub.acme.page");
+  assert.equal(renderedHub.vars.AUTH_URL, "https://auth.acme.page");
+  assert.equal(renderedHub.vars.LEGACY_HUB_URLS, "https://hub.acme.sh");
+
+  assert.throws(() => resolveProfile(profile({
+    hub: { legacyOrigins: ["https://hub.acme.example"] },
+  }), env), /hub\.legacyOrigins\[0\] must be its own origin/u);
+  assert.throws(() => resolveProfile(profile({
+    hub: { vars: { LEGACY_HUB_URLS: "https://hub.acme.sh" } },
+  }), env), /derived from the origins/u);
+});
+
+test("web.downloadOrigin and web.downloadPullOrigin configure CDN download and pull origins", () => {
+  const resolved = resolveProfile(profile({
+    web: {
+      origin: "https://acme.example",
+      downloadOrigin: "https://dl.acme.example",
+      downloadPullOrigin: "https://dl-origin.acme.example",
+      beta: {
+        workerName: "acme-web-beta",
+        origin: "https://beta.acme.example",
+        downloadOrigin: "https://dl-beta.acme.example",
+        downloadPullOrigin: "https://dl-origin-beta.acme.example",
+      },
+    },
+  }), env);
+  const stable = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web");
+  assert.deepEqual(stable.routes.map((route) => route.pattern), ["acme.example", "dl-origin.acme.example"]);
+  assert.equal(stable.vars.XMATRIX_RELEASE_DOWNLOAD_ORIGIN, "https://dl.acme.example");
+  assert.equal(stable.vars.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN, "https://dl-origin.acme.example");
+
+  const beta = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta");
+  assert.deepEqual(beta.routes.map((route) => route.pattern), ["beta.acme.example", "dl-origin-beta.acme.example"]);
+  assert.equal(beta.vars.XMATRIX_RELEASE_DOWNLOAD_ORIGIN, "https://dl-beta.acme.example");
+  assert.equal(beta.vars.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN, "https://dl-origin-beta.acme.example");
+
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.example", downloadOrigin: "https://acme.example" },
+  }), env), /web\.downloadOrigin must be its own origin/u);
+});
+
+test("external DNS only removes custom domains, preserving site, auth and legacy configuration", () => {
+  const source = profile({
+    hub: { authOrigin: "https://auth.acme.example", legacyOrigins: ["https://old-hub.acme.example"] },
+    web: { siteOrigin: "https://site.acme.example", legacyOrigins: ["https://old.acme.example"] },
+  });
+  const before = resolveProfile(source, env);
+  source.hub.externalDnsOrigins = ["https://hub.acme.example", "https://old-hub.acme.example"];
+  source.web.externalDnsOrigins = [{ env: "SITE" }, "https://old.acme.example"];
+  const after = resolveProfile(source, { ...env, SITE: "https://site.acme.example/" });
+  assert.deepEqual(renderHubConfig(hubBase, after), {
+    ...renderHubConfig(hubBase, before),
+    routes: [{ pattern: "auth.acme.example", custom_domain: true }],
+  });
+  assert.deepEqual(renderWebConfig({}, after), {
+    ...renderWebConfig({}, before),
+    routes: [{ pattern: "acme.example", custom_domain: true }],
+  });
+  assert.deepEqual(profileEnvironment(after), profileEnvironment(before));
+});
+
+test("external DNS must name distinct origins already owned by that Worker", () => {
+  const web = { workerName: "beta", origin: "https://beta.acme.example" };
+  const resolve = (externalDnsOrigins) => resolveProfile(profile({
+    web: { beta: { ...web, externalDnsOrigins } },
+  }), env);
+  assert.throws(() => resolve("https://beta.acme.example"), /web\.beta\.externalDnsOrigins must be a list/u);
+  assert.throws(() => resolve(["https://acme.example"]), /web\.beta\.externalDnsOrigins\[0\].*declared/u);
+  assert.throws(() => resolve([web.origin, "https://BETA.acme.example/"]), /externalDnsOrigins\[1\].*duplicate/u);
+  assert.throws(() => resolve([web.origin + "/app"]), /bare https origin/u);
+});
+
+test("hub.clientOrigin accelerates clients while Worker requests stay on the canonical Hub", () => {
+  const clientHub = {
+    origin: "https://hub.acme.sh",
+    clientOrigin: "https://hub.acme.page",
+    authOrigin: "https://auth.acme.page",
+    legacyOrigins: ["https://hub.acme.page"],
+    vars: { AUTH_COOKIE_DOMAIN: ".acme.page" },
+  };
+  const resolved = resolveProfile(profile({
+    hub: clientHub,
+    web: { origin: "https://acme.page", beta: { workerName: "acme-web-beta", origin: "https://beta.acme.page" } },
+  }), env);
+  assert.equal(renderHubConfig(hubBase, resolved).vars.HUB_URL, "https://hub.acme.sh");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
+  const webEnv = profileEnvironment(resolved, "web");
+  assert.equal(webEnv.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
+  assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.page");
+  assert.equal(webEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://hub.acme.sh");
+
+  assert.throws(() => resolveProfile(profile({
+    hub: { clientOrigin: "https://unmounted.acme.page" },
+  }), env), /hub\.clientOrigin must be hub\.origin or listed in hub\.legacyOrigins/u);
+});
+
+test("hubServiceBinding binds XMATRIX_HUB to the profile Hub Worker only where enabled", () => {
+  const resolved = resolveProfile(profile({
+    hub: { workerName: "acme-hub" },
+    web: {
+      origin: "https://acme.example",
+      beta: { workerName: "acme-web-beta", origin: "https://beta.acme.example", hubServiceBinding: true },
+    },
+  }), env);
+  const stable = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web");
+  const beta = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta");
+  assert.equal(stable.services, undefined);
+  assert.deepEqual(beta.services, [{ binding: "XMATRIX_HUB", service: "acme-hub" }]);
+
+  assert.throws(() => resolveProfile(profile({
+    web: { beta: { workerName: "acme-web-beta", origin: "https://beta.acme.example", hubServiceBinding: "yes" } },
+  }), env), /web\.beta\.hubServiceBinding must be a boolean/u);
 });

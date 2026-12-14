@@ -182,10 +182,6 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
       for (const span of messageReferenceSpans(message.body)) {
         if (span.kind !== "page") continue;
         referencedPageIds.add(span.pageId);
-        const blockId = span.blockId?.trim();
-        if (blockId) {
-          embeddedSectionKeys.add(memoryEmbedTargetKey(span.pageId, blockId));
-        }
       }
     }
   }
@@ -204,14 +200,16 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
     if (!entry.pageId || entry.pageId === excludePageId) continue;
 
     // Pages already rendered inline by a PageEditCard never need a second strip.
-    if (editedPageIds.has(entry.pageId)) continue;
+    if (!entry.quote && editedPageIds.has(entry.pageId)) continue;
 
     const trimmedBlockId = entry.blockId.trim();
-    if (trimmedBlockId) {
-      const key = memoryEmbedTargetKey(entry.pageId, trimmedBlockId);
-      if (embeddedSectionKeys.has(key)) continue;
-    } else if (referencedPageIds.has(entry.pageId)) {
-      continue;
+    if (!entry.quote) {
+      if (trimmedBlockId) {
+        const key = memoryEmbedTargetKey(entry.pageId, trimmedBlockId);
+        if (embeddedSectionKeys.has(key)) continue;
+      } else if (referencedPageIds.has(entry.pageId)) {
+        continue;
+      }
     }
 
     if (!lastMessage) {

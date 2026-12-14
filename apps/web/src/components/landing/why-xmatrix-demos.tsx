@@ -97,7 +97,7 @@ function RealPaperSheet({
     const target = hostRef.current;
     const container = containerRef.current;
     if (!target || !container) return;
-    renderPageDocument(markdown, target, REFERENCES);
+    renderPageDocument(markdown, target, REFERENCES, undefined, { compactTasks: true });
     const blocks = [...target.querySelectorAll<HTMLElement>("blockquote, li, p")].filter(
       (el) => !el.querySelector("li, p"),
     );
@@ -394,7 +394,7 @@ function ParallelWorkDemo({ step }: { step: number }) {
   useLayoutEffect(() => {
     const target = hostRef.current;
     if (!target) return;
-    renderPageDocument(mdLines, target, REFERENCES);
+    renderPageDocument(mdLines, target, REFERENCES, undefined, { compactTasks: true });
     const blocks = [...target.querySelectorAll<HTMLElement>("li > div > p")];
     blocks.forEach((el, idx) => {
       el.style.borderRadius = "6px";

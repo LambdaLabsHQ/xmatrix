@@ -118,6 +118,32 @@ select it with full access on the consent page, and check the account allows
 public OAuth apps. Connecting as a different Cloudflare user adds or replaces a
 different login and leaves the refused one in place. `put_dns` adds A, AAAA and CNAME records DNS-only unless
 the command ends in `proxied` (a Pages branch hostname needs the proxy).
+It still only adds missing records. For an existing record, start with
+`@cloudflare:list_dns:example.org CNAME beta` to get its ID. Prefix a zone with
+`<account id>/` to select an account. Use the exact zone for all changes.
+
+- `@cloudflare:update_dns:example.org CNAME beta <record id> {"ttl":3600,"proxied":false}`
+  patches only the supplied fields. `ttl` is 1 for automatic (required with proxy)
+  or 60–86400 seconds. Use `content` for the target and `priority` for MX.
+- `@cloudflare:upsert_dns:example.org CNAME beta {"content":"edge.example.net"}`
+  creates a missing record or updates one unique match. Multiple records with the
+  same name and type require an explicit ID via `update_dns`.
+- `@cloudflare:delete_dns:example.org CNAME beta <record id>` removes the named
+  record only. Repeating it with an absent ID does nothing.
+- `@cloudflare:read_zone_setting:example.org http3` reports the current value
+  and editability. `@cloudflare:update_zone_setting:example.org http3 off`
+  changes the entire zone. Supported settings are `http3`, `http2` and
+  `websockets`, each taking `on` or `off`.
+
+These writes use the Channel approval policy. The Hub rechecks the approved
+account, zone, target state and requested change before writing. A stale
+approval fails and a fresh command can be reviewed against the new state.
+DNS uses the existing DNS grants. Protocol settings require Zone Settings Read
+or Edit as appropriate. For OAuth, allow `zone-settings.read` and
+`zone-settings.write` in the Cloudflare client, then set
+`CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE=1` on the Hub and reconnect the
+affected login. Until then existing OAuth logins keep their current scopes.
+A connection using an API token can use its existing Zone Settings permissions.
 
 Nothing is configured in the Cloudflare dashboard. The Space's subscriptions
 are the authority for which notifications reach xMatrix:
@@ -196,9 +222,13 @@ authority for which apps report to xMatrix:
 
 Features are `version` (App Store version state), `build` (upload processed or
 failed), `beta` (external TestFlight state) and `feedback` (tester screenshot
-or crash); the default is `version build`. A delivery is deduplicated by
-Apple's event id, so an Automation can use
-`--on appstoreconnect:version:com.example.app`.
+or crash); the default is `version build feedback`. Incoming TestFlight
+`feedback` webhooks extract the Apple submission ID (`relationships.instance`),
+best-effort enrich build/device/OS/comment/screenshots without requesting tester
+PII, and emit typed CloudEvents for Norn (`AppStoreConnect.testflightFeedback`,
+`AppStoreConnect.testflightCrash`, `AppStoreConnect.testflightScreenshot`). A
+delivery is deduplicated by Apple's event id, so a Norn program can drive
+real-time fixes directly from TestFlight reports.
 
 Apple gives no API for creating the app record, answering App Privacy,
 accepting agreements, or replying to App Review. App records, privacy and
@@ -270,7 +300,7 @@ section, and none is ever shown again.
 | Bitbucket Cloud | `read_pull_request:<workspace/repo!5>` (read), `comment:<workspace/repo!5> <text>` |
 | Jira | `read_issue:<ENG-9>` (read), `comment:<ENG-9>`, `transition:<ENG-9> <status>` |
 | Vercel | `redeploy:<deployment id>` |
-| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>`, `send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>` |
+| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone> [<TYPE> <name>]`, `read_zone_setting:[<account id>/]<zone> <setting>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `update_dns:[<account id>/]<zone> <TYPE> <name> <id> <JSON>`, `upsert_dns:[<account id>/]<zone> <TYPE> <name> <JSON>`, `delete_dns:[<account id>/]<zone> <TYPE> <name> <id>`, `update_zone_setting:[<account id>/]<zone> <setting> on\|off`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>`, `send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>` |
 | App Store Connect | `api_operations:* [resource]`, `api_schema:<operation/schema> [field path]`, `api_read:<operation> {json}`, `api_plan:<operation> {json}` (reads), `api_write:<operation> {json}` (write); `list_apps:*`, `status:<bundle id>`, `builds:<bundle id> [version]`, `read_version:<bundle id> <version>`, `reviews:<bundle id> [unanswered]`, `sales:<bundle id>\|* [vendor=<vendor number>, kept after the first time] [by=day\|month] [days=…] [months=…]`, `read_app:<bundle id>`, `review_messages:<bundle id>`, `web_session:*` (reads), `create_version:<bundle id> <version> [release=after_approval\|manual]`, `set_metadata:<bundle id> <version> {json}`, `set_build:<bundle id> <version> <build number>`, `submit:<bundle id> <version>`, `cancel_submission:<bundle id> [platform]`, `subscriptions:<bundle id>`, `in_app_purchases:<bundle id>` (read), `submit_subscriptions:<bundle id> [product id …]`, `submit_in_app_purchases:<bundle id> [<product id> …]`, `release:<bundle id> <version> [phased]`, `pause_phased_release:<bundle id> <version>`, `resume_phased_release:<bundle id> <version>`, `complete_phased_release:<bundle id> <version>`, `reply_review:<review id> <text>`, `set_app_info:<bundle id> {json}`, `set_age_rating:<bundle id> {json}`, `set_price:<bundle id> free\|<amount> [territory]`, `set_availability:<bundle id> all\|<codes> [new=on\|off]`, `set_review_contact:<bundle id> <version> {json}`, `upload_build:<bundle id> <version> <build number> <file> <bytes>`, `upload_screenshot:<bundle id> <file> <bytes>`, `commit_upload:<id> build\|image`, `delete_upload:<id> build\|image`, `set_screenshots:<bundle id> <version> {json}`, `declare_encryption:<bundle id> <version> <build number> exempt\|non_exempt`; more reads: `read_upload:<id> build\|image [from]`, `build_uploads:<bundle id> [build number]`, `screenshot_specs:* [store]`, `screenshots:<bundle id> <version> [locale]`. Signing: `signing:<bundle id>`, `read_certificate:<id>`, `read_profile:<id>` (reads), `register_bundle_id:<bundle id> <name> [platform=…]`, `enable_capability:<bundle id> <CAPABILITY>`, `create_certificate:<type> <signing request>`, `create_profile:<bundle id> <certificate id> [store=…]`. TestFlight: `testflight:<bundle id>`, `feedback:<bundle id> [crashes]`, `crash_log:<feedback id>` (reads), `add_to_group:<bundle id> <version> <build number> <group>`, `submit_beta_review:<bundle id> <version> <build number>`, `set_test_notes:<bundle id> <version> <build number> <locale> <notes>` |
 | Feishu | `send:<chat id>` |
 | Telegram | `send:<chat id>` |
@@ -278,7 +308,7 @@ section, and none is ever shown again.
 | Notion | `append:<page id>`, `create_page:<parent page id>` |
 | Google Search Console | Schema `api_schema`; property `list_sites/get_site/add_site/delete_site` (including platform properties on read); sitemap `list_sitemaps/get_sitemap/submit_sitemap/delete_sitemap`; `query` (concise options or bounded passthrough API JSON, including `scope` and platform properties); `inspect_url`; ownership `get_verification_token/verify_site/list_verifications/get_verification/update_verification_owners/delete_verification`. See the onboarding procedure below. |
 | Google Calendar | `list_calendars:*`, `list_events:<calendar> <JSON interval/search>`, `get_event:<calendar> <event id>`, `freebusy:<calendar> <JSON interval>`; `create_event`, `update_event`, `delete_event` take JSON and ask by default. [Calendar contract and setup](../connectors/google-calendar.md). |
-| Google Analytics | `list_properties:*`, `report:<property id> [by=…] [days=…] [limit=…] [channel=…] [metrics=traffic\|app]` (reads) |
+| Google Analytics | `list_properties:*`, `report:<property id> [by=…] [days=…] [limit=…] [channel=…] [metrics=traffic\|app\|search]`, `api_schema:*`, `api_read:[METHOD:]/v1beta/…` (Admin metadata + Data API `/metadata`, `:runReport`, `:runRealtimeReport`, `:runPivotReport`, `:batchRunReports`, `:checkCompatibility`) (reads) |
 | Google AdSense | `list_accounts:*`, `list_sites:<pub-…>`, `list_adunits:<pub-…>`, `report:<pub-…> [by=…] [days=…] [limit=…] [domain=…] [include_today]`, `list_payments:<pub-…>`, `list_alerts:<pub-…>`, `list_policy_issues:<pub-…>` (reads). See the [AdSense contract](../connectors/google-adsense.md). |
 | Google Ads | `list_accounts:*`, `read_account:<customer ID>`, `query:<customer ID> <SELECT GAQL>`, `validate_mutations:<customer ID> {json}` (reads), `mutate:<customer ID> {json}`, `set_campaign_status:<customer ID>/<campaign ID> {json}` (writes, ask by default). See the [Google Ads contract](../connectors/google-ads.md). |
 | Bing Webmaster Tools | `list_sites:*`, `traffic:<site>`, `queries:<site>`, `pages:<site>`, `crawl_stats:<site>` (reads), `submit_urls:<site> <url …>`, `submit_sitemap:<site> <sitemap url>`, `indexnow:<site> <url …>` |
@@ -1155,13 +1185,14 @@ required. It currently supports Human-owned mailboxes whose owner is a Space
 admin. Existing Composio content access and per-message send approval remain the
 same. Provisioning and acceptance are in [Native Gmail notifications](gmail-notifications.md).
 
-## X company application and durable video jobs
+## X BYO OAuth 1.0a accounts and durable media jobs
 
-Configure the complete `CONNECTOR_X_CLIENT_ID` / `CONNECTOR_X_CLIENT_SECRET`
-pair in the production release environment and deliver it through Production
-Release Intent. Follow [X setup and native acceptance](../connectors/x.md) for
-company/personal account consent, account ownership, API budget and the
-Enterprise-only quote parameter.
+X accounts connect with bring-your-own (BYO) OAuth 1.0a keys from each user's
+own X Developer App in **Apps → X** (no shared company `CONNECTOR_X_CLIENT_ID`
+or `CONNECTOR_X_CLIENT_SECRET` is configured on the Hub). Follow
+[X setup](../connectors/x.md) for the four-step Developer Console setup,
+Read-and-write permission order, account ownership, and the Enterprise-only
+quote parameter.
 
 `RELAY_X_UPLOAD_EXECUTOR` runs one scoped alarm executor per upload request.
 PostgreSQL action requests own encrypted frozen inputs, consumption and

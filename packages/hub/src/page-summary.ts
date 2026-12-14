@@ -17,11 +17,11 @@ import type { Env } from "./types";
  * Run: nothing addresses it, authorizes it or outlives it, and its machine
  * command is its only record.
  */
-const INSTRUCTION = [
-  "You keep one page's summary current, and say what its last change resulted in.",
+export const PAGE_SUMMARY_INSTRUCTION = [
+  "You write one useful subtitle line for a page in the reader's Memory list, and note if its last change produced a structured Overview event.",
   "The input begins with the lines the change added (+) and took out (-), between <changed> and </changed>; the page as it is now follows.",
-  "Line 1: how this page stands now, in one line of at most 100 characters: its current state, decisions in force and what is open, not its history and not what the page is for.",
-  "Line 2: what the change resulted in, for a reader who was away: one of the words shipped, decided, problem, fixed, number or none, then a colon and one sentence of at most 60 characters naming the thing and what happened to it.",
+  "Line 1: write freely in one natural line (at most 100 characters) giving the single most useful information for someone scanning their list — whatever actually helps the reader (a real takeaway, concrete figure, latest turn, active risk, or key content), with no fixed template, no category tag or prefix, no repeating the title, and no filler like what the page is for.",
+  "Line 2: for the separate Overview feed only, what the change resulted in — one of the words shipped, decided, problem, fixed, number or none, then a colon and one sentence of at most 60 characters naming the thing and what happened to it.",
   "shipped: something was released or went live. decided: a decision was made. problem: something broke, slipped or is at risk, and is not solved. fixed: a problem was solved. number: a figure that matters moved.",
   "none: bookkeeping, rewording, a routine log, or nothing a reader who was away needs; then line 2 is only the word none.",
   "Write both lines in the language the page is written in, with no heading, labels, quotes, markdown or blank lines.",
@@ -122,7 +122,7 @@ export async function startPageSummary(env: Env, input: { spaceId: string; pageI
   const prepared = await retrySummaryDatabase("prepare", () => preparePageSummary(env, input));
   if (!prepared.started) return prepared;
   const { machine, requestId, revision, body, changed } = prepared;
-  const task = { requestId, instruction: INSTRUCTION, input: pageSummaryInput(body, changed) };
+  const task = { requestId, instruction: PAGE_SUMMARY_INSTRUCTION, input: pageSummaryInput(body, changed) };
   // issueTextTask derives both the command id and control id from requestId.
   // A lost command receipt therefore replays its durable result, even if the
   // first attempt committed and already woke the daemon.

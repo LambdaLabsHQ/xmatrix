@@ -62,6 +62,8 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
         setAttribute(k, v) {
           this.attributes[k] = v;
         },
+        addEventListener() {},
+        removeEventListener() {},
         play: async () => {},
         pause() {},
         remove() {},
@@ -219,6 +221,7 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
   const transcripts = [];
   const assistantTexts = [];
   const states = [];
+  const voiceActivities = [];
 
   const session = new CodexVoiceSession({
     spaceId: "space-1",
@@ -230,6 +233,9 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
         states.push({ state, detail });
       },
       onMicrophoneLevel() {},
+      onVoiceActivity(kind) {
+        voiceActivities.push(kind);
+      },
       onTranscript(entry) {
         transcripts.push(entry);
       },
@@ -280,7 +286,16 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
   assert.equal(sentDataChannelFrames[0].type, "session.context.append");
   assert.equal(sentDataChannelFrames[0].channel, "commentary");
 
-  // DataChannel transport errors are still surfaced.
+  // DataChannel transport errors and audio activity signals are surfaced without duplicating turns.
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "output_audio_buffer.started" }),
+  });
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "output_audio_buffer.stopped" }),
+  });
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "input_audio_buffer.speech_started" }),
+  });
   createdDataChannel.onmessage({
     data: JSON.stringify({ type: "error", error: { message: "transient dc warning" } }),
   });
@@ -299,5 +314,39 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
     transcripts.filter((entry) => entry.role === "system").map((entry) => entry.text),
     ["transient dc warning"],
   );
+  assert.deepEqual(voiceActivities, [
+    "output_audio_started",
+    "output_audio_stopped",
+    "speech_started",
+  ]);
   assert.ok(states.some((s) => s.state === "live"));
+});
+
+test("handoffs stay silent and a long Chinese result triggers one spoken turn, even over the context byte limit", async () => {
+  const session = new CodexVoiceSession({
+    spaceId: "space", machineId: "machine", token: "test", callbacks: { onMicrophoneLevel() {}, onStateChange() {} },
+  });
+  const frames = [];
+  session.dc = { readyState: "open", send(raw) { frames.push(JSON.parse(raw)); }, close() {} };
+  session.handleServerEvent(JSON.stringify({ type: "response.done" }));
+  try {
+    for (const id of ["a", "b", "c"]) session.sendDelegationResult(id, "正在处理");
+    assert.deepEqual(frames.map((f) => f.channel), Array(3).fill("commentary"));
+    frames.length = 0;
+    const text = "我来检查一下语音连读，测试时请保持自然语速。".repeat(14);
+    const dispatchedAt = await session.speakProactively(text);
+    assert.equal(typeof dispatchedAt, "number");
+    assert.equal(frames.filter((f) => f.channel === "speakable").length, 1);
+    assert.equal(frames.at(-1).channel, "speakable");
+    assert.equal(frames.slice(0, -1).map((f) => f.content[0].text).join(""), text);
+    assert.ok(frames.every((f) => Buffer.byteLength(f.content[0].text) <= 480));
+    frames.length = 0;
+    const task = new AbortController();
+    const pending = session.speakProactively("旧结果", task.signal);
+    task.abort();
+    assert.equal(await pending, null);
+    assert.deepEqual(frames, []);
+  } finally {
+    await session.stop({ notifyRemote: false });
+  }
 });

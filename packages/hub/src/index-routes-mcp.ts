@@ -4,7 +4,7 @@ import { InvalidAuthTokenError, verifyMcpAccessToken } from "./auth";
 import { createAuth } from "./better-auth";
 import { hubAuthBaseUrl } from "./deployment-origins";
 import { readBoundedRequestBody } from "./index-shared";
-import { MCP_PATH, MCP_SCOPES, mcpResource } from "./mcp-oauth";
+import { MCP_PATH, MCP_SCOPES, mcpResource, mcpResources } from "./mcp-oauth";
 import { mcpServer } from "./mcp-server";
 import type { Env } from "./types";
 
@@ -73,7 +73,7 @@ export function registerMcpRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!bearer) return unauthorized(c.env);
     let caller;
     try {
-      caller = await verifyMcpAccessToken(bearer, c.env, mcpResource(c.env));
+      caller = await verifyMcpAccessToken(bearer, c.env, mcpResources(c.env));
     } catch (error) {
       if (error instanceof InvalidAuthTokenError) return unauthorized(c.env, "invalid_token");
       throw error;

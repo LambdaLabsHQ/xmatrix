@@ -249,63 +249,86 @@ function Invoke-DownloadWithProgress {
   )
 
   $barWidth = 30
+  $maxAttempts = 3
 
-  try {
-    $req = [System.Net.HttpWebRequest]::Create($Url)
-    $req.Method = "GET"
-    $req.AllowAutoRedirect = $true
-    if ($env:GITHUB_TOKEN) {
-      $req.Headers.Add("Authorization", "token $($env:GITHUB_TOKEN)")
-    }
-    $resp = $req.GetResponse()
-    $totalBytes = $resp.ContentLength
-    $stream = $resp.GetResponseStream()
-    $fileStream = [System.IO.File]::Create($OutFile)
-    $buffer = New-Object byte[] 65536
-    $downloaded = 0
-
-    while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-      $fileStream.Write($buffer, 0, $read)
-      $downloaded += $read
-
-      if ($totalBytes -gt 0) {
-        $pct = [math]::Min(100, [math]::Floor($downloaded * 100 / $totalBytes))
-        $filled = [math]::Floor($pct * $barWidth / 100)
-        $empty  = $barWidth - $filled
-
-        $filledBar = if ($filled -gt 0) { [string]::new($HBAR, $filled) } else { "" }
-        $emptyBar  = if ($empty  -gt 0) { [string]::new($LBAR, $empty)  } else { "" }
-
-        $dlMB    = "{0:F1}" -f ($downloaded / 1MB)
-        $totalMB = "{0:F1}" -f ($totalBytes / 1MB)
-
-        Write-Host -NoNewline "`r    ${CYAN}${filledBar}${RESET}${DIM}${emptyBar} $("{0,3}" -f $pct)%  ${dlMB}/${totalMB} MB${RESET}"
-      } else {
-        $dlMB = "{0:F1}" -f ($downloaded / 1MB)
-        $spinChars = @([char]0x280B, [char]0x2819, [char]0x2839, [char]0x2838, [char]0x283C, [char]0x2834, [char]0x2826, [char]0x2827, [char]0x2807, [char]0x280F)
-        $spinIdx = ($downloaded / 65536) % $spinChars.Count
-        Write-Host -NoNewline "`r    ${DIM}$($spinChars[$spinIdx]) ${dlMB} MB downloaded${RESET}"
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    $resp = $null
+    $stream = $null
+    $fileStream = $null
+    try {
+      $req = [System.Net.HttpWebRequest]::Create($Url)
+      $req.Method = "GET"
+      $req.AllowAutoRedirect = $true
+      $req.Timeout = 30000
+      $req.ReadWriteTimeout = 60000
+      $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+      if ($env:GITHUB_TOKEN) {
+        $req.Headers.Add("Authorization", "token $($env:GITHUB_TOKEN)")
       }
-    }
+      $resp = $req.GetResponse()
+      $isCompressed = -not [string]::IsNullOrEmpty($resp.ContentEncoding)
+      $totalBytes = if ($isCompressed) { -1 } else { $resp.ContentLength }
+      $stream = $resp.GetResponseStream()
+      $fileStream = [System.IO.File]::Create($OutFile)
+      $buffer = New-Object byte[] 262144
+      $downloaded = [long]0
+      $spinChars = @([char]0x280B, [char]0x2819, [char]0x2839, [char]0x2838, [char]0x283C, [char]0x2834, [char]0x2826, [char]0x2827, [char]0x2807, [char]0x280F)
+      $spinIdx = 0
+      $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+      $nextRenderMs = [long]0
 
-    # Final line
-    if ($totalBytes -gt 0) {
-      $fullBar  = [string]::new($HBAR, $barWidth)
-      $totalMBf = "{0:F1}" -f ($totalBytes / 1MB)
-      Write-Host "`r    ${CYAN}${fullBar}${RESET}${DIM} 100%  ${totalMBf} MB${RESET}            "
-    } else {
-      $finalMB = "{0:F1}" -f ($downloaded / 1MB)
-      Write-Host "`r    ${DIM}${CHK} ${finalMB} MB downloaded${RESET}            "
-    }
+      while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $fileStream.Write($buffer, 0, $read)
+        $downloaded += $read
 
-    $fileStream.Close()
-    $stream.Close()
-    $resp.Close()
-  } catch {
-    if ($fileStream) { $fileStream.Close() }
-    if ($stream) { $stream.Close() }
-    if ($resp) { $resp.Close() }
-    throw
+        if ($stopwatch.ElapsedMilliseconds -ge $nextRenderMs) {
+          $nextRenderMs = $stopwatch.ElapsedMilliseconds + 100
+          if ($totalBytes -gt 0) {
+            $pct = [math]::Min(100, [math]::Floor($downloaded * 100 / $totalBytes))
+            $filled = [math]::Floor($pct * $barWidth / 100)
+            $empty  = $barWidth - $filled
+
+            $filledBar = if ($filled -gt 0) { [string]::new($HBAR, $filled) } else { "" }
+            $emptyBar  = if ($empty  -gt 0) { [string]::new($LBAR, $empty)  } else { "" }
+
+            $dlMB    = "{0:F1}" -f ($downloaded / 1MB)
+            $totalMB = "{0:F1}" -f ($totalBytes / 1MB)
+
+            Write-Host -NoNewline "`r    ${CYAN}${filledBar}${RESET}${DIM}${emptyBar} $("{0,3}" -f $pct)%  ${dlMB}/${totalMB} MB${RESET}"
+          } else {
+            $dlMB = "{0:F1}" -f ($downloaded / 1MB)
+            Write-Host -NoNewline "`r    ${DIM}$($spinChars[$spinIdx % $spinChars.Count]) ${dlMB} MB downloaded${RESET}"
+            $spinIdx++
+          }
+        }
+      }
+
+      # Final line
+      if ($totalBytes -gt 0) {
+        $fullBar  = [string]::new($HBAR, $barWidth)
+        $totalMBf = "{0:F1}" -f ($totalBytes / 1MB)
+        Write-Host "`r    ${CYAN}${fullBar}${RESET}${DIM} 100%  ${totalMBf} MB${RESET}            "
+      } else {
+        $finalMB = "{0:F1}" -f ($downloaded / 1MB)
+        Write-Host "`r    ${DIM}${CHK} ${finalMB} MB downloaded${RESET}            "
+      }
+
+      $fileStream.Close()
+      $stream.Close()
+      $resp.Close()
+      return
+    } catch {
+      if ($fileStream) { $fileStream.Close() }
+      if ($stream) { $stream.Close() }
+      if ($resp) { $resp.Close() }
+      if (Test-Path -LiteralPath $OutFile) {
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+      }
+      if ($attempt -ge $maxAttempts) {
+        throw
+      }
+      Start-Sleep -Seconds $attempt
+    }
   }
 }
 
@@ -335,11 +358,12 @@ function Assert-ReleaseAssetIntegrity($Asset, [string]$Path) {
 }
 
 # ── Main ──────────────────────────────────────────────────────────────
+$ProgressPreference = "SilentlyContinue"
 Write-Header
 
 $BinName       = if ($env:XMATRIX_BIN_NAME)       { $env:XMATRIX_BIN_NAME }       else { "xmatrix" }
 $InstallDir    = if ($env:XMATRIX_INSTALL_DIR)     { $env:XMATRIX_INSTALL_DIR }     else { Join-Path $HOME ".local\bin" }
-$ReleaseApiUrl = if ($env:XMATRIX_RELEASE_API_URL) { $env:XMATRIX_RELEASE_API_URL } else { "https://xmatrix.sh/api/cli/releases/latest" }
+$ReleaseApiUrl = if ($env:XMATRIX_RELEASE_API_URL) { $env:XMATRIX_RELEASE_API_URL } else { "https://xmatrix.page/api/cli/releases/latest" }
 
 $ArchName  = Get-ArchName
 $AssetName = "$BinName-windows-$ArchName.exe"

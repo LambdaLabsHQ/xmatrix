@@ -14,11 +14,11 @@
  *   released automatically when the side panel opens, the tab goes to background,
  *   or after idle.
  */
-import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, Hash, Loader2, PanelRightOpen, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
-import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
-import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
+import { browserPageMetadata, discussionHead, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
+import type { EmbedPendingMessage, EmbedStagedQuote, EmbedStartConversation } from "@/lib/extension-embed";
 
 const EMBED_PROTOCOL = "xmatrix-embed/1";
 const CHANNEL_PATH_RE = /^\/app\/([A-Za-z0-9_-]{1,128})\/channels\/([A-Za-z0-9_-]{1,128})$/u;
@@ -42,6 +42,10 @@ export function InlineThreadCard({
   morphStartHeight = 52,
   pendingStart = null,
   pendingMessage,
+  stagedQuote = null,
+  hostSelectionClearedSeq = 0,
+  shownSeq = 0,
+  earlyInput,
   passage,
   token,
   user,
@@ -50,6 +54,8 @@ export function InlineThreadCard({
   askExtension,
   onDockToSidePanel,
   onMinimize,
+  onEngaged,
+  onQuoteStateChange,
   onThreadBound,
   onThreadCleared,
   onPendingSendsChange,
@@ -61,6 +67,10 @@ export function InlineThreadCard({
   morphStartHeight?: number;
   pendingStart?: EmbedStartConversation | null;
   pendingMessage: EmbedPendingMessage | null;
+  stagedQuote?: EmbedStagedQuote | null;
+  hostSelectionClearedSeq?: number;
+  shownSeq?: number;
+  earlyInput: HTMLTextAreaElement;
   passage: { text: string; label: string; href: string } | null;
   token: string;
   user: AuthUser;
@@ -69,21 +79,37 @@ export function InlineThreadCard({
   askExtension: <T>(type: string, args?: unknown) => Promise<T>;
   onDockToSidePanel: (options?: { messageId?: string }) => void;
   onMinimize: () => void;
+  onEngaged?: () => void;
+  onQuoteStateChange?: (state: "staged" | "latched" | "none", id?: number) => void;
   onThreadBound?: (thread: InlineThreadTarget) => void;
   onThreadCleared?: (unsentDraft?: string, error?: string) => void;
   onPendingSendsChange?: (count: number) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const composing = useCallback(() => earlyInput.dataset.composing === "true", [earlyInput]);
+  const earlySentOffsetRef = useRef(0);
+  const earlyHandoffTimerRef = useRef<number | null>(null);
+  const handoffRequestedRef = useRef(false);
+  const composerFocusedOnceRef = useRef(false);
   const appReadyRef = useRef(false);
+  const composerReadyRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const openedPathRef = useRef<string | null>(null);
   const startedIdRef = useRef<string | null>(null);
   const lastSentPageRef = useRef<string | null>(null);
+  const lastSentStageIdRef = useRef<number | null>(null);
   const [appReady, setAppReady] = useState(false);
+  const [composerReady, setComposerReady] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [boundTabCount, setBoundTabCount] = useState(0);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
 
   const latestRef = useRef({
     thread,
     pendingStart,
     pendingMessage,
+    stagedQuote,
     passage,
     token,
     user,
@@ -91,6 +117,8 @@ export function InlineThreadCard({
     askExtension,
     onDockToSidePanel,
     onMinimize,
+    onEngaged,
+    onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
@@ -99,6 +127,7 @@ export function InlineThreadCard({
     thread,
     pendingStart,
     pendingMessage,
+    stagedQuote,
     passage,
     token,
     user,
@@ -106,6 +135,8 @@ export function InlineThreadCard({
     askExtension,
     onDockToSidePanel,
     onMinimize,
+    onEngaged,
+    onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
@@ -124,14 +155,59 @@ export function InlineThreadCard({
     return `./index.html?${params.toString()}`;
   });
 
+  // Leave focus on the input until the destination editor takes it. Focusing the
+  // child window first would send any intervening keystrokes to its empty body.
+  const postToComposer = useCallback((message: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, window.location.origin);
+  }, []);
+  const clearEarlyHandoffTimer = useCallback(() => {
+    if (earlyHandoffTimerRef.current !== null) {
+      window.clearTimeout(earlyHandoffTimerRef.current);
+      earlyHandoffTimerRef.current = null;
+    }
+  }, []);
+  const flushEarlyDeltaAndFocus = useCallback((requestFocus: boolean) => {
+    if (!composerReadyRef.current || composing() || !visibleRef.current) return;
+    clearEarlyHandoffTimer();
+    const el = earlyInput;
+    const currentValue = el?.value ?? "";
+    const delta = currentValue.slice(earlySentOffsetRef.current);
+    const iframeHasFocus = document.activeElement === iframeRef.current;
+    const shouldFocus = requestFocus && (!handoffRequestedRef.current || !iframeHasFocus);
+    if (delta) {
+      earlySentOffsetRef.current = currentValue.length;
+      latestRef.current.onEngaged?.();
+      if (shouldFocus) {
+        handoffRequestedRef.current = true;
+      }
+      postToComposer({
+        type: "seed-early-input",
+        text: delta,
+        ...(shouldFocus ? { focus: true } : {}),
+        ...(composerFocusedOnceRef.current ? { appendAtEnd: true } : {}),
+      });
+      return;
+    }
+    if (shouldFocus) {
+      handoffRequestedRef.current = true;
+      postToComposer({ type: "focus-composer" });
+    }
+  }, [composing, clearEarlyHandoffTimer, earlyInput, postToComposer]);
+  const scheduleEarlyHandoff = useCallback((delayMs = 120) => {
+    clearEarlyHandoffTimer();
+    if (!composerReadyRef.current || composing() || !visibleRef.current) return;
+    earlyHandoffTimerRef.current = window.setTimeout(() => {
+      earlyHandoffTimerRef.current = null;
+      flushEarlyDeltaAndFocus(true);
+    }, delayMs);
+  }, [clearEarlyHandoffTimer, composing, flushEarlyDeltaAndFocus]);
+
   // Speak `xmatrix-embed/1` with the embedded `./index.html` frame (same protocol as sidepanel.js).
   useEffect(() => {
     const appOrigin = window.location.origin;
-    const postToApp = (message: Record<string, unknown>) => {
-      iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, appOrigin);
-    };
+    const postToApp = postToComposer;
     const pushInitialState = () => {
-      const { thread: t, pendingStart: start, pendingMessage: pending, passage: p } = latestRef.current;
+      const { thread: t, pendingStart: start, pendingMessage: pending, stagedQuote: staged, passage: p } = latestRef.current;
       const path = t?.spaceId && t?.channelId
         ? `/app/${encodeURIComponent(t.spaceId)}/channels/${encodeURIComponent(t.channelId)}`
         : null;
@@ -152,6 +228,10 @@ export function InlineThreadCard({
           ...(t?.snapshot ? { channel: t.snapshot } : {}),
           ...(pending ? { pending } : {}),
         });
+      }
+      if (staged) {
+        lastSentStageIdRef.current = staged.id;
+        postToApp({ type: "stage-quote", ...staged });
       }
     };
 
@@ -189,6 +269,52 @@ export function InlineThreadCard({
         pushInitialState();
       } else if (data.type === "minimize") {
         minimize();
+      } else if (data.type === "engaged") {
+        latestRef.current.onEngaged?.();
+      } else if (data.type === "quote-state" && (data.state === "staged" || data.state === "latched" || data.state === "none")) {
+        if (data.state === "latched") latestRef.current.onEngaged?.();
+        const quoteId = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : undefined;
+        // Do not echo a local dismissal back as a second unstage on the new editor.
+        if (data.state !== "staged" && quoteId === lastSentStageIdRef.current) lastSentStageIdRef.current = null;
+        latestRef.current.onQuoteStateChange?.(data.state, quoteId);
+      } else if (data.type === "content-height" && typeof data.height === "number" && Number.isFinite(data.height) && data.height > 0) {
+        setContentHeight(Math.ceil(data.height));
+      } else if (data.type === "composer-ready") {
+        const nextReady = data.ready === true;
+        composerReadyRef.current = nextReady;
+        setComposerReady(nextReady);
+        if (!nextReady) {
+          clearEarlyHandoffTimer();
+          handoffRequestedRef.current = false;
+          composerFocusedOnceRef.current = false;
+          setComposerFocused(false);
+        } else if (visibleRef.current && !composing()) {
+          // If the user is already typing rapidly in the early-input catcher, wait for a brief
+          // 120ms pause before moving focus across iframes so Chromium never drops mid-burst keys.
+          const hasBuffered = (earlyInput?.value.length ?? 0) > earlySentOffsetRef.current;
+          if (hasBuffered) scheduleEarlyHandoff(120);
+          else flushEarlyDeltaAndFocus(true);
+        }
+      } else if (data.type === "composer-focused") {
+        clearEarlyHandoffTimer();
+        // Flush any trailing characters typed in the ~1-2 frame postMessage handoff
+        // window BEFORE unmounting the early-input catcher so 0 keys are dropped.
+        const el = earlyInput;
+        const currentValue = el?.value ?? "";
+        const trailing = currentValue.slice(earlySentOffsetRef.current);
+        if (trailing) {
+          earlySentOffsetRef.current = currentValue.length;
+          latestRef.current.onEngaged?.();
+          postToApp({
+            type: "seed-early-input",
+            text: trailing,
+            ...(composerFocusedOnceRef.current ? { appendAtEnd: true } : {}),
+          });
+        }
+        if (el) el.value = "";
+        earlySentOffsetRef.current = 0;
+        composerFocusedOnceRef.current = true;
+        setComposerFocused(true);
       } else if (data.type === "dock-to-panel") {
         dockToPanel(typeof data.messageId === "string" && data.messageId ? { messageId: data.messageId } : undefined);
       } else if (data.type === "pending-sends" && typeof data.count === "number") {
@@ -237,11 +363,45 @@ export function InlineThreadCard({
     };
 
     window.addEventListener("message", onMessage);
+    // If the tab closes while confirmed prose is still buffered in the early-input catcher
+    // (before handoff to the nested editor), register it directly with the SW outbox so
+    // closing 50ms after confirming Chinese never drops it, while ignoring uncommitted IME.
+    const onPageHide = () => {
+      if (composing()) return;
+      const el = earlyInput;
+      const delta = (el?.value ?? "").slice(earlySentOffsetRef.current).trim();
+      if (!delta) return;
+      const { thread: t, stagedQuote: sq, passage: p, user: u, tabId: tid, askExtension: rpc } = latestRef.current;
+      if (!t?.channelId) return;
+      earlySentOffsetRef.current = el?.value.length ?? 0;
+      const lead = sq ? discussionHead(sq.text, { label: sq.label, href: sq.href }) : "";
+      const fullBody = `${lead}${delta}`;
+      const href = sq?.href || p?.href || "";
+      const label = sq?.label || p?.label || "";
+      const metadata = href ? browserPageMetadata({ title: label, href }) : undefined;
+      const clientMessageId = crypto.randomUUID();
+      void rpc("outboxRegister", {
+        clientMessageId,
+        userId: u.id,
+        ...(typeof tid === "number" ? { tabId: tid } : {}),
+        source: "inline",
+        channelId: t.channelId,
+        spaceId: t.spaceId,
+        body: fullBody,
+        ...(metadata ? { metadata } : {}),
+        ...(t.title ? { title: t.title } : {}),
+        ...(href ? { href } : {}),
+      }).catch(() => undefined);
+      void rpc("outboxFlushTab", { source: "inline" }).catch(() => undefined);
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
+      clearEarlyHandoffTimer();
       appReadyRef.current = false;
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("pagehide", onPageHide);
     };
-  }, []);
+  }, [earlyInput, postToComposer, composing, clearEarlyHandoffTimer, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
 
   // Always sync the active page URL/title to the embedded App whenever the user navigates
   // to another tweet/page inside the same tab, even while the card stays open (Item 2).
@@ -286,6 +446,7 @@ export function InlineThreadCard({
     if (!appReady || !channelPath) return;
     if (openedPathRef.current === channelPath && !pendingMessage) return;
     openedPathRef.current = channelPath;
+    setContentHeight(null);
     const appOrigin = window.location.origin;
     iframeRef.current?.contentWindow?.postMessage({
       protocol: EMBED_PROTOCOL,
@@ -296,9 +457,47 @@ export function InlineThreadCard({
     }, appOrigin);
   }, [appReady, channelPath, thread?.snapshot, pendingMessage]);
 
+  // Sync transient staged quote (and unstage) to the embedded live document without remounting.
+  useEffect(() => {
+    if (!appReady) return;
+    const appOrigin = window.location.origin;
+    if (stagedQuote) {
+      if (lastSentStageIdRef.current === stagedQuote.id) return;
+      lastSentStageIdRef.current = stagedQuote.id;
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "stage-quote",
+        ...stagedQuote,
+      }, appOrigin);
+      return;
+    }
+    if (lastSentStageIdRef.current !== null) {
+      lastSentStageIdRef.current = null;
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "unstage-quote",
+      }, appOrigin);
+    }
+  }, [appReady, stagedQuote]);
+
+  useEffect(() => {
+    if (!appReady || !hostSelectionClearedSeq) return;
+    const appOrigin = window.location.origin;
+    iframeRef.current?.contentWindow?.postMessage({
+      protocol: EMBED_PROTOCOL,
+      type: "host-selection-cleared",
+    }, appOrigin);
+  }, [appReady, hostSelectionClearedSeq]);
+
+  const adaptiveCardHeight = contentHeight !== null
+    ? `min(30.5rem, max(13.5rem, min(calc(100vh - 48px), ${contentHeight + 48}px)))`
+    : expanding
+      ? "min(30.5rem, max(16rem, calc(100vh - 48px)))"
+      : "min(22rem, max(13.5rem, calc(100vh - 48px)))";
+
   const morphStyle = {
     ["--ask-morph-start-h" as string]: `${morphStartHeight}px`,
-    ["--ask-morph-end-h" as string]: "min(30.5rem, max(16rem, calc(100vh - 48px)))",
+    ["--ask-morph-end-h" as string]: adaptiveCardHeight,
   } as const;
 
   const containerStyle = visible
@@ -318,6 +517,85 @@ export function InlineThreadCard({
         pointerEvents: "none" as const,
       };
 
+  // Keep the inline card header aware of how many browser tabs are joined to this Flow.
+  useEffect(() => {
+    const channelId = thread?.channelId;
+    if (!visible || !channelId) {
+      setBoundTabCount(0);
+      return;
+    }
+    let live = true;
+    void latestRef.current.askExtension<{ tabs?: unknown[] }>("boundTabs", {
+      channelId,
+      panelTabId: tabId,
+    }).then((res) => {
+      if (live) setBoundTabCount(Array.isArray(res?.tabs) ? res.tabs.length : 0);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [visible, thread?.channelId, tabId]);
+
+  useEffect(() => {
+    const onInput = () => {
+      if (!visibleRef.current) return;
+      if (earlyInput.value) latestRef.current.onEngaged?.();
+      if (!composing()) scheduleEarlyHandoff();
+    };
+    const onCompositionStart = () => {
+      clearEarlyHandoffTimer();
+      handoffRequestedRef.current = false;
+    };
+    const onCompositionEnd = () => window.requestAnimationFrame(() => flushEarlyDeltaAndFocus(true));
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !composing() && !earlyInput.value) {
+        event.preventDefault();
+        latestRef.current.onMinimize();
+      }
+    };
+    earlyInput.addEventListener("input", onInput);
+    earlyInput.addEventListener("compositionstart", onCompositionStart);
+    earlyInput.addEventListener("compositionend", onCompositionEnd);
+    earlyInput.addEventListener("keydown", onKey);
+    return () => {
+      earlyInput.removeEventListener("input", onInput);
+      earlyInput.removeEventListener("compositionstart", onCompositionStart);
+      earlyInput.removeEventListener("compositionend", onCompositionEnd);
+      earlyInput.removeEventListener("keydown", onKey);
+    };
+  }, [earlyInput, composing, clearEarlyHandoffTimer, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
+
+  // Reclaim focus once per new selection, never on ordinary renders or while
+  // the browser is still composing a character.
+  useEffect(() => {
+    if (visible && stagedQuote?.id && !composing()) handoffRequestedRef.current = false;
+  }, [visible, stagedQuote?.id, shownSeq, composing]);
+
+  // Keep the visually-hidden early-input catcher mounted & focused until the nested
+  // App explicitly confirms `composer-focused`, and NEVER interrupt an active IME
+  // composition (waiting for `compositionend` + next frame before handing off focus).
+  useEffect(() => {
+    if (!visible) {
+      if (earlyHandoffTimerRef.current !== null) {
+        window.clearTimeout(earlyHandoffTimerRef.current);
+        earlyHandoffTimerRef.current = null;
+      }
+      earlySentOffsetRef.current = 0;
+      handoffRequestedRef.current = false;
+      composerFocusedOnceRef.current = false;
+      setComposerFocused(false);
+      if (!composing() && !document.hasFocus()) earlyInput.value = "";
+      return;
+    }
+    if (!composing() && !composerFocused && !handoffRequestedRef.current) {
+      earlyInput?.focus({ preventScroll: true });
+    }
+    if (!composerReady || composing()) return;
+    if ((earlyInput?.value.length ?? 0) > earlySentOffsetRef.current) {
+      scheduleEarlyHandoff();
+    } else {
+      flushEarlyDeltaAndFocus(true);
+    }
+  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id, earlyInput, composing, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
+
   const cardTitle = thread?.title || passage?.label || "xMatrix";
 
   return (
@@ -335,15 +613,37 @@ export function InlineThreadCard({
             : "ask-thread-card ask-thread-card-open flex w-full flex-col overflow-hidden rounded-[20px] bg-white text-foreground shadow-[0_10px_28px_rgba(32,24,16,0.14),0_1px_5px_rgba(32,24,16,0.06)]"}
         style={{ height: visible ? "var(--ask-morph-end-h)" : "100%" }}
       >
-        <div className={expanding
-          ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
-          : "flex h-10 shrink-0 items-center gap-2 bg-white px-4"}
+        <div
+          onPointerDown={(event) => {
+            if (event.target instanceof Element && event.target.closest("button")) {
+              if (!event.target.closest('button[aria-label="Minimize to right edge"]')) onEngaged?.();
+              return;
+            }
+            onEngaged?.();
+            if (composerReadyRef.current && !composing()) {
+              event.preventDefault();
+              postToComposer({ type: "focus-composer" });
+            }
+          }}
+          className={expanding
+            ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
+            : "flex h-10 shrink-0 items-center gap-2 bg-white px-4"}
         >
           {/* oxlint-disable-next-line next/no-img-element */}
           <img src="../assets/mark.png" alt="" className="size-4 shrink-0 rounded-[4px]" />
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium tracking-[-0.01em] text-foreground/90">
             {cardTitle}
           </span>
+          {boundTabCount > 1 ? (
+            <button
+              type="button"
+              onClick={() => onDockToSidePanel()}
+              title={`${boundTabCount} tabs joined to this Flow · manage in side panel`}
+              className="inline-flex h-5 shrink-0 cursor-pointer items-center rounded-md bg-[oklch(0.955_0.008_80)] px-1.5 text-[11px] font-medium text-foreground/65 transition-colors hover:text-foreground"
+            >
+              {boundTabCount} tabs
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => onDockToSidePanel()}
@@ -378,10 +678,19 @@ export function InlineThreadCard({
           />
           {visible && !appReady ? (
             <div
+              role="status"
               aria-label="Loading conversation"
-              className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white"
+              className="pointer-events-none absolute inset-0 flex flex-col gap-5 bg-white px-5 pt-5"
             >
-              <Loader2 className="size-5 animate-spin text-muted-foreground/60" />
+              <div className="flex flex-col gap-2">
+                <span className="app-skeleton-bar h-3.5 w-[58%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[88%] rounded" />
+              </div>
+              <div className="flex flex-col gap-2">
+                <span className="app-skeleton-bar h-3.5 w-[92%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[76%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[44%] rounded" />
+              </div>
             </div>
           ) : null}
         </div>
@@ -426,10 +735,9 @@ export type ContinuableThread = InlineThreadTarget & {
 };
 
 /**
- * Where the question goes, on a tab with no conversation of its own while other open tabs have one:
- * a new conversation, or one of theirs, which this tab then joins (several pages can serve one task).
- * It is the top of the composer's own box, and its rows are the ones the box completes `#` with: a
- * conversation looks here as it does everywhere in the App.
+ * Where a question on a tab with no Flow of its own goes: joining a Flow another
+ * open tab is in, or starting a new Flow. Tabs that already have a Flow stay in it
+ * without showing this picker.
  */
 export function AskDestinationPicker({
   threads,
@@ -443,23 +751,27 @@ export function AskDestinationPicker({
   const choices = [
     ...threads.map((thread) => ({
       channelId: thread.channelId as string | null,
-      icon: <Hash />,
       // A conversation named by its passage is already in quotation marks.
       label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation",
       detail: [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
     })),
-    { channelId: null as string | null, icon: <Plus />, label: "New conversation", detail: "About this page only" },
+    {
+      channelId: null as string | null,
+      label: "New conversation",
+      detail: "About this page only",
+    },
   ];
   return (
     <div
       role="listbox"
       aria-label="Ask in"
-      className="app-mention-suggestions ask-destination-picker w-full border-b border-border/45 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
+      onMouseDown={(event) => event.preventDefault()}
+      className="app-mention-suggestions ask-destination-picker w-full"
     >
-      <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
-        Ask in · conversations open in other tabs
+      <div className="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+        Ask in
       </div>
-      {choices.map(({ channelId, icon, label, detail }) => {
+      {choices.map(({ channelId, label, detail }) => {
         const selected = channelId === selectedChannelId;
         return (
           <CompletionOptionButton
@@ -467,25 +779,14 @@ export function AskDestinationPicker({
             optionRef={() => undefined}
             selected={selected}
             onSelect={() => onSelect(channelId)}
-            className="min-h-10 cursor-pointer !px-3"
+            className="min-h-10 cursor-pointer pr-4 pl-5 hover:bg-foreground/[0.035]! aria-selected:bg-transparent! aria-selected:hover:bg-transparent!"
           >
-            <span className={selected
-              ? "flex size-7 shrink-0 items-center justify-center text-foreground [&_svg]:size-[18px] [&_svg]:stroke-[2.1]"
-              : "flex size-7 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-[18px] [&_svg]:stroke-[1.75]"}
-            >
-              {icon}
-            </span>
-            <span className="min-w-0 flex-1 truncate">
+            <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{label}</span>
               {detail ? <span className="block truncate text-xs text-foreground/55">{detail}</span> : null}
             </span>
-            <span
-              aria-hidden="true"
-              className={selected
-                ? "flex size-[18px] shrink-0 items-center justify-center rounded-full bg-foreground text-background"
-                : "size-[18px] shrink-0 rounded-full border-[1.5px] border-foreground/25"}
-            >
-              {selected ? <Check className="size-3" strokeWidth={3} /> : null}
+            <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center">
+              {selected ? <Check className="size-4" strokeWidth={2.25} /> : null}
             </span>
           </CompletionOptionButton>
         );

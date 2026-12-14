@@ -58,18 +58,19 @@ test("X account listing returns only bounded metadata without credentials or gra
   await assert.rejects(X_ACTIONS.accounts.execute({ credentials: {} }, {}), /Connect an X account/u);
 });
 
-test("X post text obeys weighted Unicode and URL limits and rejects unproven media IDs", () => {
-  for (const text of ["a".repeat(280), "中".repeat(140), "😀".repeat(140), "https://example.com/" + "a".repeat(3_000)]) {
+test("X post text supports Premium long posts up to bounded limits and rejects unproven media IDs", () => {
+  for (const text of ["a".repeat(280), "a".repeat(25_000), "中".repeat(9_000), "😀".repeat(140), "https://example.com/" + "a".repeat(3_000)]) {
     assert.equal(typeof X_ACTIONS.post.parse({ target: "101", text: JSON.stringify({ text }) }), "object");
   }
-  for (const text of [" ", "a".repeat(281), "中".repeat(141), "😀".repeat(141), "a".repeat(257) + " https://a.co"]) {
+  for (const text of [" ", "a".repeat(25_001), "中".repeat(10_000)]) {
     assert.equal(typeof X_ACTIONS.post.parse({ target: "101", text: JSON.stringify({ text }) }), "string");
   }
   for (const text of ['{"text":"hello","mediaIds":["999"]}', '{"text":"hello","reply":{}}', "[]", "null", "hello",
-    JSON.stringify({ text: "https://example.com/" + "a".repeat(4_000) })]) {
+    '{"text":"hello","replyTo":"not-an-id"}',
+    JSON.stringify({ text: "hello", mediaReceipt: `xm1.a.${"a".repeat(64)}`, mediaReceipts: [`xm1.a.${"a".repeat(64)}`] })]) {
     assert.equal(typeof X_ACTIONS.post.parse({ target: "101", text }), "string");
   }
-  assert.equal(typeof X_ACTIONS.quote.parse({ target: "@company/303", text: "中".repeat(141) }), "string");
+  assert.equal(typeof X_ACTIONS.quote.parse({ target: "@company/303", text: "a".repeat(25_001) }), "string");
 });
 
 test("X post and quote bind approved account references and send only documented endpoint bodies", async () => {
@@ -198,4 +199,66 @@ test("X read approvals freeze the selected grant and reject a reconnected accoun
     await assert.rejects(action.execute(f.context, prepared), /approved X account changed/u);
     assert.equal(f.calls.length, 0);
   }
+});
+
+test("X post supports replyTo and up to 4 image mediaReceipts while rejecting mixed media", async () => {
+  const r1 = `xm1.aW1hZ2Ux.${"a".repeat(64)}`;
+  const r2 = `xm1.aW1hZ2Uy.${"b".repeat(64)}`;
+  const rVid = `xm1.dmlkZW8x.${"c".repeat(64)}`;
+  const f = fixture();
+  f.context.xMedia = {
+    readyInfo: async (_account, receipt) => receipt === rVid
+      ? { mediaId: "903", kind: "video", mediaCategory: "tweet_video" }
+      : { mediaId: receipt === r1 ? "901" : "902", kind: "image", mediaCategory: "tweet_image" },
+  };
+  const input = await X_ACTIONS.post.prepare(f.context, parse("post", "@company", JSON.stringify({
+    text: "First reply with screenshots and link https://example.com",
+    replyTo: "888",
+    mediaReceipts: [r1, r2],
+  })));
+  const result = await X_ACTIONS.post.execute(f.context, input);
+  assert.deepEqual(f.calls[0].body, {
+    text: "First reply with screenshots and link https://example.com",
+    reply: { in_reply_to_tweet_id: "888" },
+    media: { media_ids: ["901", "902"] },
+  });
+  assert.match(result.summary, /Replied to 888 as @company/u);
+
+  const mixed = await X_ACTIONS.post.prepare(f.context, parse("post", "@company", JSON.stringify({
+    text: "Cannot mix image and video",
+    mediaReceipts: [r1, rVid],
+  })));
+  await assert.rejects(X_ACTIONS.post.execute(f.context, mixed), /cannot be mixed/u);
+  assert.equal(f.calls.length, 1);
+
+  assert.equal(typeof X_ACTIONS.post.parse({
+    target: "@company",
+    text: JSON.stringify({ text: "Too many images", mediaReceipts: [r1, r2, r1, r2, r1] }),
+  }), "string");
+});
+
+test("X edit_post sends edit_options.previous_post_id and delete_post sends DELETE /2/tweets/:id", async () => {
+  const f = fixture({ data: { id: "405", text: "Updated text" } });
+  const editPrepared = await X_ACTIONS.edit_post.prepare(f.context, parse("edit_post", "@company/404", '{"text":"Updated text"}'));
+  const edited = await X_ACTIONS.edit_post.execute(f.context, editPrepared);
+  assert.deepEqual(f.calls[0], {
+    account: company,
+    method: "POST",
+    path: "/2/tweets",
+    body: { text: "Updated text", edit_options: { previous_post_id: "404" } },
+  });
+  assert.match(edited.summary, /Edited post 404 → 405 as @company/u);
+  assert.equal(edited.url, "https://x.com/company/status/405");
+  assert.equal(typeof X_ACTIONS.edit_post.parse({ target: "@company", text: '{"text":"Missing postId"}' }), "string");
+  assert.equal(typeof X_ACTIONS.edit_post.parse({ target: "@company/404", text: '{"text":"ok","extra":1}' }), "string");
+
+  const del = fixture({ data: { deleted: true } });
+  const delPrepared = await X_ACTIONS.delete_post.prepare(del.context, parse("delete_post", "202/505"));
+  const deleted = await X_ACTIONS.delete_post.execute(del.context, delPrepared);
+  assert.deepEqual(del.calls[0], { account: personal, method: "DELETE", path: "/2/tweets/505", body: undefined });
+  assert.match(deleted.summary, /Deleted post 505 as @personal/u);
+  assert.equal(typeof X_ACTIONS.delete_post.parse({ target: "202/505", text: "extra" }), "string");
+
+  const unconfirmed = fixture({ data: { deleted: false } });
+  await assert.rejects(X_ACTIONS.delete_post.execute(unconfirmed.context, parse("delete_post", "202/505")), /did not confirm post deletion/u);
 });

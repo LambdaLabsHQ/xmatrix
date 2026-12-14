@@ -11,7 +11,7 @@ import type { HistoryBook } from "./channel-history-book";
 import type { ComposerDraftAtom } from "./composer-draft-atom";
 import type { RealtimeChannels } from "./instance-store";
 import type { RealtimeCollection } from "./realtime-collection";
-import type { HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
+import type { ApplyFocusHistory, HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
 import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
@@ -20,9 +20,10 @@ import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPr
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
-import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
+import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelFreshInkReadStateFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { createChannelPresenceRepair } from "./channel-presence-repair";
+import { createChannelSidecarRefresh } from "./channel-sidecar-refresh";
 import { createRealtimeFrameBatcher, humanFrameBatchKey } from "./realtime-frame-batcher";
 import type { ChannelSnapshotFrame } from "./channel-frame-codec";
 import { purgeThirdPartyAgentTraceReplicas } from "@/components/dashboard/agent-trace-replica";
@@ -32,16 +33,19 @@ import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
 import {
   commandResultHistoryMessage,
-  earliestPositionCursor,
   editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
-  type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
-import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
+import {
+  patchRegistrationCatalogQuota,
+  type AgentRegistrationCatalogSnapshot,
+} from "./registration-quota-patch";
 import {
   applyChannelOpenBundleToCaches,
+  hasMissingWindowLayoutDeps,
+  hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
 } from "./channel-open-bundle-cache";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
@@ -79,28 +83,29 @@ import {
 /* How long a report of an Instance its Channel does not hold yet waits for
    the Channel the Hub sends right behind it before the Channel is read again. */
 const UNPLACED_PRESENCE_GRACE_MS = 250;
+/* How long a modern Channel waits after an explicit disconnect/offline frame
+   for its authoritative terminal `instance_records` frame before reconciling. */
+const OFFLINE_RECONCILE_GRACE_MS = 600;
 
 /** What the human relay reads and writes in the workspace shell. */
 export interface HumanRelayContext {
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
-  applyChannelHistory: (
-    channelId: string,
-    messages: ChannelMessage[],
-    nextHasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-  ) => void;
+  applyFocusHistory: ApplyFocusHistory;
+  applyChannelHistory: (channelId: string, messages: ChannelMessage[], hasMore: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
   channelReadStateUserIdRef: React.RefObject<string | null>;
   channelsRef: React.RefObject<LiveChannel[]>;
   clearChannelHistory: (channelId?: string | undefined) => void;
+  invalidateStaleChannelHistory?: (channelId: string, options?: { readonly removeMessageId?: string }) => void;
   composerDraftAtom: ComposerDraftAtom;
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
   forgetDeletedChannel: (channelId: string, options?: { broadcast?: boolean }) => void;
+  getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   hasToken: boolean;
   historyBook: HistoryBook;
   historyChannelIdRef: React.RefObject<string | null>;
@@ -163,10 +168,10 @@ export interface HumanRelayContext {
  */
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
-    productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    applyFocusHistory, productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
-    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
-    forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
+    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, invalidateStaleChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
+    forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
     observeChannelReadSequence,
@@ -188,6 +193,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     const reconnectAttempt = relayReconnectAttemptRef;
     const socketHistoryGeneration = new Map<string, number>();
     let connectedBefore = false;
+    // A burst of pushes into one Flow re-reads each sidecar once per window (channel-sidecar-refresh.ts).
+    const sidecarRefresh = createChannelSidecarRefresh((kind, channelId) => {
+      void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, kind, [channelId]) });
+    });
 
     function relayUrl() {
       const hubUrl = normalizeHubUrl(
@@ -241,9 +250,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       }
       for (const [id, held] of before) refreshEndedWaits(held, realtimeChannels.get(id)?.presence);
       for (const spaceId of touchedPageAgentSpaces) {
+        // Avoid firing background HTTP GET /pages/agents when the user is not
+        // on Memory/Pages (inactive pre-mounted mobile dock pane keeps cache).
+        const onPagesView = viewRef.current === "pages";
         void queryClient.invalidateQueries({
           exact: true,
           queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree-agents", [spaceId]),
+          refetchType: onPagesView ? "active" : "none",
         });
       }
     };
@@ -266,6 +279,29 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       window.setTimeout(() => {
         if (!realtimeChannels.get(channelId)?.presence?.instances.has(presenceInstanceId(instanceId))) repairPresenceConflict(error);
       }, UNPLACED_PRESENCE_GRACE_MS);
+    };
+
+    const offlineReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const offlineReconcilePending = new Map<string, Set<string>>();
+    const scheduleOfflineReconcile = (channelId: string | undefined, instanceId: string | undefined) => {
+      if (!channelId || !instanceId || !realtimeChannels.instances.hasChannel(channelId)) return;
+      const held = realtimeChannels.instances.get(instanceId);
+      if (!held || !isLiveAgentStatus(held.status)) return;
+      let ids = offlineReconcilePending.get(channelId);
+      if (!ids) offlineReconcilePending.set(channelId, ids = new Set());
+      ids.add(instanceId);
+      if (offlineReconcileTimers.has(channelId)) return;
+      offlineReconcileTimers.set(channelId, setTimeout(() => {
+        offlineReconcileTimers.delete(channelId);
+        const pending = offlineReconcilePending.get(channelId);
+        offlineReconcilePending.delete(channelId);
+        if (!pending) return;
+        const stillLive = [...pending].some((id) => {
+          const current = realtimeChannels.instances.get(id);
+          return Boolean(current && isLiveAgentStatus(current.status));
+        });
+        if (stillLive) void reconcileInstances(channelId);
+      }, OFFLINE_RECONCILE_GRACE_MS));
     };
 
     // Presence and activity from many working Agents land as one commit per
@@ -450,6 +486,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             historyChannelIdRef,
             lastHumanFocusRequestRef,
             channelLive,
+            historyBook,
+            getAuthoritativeHistoryHead,
           });
           announceCatalogChange({ kind: "reconnect" });
           break;
@@ -492,17 +530,22 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (message.event.type === "channel_attention_updated" && message.event.channelId) {
             const attention = attentionSummaryFromEvent(message.event);
             const readSequence = channelReadSequenceFromEvent(message.event);
+            const freshInkReadState = channelFreshInkReadStateFromEvent(message.event);
             if (readSequence !== undefined) {
               channelReadStateUserIdRef.current = userId;
               observeChannelReadSequence(message.event.channelId, readSequence);
             }
-            if (attention || readSequence !== undefined) {
+            if (attention || readSequence !== undefined || freshInkReadState) {
+              const readStateUpdate = {
+                attention,
+                readSequence,
+                ...(freshInkReadState ? { freshInkReadState } : {}),
+              };
               viewerReadsOf(userId).answered(message.event.channelId);
-              setChannels((current) => updateChannelReadState(
-                current,
+              realtimeChannels.patchOne(
                 message.event.channelId!,
-                { attention, readSequence }
-              ));
+                (channel) => updateChannelReadState([channel], message.event.channelId!, readStateUpdate)[0] ?? channel,
+              );
               // The sidebar badges the paged catalog, which this event would
               // otherwise never reach: reading on another device has to put
               // this one's badge out too.
@@ -510,7 +553,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 applyChannelReadStateToCatalog({
                   client: queryClient,
                   prefix: xmatrixQueryKeys.all({ userId }),
-                  readStates: new Map([[message.event.channelId, { attention, readSequence }]]),
+                  readStates: new Map([[message.event.channelId, readStateUpdate]]),
                 });
               }
             }
@@ -518,14 +561,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // Another member's cursor moved: mention read state at the `@`
           // updates in place, without refetching the channel.
           if (message.event.type === "channel_member_read_updated") {
-            setChannels((current) => applyMemberReadEvent(current, message.event));
+            if (message.event.channelId) {
+              realtimeChannels.patchOne(
+                message.event.channelId,
+                (channel) => applyMemberReadEvent([channel], message.event)[0] ?? channel,
+              );
+            } else {
+              setChannels((current) => applyMemberReadEvent(current, message.event));
+            }
           }
           // A launch, stop, continuation, execution or launch choice moved: the
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
-            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId ??
-              channelsRef.current.find((channel) => channel.id === message.event.channelId)?.spaceId;
+            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId;
             publishSpaceLiveEvent({
               kind: "channel_invocations_changed",
               ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
@@ -557,11 +606,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             const agents = message.event.metadata?.presenceCoverage === "agents"
               ? decodeChannelAgentPresence(channelId, message.event.metadata.memberPresence) : undefined;
             if (agents) {
-              const held = channelsRef.current.find((channel) => channel.id === channelId);
+              const held = realtimeChannels.get(channelId);
               setChannels((current) => channelsWithAgentPresence(current, channelId, agents));
               refreshEndedWaits(held, agents);
             } else {
-              const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
+              const spaceId = realtimeChannels.get(channelId)?.spaceId;
               if (spaceId) announceCatalogChange({ kind: "presence", spaceId, channelId });
             }
           }
@@ -573,21 +622,24 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (answered) mergeAndRememberChannelHistory(channelId, [answered], undefined, false);
           }
           if (message.event.type === "agent_disconnected") {
-            const instanceId = message.event.metadata?.instanceId;
+            const instanceId = typeof message.event.metadata?.instanceId === "string"
+              ? message.event.metadata.instanceId
+              : undefined;
             // Whether it rests arrives with the push its daemon's exit report makes.
             setChannels((current) => channelsAfterAgentInstanceOffline(current, {
               channelId: message.event.channelId,
               agentId: message.event.agentId,
-              instanceId: typeof instanceId === "string" ? instanceId : undefined,
+              instanceId,
             }));
+            scheduleOfflineReconcile(message.event.channelId, instanceId);
           }
           break;
         case "agent_lifecycle":
           if (message.status === "offline") {
             setChannels((current) => channelsAfterAgentInstanceOffline(current, message));
+            scheduleOfflineReconcile(message.channelId, message.instanceId);
             if (message.channelId && message.instanceId) {
-              const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId ??
-                channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId;
+              const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId;
               publishSpaceLiveEvent({
                 kind: "agent_instance_state",
                 ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
@@ -666,12 +718,31 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             target: message.target, agentName: message.agentName });
           break;
         case "registration_quota":
-          realtimeChannels.instances.receiveQuota(message.registration, message.usage);
-          setChannels((current) => patchChannelsRegistrationQuota(current, message.registration, message.usage));
-          // The Agents page shows the same reading: read its catalog again.
-          // That read asks no provider; only opening the page does.
-          void queryClient.invalidateQueries({
-            queryKey: xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog") });
+          realtimeChannels.receiveQuota(message.registration, message.usage);
+          // Patch the cached registration catalog in place directly from the WS frame
+          // (0 HTTP requests). Only mark stale without refetch if unseen in cache.
+          {
+            const catalogPrefix = xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog");
+            let patchedAny = false;
+            queryClient.setQueriesData<AgentRegistrationCatalogSnapshot>(
+              { queryKey: catalogPrefix },
+              (current) => {
+                const { next, matched } = patchRegistrationCatalogQuota(current, message.registration, message.usage);
+                if (matched) patchedAny = true;
+                return next;
+              },
+            );
+            if (!patchedAny) {
+              const onFleetView = viewRef.current === "status"
+                || viewRef.current === "agents"
+                || viewRef.current === "machines"
+                || viewRef.current === "local";
+              void queryClient.invalidateQueries({
+                queryKey: catalogPrefix,
+                refetchType: onFleetView ? "active" : "none",
+              });
+            }
+          }
           break;
         case "channel_created":
           setChannels((current) => replaceChannel(current, message.channel));
@@ -715,18 +786,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           forgetDeletedChannel(message.channelId);
           break;
         case "channel_topic_updated":
-          setChannels((current) =>
-            sortChannels(
-              current.map((channel) =>
-                channel.id === message.channelId
-                  ? { ...channel, topic: message.topic, updatedAt: message.updatedAt }
-                  : channel
-              )
-            )
+          realtimeChannels.patchOne(
+            message.channelId,
+            (channel) => ({ ...channel, topic: message.topic, updatedAt: message.updatedAt }),
+            placeChannel,
           );
           announceCatalogChange({
               kind: "structure",
-              spaceId: channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId,
+              spaceId: realtimeChannels.get(message.channelId)?.spaceId,
             });
           break;
         case "channel_history": {
@@ -752,6 +819,41 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.channelId,
             message.messages.filter(isValidChannelMessage),
           );
+          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
+          const heldRevision = latestChannelContentRevision(message.channelId);
+          if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
+          if (message.openBundle) {
+            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
+          }
+          if (message.unchanged === true && historyBook.has(message.channelId)) {
+            if (socketContentRevision !== undefined) {
+              noteChannelContentRevision(message.channelId, socketContentRevision);
+            }
+            if (typeof message.historyHeadSequence === "number") {
+              noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            }
+            if (onlineMessages.length > 0) {
+              applyChannelHistory(message.channelId, onlineMessages, false);
+              channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
+              const activeToken = tokenRef.current;
+              if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
+                void prefetchChannelPrivateConnectorResults(queryClient, {
+                  userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
+                  timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+                });
+              }
+            }
+            productTailCacheGapRef.current.delete(message.channelId);
+            productTailCacheHydratedStampsRef.current.delete(message.channelId);
+            recordHistoryTailBase(message.channelId);
+            setHistoryError(null);
+            setLoadingHistory(false);
+            lastHumanHistoryResponseRef.current = {
+              channelId: message.channelId,
+              receivedAt: performance.now(),
+            };
+            break;
+          }
           if (humanHistoryFallback.recoverFromSocketPage({
             channelId: message.channelId,
             hasMore: message.hasMore,
@@ -759,7 +861,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             rawMessageCount: message.messages.length,
             historyHeadSequence: message.historyHeadSequence,
           })) break;
-          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
           const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
           socketHistoryGeneration.set(message.channelId, generation);
           const commitChannelHistory = () => {
@@ -781,17 +882,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               // channel's sequence head establishes the pre-disconnect watermark.
               noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
             }
-            applyChannelHistory(
-              message.channelId,
-              onlineMessages,
-              message.hasMore,
-              earliestPositionCursor(onlineMessages),
-            );
+            applyFocusHistory(message.channelId, {
+              messages: onlineMessages,
+              hasMore: message.hasMore,
+              historyHeadSequence: message.historyHeadSequence,
+              contentRevision: socketContentRevision,
+            }, heldRevision);
             channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
-            productTailCacheGapRef.current.delete(message.channelId);
-            // This window is now network-authoritative; the hydration stamp
-            // barrier only guards windows still made of disk bytes.
-            productTailCacheHydratedStampsRef.current.delete(message.channelId);
             if (!hasConfirmedGap && (provesSequenceHead || !historyBook.get(message.channelId)?.hasOlderMessages)) {
               recordHistoryTailBase(message.channelId);
             }
@@ -806,12 +903,40 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             };
           };
           const activeToken = tokenRef.current;
-          commitChannelHistory();
-          if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
-            void prefetchChannelPrivateConnectorResults(queryClient, {
-              userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
-              timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+          const channelSpaceId = message.openBundle?.spaceId
+            ?? realtimeChannels.get(message.channelId)?.spaceId;
+          const needsWindowDeps = Boolean(
+            activeToken
+            && !historyBook.has(message.channelId)
+            && hasMissingWindowLayoutDeps({
+              queryClient,
+              userId,
+              spaceId: channelSpaceId,
+              channelId: message.channelId,
+              messages: onlineMessages,
+            }),
+          );
+          if (needsWindowDeps && activeToken) {
+            const targetChannelId = message.channelId;
+            void hydrateMissingWindowLayoutDeps({
+              queryClient,
+              userId,
+              spaceId: channelSpaceId,
+              channelId: targetChannelId,
+              token: activeToken,
+              messages: onlineMessages,
+            }).finally(() => {
+              if (socketHistoryGeneration.get(targetChannelId) !== generation) return;
+              commitChannelHistory();
             });
+          } else {
+            commitChannelHistory();
+            if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
+              void prefetchChannelPrivateConnectorResults(queryClient, {
+                userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
+                timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+              });
+            }
           }
           break;
         }
@@ -828,6 +953,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             break;
           }
           invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
+          if (entry.from.kind === "agent") {
+            sidecarRefresh.request("conversation-memory-cursor-trail", entry.channelId);
+          }
           // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
           // so the request it answers is read again now instead of on its next poll.
           const answeredRequest = /^norn-answer:([^:]+):/u.exec(entry.messageId)?.[1];
@@ -874,7 +1002,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (tailContiguity.contiguous(entry.channelId)) {
             noteConsecutiveSequenceHead?.(entry.channelId, entry.sequence);
           }
-          if (tokenRef.current && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])) {
+          if (
+            selected
+            && tokenRef.current
+            && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])
+          ) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
             });
@@ -884,30 +1016,27 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           channelLive.blockStream.committed(entry);
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
-            channelLive.store.committedWork(
-              entry.messageId,
-              entry.from.kind === "agent" ? entry.from.instanceId : undefined,
-            );
+            channelLive.store.committedWork(entry.messageId);
           }
-          if (message.notification?.attention) {
+          const nextAttention = message.notification?.attention;
+          if (nextAttention) {
             viewerReadsOf(userId).answered(entry.channelId);
-            setChannels((current) => updateChannelReadState(current, entry.channelId, {
-              attention: message.notification!.attention,
-              readSequence: undefined,
-            }), selected ? "catalog" : "live");
           }
-          maybePushRecipientScopedNativeMessageNotification({
-            entry,
-            alreadyCached,
-            notification: message.notification,
-            userId,
-            notifiedMessageIds: nativeNotifiedMessageIdsRef.current,
-            bridge: desktopBridgeRef.current,
-            channels: channelsRef.current,
-            spaces: spacesRef.current,
-            routeSpaceId: routeSpaceIdRef.current,
-            markNotified: markNativeMessageNotified,
-          });
+          if (desktopBridgeRef.current && message.notification && !alreadyCached) {
+            const targetChannel = realtimeChannels.get(entry.channelId);
+            maybePushRecipientScopedNativeMessageNotification({
+              entry,
+              alreadyCached,
+              notification: message.notification,
+              userId,
+              notifiedMessageIds: nativeNotifiedMessageIdsRef.current,
+              bridge: desktopBridgeRef.current,
+              channels: targetChannel ? [targetChannel] : [],
+              spaces: spacesRef.current,
+              routeSpaceId: routeSpaceIdRef.current,
+              markNotified: markNativeMessageNotified,
+            });
+          }
           // An Agent's message that notified this person is the product having
           // done something for them, which is what the star ask counts.
           if (!alreadyCached && message.notification && entry.from.kind === "agent") noteAgentAnswered();
@@ -936,14 +1065,22 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // its way may be older than this message, which is applied to it then.
           const viewerReads = viewerReadsOf(userId);
           if (!viewerReads.has(entry.channelId)) viewerReads.hold(arrival);
-          setChannels((current) => {
-            const index = current.findIndex((channel) => channel.id === entry.channelId);
-            if (index < 0) return current;
-            const summarized = channelAfterMessage(current[index]!, arrival);
-            // A replay says nothing new about its sender either.
-            const next = alreadyCached ? summarized : patchChannelAgentPresenceFromMessage(summarized, entry);
-            return next === current[index] ? current : placeChannel(current, index, next);
-          }, selected ? "catalog" : "live");
+          realtimeChannels.patchOne(
+            entry.channelId,
+            (channel) => {
+              const base = nextAttention
+                ? (updateChannelReadState([channel], entry.channelId, {
+                    attention: nextAttention,
+                    readSequence: undefined,
+                  })[0] ?? channel)
+                : channel;
+              const summarized = channelAfterMessage(base, arrival);
+              // A replay says nothing new about its sender either.
+              return alreadyCached ? summarized : patchChannelAgentPresenceFromMessage(summarized, entry);
+            },
+            placeChannel,
+            selected ? "catalog" : "live",
+          );
           announceCatalogChange({
               kind: "message",
               channelId: entry.channelId,
@@ -951,8 +1088,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               at: entry.sentAt,
             });
           if (!alreadyCached) {
-            const channelMeta = realtimeChannels.get(entry.channelId) ??
-              channelsRef.current.find((channel) => channel.id === entry.channelId);
+            const channelMeta = realtimeChannels.get(entry.channelId);
             const liveEvent = buildVoiceChannelMessageEvent({
               change: "created",
               spaceId: channelMeta?.spaceId,
@@ -969,6 +1105,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             break;
           }
           invalidateChannelOpenBundleSidecars(queryClient, userId, message.channelId);
+          if (
+            message.message.from.kind === "agent"
+            && !message.message.deletedAt
+            && !message.message.recalledAt
+          ) {
+            sidecarRefresh.request("page-message-edits", message.channelId);
+            sidecarRefresh.request("conversation-memory-cursor-trail", message.channelId);
+          }
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
           const advanceContentRevisionIfContiguous = (): boolean => {
             if (nextContentRevision === undefined) return false;
@@ -998,7 +1142,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               } else if (advanced && historyBook.has(message.channelId)) {
                 scheduleProductTailCachePersist?.(message.channelId);
               }
-            } else clearChannelHistory(message.channelId);
+            } else if (invalidateStaleChannelHistory) {
+              invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
+            } else {
+              clearChannelHistory(message.channelId);
+            }
             channelLive.blockStream.committed(message.message);
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
@@ -1022,14 +1170,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
-            channelLive.store.committedWork(
-              message.message.messageId,
-              message.message.from.kind === "agent" ? message.message.from.instanceId : undefined,
-            );
+            channelLive.store.committedWork(message.message.messageId);
           }
           {
-            const channelMeta = realtimeChannels.get(message.channelId) ??
-              channelsRef.current.find((channel) => channel.id === message.channelId);
+            const channelMeta = realtimeChannels.get(message.channelId);
             const liveEvent = buildVoiceChannelMessageEvent({
               change: "edited",
               spaceId: channelMeta?.spaceId,
@@ -1138,9 +1282,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     relaySocketProbeRef.current = () => connection.probe();
     connection.start();
     return () => {
+      for (const timer of offlineReconcileTimers.values()) clearTimeout(timer);
+      offlineReconcileTimers.clear();
+      offlineReconcilePending.clear();
       connection.stop();
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
+      sidecarRefresh.dispose();
       channelLive.socketDown();
       relayPushConnectedRef.current = false;
       tailContiguity.drop();

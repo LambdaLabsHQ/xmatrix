@@ -95,16 +95,17 @@ GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`�
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`、站点地图、属性、验证 |
 | Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（写操作默认先询问；详见[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)） |
-| Google Analytics | `googleanalytics` | | `list_properties`, `report` |
+| Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`；`mutate`, `set_campaign_status`（默认先询问） |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
 | Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
 | Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
 | Yandex Webmaster | `yandexwebmaster` | | `list_hosts`, `summary`, `queries`, `recrawl` |
 | Gmail | `gmail` | | `search`, `read`, `drafts`；`send`, `send_draft`, `reply`（默认每次发送均需 Space 管理员审批）。支持多个邮箱，每个邮箱仅限所属成员或 Agent 使用 |
-| X | `x` | | `accounts`, `read_post`, `timeline`, `media_status`；`post`, `upload_video`, `publish_video`, `quote`（默认先询问）。需显式选择账号；引用转发需要 X Enterprise API 权限 |
+| X | `x` | | `accounts`, `read_post`, `timeline`, `media_status`；`post`, `edit_post`, `delete_post`, `upload_media`, `publish_media`, `thread`, `draft_article`, `publish_article`, `upload_video`, `publish_video`, `quote`（默认先询问）。需显式选择账号；长帖、编辑和 Articles 需 X Premium；引用转发需要 X Enterprise API 权限 |
 | Notion | `notion` | | `read_page`, `append`, `create_page` |
 | Slack | `slack` | 消息、表情回应 | `post` |
 | App Store Connect | `appstoreconnect` | 版本状态、构建上传、TestFlight 审核与反馈 | `list_apps`, `status`, `builds`, `read_version`, `reviews`, `sales`, `review_messages`, `review_attachments`, `review_attachment`, `review_draft`, `edit_review_draft`, `send_review_draft`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `web_session`, `create_app`, `privacy`, `set_privacy`, `read_app`, `create_version`, `set_metadata`, `set_build`, `submit`, `cancel_submission`, `subscriptions`, `submit_subscriptions`, `in_app_purchases`, `submit_in_app_purchases`, `release`, `pause_phased_release`, `resume_phased_release`, `complete_phased_release`, `reply_review`, `set_app_info`, `set_age_rating`, `set_price`, `set_availability`, `set_review_contact`, `upload_build`, `upload_screenshot`, `commit_upload`, `read_upload`, `delete_upload`, `build_uploads`, `screenshot_specs`, `screenshots`, `set_screenshots`, `declare_encryption`, `signing`, `register_bundle_id`, `enable_capability`, `create_certificate`, `read_certificate`, `create_profile`, `read_profile`, `testflight`, `feedback`, `crash_log`, `add_to_group`, `submit_beta_review`, `set_test_notes` |

@@ -3,8 +3,8 @@
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
-  resolveChannelSectionAddress, WEB_PROXY_ROUTES,
-  type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel,
+  resolveChannelSectionAddress, sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES,
+  type ChannelSnapshot, type FaceOf, type LiveChannel,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
@@ -35,11 +35,10 @@ import {
 } from "@/components/dashboard/document-heading-outline-model";
 import { useDocumentOutlineScrollSpy } from "@/components/dashboard/use-document-outline-scrollspy";
 import {
-  readStoredDesktopChannelDetailsOpen,
   scrollElementIntoContainerTop,
-  writeStoredDesktopChannelDetailsOpen,
 } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
+import { InvocationInspectorProvider } from "@/components/dashboard/invocation-inspector-context";
 import { PageHeader } from "./page-header";
 import {
   AGENT_LIVE_AWARENESS_FRESH_MS,
@@ -51,6 +50,7 @@ import {
 } from "./page-details-model";
 import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { CursorInstancePopover, type CursorInstanceDetails } from "@/components/dashboard/cursor-instance-popover";
+import type { HandoffActionResult } from "@/components/dashboard/handoff-candidates";
 import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
@@ -67,6 +67,8 @@ import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
+import { hydrateCachedPageRevisionBody, PageRecentDiffStepper, usePageRecentDiffBaseline } from "./page-recent-changes";
+import type { RecentDiffControl, RecentDiffReport } from "./page-recent-diff";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
 import type { SuggestionsReport } from "./page-suggestions";
@@ -77,7 +79,7 @@ import {
   marginConversations, type LiveConversation,
 } from "./page-margin-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
-import { OVERVIEW_PAGE_ID } from "./page-overview-model";
+import { DREAM_PAGE_ID, isVirtualPageId, OVERVIEW_PAGE_ID } from "./page-overview-model";
 import { PageOverviewView, type PageOverviewProps } from "./page-overview";
 import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
@@ -91,7 +93,6 @@ import {
 } from "./page-comment";
 import type { PageCommentComposerContext } from "./page-comment-box";
 import { instanceCall, pageInstances, type PageInstance } from "./page-instances";
-import { NEW_PAGE_ID, NEW_PAGE_TITLE, type PageCreation } from "./page-creation";
 import { pageMentions, type PageReferenceTargets } from "./page-reference-chips";
 import type { PageSummons } from "./page-mention-summons";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
@@ -127,6 +128,7 @@ const SUGGESTION_BOTTOM_ROOM_DESKTOP = 44;
 const CALLED_SHOWS_MS = 3 * 60_000;
 const NO_MEMBERS: readonly SpaceMember[] = [];
 const NO_PAGES: PageSummary[] = [];
+const NO_RECENT_DIFF_REPORT: RecentDiffReport = { count: 0, current: 0, ready: false };
 
 type PageDialogState =
   | "share"
@@ -134,12 +136,9 @@ type PageDialogState =
   | { kind: "conversations"; blockId: string | null };
 
 const documentTitle = (blocks: PageDocBlock[], markdown: string | undefined): string | null =>
-  blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title.trim() || null : pageTitleLine(markdown ?? "")?.title || null;
-
-const unmadePage = (parentPageId: string | null): PageSummary => ({
-  pageId: NEW_PAGE_ID, parentPageId, title: NEW_PAGE_TITLE, position: "", accessMode: "open",
-  headRevision: 0, agentSuggestOnly: false, canEdit: true, updatedAt: "", publishedAt: null, governance: false,
-});
+  sanitizePageTitle(
+    blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title : pageTitleLine(markdown ?? "")?.title,
+  );
 
 function effectivelyRestricted(pageId: string, pages: readonly PageSummary[]): boolean {
   const byId = new Map(pages.map((p) => [p.pageId, p]));
@@ -214,8 +213,8 @@ function PagesView({
   renderConversation, onConversationDockChange, onOpenConversation,
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
   onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
-  creation, members = NO_MEMBERS, commentComposer,
-  onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance,
+  onStartFlow, members = NO_MEMBERS, commentComposer,
+  onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance, onOpenInternalLink,
 }: {
   spaceId: string | null;
   commentComposer?: PageCommentComposerContext;
@@ -238,7 +237,6 @@ function PagesView({
     spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string; restricted: boolean;
     anchor?: PageLinkAnchor; firstMessage?: string; quote?: DiscussionQuote; open?: boolean; coWrite?: boolean;
     autoName?: boolean;
-    firstSelections?: AgentInvocationSelection[];
     planned?: (conversationId: string) => void;
     sent?: (messageId: string | null) => void;
     existing?: ChannelSnapshot;
@@ -251,8 +249,14 @@ function PagesView({
   onReturnToMessage?: (from: NonNullable<PageEditOpening["from"]>) => void;
   onOpenAgentTrace?: (target: AgentTraceTarget) => void;
   onInterruptAgentInstance?: (target: string, instanceId?: string) => void;
-  onHandoffAgentInstance?: (instanceId: string, name: string) => void;
-  creation: PageCreation;
+  onHandoffAgentInstance?: (
+    instanceId: string,
+    name: string,
+    channelId?: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  onOpenInternalLink?: (href: string) => boolean;
+  onStartFlow?: () => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -267,15 +271,13 @@ function PagesView({
   const [reviewing, setReviewing] = useState<string | null>(null);
   const migration = usePageMigration(spaceId ?? "", token, canMigrate && Boolean(spaceId));
 
-  const pending = selectedPageId === NEW_PAGE_ID;
-  const parentPageId = creation.parentPageId;
-  const newPage = useMemo(() => (pending ? unmadePage(parentPageId) : null), [parentPageId, pending]);
-  const pageId = pending ? null : selectedPageId ?? (phone ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
-  const page = newPage ?? pages.find((item) => item.pageId === pageId) ?? null;
+  const effectiveSelectedPageId = selectedPageId === "new" ? null : selectedPageId;
+  const pageId = effectiveSelectedPageId ?? (phone ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
+  const page = pages.find((item) => item.pageId === pageId) ?? null;
 
   const [session, setSession] = useState<PageLiveSession | null>(null);
-  const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(pending));
-  const { editorReady, connected, offline, canEdit, headRevision, notice } = sessionState;
+  const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(false));
+  const { connected, offline, canEdit, headRevision, notice } = sessionState;
   const drawn = isPageSessionDrawn(sessionState);
   const documentSessionPool = useDocumentSessionPool();
   const [pendingClickCaret, setPendingClickCaret] = useState<{
@@ -284,6 +286,7 @@ function PagesView({
     readonly seq: number;
   } | null>(null);
   const pendingClickCaretSeqRef = useRef(0);
+  const inspectorOpenedOverlayRef = useRef(false);
   const capturePreviewClick = useCallback((coords: { readonly left: number; readonly top: number }) => {
     pendingClickCaretSeqRef.current += 1;
     setPendingClickCaret({ left: coords.left, top: coords.top, seq: pendingClickCaretSeqRef.current });
@@ -293,7 +296,7 @@ function PagesView({
   }, []);
   useEffect(() => {
     setPendingClickCaret(null);
-  }, [pageId, pending]);
+  }, [pageId]);
   const setNotice = useCallback((next: string | null) => setSessionState((s) => stepPageSession(s, { type: "notice", notice: next })), []);
   const invalidateTree = useCallback(() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree") }), [queryClient]);
   const answerProgramOpenCard = useCallback<AnswerPageProgramCard>(async ({ channelId, requestRef, outcome, text }) => {
@@ -313,26 +316,59 @@ function PagesView({
     scope.defer(() => setSlowToConnect(false));
   }, [connected]);
 
+  const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
+  if (initialSectionTargetRef.current === undefined) {
+    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
+  }
+  const initialSectionTarget = initialSectionTargetRef.current;
+
   const waitingRefetch = useRef<() => void>(() => undefined);
   const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(() =>
-    typeof window !== "undefined" ? readStoredDesktopChannelDetailsOpen() : true,
-  );
-  const toggleDesktopDetails = useCallback(() => {
-    setDesktopDetailsOpen((open) => {
-      const next = !open;
-      writeStoredDesktopChannelDetailsOpen(next);
-      return next;
-    });
-  }, []);
   const [overlayDetailsOpen, setOverlayDetailsOpen] = useState(false);
   const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 1280px)").matches
       : false,
   );
+  const [recentDiffOpen, setRecentDiffOpen] = useState<{ readonly open: boolean; readonly auto: boolean }>(() => {
+    const startRecent = initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId;
+    return { open: startRecent, auto: startRecent };
+  });
+  const pendingRecentDiffPageIdRef = useRef<string | null>(null);
+  const [recentDiffReportState, setRecentDiffReportState] = useState<{
+    readonly pageId: string | null;
+    readonly report: RecentDiffReport;
+  }>({ pageId: null, report: NO_RECENT_DIFF_REPORT });
+  const recentDiffReport = recentDiffReportState.pageId === pageId
+    ? recentDiffReportState.report
+    : NO_RECENT_DIFF_REPORT;
+  const handleRecentDiffReport = useCallback((report: RecentDiffReport) => {
+    setRecentDiffReportState((prev) => (
+      prev.pageId === pageId
+      && prev.report.count === report.count
+      && prev.report.current === report.current
+      && prev.report.ready === report.ready
+        ? prev
+        : { pageId, report }
+    ));
+  }, [pageId]);
+  const recentDiffControlRef = useRef<RecentDiffControl | null>(null);
+  const previewRecentDiffRef = useRef<{
+    pageId: string | null;
+    baseline: string | null;
+    current: number;
+    scrolled: boolean;
+  }>({ pageId: null, baseline: null, current: 0, scrolled: false });
+  const handlePreviewRecentDiffScrolled = useCallback((info: { readonly baseline: string; readonly current: number }) => {
+    previewRecentDiffRef.current = {
+      pageId,
+      baseline: info.baseline,
+      current: info.current,
+      scrolled: true,
+    };
+  }, [pageId]);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 1280px)");
@@ -412,10 +448,9 @@ function PagesView({
     onProgress: (percent: number) => void,
     precomputedHash?: import("@/lib/relay-v2/message-attachment-upload-client").PreparedBlobHash,
   ) => {
-    const writing = pageId ?? await session?.make();
-    if (!spaceId || !writing) throw new Error("The page is not ready for media uploads");
-    await pageApi.uploadMedia(spaceId, writing, token, file, onProgress, precomputedHash);
-  }, [spaceId, pageId, session, token]);
+    if (!spaceId || !pageId) throw new Error("The page is not ready for media uploads");
+    await pageApi.uploadMedia(spaceId, pageId, token, file, onProgress, precomputedHash);
+  }, [spaceId, pageId, token]);
 
   const toFocusTarget = useCallback((target: QueuedPageSectionTarget | null, fallbackSeq: number): PageFocusTarget | null => {
     if (!target) return null;
@@ -431,11 +466,6 @@ function PagesView({
     };
   }, []);
 
-  const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
-  if (initialSectionTargetRef.current === undefined) {
-    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
-  }
-  const initialSectionTarget = initialSectionTargetRef.current;
   const focusSeqCounterRef = useRef(initialSectionTarget?.seq ?? 1);
   const lastDeliveredBridgeSeqRef = useRef<number | null>(initialSectionTarget?.seq ?? null);
 
@@ -452,6 +482,17 @@ function PagesView({
   useLayoutEffect(() => onRegisterSectionTarget?.((target) => {
     if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
     if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
+    if (target.opening?.initialMode === "changes") {
+      pendingRecentDiffPageIdRef.current = target.pageId;
+      setMode("page");
+      setRecentDiffOpen({ open: true, auto: true });
+      activeFocusSeqRef.current = 0;
+      setPendingFocus(null);
+      return;
+    }
+    pendingRecentDiffPageIdRef.current = null;
+    setMode("page");
+    setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
     if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
     focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
     const next = toFocusTarget(target, focusSeqCounterRef.current);
@@ -466,7 +507,9 @@ function PagesView({
   }, [pageId, pendingFocus]);
 
   const visit = usePageVisit({
-    spaceId, pageId, token, headRevision, onScreen: drawn,
+    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null,
+    initialReadRevision: page ? page.readRevision : undefined,
+    onScreen: drawn,
     onRead: useCallback((read: string, revision: number) => {
       queryClient.setQueryData<PageSummary[]>(xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
         (cur) => cur?.map((item) => (item.pageId === read ? { ...item, readRevision: revision } : item)));
@@ -486,10 +529,20 @@ function PagesView({
 
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
 
-  const madeHere = useRef<string | null>(null);
+  const lastModePageIdRef = useRef<string | null>(pageId);
   useEffect(() => {
-    if (pageId !== null && pageId === madeHere.current) return;
-    setMode("page");
+    const switched = lastModePageIdRef.current !== pageId;
+    lastModePageIdRef.current = pageId;
+    if (pendingRecentDiffPageIdRef.current && pendingRecentDiffPageIdRef.current === pageId) {
+      pendingRecentDiffPageIdRef.current = null;
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+      setMode("page");
+      setRecentDiffOpen({ open: true, auto: true });
+    } else if (switched) {
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+      setMode("page");
+      setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
+    }
     setDialog(null);
     setFocused(null);
   }, [pageId]);
@@ -497,16 +550,16 @@ function PagesView({
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const hasToken = Boolean(token);
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
   useEffect(() => { if (token) session?.setToken(token); }, [session, token]);
-
-  const make = useRef(creation.make);
-  make.current = creation.make;
-  const selectPage = useRef(onSelectPage);
-  selectPage.current = onSelectPage;
-  const madeSession = useRef<PageLiveSession | null>(null);
+  useEffect(() => {
+    if (!session || !userId) return;
+    session.updateUser({ id: userId, name: userName, color: pageAuthorColor({ kind: "user", id: userId }) });
+  }, [session, userId, userName]);
 
   useEffect(() => {
-    if (!spaceId || (!pageId && !pending) || !userId || !hasToken) return;
+    if (!spaceId || !pageId || !userId || !hasToken) return;
     let disposed = false;
     let lineageResets = 0;
     let currentLive: PageLiveSession | null = null;
@@ -516,25 +569,20 @@ function PagesView({
       currentOff = null;
       const live = currentLive;
       currentLive = null;
-      if (!live || madeSession.current === live) return;
+      if (!live) return;
       if (documentSessionPool && live.pageId !== null) {
         documentSessionPool.pool.release(spaceId, live.pageId, live);
       } else {
         live.destroy();
       }
     };
-    const mountSession = (reuseMade: boolean) => {
+    const mountSession = () => {
       if (disposed) return;
-      const made = reuseMade ? madeSession.current : null;
-      if (reuseMade) madeSession.current = null;
-      const kept = made && made.pageId === pageId ? made : null;
-      if (made && !kept) made.destroy();
-      const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
-      const acquiredFromPool = !kept && !pending && pageId !== null && Boolean(documentSessionPool);
-      const live = kept ?? (acquiredFromPool
-        ? documentSessionPool!.pool.acquire({
+      const sessionUser = { ...(userId ? { id: userId } : {}), name: userNameRef.current, color: pageAuthorColor({ kind: "user", id: userId }) };
+      const live = documentSessionPool
+        ? documentSessionPool.pool.acquire({
             spaceId,
-            pageId: pageId!,
+            pageId,
             userId,
             token: tokenRef.current,
             user: sessionUser,
@@ -542,28 +590,13 @@ function PagesView({
         : new PageLiveSession({
             spaceId, pageId, token: tokenRef.current,
             user: sessionUser,
-            ...(pending ? {
-              make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
-                setNotice(userErrorMessage(cause, "Couldn't create the page"));
-                throw cause;
-              }),
-            } : {}),
-          }));
+          });
       currentLive = live;
-      if (kept) {
-        setSession(live);
-        setSessionState((current) => (current.editorReady ? current : initialPageSession(true, live)));
-      } else {
-        setSession(live);
-        setSessionState(initialPageSession(pending, live));
-      }
+      setSession(live);
+      setSessionState(initialPageSession(false, live));
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
-        if (event.type === "made") {
-          madeHere.current = event.pageId;
-          if (event.seeded) madeSession.current = live;
-          selectPage.current(event.pageId);
-        } else if (event.type === "committed") {
+        if (event.type === "committed") {
           void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
         } else if (event.type === "suggestion") {
           waitingRefetch.current();
@@ -573,28 +606,19 @@ function PagesView({
             documentSessionPool.pool.evict(spaceId, live.pageId);
           }
           disposeCurrent();
-          mountSession(false);
+          mountSession();
         }
       });
     };
-    mountSession(true);
+    mountSession();
     return () => {
       disposed = true;
-      const handoff = Boolean(currentLive && madeSession.current === currentLive);
       disposeCurrent();
-      if (!handoff) {
-        setSession(null);
-        setSessionState(initialPageSession(false));
-        setChangesOpen(false);
-      }
+      setSession(null);
+      setSessionState(initialPageSession(false));
+      setChangesOpen(false);
     };
-  }, [spaceId, pageId, pending, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
-
-  useEffect(() => () => {
-    const made = madeSession.current;
-    madeSession.current = null;
-    made?.destroy();
-  }, []);
+  }, [spaceId, pageId, hasToken, userId, queryClient, setNotice, documentSessionPool]);
 
   const [editorBlocks, setEditorBlocks] = useState<{ session: PageLiveSession; blocks: PageDocBlock[] } | null>(null);
   const blocks = useMemo(() => (editorBlocks && editorBlocks.session === session ? editorBlocks.blocks : []), [editorBlocks, session]);
@@ -667,11 +691,10 @@ function PagesView({
   );
   const pageCommentsQuery = useQuery({
     queryKey: pageCommentsQueryKey,
-    enabled: Boolean(spaceId && pageId && !pending && token),
+    enabled: Boolean(spaceId && pageId && token),
     refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
     queryFn: ({ signal }) => pageApi.comments(spaceId!, pageId!, token, false, signal)
-      .then((result) => (Array.isArray(result?.comments) ? result.comments : []))
-      .catch(() => [] as PageComment[]),
+      .then((result) => (Array.isArray(result?.comments) ? result.comments : [])),
   });
   const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
   const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -835,7 +858,12 @@ function PagesView({
     const u = state.user!;
     if (u.kind === "agent") {
       const run = liveRunOf(state, liveOnPage);
-      return { kind: "agent", name: run?.name ?? u.name, harness: run?.harness ?? null, id: run?.instanceId ?? u.id ?? null };
+      return {
+        kind: "agent",
+        name: run?.name ?? u.name,
+        harness: run?.harness ?? u.harness ?? null,
+        id: run?.instanceId ?? u.id ?? null,
+      };
     }
     return u.id ? { kind: "user", id: u.id, name: u.name } : { kind: "external", name: u.name };
   }, [liveOnPage]);
@@ -847,7 +875,10 @@ function PagesView({
       await hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, page?.headRevision);
     });
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
-  const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
+  const document = useQuery({
+    ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token, page?.headRevision),
+    enabled: Boolean(spaceId && pageId && token),
+  });
   const pageOutlineEntries = useMemo(
     () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
     [mode, blocks, document.data?.body],
@@ -936,7 +967,7 @@ function PagesView({
   const outlineScrollSpyEnabled = Boolean(page)
     && mode === "page"
     && !(Boolean(activeConversationId) && !phone)
-    && ((!phone && isDesktopDetailsViewport && desktopDetailsOpen) || overlayDetailsOpen);
+    && ((!phone && isDesktopDetailsViewport) || overlayDetailsOpen);
   const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
     useDocumentOutlineScrollSpy({
       entries: outlineScrollSpyEnabled ? pageOutlineEntries : [],
@@ -965,23 +996,66 @@ function PagesView({
       followBlock(entry.blockId, "start");
     }
   }, [drawn, notifyPageOutlineJump]);
+  const resolvedPageRestricted = page ? effectivelyRestricted(page.pageId, pages) : false;
+  // Prefer the live page tree for mutable publication/slug state (the document query may serve
+  // an IndexedDB copy cached under an unchanged headRevision); fall back to document only for
+  // an immutable `publicId` lazily minted on read.
+  const resolvedPagePublicId = page?.publicId ?? document.data?.publicId ?? null;
+  const resolvedPagePublicSlug = page
+    ? (page.publicSlug ?? null)
+    : (document.data?.publicSlug ?? null);
+  const resolvedPagePublished = Boolean(page ? page.publishedAt : document.data?.publishedAt) && !resolvedPageRestricted;
   const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
-    if (!entry.sectionSlug || typeof window === "undefined") return null;
-    const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    if (!entry.sectionSlug) return null;
+    const base = resolvedPagePublicId
+      ? `${siteAddressOrigin()}${unifiedSharePath("page", {
+          publicId: resolvedPagePublicId,
+          publicSlug: resolvedPagePublicSlug,
+          title: page?.title ?? document.data?.title ?? null,
+          published: resolvedPagePublished,
+        })}`
+      : spaceId
+        ? `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`
+        : null;
+    if (!base) return null;
     return `${base}${formatChannelDocumentHash({
       kind: "section",
       slug: entry.sectionSlug,
       occurrence: entry.sectionOccurrence ?? 0,
     })}`;
-  }, []);
+  }, [document.data?.title, page?.pageId, page?.title, resolvedPagePublicId, resolvedPagePublicSlug, resolvedPagePublished, spaceId]);
   useEffect(() => {
-    if (!pageId || pageOutlineEntries.length === 0 || typeof window === "undefined") return;
-    const parsed = parseChannelDocumentHash(window.location.hash);
-    if (!parsed || parsed.kind !== "section") return;
-    const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
-    clearBrowserHash();
-    if (matched) handleSelectPageOutlineEntry(matched);
-  }, [handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
+    if (!pageId || typeof window === "undefined") return;
+    const rawHash = window.location.hash;
+    if (!rawHash || rawHash === "#") return;
+    const parsed = parseChannelDocumentHash(rawHash);
+    if (parsed && parsed.kind === "section") {
+      if (pageOutlineEntries.length === 0) return;
+      const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
+      clearBrowserHash();
+      if (matched) handleSelectPageOutlineEntry(matched);
+      return;
+    }
+    let decoded = rawHash.slice(1);
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // keep raw fragment
+    }
+    if (!decoded) return;
+    const outlineMatch = pageOutlineEntries.find(
+      (entry) => entry.blockId === decoded || entry.sectionSlug === decoded,
+    );
+    if (outlineMatch) {
+      clearBrowserHash();
+      handleSelectPageOutlineEntry(outlineMatch);
+      return;
+    }
+    if (drawn) {
+      clearBrowserHash();
+      followBlock(decoded, "start");
+    }
+  }, [drawn, handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -993,9 +1067,8 @@ function PagesView({
 
   const toggleRulesPage = async () => { if (spaceId && page) { await pageApi.setGovernance(spaceId, token, { governancePageId: page.governance ? null : page.pageId }); await invalidateTree(); } };
   const toggleSuggestOnly = async () => { if (spaceId && page) { await pageApi.update(spaceId, page.pageId, token, { agentSuggestOnly: !page.agentSuggestOnly }); await invalidateTree(); } };
-  const publicUrl = spaceId && page ? `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(page.pageId)}` : null;
 
-  const writeOn = pending && editorReady ? 1 : 0;
+  const writeOn = 0;
   const named = documentTitle(blocks, document.data?.body);
   const renamedInDocument = Boolean(page && named !== null && named !== page.title.trim());
   useEffect(() => { if (renamedInDocument) void invalidateTree(); }, [headRevision, invalidateTree, renamedInDocument]);
@@ -1013,7 +1086,7 @@ function PagesView({
     harness: string,
     blockId: string | null,
     summon?: PageSummon,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => Promise<void>) | null>(null);
   const callInstanceRef = useRef<((instance: PageInstance, blockId: string | null, summon: PageSummon) => Promise<void>) | null>(null);
   const { summons, add: addSummon, update: updateSummon } = usePageSummons(spaceId);
@@ -1049,6 +1122,25 @@ function PagesView({
     headRevision: headRevision ?? page?.headRevision ?? null, since: visit.since,
     onRestored: () => { setMode("page"); void invalidateTree(); },
   });
+  const recentDiffBaseline = usePageRecentDiffBaseline({
+    enabled: recentDiffOpen.open && mode === "page" && Boolean(page),
+    spaceId,
+    pageId: page?.pageId ?? null,
+    token,
+    headRevision: headRevision ?? page?.headRevision ?? document.data?.headRevision ?? null,
+    visitSince: visit.since,
+  });
+  useScopedEffect("visit", "page-recent-diff-cache-hydrate", (scope) => {
+    if (!recentDiffOpen.open || !spaceId || !pageId || !userId || recentDiffBaseline.baselineRevision === null) return;
+    void scope.run(async () => {
+      await hydrateCachedPageRevisionBody(queryClient, userId, spaceId, pageId, recentDiffBaseline.baselineRevision);
+    });
+  }, [pageId, queryClient, recentDiffBaseline.baselineRevision, recentDiffOpen.open, spaceId, userId]);
+  useEffect(() => {
+    if (!recentDiffOpen.open) {
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+    }
+  }, [pageId, recentDiffOpen.open]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
     if (mode !== "history") return;
     scope.listen(window, "keydown", (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setMode("page"); });
@@ -1120,21 +1212,34 @@ function PagesView({
   }
   if (tree.data && !page) {
     return (
-      <div className="relative flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        Pages describe how things stand. Create the first one from the Pages sidebar.
+      <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground" data-testid="pages-empty-state">
+        <p>Memory grows automatically as you work in flows.</p>
+        {onStartFlow && (
+          <Button size="sm" variant="outline" onClick={onStartFlow}>Start a flow</Button>
+        )}
       </div>
     );
   }
 
-  const restricted = page ? effectivelyRestricted(pending ? page.parentPageId ?? "" : page.pageId, pages) : false;
-  const pageLink = () => `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
+  const restricted = page ? effectivelyRestricted(page.pageId, pages) : false;
+  const pageLink = () => {
+    if (resolvedPagePublicId) {
+      return `${siteAddressOrigin()}${unifiedSharePath("page", {
+        publicId: resolvedPagePublicId,
+        publicSlug: resolvedPagePublicSlug,
+        title: page?.title ?? document.data?.title ?? null,
+        published: resolvedPagePublished,
+      })}`;
+    }
+    return `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
+  };
   const blockLink = (blockId: string) => `${pageLink()}#${blockId}`;
   const takerOf = (blockId: string) => commentTaker(liveOnPage, blockId, (id) => Boolean(conversation(id)));
 
   const startDiscussion = (
     blockId: string,
     anchor?: Parameters<NonNullable<PageSectionActions["discuss"]>>[1],
-    said?: { body: string; selections: AgentInvocationSelection[]; existing?: ChannelSnapshot },
+    said?: { body: string; existing?: ChannelSnapshot },
   ) => {
     if (!page) return;
     const title = blocks.find((b) => b.id === blockId)?.title;
@@ -1147,12 +1252,12 @@ function PagesView({
         source: "manual", createdAt: now, lastSeenAt: now, anchor: anchor ?? null }]);
     };
     const quote = anchor ? discussionQuote(anchor.quote, { label: place, href: blockLink(blockId) }, true) : undefined;
-    const first = said && (quote ? quotedMessage(quote, said) : said);
+    const first = said && (quote ? quotedMessage(quote, { body: said.body, selections: [] }) : said);
     void onDiscuss({
       spaceId, pageId: page.pageId, blockId,
       name: !anchor ? place : first?.body !== undefined ? automaticConversationName(first.body) : discussionTitle(anchor.quote),
       restricted, planned, ...(anchor ? { anchor } : {}),
-      ...(first ? { firstMessage: first.body, open: false, ...(first.selections.length ? { firstSelections: first.selections } : {}) } : quote ? { quote } : {}),
+      ...(first ? { firstMessage: first.body, open: false } : quote ? { quote } : {}),
       ...(said?.existing ? { existing: said.existing } : {}),
     })
       .then(() => links.refetch(), (cause: Error) => setNotice(cause.message))
@@ -1169,7 +1274,7 @@ function PagesView({
     const trimmed = text.trim();
     if (!trimmed) return;
     try {
-      const targetPageId = pending && session ? await session.make() : page.pageId;
+      const targetPageId = page.pageId;
       const { comment: created } = await pageApi.createComment(spaceId, targetPageId, token, {
         blockId,
         anchor: anchor ?? null,
@@ -1182,6 +1287,7 @@ function PagesView({
       void pageCommentsQuery.refetch();
     } catch (cause) {
       setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      throw cause;
     }
   };
 
@@ -1385,7 +1491,7 @@ function PagesView({
     harness: string,
     blockId: string | null,
     summon?: PageSummon,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => {
     if (!page || startingWriter.current) {
       if (summon) updateSummon(summon.id, { failure: "Another Agent was still being called. Mention it again." });
@@ -1396,19 +1502,15 @@ function PagesView({
     const section = blockId ? blocks.find((b) => b.id === blockId)?.title ?? null : null;
     try {
       if (harness !== "auto") writers.choose(harness);
-      const writing = pending && session ? await session.make() : page.pageId;
+      const writing = page.pageId;
       if (summon && writing !== summon.pageId) updateSummon(summon.id, { pageId: writing });
       const where = `page:${writing}${blockId ? ` (section #${blockId})` : ""}`;
       const mentionToken = options?.mentionText?.trim() || `@${harness}`;
       const firstMessage = summon ? `${mentionToken} ${pageReferenceToken(writing, blockId)}`
         : `@${harness} You're co-writing ${where} with me live. The page sends you what changed as I write, and you answer there, in the page; nothing to do here until it does.`;
-      const firstSelections = summon && options?.selection
-        ? [{ ...options.selection, start: 0, end: mentionToken.length, text: mentionToken }]
-        : undefined;
       const conversationId = await onDiscuss({
         spaceId, pageId: writing, blockId: blockId ?? "", restricted,
         name: `Co-writing ${section ? `${page.title} › ${section}` : page.title}`, firstMessage, open: false, coWrite: true,
-        ...(firstSelections ? { firstSelections } : {}),
         ...(summon ? {
           planned: (id: string) => updateSummon(summon.id, { conversationId: id }),
           sent: (messageId: string | null) => updateSummon(summon.id, messageId ? { messageId } : { failure: "The call was not sent. Its conversation can send it again." }),
@@ -1433,7 +1535,7 @@ function PagesView({
       return;
     }
     try {
-      const writing = pending && session ? await session.make() : page.pageId;
+      const writing = page.pageId;
       if (writing !== summon.pageId) updateSummon(summon.id, { pageId: writing });
       await pageApi.link(spaceId, token, { conversationId: instance.conversationId, pageId: writing, ...(blockId ? { blockId } : {}) });
       await pageApi.startCoWriting(spaceId, writing, token, instance.conversationId);
@@ -1447,7 +1549,17 @@ function PagesView({
   };
   callInstanceRef.current = callInstance;
 
-  const openHistory = () => { visit.looked(); setMode("history"); };
+  const openHistory = () => {
+    visit.looked();
+    setMode("history");
+  };
+  const toggleRecentChangesNav = () => {
+    setRecentDiffOpen((cur) => {
+      if (cur.open) return { open: false, auto: false };
+      visit.looked();
+      return { open: true, auto: false };
+    });
+  };
   const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
 
@@ -1464,7 +1576,7 @@ function PagesView({
     setDialog(null);
     onOpenConversation(conversationId, at ? { messageId: at.messageId, sequence: at.sequence } : undefined);
   };
-  const blame: PageBlameSource | undefined = spaceId && pageId && !pending && headRevision !== null ? {
+  const blame: PageBlameSource | undefined = spaceId && pageId && headRevision !== null ? {
     read: () => queryClient.fetchQuery({
       queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-blame", [spaceId, pageId, blameRevision.current]),
       queryFn: ({ signal }) => pageApi.blame(spaceId, pageId, token, signal),
@@ -1530,16 +1642,45 @@ function PagesView({
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
+  const showRecentDiff = mode === "page"
+    && Boolean(page)
+    && recentDiffOpen.open
+    && recentDiffBaseline.baselineRevision !== null
+    && (!recentDiffOpen.auto || recentDiffBaseline.isLoading || !recentDiffReport.ready || recentDiffReport.count > 0);
+  const activeRecentDiffBaseline = showRecentDiff ? recentDiffBaseline.body : null;
+  const previewRecentDiffHandedOff = Boolean(
+    activeRecentDiffBaseline !== null
+    && previewRecentDiffRef.current.pageId === pageId
+    && previewRecentDiffRef.current.baseline === activeRecentDiffBaseline
+    && previewRecentDiffRef.current.scrolled,
+  );
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
-  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
-  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && (canDockPageDetails || showPageDetailsOverlay);
   const currentPageTitle = page ? (named || page.title || "Page") : "Page";
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
 
   const previewCanEdit = canEdit || Boolean(document.data?.canEdit);
+  const ensurePageDetailsForInspector = () => {
+    if (canDockPageDetails) return;
+    if (!overlayDetailsOpen) {
+      inspectorOpenedOverlayRef.current = true;
+      setOverlayDetailsOpen(true);
+    }
+  };
+  const dismissPageInspectorOverlay = () => {
+    if (inspectorOpenedOverlayRef.current) {
+      inspectorOpenedOverlayRef.current = false;
+      setOverlayDetailsOpen(false);
+    }
+  };
 
   return (
+    <InvocationInspectorProvider
+      scopeKey={pageId}
+      onEnsureVisible={ensurePageDetailsForInspector}
+      onDismissOverlay={dismissPageInspectorOverlay}
+    >
     <DocumentSurface
       className="relative overflow-hidden"
       testId="pages-view"
@@ -1551,9 +1692,10 @@ function PagesView({
             page={page}
             pages={pages}
             title={currentPageTitle}
-            pending={pending}
             phone={phone}
             mode={mode}
+            recentChangesOpen={showRecentDiff}
+            onToggleRecentChanges={toggleRecentChangesNav}
             canEdit={canEdit}
             drawn={drawn}
             offline={offline}
@@ -1565,13 +1707,11 @@ function PagesView({
             conversationCount={conversations.length}
             hasUnreadConversations={conversations.some((i) => i.unread > 0)}
             shareOpen={dialog === "share"}
-            docked={docked}
-            detailsExpanded={pageDetailsExpanded}
             backToLabel={backToLabel}
             historyBar={historyBar}
             onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
             onSelectPage={onSelectPage}
-            onRenameTitle={canEdit && !pending ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
+            onRenameTitle={canEdit ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
             onInsertMedia={canEdit && drawn ? () => insertMediaRef.current?.() : undefined}
             onToggleChanges={() => setChangesOpen((o) => !o)}
             onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
@@ -1582,10 +1722,7 @@ function PagesView({
               setDialog((o) => (o === "share" ? null : "share"));
             }}
             onRequestDelete={() => setDialog("delete")}
-            onToggleDetails={() => {
-              if (canDockPageDetails) toggleDesktopDetails();
-              else setOverlayDetailsOpen((open) => !open);
-            }}
+            onOpenDetails={phone && !docked ? () => setOverlayDetailsOpen(true) : undefined}
           />
         </>
       }
@@ -1601,7 +1738,7 @@ function PagesView({
               </div>
             </aside>
           )}
-          {!page && !pending && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
+          {!page && canDockPageDetails && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId) && (tree.isLoading || document.isLoading) && (
             <ChannelDetailsSkeleton />
           )}
           {showPageDetailsDrawer && page && (
@@ -1662,9 +1799,11 @@ function PagesView({
                 : {})}
               {...(onHandoffAgentInstance
                 ? {
-                    onHandoff: () => onHandoffAgentInstance(
+                    onHandoff: (successorAgent: string) => onHandoffAgentInstance(
                       inspectedCursor.details.instanceId,
                       inspectedCursor.details.name,
+                      inspectedCursor.channelId,
+                      successorAgent,
                     ),
                   }
                 : {})}
@@ -1684,14 +1823,15 @@ function PagesView({
               <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
                 canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
                 onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
-                readers={spaceId && publicUrl && (
+                readers={(rulesSlot) => spaceId && (
                   <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId}
                     pageTitle={page.title} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
-                    guestLink={`${appAddressOrigin()}${publicUrl}`}
-                    publicLink={`${siteAddressOrigin()}${publicUrl}`}
-                    publicId={page.publicId} publicSlug={page.publicSlug}
-                    published={Boolean(page.publishedAt)}
+                    publicId={resolvedPagePublicId} publicSlug={resolvedPagePublicSlug}
+                    published={resolvedPagePublished}
+                    publicHistoryEnabled={Boolean(page.publicHistoryEnabled)}
+                    loadingPublicId={document.isPending && !resolvedPagePublicId}
+                    rulesSlot={rulesSlot}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
@@ -1708,7 +1848,19 @@ function PagesView({
         </>
       }
     >
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {showRecentDiff && (
+            <PageRecentDiffStepper
+              report={recentDiffReport}
+              baselineRevision={recentDiffBaseline.baselineRevision}
+              unread={recentDiffBaseline.unread}
+              isLoading={recentDiffBaseline.isLoading}
+              isError={recentDiffBaseline.isError}
+              phone={phone}
+              onStep={(delta) => recentDiffControlRef.current?.step(delta)}
+              onClose={() => setRecentDiffOpen({ open: false, auto: false })}
+            />
+          )}
           <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
@@ -1762,12 +1914,17 @@ function PagesView({
                         mediaUrl={mediaUrl}
                         canEdit={previewCanEdit}
                         onClickProse={capturePreviewClick}
+                        onOpenInternalLink={onOpenInternalLink}
                         focusTarget={activePreviewFocus}
                         onFocusApplied={handlePreviewFocusApplied}
+                        recentDiffBaseline={activeRecentDiffBaseline}
+                        onRecentDiff={handleRecentDiffReport}
+                        onRecentDiffScrolled={handlePreviewRecentDiffScrolled}
+                        recentDiffControl={!drawn ? recentDiffControlRef : undefined}
                       />
                     </div>
                   )}
-                  {!pending && !drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
+                  {!drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
                     <PageDocumentSkeleton label="Loading page" />
                   )}
                   <div className={drawn ? undefined : "hidden"}>
@@ -1778,7 +1935,13 @@ function PagesView({
                         {...(coWriter ? { placeholder: onboardingCopy.coWrite.firstLine(coWriter) } : {})}
                         onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
-                        suggestionControl={suggestionControl} actions={sectionActions}
+                        suggestionControl={suggestionControl}
+                        recentDiffBaseline={activeRecentDiffBaseline}
+                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffRef.current.current : 0}
+                        recentDiffSkipInitialScroll={previewRecentDiffHandedOff}
+                        onRecentDiff={drawn ? handleRecentDiffReport : undefined}
+                        recentDiffControl={drawn ? recentDiffControlRef : undefined}
+                        actions={sectionActions}
                         onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
                         follow={editorFollow} onFollowApplied={handleEditorFollowApplied} onOpenConversation={openConversation} discussions={discussions}
                         programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
@@ -1792,32 +1955,8 @@ function PagesView({
                         readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia}
                         insertMediaRef={insertMediaRef} renameTitleRef={renameTitleRef} onChanges={setSessionChanges}
                         onAgentCursorClick={inspectPageAgentCursor}
+                        onOpenInternalLink={onOpenInternalLink}
                         blame={blame} />
-                    )}
-                    {pending && drawn && (
-                      <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-page-starters">
-                        {writers.agents.slice(0, 4).map((agent) => (
-                          <button
-                            key={agent.harness}
-                            type="button"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => void coWrite(agent.harness, null)}
-                            className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                          >
-                            <Face
-                              of={{ kind: "agent", name: agent.harness, harness: agent.harness }}
-                              size="xs"
-                              shape="circle"
-                              glass={false}
-                              className="size-4! pointer-events-none rounded-full"
-                            />
-                            <span>Co-write with @{agent.harness}</span>
-                          </button>
-                        ))}
-                        <span className="ml-auto text-[11px] text-muted-foreground/70">
-                          Type to create · @ to summon · / to insert media
-                        </span>
-                      </div>
                     )}
                   </div>
                 </div>
@@ -1826,13 +1965,21 @@ function PagesView({
           </article>
         </div>
     </DocumentSurface>
+    </InvocationInspectorProvider>
   );
 }
 
 type PagesViewProps = Parameters<typeof PagesView>[0];
 type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onMarkDone" | "onOpenSection" | "systemStatus"> & { onLand: () => void };
 
-export function PagesSurface({ overview, ...page }: PagesViewProps & { overview: PagesOverviewActions }) {
+export function PagesSurface({
+  overview,
+  onOpenDreamFlow,
+  ...page
+}: PagesViewProps & {
+  overview: PagesOverviewActions;
+  onOpenDreamFlow?: () => void;
+}) {
   const tree = usePageTree(page.spaceId, page.token);
   const [startedEmpty, setStartedEmpty] = useState<string | null>(null);
   const empty = tree.data?.length === 0 ? page.spaceId : page.selectedPageId ? null : startedEmpty;
@@ -1845,19 +1992,16 @@ export function PagesSurface({ overview, ...page }: PagesViewProps & { overview:
   useEffect(() => { land.current = overview.onLand; }, [overview.onLand]);
   const landed = landing && tree.data !== undefined;
   useEffect(() => { if (landed) land.current(); }, [landed]);
+  if (page.spaceId && hasPages && page.selectedPageId === DREAM_PAGE_ID) {
+    return <PagesDreamRedirect onOpenDreamFlow={onOpenDreamFlow} />;
+  }
   if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
     return <PagesOverview spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} overview={overview} page={page} />;
   }
-  return <PagesView {...page} selectedPageId={page.selectedPageId === OVERVIEW_PAGE_ID ? null : page.selectedPageId} />;
+  return <PagesView {...page} selectedPageId={isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId} />;
 }
 
-function PagesOverview({ spaceId, pages, overview, page }: {
-  spaceId: string; pages: readonly PageSummary[]; overview: PagesOverviewActions; page: PagesViewProps;
-}) {
-  const emptyAgents = useMemo<ReadonlyMap<string, readonly PageTreeAgent[]>>(() => new Map(), []);
-  const agents = usePageAgents(spaceId, page.token).data?.agents ?? emptyAgents;
-  const writers = usePageWriters(spaceId, page.token, true);
-  const harnesses = useMemo(() => writers.agents.map((a) => a.harness), [writers.agents]);
+function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: ReactNode }) {
   const openId = page.activeConversationId ?? null;
   const docked = Boolean(openId) && page.layout !== "phone";
   const { onConversationDockChange, onCloseConversation } = page;
@@ -1882,11 +2026,35 @@ function PagesOverview({ spaceId, pages, overview, page }: {
   }, [docked, onCloseConversation]);
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
+      {children}
+      {docked && page.renderConversation?.("dock")}
+    </div>
+  );
+}
+
+function PagesDreamRedirect({ onOpenDreamFlow }: { onOpenDreamFlow?: () => void }) {
+  const openRef = useRef(onOpenDreamFlow);
+  openRef.current = onOpenDreamFlow;
+  useEffect(() => {
+    openRef.current?.();
+  }, []);
+  return null;
+}
+
+function PagesOverview({ spaceId, pages, overview, page }: {
+  spaceId: string; pages: readonly PageSummary[]; overview: PagesOverviewActions; page: PagesViewProps;
+}) {
+  const emptyAgents = useMemo<ReadonlyMap<string, readonly PageTreeAgent[]>>(() => new Map(), []);
+  const agents = usePageAgents(spaceId, page.token).data?.agents ?? emptyAgents;
+  const writers = usePageWriters(spaceId, page.token, true);
+  const harnesses = useMemo(() => writers.agents.map((a) => a.harness), [writers.agents]);
+  const openId = page.activeConversationId ?? null;
+  return (
+    <PagesDockedBoard page={page}>
       <PageOverviewView key={spaceId} spaceId={spaceId} token={page.token} layout={page.layout ?? "desktop"} pages={pages}
         agentsOnPages={agents} harnesses={harnesses} restricted={(id) => effectivelyRestricted(id, pages)}
         onSend={page.onSend} conversation={page.conversation} onResolveConversation={page.onResolveConversation}
         onDiscuss={page.onDiscuss} onOpenConversation={page.onOpenConversation} openConversationId={openId} {...overview} />
-      {docked && page.renderConversation?.("dock")}
-    </div>
+    </PagesDockedBoard>
   );
 }

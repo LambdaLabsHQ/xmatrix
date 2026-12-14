@@ -3,12 +3,10 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { selectComposerInvocation, updateComposerInvocationDraft, composerSendDraft, selectComposerReference,
-  invocationSelectionsEnvelope } = require("./composer-invocation-bindings.ts");
+const { updateComposerInvocationDraft, composerSendDraft, selectComposerReference } = require("./composer-invocation-bindings.ts");
 const { registrationMentionCandidates } = require("./registration-mention-candidates.ts");
-const { parseAgentInvocationSelections, staticFace } = require("@xmatrix/protocol");
-const { UserFacingProblem, describeError } = require("../../lib/user-facing-error.ts");
-const { capturedDiagnosticPosts } = require("../../lib/diagnostic-posts-test-capture.cjs");
+const { completeLaunchFragment } = require("./auto-launch-completion.ts");
+const { staticFace } = require("@xmatrix/protocol");
 
 const {
   accountId,
@@ -81,85 +79,8 @@ test("overwriting a channel draft with empty content deletes the entry", () => {
 });
 
 const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine", harness: "codex" };
-const selection = { start: 0, end: 6, text: "@codex", target: { kind: "registration", key } };
 
-test("editing a picked Agent's context retires its target and the message still passes send validation", () => {
-  const initial = selectComposerInvocation(undefined, "@codex task", selection);
-  for (const body of ["x@codex task", "@codex:1 task", "> @codex task", "`@codex task`",
-    "[@codex task](https://example.com)", "```\n@codex task\n```", "~~@codex task~~"]) {
-    const edited = updateComposerInvocationDraft(initial, body);
-    const sent = composerSendDraft(edited, body);
-    assert.equal(sent.body, body);
-    assert.deepEqual(sent.selections, [], body);
-    const hash = "a".repeat(64);
-    assert.doesNotThrow(() => parseAgentInvocationSelections({ schemaVersion: 1, sourceRevision: 1,
-      sourceBodyHash: hash, selections: sent.selections }, {
-      spaceId: "space", body: sent.body, bodyHash: hash, revision: 1,
-    }));
-    // Removing the surrounding syntax must not resurrect an old machine choice.
-    assert.deepEqual(composerSendDraft(updateComposerInvocationDraft(edited, initial.body), initial.body).selections, []);
-  }
-  for (const body of ["(@codex task", "@codex! task", "😀 @codex task"]) {
-    const edited = updateComposerInvocationDraft(initial, body);
-    const sent = composerSendDraft(edited, body);
-    assert.equal(sent.selections.length, 1, body);
-    assert.deepEqual(sent.selections[0].target, selection.target);
-  }
-  // Drafts saved by an older client, and picks made within literal text, obey
-  // the same rule without waiting for another keystroke.
-  const body = "> @codex task";
-  const quoted = { ...selection, start: 2, end: 8 };
-  assert.deepEqual(composerSendDraft({ body, bindings: [quoted] }, body).selections, []);
-  assert.deepEqual(selectComposerInvocation(undefined, body, quoted).bindings, []);
-});
-
-test("selected identities survive channel switching, attachment changes and immutable reads", () => {
-  let book = emptyDraftBook(accountId("user-a"));
-  const invocationDraft = selectComposerInvocation(undefined, "@codex task", selection);
-  book = overChannel(book, channelKey("a"), (d) => ({ ...d, text: invocationDraft.body, invocationDraft }));
-  book = overChannel(book, channelKey("b"), (d) => editText(d, "@codex"));
-  book = overChannel(book, channelKey("a"), (d) => patchDraft(editText(d, "Please @codex task"), { attachments: [{ id: "file" }] }));
-  const restored = readChannel(book, channelKey("a"));
-  assert.deepEqual(composerSendDraft(restored.invocationDraft, restored.text).selections, [{ ...selection, start: 7, end: 13 }]);
-  assert.equal(Object.isFrozen(restored.invocationDraft.bindings[0]), true);
-  assert.equal(readChannel(book, channelKey("b")).invocationDraft, undefined);
-});
-
-test("editing selected text sends it as written, never bound to the old pick", () => {
-  const initial = selectComposerInvocation(undefined, "@codex task", selection);
-  const edited = updateComposerInvocationDraft(initial, "@claude task");
-  assert.deepEqual(composerSendDraft(edited, edited.body).selections, []);
-  const selected = selectComposerInvocation(edited, "@claude task", {
-    start: 0, end: 7, text: "@claude", target: { kind: "capability", harness: "claude" },
-  });
-  assert.equal(composerSendDraft(selected, selected.body).selections[0].target.harness, "claude");
-  const removed = updateComposerInvocationDraft(initial, " task");
-  assert.deepEqual(composerSendDraft(removed, "task").selections, []);
-});
-
-test("UTF-16 spans survive send trimming and edits outside the selected token", () => {
-  const body = "  😀 @codex task  ";
-  const initial = selectComposerInvocation(undefined, body, { ...selection, start: 5, end: 11 });
-  assert.deepEqual(composerSendDraft(initial, body.trim()).selections, [{ ...selection, start: 3, end: 9 }]);
-  const appended = updateComposerInvocationDraft(initial, `${body}more`);
-  assert.deepEqual(composerSendDraft(appended, appended.body).selections, [{ ...selection, start: 5, end: 11 }]);
-  assert.deepEqual(updateComposerInvocationDraft(initial, "").bindings, []);
-});
-
-test("multiple selections preserve independent targets and an edited token loses only its own", () => {
-  let draft = selectComposerInvocation(undefined, "@codex and @codex", selection);
-  draft = selectComposerInvocation(draft, draft.body, { ...selection, start: 11, end: 17,
-    target: { kind: "registration", key: { ...key, machineId: "second" } } });
-  assert.equal(draft.bindings[1].target.key.machineId, "second");
-  // A character typed against the second token may be inside it, so only that
-  // pick is dropped; the text goes out as written, the first pick is kept.
-  draft = updateComposerInvocationDraft(draft, "@codex and @codexx");
-  assert.deepEqual(composerSendDraft(draft, draft.body).selections, [selection]);
-  draft = updateComposerInvocationDraft(draft, "@codex and @other");
-  assert.deepEqual(composerSendDraft(draft, draft.body).selections, [selection]);
-});
-
-test("normal completion has one capability per harness and explicit locations retain natural keys", () => {
+test("normal completion has one capability per harness and explicit locations write canonical machine: tags", () => {
   const locations = ["Workstation", "MacBook"].map((machineName, index) => ({
     key: { ...key, machineId: `machine-${index}` }, machineName, ownerName: "Owner", displayName: "codex",
     state: "enabled", routingReady: true,
@@ -171,10 +92,14 @@ test("normal completion has one capability per harness and explicit locations re
   const candidates = registrationMentionCandidates(existing, catalog, "");
   assert.equal(candidates.filter(item => item.kind === "agent").length, 2);
   assert.equal(candidates.find(item => item.id === "instance").mention, "codex:1");
-  assert.deepEqual(candidates[0].invocationTarget, { kind: "capability", harness: "codex" });
+  assert.equal(candidates[0].summonHarness, "codex");
+  assert.equal(candidates[0].launchTags, undefined);
   const selected = registrationMentionCandidates(existing, catalog, "codex/mac");
   assert.equal(selected.length, 1);
-  assert.deepEqual(selected[0].invocationTarget, { kind: "registration", key: locations[1].key });
+  assert.equal(selected[0].summonHarness, "codex");
+  assert.deepEqual(selected[0].launchTags, { harness: "codex", machine: "MacBook" });
+  const completed = completeLaunchFragment("@codex/mac", { start: 0, end: 10, tokenEnd: 10, query: "codex/mac" }, selected[0].launchTags);
+  assert.equal(completed.value, "@codex machine:MacBook ");
   // A harness row and its locations show the harness's face, not initials.
   assert.equal(staticFace(candidates[0].face).imageUrl, "/agent-vendors/openai.svg");
   assert.equal(staticFace(selected[0].face).imageUrl, "/agent-vendors/openai.svg");
@@ -182,9 +107,21 @@ test("normal completion has one capability per harness and explicit locations re
   const disabled = locations.map(location => ({ ...location, routingReady: false, routingBlocker: "owner_environment_disabled" }));
   assert.deepEqual(registrationMentionCandidates(existing, [{ harness: "codex", locations: disabled }], "codex/mac"), []);
   assert.equal(registrationMentionCandidates(existing, [{ harness: "codex", locations: disabled }], "")
-    .filter(item => item.invocationTarget?.kind === "capability").length, 0);
+    .filter(item => item.summonHarness && !item.launchTags).length, 0);
   locations[1].state = "revoked";
   assert.deepEqual(registrationMentionCandidates(existing, catalog, "codex/mac"), []);
+});
+
+test("duplicate machine names in @harness/ location picker fall back to unambiguous machineId", () => {
+  const locations = [
+    { key: { ...key, ownerUserId: "owner-1", machineId: "machine:aaa" }, machineName: "MacBook", ownerName: "Alice", displayName: "codex", state: "enabled", routingReady: true },
+    { key: { ...key, ownerUserId: "owner-2", machineId: "machine:bbb" }, machineName: "MacBook", ownerName: "Bob", displayName: "codex", state: "enabled", routingReady: true },
+  ];
+  const selected = registrationMentionCandidates([], [{ harness: "codex", locations }], "codex/bob");
+  assert.equal(selected.length, 1);
+  assert.deepEqual(selected[0].launchTags, { harness: "codex", machine: "machine:bbb" });
+  const completed = completeLaunchFragment("@codex/bob", { start: 0, end: 10, tokenEnd: 10, query: "codex/bob" }, selected[0].launchTags);
+  assert.equal(completed.value, "@codex machine:machine:bbb ");
 });
 
 test("a harness enabled here but not ready is listed, unselectable, with why", () => {
@@ -213,38 +150,41 @@ test("an offline location stays in the list and is not selectable", () => {
   assert.equal(selected.length, 1);
   assert.equal(selected[0].unavailable, "Offline");
   assert.equal(selected[0].description, "Offline");
-  assert.equal(selected[0].invocationTarget.key.machineId, "machine-1");
+  assert.deepEqual(selected[0].launchTags, { harness: "codex", machine: "Laptop" });
 });
 
-test("deleting one of two identical labels cannot silently retain the wrong machine", () => {
-  let draft = selectComposerInvocation(undefined, "@codex @codex", selection);
-  draft = selectComposerInvocation(draft, draft.body, { ...selection, start: 7, end: 13,
-    target: { kind: "registration", key: { ...key, machineId: "other-machine" } } });
-  draft = updateComposerInvocationDraft(draft, "@codex");
-  assert.deepEqual(composerSendDraft(draft, draft.body).selections, []);
-  const recovered = selectComposerInvocation(draft, draft.body, selection);
-  assert.equal(composerSendDraft(recovered, recovered.body).selections[0].target.key.machineId, "machine");
-});
-
-test("picked references go out as id tokens and Agent spans are measured against the sent text", () => {
+test("picked references go out as id tokens while @ mentions stay canonical body text", () => {
   const channelId = "da7dacaf-696f-477d-811e-a7cf8311a523";
   const pageId = "0b6c3f2e-1d1a-4c55-9a51-3e0f6d7c8b90";
   let draft = selectComposerReference(undefined, "see #发布 then @codex task", {
     start: 4, end: 7, text: "#发布", reference: `channel:${channelId}`,
   });
-  draft = selectComposerInvocation(draft, draft.body, { ...selection, start: 13, end: 19 });
   draft = updateComposerInvocationDraft(draft, `${draft.body} [[Roadmap#Goals]]`);
   draft = selectComposerReference(draft, draft.body, {
     start: 25, end: 42, text: "[[Roadmap#Goals]]", reference: `page:${pageId}#goals`,
   });
   const sent = composerSendDraft(draft, draft.body);
   assert.equal(sent.body, `see channel:${channelId} then @codex task page:${pageId}#goals`);
-  const at = sent.body.indexOf("@codex");
-  assert.deepEqual(sent.selections, [{ ...selection, start: at, end: at + 6 }]);
 
   // Editing a picked name sends what was typed, with no id behind it.
   const edited = updateComposerInvocationDraft(draft, draft.body.replace("#发布", "#发"));
   assert.match(composerSendDraft(edited, edited.body).body, /^see #发 then/u);
+});
+
+test("reference bindings survive channel switching, trimming, and immutable reads", () => {
+  let book = emptyDraftBook(accountId("user-a"));
+  const channelId = "da7dacaf-696f-477d-811e-a7cf8311a523";
+  const invocationDraft = selectComposerReference(undefined, "#发布 task", {
+    start: 0, end: 3, text: "#发布", reference: `channel:${channelId}`,
+  });
+  book = overChannel(book, channelKey("a"), (d) => ({ ...d, text: invocationDraft.body, invocationDraft }));
+  book = overChannel(book, channelKey("b"), (d) => editText(d, "@codex"));
+  book = overChannel(book, channelKey("a"), (d) => patchDraft(editText(d, "  Please #发布 task"), { attachments: [{ id: "file" }] }));
+  book = overChannel(book, channelKey("a"), (d) => editText(d, `${d.text}  `));
+  const restored = readChannel(book, channelKey("a"));
+  assert.equal(composerSendDraft(restored.invocationDraft, restored.text.trim()).body, `Please channel:${channelId} task`);
+  assert.equal(Object.isFrozen(restored.invocationDraft.bindings[0]), true);
+  assert.equal(readChannel(book, channelKey("b")).invocationDraft, undefined);
 });
 
 function draftMemoryStorage() {
@@ -257,9 +197,12 @@ function draftMemoryStorage() {
   };
 }
 
-test("session persistence restores unsent drafts and picks per user without leaking across accounts", () => {
+test("session persistence restores unsent drafts and reference picks per user without leaking across accounts", () => {
   const storage = draftMemoryStorage();
-  const invocationDraft = selectComposerInvocation(undefined, "@codex ship it", selection);
+  const channelId = "da7dacaf-696f-477d-811e-a7cf8311a523";
+  const invocationDraft = selectComposerReference(undefined, "#发布 @codex ship it", {
+    start: 0, end: 3, text: "#发布", reference: `channel:${channelId}`,
+  });
   const first = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-1"), (d) =>
     patchDraft(
       { ...d, text: invocationDraft.body, invocationDraft },
@@ -272,14 +215,14 @@ test("session persistence restores unsent drafts and picks per user without leak
   const otherUser = createDraftBook(accountId("user-b"), storage);
   assert.equal(otherUser.drafts.size, 0);
 
-  // Reloading for user-a restores text, workspace target and picked Agent binding (never binary attachments).
+  // Reloading for user-a restores text, workspace target and reference binding (never binary attachments).
   const reloaded = createDraftBook(accountId("user-a"), storage);
   assert.equal(reloaded.drafts.size, 1);
   const restored = readChannel(reloaded, channelKey("channel-1"));
-  assert.equal(restored.text, "@codex ship it");
+  assert.equal(restored.text, "#发布 @codex ship it");
   assert.equal(restored.workspaceTarget, "/work/repo");
   assert.deepEqual(restored.attachments, []);
-  assert.deepEqual(composerSendDraft(restored.invocationDraft, restored.text).selections, [selection]);
+  assert.equal(composerSendDraft(restored.invocationDraft, restored.text).body, `channel:${channelId} @codex ship it`);
 
   // Existing in-memory edits win over stored copies on hydration.
   const edited = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-1"), (d) => editText(d, "newer draft"));
@@ -306,31 +249,4 @@ test("session persistence bounds stored channels and survives corrupted storage"
   storage.setItem("xmatrix:composer-drafts:v1:user-a", "{corrupt");
   const fromCorrupt = createDraftBook(accountId("user-a"), storage);
   assert.equal(fromCorrupt.drafts.size, 0);
-});
-
-test("WEB-16: a stale @ pick on update is a user-facing refusal, not a browser defect", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const sent = capturedDiagnosticPosts(t);
-  const body = "@codex task";
-  await assert.rejects(
-    () => invocationSelectionsEnvelope(body, [{ ...selection, start: 1, end: 7 }], "space"),
-    (error) => error instanceof UserFacingProblem && /no longer valid/u.test(error.message),
-  );
-  const shown = describeError(
-    new UserFacingProblem("That @ mention pick is no longer valid. Clear it or pick the Agent again before sending.", true),
-    "Couldn't update the message",
-  );
-  assert.match(shown.message, /no longer valid/);
-  assert.equal(shown.retryable, true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(sent.length, 0);
-});
-
-test("WEB-16: draft labels are stripped so the envelope only carries wire fields", async () => {
-  const body = "@codex task";
-  const withLabel = { ...selection, label: "Codex on Workstation" };
-  const envelope = await invocationSelectionsEnvelope(body, [withLabel], "space");
-  assert.equal(envelope.selections.length, 1);
-  assert.equal("label" in envelope.selections[0], false);
-  assert.deepEqual(envelope.selections[0].target, selection.target);
 });

@@ -163,3 +163,98 @@ test("starting a two-factor visit over signs out before showing another sign-in"
   expect(finishes).toEqual([]);
   expect(new URL(page.url()).searchParams.get("continue")).toBeNull();
 });
+
+async function measureAuthButtonCenterOffset(button: import("@playwright/test").Locator) {
+  return button.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const beforeContent = getComputedStyle(el, "::before").content;
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!node.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const r = range.getBoundingClientRect();
+        if (r.width > 0) {
+          minLeft = Math.min(minLeft, r.left);
+          maxRight = Math.max(maxRight, r.right);
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const child = node as HTMLElement;
+        if (child.classList.contains("sr-only") || child.classList.contains("auth-last-used")) continue;
+        const r = child.getBoundingClientRect();
+        if (r.width > 0) {
+          minLeft = Math.min(minLeft, r.left);
+          maxRight = Math.max(maxRight, r.right);
+        }
+      }
+    }
+    const contentCenter = (minLeft + maxRight) / 2;
+    const buttonCenter = rect.left + rect.width / 2;
+    return { offsetPx: contentCenter - buttonCenter, beforeContent };
+  });
+}
+
+test("auth action buttons center their label across email, code, two-factor, and password steps", async ({ page }) => {
+  await signedOut(page);
+  await page.route("**/api/xmatrix/login", route => route.fulfill({ json: { ok: true } }));
+
+  await page.goto("/login");
+  const emailBtn = page.getByRole("button", { name: "Continue with email" });
+  await expect(emailBtn).toBeVisible();
+  const emailMetrics = await measureAuthButtonCenterOffset(emailBtn);
+  expect(emailMetrics.beforeContent).toBe("none");
+  expect(Math.abs(emailMetrics.offsetPx)).toBeLessThanOrEqual(2);
+
+  for (const provider of ["Continue with Google", "Continue with GitHub"]) {
+    const providerMetrics = await measureAuthButtonCenterOffset(page.getByRole("button", { name: provider }));
+    expect(providerMetrics.beforeContent).toBe("none");
+    expect(Math.abs(providerMetrics.offsetPx)).toBeLessThanOrEqual(2);
+  }
+
+  // With "Last used" shown, ::before balances the right-aligned badge so the main label stays centered.
+  await page.evaluate(() => window.localStorage.setItem("xmatrix.lastSignInMethod", "email"));
+  await page.reload();
+  const lastUsedEmailBtn = page.getByRole("button", { name: /Continue with email.*Last used/u });
+  await expect(lastUsedEmailBtn).toBeVisible();
+  const lastUsedEmailMetrics = await measureAuthButtonCenterOffset(lastUsedEmailBtn);
+  expect(lastUsedEmailMetrics.beforeContent).toBe("\"\"");
+  expect(Math.abs(lastUsedEmailMetrics.offsetPx)).toBeLessThanOrEqual(2);
+
+  // Provider circles suppress ::before even when marked as last used.
+  await page.evaluate(() => window.localStorage.setItem("xmatrix.lastSignInMethod", "google"));
+  await page.reload();
+  const lastUsedGoogleBtn = page.getByRole("button", { name: /Continue with Google.*Last used/u });
+  await expect(lastUsedGoogleBtn).toBeVisible();
+  const lastUsedGoogleMetrics = await measureAuthButtonCenterOffset(lastUsedGoogleBtn);
+  expect(lastUsedGoogleMetrics.beforeContent).toBe("none");
+  expect(Math.abs(lastUsedGoogleMetrics.offsetPx)).toBeLessThanOrEqual(2);
+
+  // Email login-code step.
+  await page.evaluate(() => window.localStorage.removeItem("xmatrix.lastSignInMethod"));
+  await page.reload();
+  await page.getByLabel("Email address").fill("reviewer@example.test");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  const otpSignInBtn = page.getByRole("button", { name: "Sign in", exact: true });
+  await expect(otpSignInBtn).toBeVisible();
+  const otpMetrics = await measureAuthButtonCenterOffset(otpSignInBtn);
+  expect(otpMetrics.beforeContent).toBe("none");
+  expect(Math.abs(otpMetrics.offsetPx)).toBeLessThanOrEqual(2);
+
+  // Two-factor verification step.
+  await page.goto("/login?two_factor=1");
+  const verifyBtn = page.getByRole("button", { name: "Verify", exact: true });
+  await expect(verifyBtn).toBeVisible();
+  const twoFactorMetrics = await measureAuthButtonCenterOffset(verifyBtn);
+  expect(twoFactorMetrics.beforeContent).toBe("none");
+  expect(Math.abs(twoFactorMetrics.offsetPx)).toBeLessThanOrEqual(2);
+
+  // Password sign-in step.
+  await page.goto("/login/password");
+  const passwordSignInBtn = page.getByRole("button", { name: "Sign in", exact: true });
+  await expect(passwordSignInBtn).toBeVisible();
+  const passwordMetrics = await measureAuthButtonCenterOffset(passwordSignInBtn);
+  expect(passwordMetrics.beforeContent).toBe("none");
+  expect(Math.abs(passwordMetrics.offsetPx)).toBeLessThanOrEqual(2);
+});

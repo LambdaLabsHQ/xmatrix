@@ -57,6 +57,118 @@ test("page list titles match the unified desktop sidebar's compact inscription",
   expect(pageSize).toBe("13.4px");
 });
 
+test("unified desktop Memory rows align left and right with Flow rows and omit active agent avatars", async ({ page }) => {
+  await installPageTreeStubs(page, ["DesignSpec", "DiscussionDoc"]);
+  const nowMs = Date.parse(E2E_NOW);
+  const ago = (minutes: number) => new Date(nowMs - minutes * 60_000).toISOString();
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [
+      {
+        pageId: "p-spec", parentPageId: null, title: "DesignSpec", position: "V",
+        accessMode: "open", headRevision: 5, readRevision: 4, agentSuggestOnly: false, canEdit: true,
+        updatedAt: ago(5), lastEditedAt: ago(5),
+        lastEditedBy: [{ kind: "agent", id: "codex:1", label: "codex" }],
+        publishedAt: null, governance: false,
+        latestResult: {
+          revision: 5, kind: "decided", text: "Align Flow and Memory columns on 38px axis",
+          block: { id: "list", title: "List" }, createdAt: ago(5),
+        },
+        summary: { revision: 5, at: ago(5), text: "Current design rules" },
+      },
+      {
+        pageId: "p-disc", parentPageId: null, title: "DiscussionDoc", position: "W",
+        accessMode: "open", headRevision: 3, readRevision: 3, agentSuggestOnly: false, canEdit: true,
+        updatedAt: ago(15), lastEditedAt: ago(15),
+        publishedAt: null, governance: false,
+        summary: { revision: 3, at: ago(15), text: "Standing summary text" },
+      },
+    ],
+  });
+  await fixtureJson(page, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, {
+    pages: [
+      {
+        pageId: "p-spec",
+        agents: [{
+          instanceId: "i-ag", name: "antigravity:2", status: "busy",
+          conversationId: "c-1", activity: "editing", blockId: "list", section: "List",
+        }],
+        discussions: { open: 0, unread: 0, latest: null },
+      },
+      {
+        pageId: "p-disc",
+        agents: [{
+          instanceId: "i-codex", name: "codex:4", status: "idle",
+          conversationId: "c-2", activity: "viewing", blockId: "",
+        }],
+        discussions: {
+          open: 2, unread: 0,
+          latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Check right alignment", sentAt: ago(10) },
+        },
+      },
+    ],
+  });
+
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  const flowRow = page.locator(".app-channel-row.app-channel-chat-row:visible").first();
+  const specRow = page.locator('.app-page-row[data-page-id="p-spec"]:visible');
+  const discRow = page.locator('.app-page-row[data-page-id="p-disc"]:visible');
+  await expect(flowRow).toBeVisible({ timeout: 30_000 });
+  await expect(specRow).toBeVisible();
+  await expect(discRow).toBeVisible();
+
+  // Zero active-agent avatars or editing/reading text in Memory rows.
+  const memoryPane = page.getByTestId("page-tree");
+  await expect(memoryPane.getByTestId("page-tree-agents")).toHaveCount(0);
+  await expect(memoryPane).not.toContainText("editing");
+  await expect(memoryPane).not.toContainText("reading");
+  await expect(specRow.locator(".app-list-row-meta")).toHaveText("Current design rules");
+  await expect(specRow.locator(".app-list-row-meta")).not.toContainText("Decided");
+  await expect(discRow.locator(".app-list-row-meta")).toContainText("Daniel: Check right alignment");
+
+  // Left and right pixel alignment across Flow rows, Memory Recent rows (with and without discussions), and header controls.
+  const [flowTitleBox, flowMetaBox, flowTimeBox, specTitleBox, specMetaBox, specTimeBox, discTimeBox, dotBox, memoryIconBox, toggleIconBox] = await Promise.all([
+    flowRow.locator(".app-channel-row-name").boundingBox(),
+    flowRow.locator(".app-channel-row-preview").boundingBox(),
+    flowRow.locator(".app-channel-row-title-line > span").last().boundingBox(),
+    specRow.locator(".app-page-row-title").boundingBox(),
+    specRow.locator(".app-list-row-meta").boundingBox(),
+    specRow.getByTestId("memory-row-time").boundingBox(),
+    discRow.getByTestId("memory-row-time").boundingBox(),
+    specRow.getByTestId("memory-updated-dot").boundingBox(),
+    page.getByTestId("memory-section-header").locator("svg").first().boundingBox(),
+    memoryPane.getByTestId("memory-view-toggle").locator("svg").boundingBox(),
+  ]);
+  expect(flowTitleBox).not.toBeNull();
+  expect(flowMetaBox).not.toBeNull();
+  expect(flowTimeBox).not.toBeNull();
+  expect(specTitleBox).not.toBeNull();
+  expect(specMetaBox).not.toBeNull();
+  expect(specTimeBox).not.toBeNull();
+  expect(discTimeBox).not.toBeNull();
+  expect(dotBox).not.toBeNull();
+  expect(memoryIconBox).not.toBeNull();
+  expect(toggleIconBox).not.toBeNull();
+
+  // Left text edge of Memory Recent matches Flow rows pixel-for-pixel.
+  expect(specTitleBox!.x).toBeCloseTo(flowTitleBox!.x, 0);
+  expect(specMetaBox!.x).toBeCloseTo(flowMetaBox!.x, 0);
+  // Unread brass dot sits in the left gutter centered under the Memory header icon (not next to timestamp).
+  expect(dotBox!.x + dotBox!.width / 2).toBeCloseTo(memoryIconBox!.x + memoryIconBox!.width / 2, 0);
+  expect(dotBox!.x + dotBox!.width).toBeLessThan(specTitleBox!.x);
+  // Right edge of timestamps aligns across Flow, Memory without discussions, Memory with discussions, and toggle icon.
+  expect(specTimeBox!.x + specTimeBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+  expect(discTimeBox!.x + discTimeBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+  expect(toggleIconBox!.x + toggleIconBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+
+  // Switching to Tree mode keeps root titles on the exact same left axis as Flow rows.
+  await page.screenshot({ path: test.info().outputPath("unified-desktop-alignment-recent.png") });
+  await memoryPane.getByTestId("memory-view-toggle").click();
+  const treeTitleBox = await page.locator('.app-page-row[data-page-id="p-spec"]:visible .app-page-row-title').boundingBox();
+  expect(treeTitleBox).not.toBeNull();
+  expect(treeTitleBox!.x).toBeCloseTo(flowTitleBox!.x, 0);
+  await page.screenshot({ path: test.info().outputPath("unified-desktop-alignment-tree.png") });
+});
+
 // The parser's unit tests cover syntax; this regression protects the Pages
 // list actually using it, including the mobile list and its ellipsis layout.
 for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_MOBILE_CONTEXT]] as const) {
@@ -79,18 +191,10 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       });
 
       await page.goto("/app", { waitUntil: "domcontentloaded" });
-      if (device === "desktop") {
-        // Desktop's unified Flow + Memory sidebar uses compact single-line Memory rows
-        // without inline summary metadata, keeping discussion counts in the trailing badge.
-        const summaryRow = page.locator(".app-page-row:visible", { hasText: "Summary" });
-        await expect(summaryRow).toBeVisible();
-        await expect(summaryRow.locator(".app-list-row-meta")).toHaveCount(0);
-        const discussionRow = page.locator(".app-page-row:visible", { hasText: "Discussion" });
-        await expect(discussionRow.getByTestId("page-tree-discussions")).toContainText("1");
-        return;
+      if (device === "mobile") {
+        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
       }
-      await page.getByRole("button", { name: "Memory", exact: true }).first().click();
-      const summary = page.locator(".app-page-row:visible", { hasText: "Summary" }).locator(".app-list-row-meta");
+      const summary = page.locator('.app-page-row[data-page-id="p-summary"]:visible').locator(".app-list-row-meta");
       await expect(summary.locator("strong")).toHaveText("状态");
       await expect(summary.locator("em")).toHaveText("shared");
       await expect(summary.locator("code")).toHaveText("syntax");
@@ -107,15 +211,123 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       expect(presentation).toMatchObject({ ellipsis: "ellipsis", whiteSpace: "nowrap", clipped: true, bold: true });
       expect(presentation.height).toBeLessThanOrEqual(24);
 
-      const discussion = page.locator(".app-page-row:visible", { hasText: "Discussion" }).locator(".app-list-row-meta");
+      const discussionRow = page.locator('.app-page-row[data-page-id="p-discussion"]:visible');
+      await expect(discussionRow.getByTestId("page-tree-discussions")).toContainText("1");
+      const discussion = discussionRow.locator(".app-list-row-meta");
       await expect(discussion).toHaveText("**Ada**: Ship it Friday?");
       await expect(discussion.locator("strong")).toHaveText("Ship it");
       await expect(discussion.locator("em")).toHaveText("Friday");
     });
+
+    test("memory defaults to Recent flat list ordered by latest change with smart outcomes and toggles to Tree", async ({ page }) => {
+      await installPageTreeStubs(page, ["Root", "OldChild", "FreshChild"]);
+      const nowMs = Date.parse(E2E_NOW);
+      const ago = (minutes: number) => new Date(nowMs - minutes * 60_000).toISOString();
+      await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+        pages: [
+          {
+            pageId: "p-root", parentPageId: null, title: "Lambda Labs", position: "V",
+            accessMode: "open", headRevision: 2, agentSuggestOnly: false, canEdit: true,
+            updatedAt: ago(1), // bumped by move, older content edit
+            lastEditedAt: ago(180),
+            lastEditedBy: [{ kind: "user", id: "u-1", label: "Daniel" }],
+            publishedAt: null, governance: false, readRevision: 2,
+            summary: { revision: 2, at: ago(180), text: "Company overview" },
+          },
+          {
+            pageId: "p-old", parentPageId: "p-root", title: "Pricing", position: "V",
+            accessMode: "open", headRevision: 4, agentSuggestOnly: false, canEdit: true,
+            updatedAt: ago(45), lastEditedAt: ago(45),
+            lastEditedBy: [{ kind: "agent", id: "claude:1", label: "claude" }],
+            publishedAt: null, governance: false, readRevision: 4,
+            latestResult: {
+              revision: 4, kind: "decided", text: "Keep annual tier at $24/mo",
+              block: { id: "tiers", title: "Tiers" }, createdAt: ago(45),
+            },
+          },
+          {
+            pageId: "p-fresh", parentPageId: "p-root", title: "Mobile UI", position: "W",
+            accessMode: "open", headRevision: 6, agentSuggestOnly: false, canEdit: true,
+            updatedAt: ago(5), lastEditedAt: ago(5),
+            lastEditedBy: [{ kind: "agent", id: "codex:1", label: "codex" }],
+            publishedAt: null, governance: false, readRevision: 5,
+            latestResult: {
+              revision: 6, kind: "shipped", text: "Unified header paper color",
+              block: { id: "status", title: "Status" }, createdAt: ago(5),
+            },
+          },
+        ],
+      });
+
+      await page.goto("/app", { waitUntil: "domcontentloaded" });
+      const container = page.getByTestId(device === "mobile" ? "page-list" : "page-tree");
+      if (device === "mobile") await page.getByRole("button", { name: "Memory", exact: true }).first().click();
+      await expect(container).toHaveAttribute("data-memory-view", "recent");
+      const toggle = container.getByTestId("memory-view-toggle");
+      await expect(toggle).toHaveText("");
+      await expect(toggle).toHaveAttribute("aria-label", "View as tree");
+      await expect(toggle).toHaveAttribute("title", "View as tree");
+      await expect(toggle).toHaveAttribute("data-next-mode", "tree");
+      await expect(toggle.locator("svg")).toHaveCount(1);
+      if (device === "desktop") {
+        await toggle.hover();
+        expect(await toggle.evaluate((element) => {
+          for (const animation of element.getAnimations()) animation.finish();
+          const style = getComputedStyle(element);
+          return {
+            borderWidth: style.borderTopWidth,
+            boxShadow: style.boxShadow,
+            backdropFilter: style.backdropFilter,
+          };
+        })).toEqual({ borderWidth: "0px", boxShadow: "none", backdropFilter: "none" });
+      }
+
+      // Flat recent order: newest content change first (ignoring move-only updatedAt on Lambda Labs).
+      await expect(container.locator(".app-page-row .app-page-row-title")).toHaveText([
+        "Mobile UI",
+        "Pricing",
+        "Lambda Labs",
+      ]);
+
+      // Second line surfaces natural AI text without rigid Shipped/Decided template prefixes.
+      const freshMeta = container.locator(".app-page-row", { hasText: "Mobile UI" }).locator(".app-list-row-meta");
+      await expect(freshMeta).toHaveText("Unified header paper color");
+      await expect(freshMeta).not.toContainText("Shipped");
+      const pricingMeta = container.locator(".app-page-row", { hasText: "Pricing" }).locator(".app-list-row-meta");
+      await expect(pricingMeta).toHaveText("Keep annual tier at $24/mo");
+      await expect(pricingMeta).not.toContainText("Decided");
+      await page.screenshot({ path: test.info().outputPath(`memory-${device}-recent.png`) });
+
+      // Switching to Tree restores hierarchical order (root before children) and persists across reload.
+      await toggle.click();
+      await expect(container).toHaveAttribute("data-memory-view", "tree");
+      await expect(toggle).toHaveText("");
+      await expect(toggle).toHaveAttribute("aria-label", "View as recent list");
+      await expect(toggle).toHaveAttribute("title", "View as recent list");
+      await expect(toggle).toHaveAttribute("data-next-mode", "recent");
+      await expect(container.locator(".app-page-row .app-page-row-title")).toHaveText([
+        "Lambda Labs",
+        "Pricing",
+        "Mobile UI",
+      ]);
+      if (device === "desktop") {
+        // Desktop Tree keeps compact 1-line outline rows.
+        await expect(container.locator(".app-page-row .app-list-row-meta")).toHaveCount(0);
+      }
+      await page.screenshot({ path: test.info().outputPath(`memory-${device}-tree.png`) });
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      if (device === "mobile") {
+        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
+      }
+      await expect(container).toHaveAttribute("data-memory-view", "tree");
+      await container.getByTestId("memory-view-toggle").click();
+      await expect(container).toHaveAttribute("data-memory-view", "recent");
+    });
   });
 }
 
-test("dragging a page onto the lower half of another places it immediately after that page", async ({ page }) => {
+test("dragging a page onto the lower half of another places it immediately after that page in Tree view", async ({ page }) => {
   await installPageTreeStubs(page, ["Alpha", "Beta", "Gamma"]);
   await fixtureJson(page, "page-move", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-gamma$/u, {
     page: {
@@ -125,6 +337,8 @@ test("dragging a page onto the lower half of another places it immediately after
   }, { method: "PATCH" });
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("memory-view-toggle").click();
+  await expect(page.getByTestId("page-tree")).toHaveAttribute("data-memory-view", "tree");
   const gamma = page.locator(".app-page-row", { hasText: "Gamma" }).getByRole("button", { name: "Gamma" });
   const alpha = page.locator(".app-page-row", { hasText: "Alpha" });
   await expect(gamma).toBeVisible({ timeout: 30_000 });

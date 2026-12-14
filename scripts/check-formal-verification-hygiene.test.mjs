@@ -49,6 +49,38 @@ const tabIndex = tableScrollWrapperTabIndex(false);
   assert.match(violations[1], /realAlgebra\(false, false\)/);
 });
 
+test("detects trivial tautology postconditions and unconstrained return struct fields", () => {
+  const weak = `
+pub(all) struct WeakOut {
+  code : Int
+  extra : Bool
+}
+
+pub fn tautology_fn(x : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  x > 0
+}
+
+pub fn missing_field_fn(x : Int) -> WeakOut where {
+  proof_ensure: out => out.code >= 0,
+} {
+  { code: if x > 0 { 1 } else { 0 }, extra: x > 5 }
+}
+
+pub fn unbound_param_field_fn(input : WeakOut) -> WeakOut where {
+  proof_ensure: res => res.code >= 0 && (res.code == 1 || !input.extra),
+} {
+  { code: 1, extra: input.extra }
+}
+`;
+  const violations = scanMoonBitFormalHygiene(weak, "weak.mbt");
+  assert.equal(violations.length, 3);
+  assert.match(violations[0], /trivial tautology postcondition/);
+  assert.match(violations[1], /leaves field\(s\) \[extra\] completely unconstrained/);
+  assert.match(violations[2], /unbound_param_field_fn.*\[extra\]/);
+});
+
 test("whole-repo formal verification hygiene passes with zero violations", () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   assert.deepEqual(scanRepoFormalVerificationHygiene(repoRoot), []);

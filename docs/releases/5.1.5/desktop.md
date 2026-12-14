@@ -1,0 +1,1 @@
+- **Direct `xmatrix.page` launch & auto-update feeds.** Opens workspaces on `https://xmatrix.page/app`, switches Desktop stable and dev auto-update feeds to `xmatrix.page`, and pre-trusts `hub.xmatrix.page` alongside `xmatrix-hub.xmatrix.sh` for browser authorization.

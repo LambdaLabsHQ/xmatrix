@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   readdirSync,
@@ -33,13 +35,44 @@ export function turboCacheArgs() {
 }
 
 /**
+ * Pure-read fingerprint of complete Turbo cache archives currently present in
+ * `directory`. Returns `"empty"` when absent or empty, or the SHA-256 hex
+ * digest of the sorted archive filenames so CI can save PR caches only when
+ * new artifacts were actually written during the job.
+ */
+export function turboCacheFingerprint(directory) {
+  if (!directory || !existsSync(directory)) return "empty";
+  const archives = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isFile() && ARCHIVE_FILE.test(entry.name)) {
+      archives.push(entry.name.toLowerCase());
+    }
+  }
+  if (archives.length === 0) return "empty";
+  archives.sort();
+  return createHash("sha256").update(archives.join("\n")).digest("hex");
+}
+
+/**
+ * Reports whether `directory` contains newly produced Turbo cache archives
+ * relative to `beforeFingerprint`. An empty directory is never dirty.
+ */
+export function isTurboCacheDirty(directory, beforeFingerprint = "") {
+  const after = turboCacheFingerprint(directory);
+  const before = String(beforeFingerprint ?? "").trim();
+  if (after === "empty") return { dirty: false, before, after };
+  if (!before) return { dirty: true, before, after };
+  return { dirty: after !== before, before, after };
+}
+
+/**
  * Aligns restored Turbo cache files' atime to their archived mtime so Linux
  * relatime updates atime on actual cache hits during the job, instead of
  * treating extraction time as a hit for every restored entry.
  */
 export function prepareTurboCache(directory) {
   if (!directory || !existsSync(directory)) {
-    return { directory, normalizedFiles: 0 };
+    return { directory, normalizedFiles: 0, fingerprint: "empty" };
   }
   let normalizedFiles = 0;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -49,7 +82,7 @@ export function prepareTurboCache(directory) {
     utimesSync(filePath, stat.mtime, stat.mtime);
     normalizedFiles += 1;
   }
-  return { directory, normalizedFiles };
+  return { directory, normalizedFiles, fingerprint: turboCacheFingerprint(directory) };
 }
 
 /**
@@ -154,13 +187,41 @@ function parseMaxBytes(raw) {
   return Math.round(value * BYTES_PER_MIB);
 }
 
+function writeGithubOutputs(entries) {
+  const outputPath = process.env.GITHUB_OUTPUT;
+  if (!outputPath) return;
+  const lines = Object.entries(entries).map(([key, value]) => `${key}=${value}\n`).join("");
+  appendFileSync(outputPath, lines, "utf8");
+}
+
 async function main(argv = process.argv.slice(2)) {
   const [command, ...rest] = argv;
   const directory = argumentValue(rest, "--dir", defaultCliDir());
+  const emitGithubOutput = rest.includes("--github-output");
   if (command === "prepare") {
     const result = prepareTurboCache(directory);
+    if (emitGithubOutput) writeGithubOutputs({ fingerprint: result.fingerprint });
     console.log(
-      `[turbo-cache] prepared ${result.normalizedFiles} restored cache files in ${result.directory}`,
+      `[turbo-cache] prepared ${result.normalizedFiles} restored cache files in ${result.directory} `
+      + `(fingerprint=${result.fingerprint.slice(0, 12)})`,
+    );
+    return;
+  }
+  if (command === "fingerprint") {
+    const fingerprint = turboCacheFingerprint(directory);
+    if (emitGithubOutput) writeGithubOutputs({ fingerprint });
+    console.log(fingerprint);
+    return;
+  }
+  if (command === "check-dirty") {
+    const before = argumentValue(rest, "--before", "");
+    const status = isTurboCacheDirty(directory, before);
+    if (emitGithubOutput) {
+      writeGithubOutputs({ dirty: String(status.dirty), fingerprint: status.after });
+    }
+    console.log(
+      `[turbo-cache] dirty=${status.dirty} (before=${status.before.slice(0, 12) || "none"} `
+      + `after=${status.after.slice(0, 12)})`,
     );
     return;
   }
@@ -177,7 +238,7 @@ async function main(argv = process.argv.slice(2)) {
     return;
   }
   throw new Error(
-    "Usage: node scripts/turbo-cache.mjs <prepare|prune --max-mb <MiB>> [--dir <path>]",
+    "Usage: node scripts/turbo-cache.mjs <prepare|fingerprint|check-dirty --before <fp>|prune --max-mb <MiB>> [--dir <path>] [--github-output]",
   );
 }
 

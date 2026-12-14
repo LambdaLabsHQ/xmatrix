@@ -23,7 +23,7 @@ export async function cardWords() {
   const [name, line] = require("../src/lib/landing-copy.ts").landingCopy.en.meta.title.split(" — ");
   if (!name || !line) throw new Error('share card: the English page title must read "<name> — <line>"');
   const profile = JSON.parse(await readFile(new URL("../../../deploy/profiles/production.json", import.meta.url), "utf8"));
-  return { name, line, address: new URL(profile.web.siteOrigin).host };
+  return { name, line, address: new URL(profile.web.siteOrigin ?? profile.web.origin).host };
 }
 
 const SOI = 0xffd8, APP0 = 0xffe0, COMMENT = 0xfffe;

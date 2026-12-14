@@ -66,7 +66,10 @@ export async function updateAgentLaunch(env: PostgresAuthorityFleetEnv, input: O
 
 /** A launch decision's databases: the Space shards and the registration directory. */
 export function runtimePlacement<E extends RuntimeEnv>(env: E) {
-  return { env, database: runtimeDatabase(env), directory: runtimeDirectory(env) };
+  const fleet = createPostgresAuthorityFleet(env, {
+    applicationName: "xmatrix-hub-runtime", ...POSTGRES_AUTHORITY_TIMEOUTS,
+  });
+  return { env, database: fleet.database, directory: fleet.directoryDatabase };
 }
 
 /**

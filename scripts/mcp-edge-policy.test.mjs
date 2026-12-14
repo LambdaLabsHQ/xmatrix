@@ -71,6 +71,21 @@ test("ambiguous or foreign zones and cross-zone origins fail before a write", as
   assert.equal(cf.calls.length, 0);
 });
 
+test("split app/hub cutover accepts a Hub hosted under a deployment legacy origin zone", async () => {
+  const cf = cloudflare({
+    existing: entrypoint([]),
+    zoneRows: [{ hostname: "hub.example.com", zone_name: "example.com", zone_id: zone }],
+  });
+  const result = await ensureMcpEdgePolicy({
+    ...options,
+    appOrigin: "https://example.page",
+    legacyOrigins: "https://example.com",
+    fetchImpl: cf.fetchImpl,
+  });
+  assert.equal(result.zoneId, zone);
+  assert.equal(result.ruleId, ruleId);
+});
+
 test("drift never broadens a skip or overwrites administrator configuration", async () => {
   for (const changed of [
     { ...owned(), expression: "true" },

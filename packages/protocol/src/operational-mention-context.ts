@@ -27,22 +27,48 @@ function plainAutolinkText(node: Node): string | undefined {
   return text;
 }
 
-/** GFM can add unpositioned autolinks inside JSON. Recover offsets only when
- * all of the positioned ancestor's children reconstruct its source exactly;
- * a decoded link must never borrow an identical URL from somewhere else. */
+function isHorizontalSpace(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t";
+}
+
+/** GFM can add unpositioned autolinks inside JSON or multiline paragraphs.
+ * Recover offsets only when all of the positioned ancestor's children
+ * reconstruct its source verbatim (allowing only CommonMark's stripped
+ * horizontal whitespace around line breaks and paragraph ends); a decoded
+ * link must never borrow an identical URL from somewhere else. */
 function autolinkSourceRanges(body: string, source: Node): NonOperationalMentionRange[] | undefined {
   const start = source.position?.start.offset, end = source.position?.end.offset;
   if (typeof start !== "number" || typeof end !== "number" || !source.children) return undefined;
-  const text = source.children.map(child => child.type === "text" ? child.value : plainAutolinkText(child));
-  if (text.some(part => part === undefined) || text.join("") !== body.slice(start, end)) return undefined;
+  const parts = source.children.map(child => child.type === "text" ? child.value : plainAutolinkText(child));
+  if (parts.some(part => part === undefined)) return undefined;
   const ranges: NonOperationalMentionRange[] = [];
   let offset = start;
   for (const [index, child] of source.children.entries()) {
-    const end = offset + text[index]!.length;
-    if (child.type === "link") ranges.push({ start: offset, end });
-    offset = end;
+    const part = parts[index]!;
+    const childStart = offset;
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i]!;
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && part[i + 1] === "\n") i++;
+        while (offset < end && isHorizontalSpace(body[offset])) offset++;
+        if (offset >= end) return undefined;
+        if (body[offset] === "\r") {
+          offset += offset + 1 < end && body[offset + 1] === "\n" ? 2 : 1;
+        } else if (body[offset] === "\n") {
+          offset += 1;
+        } else {
+          return undefined;
+        }
+        while (offset < end && isHorizontalSpace(body[offset])) offset++;
+      } else {
+        if (offset >= end || body[offset] !== ch) return undefined;
+        offset++;
+      }
+    }
+    if (child.type === "link") ranges.push({ start: childStart, end: offset });
   }
-  return ranges;
+  while (offset < end && isHorizontalSpace(body[offset])) offset++;
+  return offset === end ? ranges : undefined;
 }
 
 /** Parse the same Markdown/GFM contexts as the message renderer. Offsets refer
@@ -99,9 +125,13 @@ export function isOperationalMentionStart(start: number, ranges: readonly NonOpe
   return low === 0 || start >= ranges[low - 1]!.end;
 }
 
-export function filterOperationalMentions<T extends { start: number }>(body: string, matches: readonly T[]): T[] {
+export function filterOperationalMentions<T extends { start: number }>(
+  body: string,
+  matches: readonly T[],
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): T[] {
   if (!matches.length) return [];
-  const ranges = nonOperationalMentionRanges(body);
+  const ranges = excludedRanges ?? nonOperationalMentionRanges(body);
   return matches.filter(match => isOperationalMentionStart(match.start, ranges));
 }
 

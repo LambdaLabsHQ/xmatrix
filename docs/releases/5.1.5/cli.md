@@ -1,0 +1,2 @@
+- **`xmatrix.page` defaults & self-update feeds.** Points default app origins, account/billing links, and `xmatrix update` release manifests to `xmatrix.page`.
+- **Protocol autolink accuracy.** Preserves multiline connector JSON autolinks and corrects CJK autolink position rebasing.

@@ -9,10 +9,12 @@ import {
   isSignedInAppRoute,
   isStaleBuild,
   onErrorEventFacts,
+  redactAppShellLocation,
   rejectionEventFacts,
   screenFailureEventFacts,
 } from "./error-noise";
-import { currentWebRelease } from "./web-release-meta";
+import { XMatrixApiError, xmatrixApiRequest } from "./query/api-client";
+import { currentWebBuildId, currentWebRelease } from "./web-release-meta";
 
 export { isSignedInAppRoute };
 
@@ -35,6 +37,76 @@ export type ScreenErrorBoundaryKind = "route" | "global";
 const MAX_EARLY_ERRORS = 20;
 const MAX_TRACKED_DELIVERIES = 50;
 const DEFAULT_DELIVERY_TIMEOUT_MS = 5_000;
+const RESOURCE_ERROR_COOLDOWN_MS = 60_000;
+const RESOURCE_ERROR_MAX_REPORTS = 5;
+const LIVE_BUILD_CHECK_TIMEOUT_MS = 5_000;
+const LIVE_BUILD_CHECK_TTL_MS = 10_000;
+const DIAGNOSTIC_CODE_RE = /^[a-z][a-z0-9_]{1,63}$/u;
+
+export type LiveBuildCheckResult =
+  | { status: "current" }
+  | { status: "stale" }
+  | { status: "http_error"; httpStatus: number }
+  | { status: "network_error" };
+
+function isResourceLoadError(error: unknown): error is Error {
+  return error instanceof Error && error.name === "ResourceLoadError";
+}
+
+function isVersionedStaticAsset(script: unknown): boolean {
+  if (typeof script !== "string" || !script) return false;
+  try {
+    const pathname = script.startsWith("/") ? script : new URL(script).pathname;
+    return pathname.startsWith("/_next/static/");
+  } catch {
+    return false;
+  }
+}
+
+async function defaultCheckLiveBuild(currentBuildId: string): Promise<LiveBuildCheckResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIVE_BUILD_CHECK_TIMEOUT_MS);
+  try {
+    const payload = await xmatrixApiRequest<{ buildId?: unknown }>({
+      url: "/api/web-build",
+      signal: controller.signal,
+    });
+    const latest = typeof payload?.buildId === "string" ? payload.buildId.trim() : "";
+    if (latest && latest !== currentBuildId) return { status: "stale" };
+    return { status: "current" };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { status: "current" };
+    if (error instanceof XMatrixApiError && error.status >= 100 && error.status <= 599) {
+      return { status: "http_error", httpStatus: error.status };
+    }
+    return { status: "network_error" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractFirstPartyResourceFailure(
+  target: EventTarget | null | undefined,
+  origin: string | null,
+): { tag: "SCRIPT" | "LINK"; script: string; code: "resource_script_load_failed" | "resource_link_load_failed" } | null {
+  if (!origin || !target || typeof target !== "object" || !("tagName" in target)) return null;
+  const tag = String((target as { tagName?: unknown }).tagName ?? "").toUpperCase();
+  if (tag !== "SCRIPT" && tag !== "LINK") return null;
+  const raw = tag === "SCRIPT" ? (target as { src?: unknown }).src : (target as { href?: unknown }).href;
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const parsed = new URL(raw, origin);
+    if (parsed.origin !== origin) return null;
+    const script = redactAppShellLocation(`${parsed.origin}${parsed.pathname}`);
+    return {
+      tag,
+      script,
+      code: tag === "SCRIPT" ? "resource_script_load_failed" : "resource_link_load_failed",
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isScreenErrorBoundaryEvent(event: SentryBrowser.Event): boolean {
   if (event.exception?.values?.some((value) => value.mechanism?.type === "react.error_boundary")) {
@@ -72,6 +144,8 @@ function sameHeldError(held: unknown, original: unknown): boolean {
 export interface BrowserErrorReportingDeps {
   dsn?: string;
   release?: () => string | undefined;
+  buildId?: () => string;
+  checkLiveBuild?: (currentBuildId: string) => Promise<LiveBuildCheckResult>;
   isSignedInRoute?: () => boolean;
   isEnabled?: () => boolean;
   maySendNow?: () => Promise<boolean>;
@@ -79,6 +153,9 @@ export interface BrowserErrorReportingDeps {
   loadSentry?: () => Promise<BrowserSentryModule>;
   reportFallbackDefect?: (error: unknown) => Promise<string | null>;
   now?: () => number;
+  origin?: () => string | null;
+  isOnline?: () => boolean;
+  serviceWorkerTarget?: Pick<EventTarget, "addEventListener"> | null;
   target?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
   scheduleIdle?: (callback: () => void) => void;
   deliveryTimeoutMs?: number;
@@ -94,6 +171,8 @@ export interface BrowserErrorReportingDeps {
 export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}) {
   const dsn = deps.dsn !== undefined ? deps.dsn : process.env.NEXT_PUBLIC_SENTRY_DSN;
   const release = deps.release ?? (() => currentWebRelease() || undefined);
+  const currentBuildId = deps.buildId ?? currentWebBuildId;
+  const checkLiveBuild = deps.checkLiveBuild ?? defaultCheckLiveBuild;
   const isSignedInRoute = deps.isSignedInRoute ?? (() => isSignedInAppRoute());
   const isEnabled = deps.isEnabled ?? isDiagnosticsEnabled;
   const maySendNow = deps.maySendNow ?? diagnosticsMaySendNow;
@@ -102,6 +181,12 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   const reportFallbackDefect = deps.reportFallbackDefect
     ?? ((error: unknown) => reportClientDefectWithReference("Couldn't show this screen", error));
   const now = deps.now ?? Date.now;
+  const currentOrigin = deps.origin ?? (() => (typeof window === "undefined" ? null : window.location.origin));
+  const isOnline = deps.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  const serviceWorkerTarget = (): Pick<EventTarget, "addEventListener"> | null =>
+    deps.serviceWorkerTarget !== undefined
+      ? deps.serviceWorkerTarget
+      : (typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : null);
   const eventTarget = (): Pick<Window, "addEventListener" | "removeEventListener"> | null =>
     deps.target !== undefined ? deps.target : (typeof window === "undefined" ? null : window);
   const scheduleIdle = deps.scheduleIdle ?? ((load: () => void) => {
@@ -113,20 +198,30 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
 
   // Uncaught errors held before reporting loads, plus latest onerror/rejection for GlobalHandlers enrichment (XMATRIX-WEB-17, XMATRIX-WEB-19).
   const onErrorBuffer: {
-    early: { error: unknown; facts: HeldFacts }[];
+    early: { error: unknown; facts: HeldFacts; operation?: string; mechanismType?: string }[];
     latest: { at: number; error: unknown; facts: HeldFacts } | null;
     latestRejection: { at: number; error: unknown; facts: HeldFacts } | null;
   } = { early: [], latest: null, latestRejection: null };
 
   const boundaryEventIds = new WeakMap<object, Promise<string | null>>();
   const capturedExceptionEventIds = new WeakMap<object, string>();
+  const resourceErrorScripts = new WeakMap<object, string>();
   const deliveryTimeoutMs = deps.deliveryTimeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
   const deliveryOutcomes = new Map<string, DeliveryOutcome>();
   const deliveryWaiters = new Map<string, Set<(outcome: DeliveryOutcome) => void>>();
+  const resourceErrorSentAt = new Map<string, number>();
 
   let earlyHoldInstalled = false;
+  let resourceListenerInstalled = false;
+  let swListenerInstalled = false;
+  let unloading = false;
+  let confirmedStaleBuild = false;
+  let liveBuildCheckCache: { at: number; result: LiveBuildCheckResult } | null = null;
+  let liveBuildCheckInFlight: Promise<LiveBuildCheckResult> | null = null;
+  let resourceErrorCount = 0;
   let idleScheduled = false;
   let booted = false;
+  let sentryLoaded: BrowserSentryModule | null = null;
   let sentryPromise: Promise<BrowserSentryModule | null> | null = null;
 
   const settleDelivery = (eventId: string, outcome: DeliveryOutcome) => {
@@ -183,13 +278,66 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     });
   };
 
-  const pushEarly = (error: unknown, facts: HeldFacts) => {
+  const pushEarly = (error: unknown, facts: HeldFacts, extra?: { operation?: string; mechanismType?: string }) => {
     if (onErrorBuffer.early.length >= MAX_EARLY_ERRORS) return;
-    onErrorBuffer.early.push({ error, facts });
+    onErrorBuffer.early.push({ error, facts, ...extra });
   };
 
   const holdError = (event: ErrorEvent) => {
     pushEarly(event.error ?? event.message, onErrorEventFacts(event));
+  };
+
+  const onPageHide = () => {
+    unloading = true;
+  };
+
+  const onPageShow = () => {
+    unloading = false;
+  };
+
+  const verifyLiveBuild = (): Promise<LiveBuildCheckResult | null> => {
+    const embedded = currentBuildId().trim();
+    if (!embedded) return Promise.resolve(null);
+    if (confirmedStaleBuild) return Promise.resolve({ status: "stale" });
+    if (liveBuildCheckCache && now() - liveBuildCheckCache.at < LIVE_BUILD_CHECK_TTL_MS) {
+      return Promise.resolve(liveBuildCheckCache.result);
+    }
+    if (liveBuildCheckInFlight) return liveBuildCheckInFlight;
+    const pending = Promise.resolve()
+      .then(() => checkLiveBuild(embedded))
+      .catch((): LiveBuildCheckResult => ({ status: "network_error" }))
+      .then((result) => {
+        if (result.status === "stale") confirmedStaleBuild = true;
+        liveBuildCheckCache = { at: now(), result };
+        return result;
+      })
+      .finally(() => {
+        if (liveBuildCheckInFlight === pending) liveBuildCheckInFlight = null;
+      });
+    liveBuildCheckInFlight = pending;
+    return pending;
+  };
+
+  const onResourceError = (event: Event) => {
+    if (unloading || !isSignedInRoute() || !isOnline() || resourceErrorCount >= RESOURCE_ERROR_MAX_REPORTS) return;
+    const failed = extractFirstPartyResourceFailure(event.target, currentOrigin());
+    if (!failed) return;
+    const key = `${failed.tag}|${failed.script}`;
+    const ts = now();
+    if (ts - (resourceErrorSentAt.get(key) ?? 0) < RESOURCE_ERROR_COOLDOWN_MS) return;
+    resourceErrorSentAt.set(key, ts);
+    resourceErrorCount += 1;
+    const err = Object.assign(new Error(), { name: "ResourceLoadError", code: failed.code });
+    resourceErrorScripts.set(err, failed.script);
+    const facts: HeldFacts = { script: failed.script, resourceTag: failed.tag, hasError: true, emptyMessage: true, messageLen: 0 };
+    if (sentryLoaded) {
+      sentryLoaded.captureException(err, {
+        mechanism: { type: "resource_load", handled: true },
+        captureContext: { tags: { operation: "resource.load" }, extra: facts },
+      });
+    } else {
+      pushEarly(err, facts, { operation: "resource.load", mechanismType: "resource_load" });
+    }
   };
 
   const holdRejection = (event: PromiseRejectionEvent) => {
@@ -214,10 +362,31 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     };
   };
 
+  const onServiceWorkerMessage = (event: Event) => {
+    const data: unknown = (event as MessageEvent).data;
+    if (!data || typeof data !== "object" || (data as { type?: unknown }).type !== "SW_ERROR") return;
+    const kind = typeof (data as { kind?: unknown }).kind === "string" ? (data as { kind: string }).kind : "sw_fetch_failed";
+    const path = typeof (data as { path?: unknown }).path === "string" ? (data as { path: string }).path : "";
+    void reportServiceWorkerError({ kind, path });
+  };
+
   const installEarlyHold = () => {
-    if (earlyHoldInstalled || sentryPromise) return;
     const target = eventTarget();
     if (!target) return;
+    if (!resourceListenerInstalled) {
+      resourceListenerInstalled = true;
+      target.addEventListener("error", onResourceError, true);
+      target.addEventListener("pagehide", onPageHide);
+      target.addEventListener("pageshow", onPageShow);
+    }
+    if (!swListenerInstalled) {
+      const sw = serviceWorkerTarget();
+      if (sw) {
+        swListenerInstalled = true;
+        sw.addEventListener("message", onServiceWorkerMessage);
+      }
+    }
+    if (earlyHoldInstalled || sentryPromise) return;
     earlyHoldInstalled = true;
     target.addEventListener("error", holdError);
     target.addEventListener("unhandledrejection", holdRejection);
@@ -260,6 +429,33 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
               if (eventId) settleDelivery(eventId, "policy-dropped");
               return null;
             }
+            // A stale build's `/_next/static/` chunks disappear on the next deploy,
+            // and page unload / offline drops abort in-flight `<script>`/`<link>` loads
+            // without being a live-build defect (XMATRIX-WEB-1M).
+            if (isResourceLoadError(hint.originalException)) {
+              if (unloading || !isOnline()) {
+                if (eventId) settleDelivery(eventId, "policy-dropped");
+                return null;
+              }
+              const buildResult = await verifyLiveBuild();
+              if (buildResult) {
+                const resourceScript = typeof event.extra?.script === "string"
+                  ? event.extra.script
+                  : resourceErrorScripts.get(hint.originalException);
+                if (
+                  buildResult.status === "network_error" ||
+                  (buildResult.status === "stale" && isVersionedStaticAsset(resourceScript))
+                ) {
+                  if (eventId) settleDelivery(eventId, "policy-dropped");
+                  return null;
+                }
+                event.extra = {
+                  ...event.extra,
+                  buildCheck: buildResult.status,
+                  ...(buildResult.status === "http_error" ? { buildCheckStatus: buildResult.httpStatus } : {}),
+                };
+              }
+            }
             const recent = onErrorBuffer.latest;
             if (recent && now() - recent.at < 2_000 && sameHeldError(recent.error, hint.originalException)) {
               event.extra = { ...recent.facts, ...event.extra };
@@ -295,12 +491,19 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
           const ok = typeof statusCode === "number" && statusCode >= 200 && statusCode < 300;
           settleDelivery(eventId, ok ? "sent" : "failed");
         });
+        sentryLoaded = sentry;
         const target = eventTarget();
         if (target) {
           if (earlyHoldInstalled) {
             target.removeEventListener("error", holdError);
             target.removeEventListener("unhandledrejection", holdRejection);
             earlyHoldInstalled = false;
+          }
+          if (!resourceListenerInstalled) {
+            resourceListenerInstalled = true;
+            target.addEventListener("error", onResourceError, true);
+            target.addEventListener("pagehide", onPageHide);
+            target.addEventListener("pageshow", onPageShow);
           }
           // Keep observing after init so GlobalHandlers reports get the same extras.
           target.addEventListener("error", rememberOnError, true);
@@ -309,9 +512,13 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
         for (const held of onErrorBuffer.early.splice(0)) {
           // `mechanism` and `extra` are exclusive on this capture call. The location
           // is capture context, which is what a later report shows.
+          const mechanismType = held.mechanismType ?? (held.facts.rejection ? "onunhandledrejection" : "onerror");
           sentry.captureException(held.error, {
-            mechanism: { type: held.facts.rejection ? "onunhandledrejection" : "onerror", handled: false },
-            ...(Object.keys(held.facts).length > 0 ? { captureContext: { extra: held.facts } } : {}),
+            mechanism: { type: mechanismType, handled: Boolean(held.mechanismType) },
+            captureContext: {
+              ...(held.operation ? { tags: { operation: held.operation } } : {}),
+              ...(Object.keys(held.facts).length > 0 ? { extra: held.facts } : {}),
+            },
           });
         }
         return sentry;
@@ -427,10 +634,35 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     return pending;
   };
 
+  /**
+   * Reports a persistent Service Worker fetch/navigation failure relayed from
+   * `/push-sw.js` through the privacy-preserving `clientErrorReport` contract.
+   */
+  const reportServiceWorkerError = async (input: { kind?: string; path?: string }): Promise<string | null> => {
+    if (!dsn || !isSignedInRoute() || !isOnline()) return null;
+    if (!await maySendNow()) return null;
+    const sentry = await ensureBrowserSentry();
+    if (!sentry) return null;
+    const rawKind = typeof input.kind === "string" ? input.kind : "";
+    const code = DIAGNOSTIC_CODE_RE.test(rawKind) ? rawKind : "sw_fetch_failed";
+    const rawPath = typeof input.path === "string" ? input.path.replace(/[?#].*$/su, "").slice(0, 300) : "";
+    const script = rawPath ? redactAppShellLocation(rawPath) : undefined;
+    const err = Object.assign(new Error(), { name: "ServiceWorkerError", code });
+    const eventId = sentry.captureException(err, {
+      mechanism: { type: "service_worker", handled: true },
+      captureContext: {
+        tags: { operation: "sw.fetch" },
+        ...(script ? { extra: { script } } : {}),
+      },
+    });
+    return typeof eventId === "string" && eventId.length > 0 ? eventId : null;
+  };
+
   return {
     init,
     ensureBrowserSentry,
     reportScreenRenderError,
+    reportServiceWorkerError,
   };
 }
 
@@ -438,3 +670,4 @@ const browserErrorReporting = createBrowserErrorReporting();
 
 export const initBrowserErrorReporting = browserErrorReporting.init;
 export const reportScreenRenderError = browserErrorReporting.reportScreenRenderError;
+export const reportServiceWorkerError = browserErrorReporting.reportServiceWorkerError;

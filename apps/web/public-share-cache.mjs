@@ -17,6 +17,14 @@
  *   HTML referencing removed JS/CSS chunks and beta/prod origins remain strictly isolated.
  */
 
+import {
+  HUB_SERVICE_BINDING_NAME,
+  HUB_TRANSPORT_HEADER,
+  appendServerTiming,
+  fetchEdgeHub,
+  formatHubServerTiming,
+} from "./edge-hub-proxy.mjs";
+
 const CANONICAL_PUBLIC_SHARE_PATH_RE = /^\/(p|f)\/([a-z0-9-]+)$/u;
 const PUBLIC_SHARE_ID_RE = /^[a-z0-9]{12}$/u;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -85,13 +93,18 @@ function normalizedOrigin(value) {
   }
 }
 
+const SESSION_COOKIE_RE = /(?:^|;\s*)(?:xmatrix_native_access_token|__Secure-better-auth\.session_token|better-auth\.session_token|xmatrix-auth[^=]*)=/u;
+
 /**
  * Identifies canonical single-segment public share HTML navigations eligible for
  * strict-consistency edge HTML caching. Returns `null` for non-public paths, RSC
+ * requests, query-parameterized requests (such as `?preview=1`), signed-in same-origin
  * requests, legacy 2-segment URLs, or app-origin requests that redirect to site origin.
  */
 export function matchPublicShareCacheTarget(request, url, env) {
   if (!isPlainHtmlNavigation(request)) return null;
+  // Query-parameterized requests (e.g. `?preview=1`) must never share the anonymous canonical cache key.
+  if (url.search) return null;
   const match = CANONICAL_PUBLIC_SHARE_PATH_RE.exec(url.pathname);
   if (!match) return null;
   const prefix = match[1];
@@ -103,10 +116,21 @@ export function matchPublicShareCacheTarget(request, url, env) {
   if (!hubOrigin) return null;
 
   // When split app/site origins are configured, only cache on the canonical site origin;
-  // app-origin hits (`xmatrix.sh/p/...`) redirect to `siteOrigin` via OpenNext.
+  // app-origin and legacy-origin hits (`xmatrix.sh/p/...`) redirect to the canonical origin via OpenNext.
   const siteOrigin = normalizedOrigin(env?.XMATRIX_SITE_ORIGIN);
   const appOrigin = normalizedOrigin(env?.XMATRIX_APP_ORIGIN);
+  const legacyOrigins = typeof env?.XMATRIX_LEGACY_ORIGINS === "string"
+    ? env.XMATRIX_LEGACY_ORIGINS.split(",").map((entry) => normalizedOrigin(entry)).filter(Boolean)
+    : [];
+  if (legacyOrigins.includes(url.origin)) {
+    return null;
+  }
   if (siteOrigin && appOrigin && siteOrigin !== appOrigin && url.origin !== siteOrigin) {
+    return null;
+  }
+  // On single-origin deployments (including after app cutover to `xmatrix.page`), bypass the
+  // anonymous edge HTML cache when a session cookie is present so signed-in members can route cleanly.
+  if ((!siteOrigin || !appOrigin || siteOrigin === appOrigin) && SESSION_COOKIE_RE.test(request.headers.get("cookie") || "")) {
     return null;
   }
 
@@ -125,6 +149,7 @@ export function matchPublicShareCacheTarget(request, url, env) {
     rawSegment,
     publicId,
     hubOrigin,
+    hubBinding: env?.[HUB_SERVICE_BINDING_NAME],
     buildId,
     memoryKey,
     cacheKey,
@@ -156,7 +181,7 @@ function compositeEtag(originEtag, buildId) {
   return `"${cleanOrigin}${suffix}"`;
 }
 
-function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs) {
+function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs, hubHop) {
   const headers = new Headers(entry.headers);
   headers.delete(INTERNAL_ORIGIN_ETAG_HEADER);
   headers.delete(INTERNAL_CANONICAL_SEGMENT_HEADER);
@@ -164,6 +189,17 @@ function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs) {
   headers.set("cache-control", "public, max-age=0, must-revalidate");
   headers.set("x-xmatrix-public-cache", cacheStatus);
   headers.set("server-timing", `public-cache;desc="${cacheStatus}";dur=${Math.max(0, Math.round(elapsedMs))}`);
+  if (hubHop) {
+    headers.set(HUB_TRANSPORT_HEADER, hubHop.transport);
+    appendServerTiming(
+      headers,
+      formatHubServerTiming({
+        hubDurationMs: hubHop.hubDurationMs,
+        transport: hubHop.transport,
+        placement: hubHop.placement,
+      }),
+    );
+  }
   return buildConditionalHtmlResponse(request, headers, entry.body, entry.compositeEtag);
 }
 
@@ -216,15 +252,21 @@ export async function tryServeRevalidatedPublicShare(request, target, ctx, optio
   const hit = await readEdgeCacheEntry(target, edgeCache, isolateCache);
   if (!hit) return null;
 
-  let headResponse;
+  let hubHop;
   try {
-    headResponse = await fetchImpl(target.hubHeadUrl, {
-      method: "HEAD",
-      headers: { "if-none-match": hit.entry.originEtag },
-    });
+    hubHop = await fetchEdgeHub(
+      target.hubBinding ? { [HUB_SERVICE_BINDING_NAME]: target.hubBinding } : undefined,
+      target.hubHeadUrl,
+      {
+        method: "HEAD",
+        headers: { "if-none-match": hit.entry.originEtag },
+      },
+      { fetch: fetchImpl, idempotentFallback: true },
+    );
   } catch {
     return null;
   }
+  const headResponse = hubHop.response;
 
   const headCanonical = headResponse.headers.get("x-xmatrix-canonical-segment")?.trim() || "";
 
@@ -234,7 +276,7 @@ export async function tryServeRevalidatedPublicShare(request, target, ctx, optio
       const url = new URL(request.url);
       return Response.redirect(new URL(`/${target.prefix}/${headCanonical}`, url.origin).href, 308);
     }
-    return buildPublicHtmlResponse(hit.entry, request, `revalidated-${hit.tier}`, Date.now() - startedAt);
+    return buildPublicHtmlResponse(hit.entry, request, `revalidated-${hit.tier}`, Date.now() - startedAt, hubHop);
   }
 
   if (headResponse.status === 404) {

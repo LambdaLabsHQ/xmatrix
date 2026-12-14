@@ -191,7 +191,7 @@ pub async fn campaign_send(
 
 pub fn page_url(hub: &str) -> Result<&'static str> {
     match hub.trim_end_matches('/') {
-        protocol::DEFAULT_HUB_URL => Ok("https://xmatrix.sh/billing"),
+        protocol::DEFAULT_HUB_URL => Ok("https://xmatrix.page/billing"),
         _ => Err(CliError::Auth(
             "Custom Hub: open your deployment's billing page manually".into(),
         )),
@@ -304,7 +304,7 @@ mod tests {
     fn billing_pages_do_not_cross_environments_or_create_checkout() {
         assert_eq!(
             page_url(protocol::DEFAULT_HUB_URL).unwrap(),
-            "https://xmatrix.sh/billing"
+            "https://xmatrix.page/billing"
         );
         assert!(page_url("https://example.com").is_err());
     }

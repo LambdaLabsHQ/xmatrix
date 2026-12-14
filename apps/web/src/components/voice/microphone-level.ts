@@ -55,15 +55,18 @@ function quantizeAudioLevel(audioLevel: number): number {
   return Math.round(scaled * MICROPHONE_LEVEL_STEPS);
 }
 
-function readAudioSourceLevel(
+function readPeerAudioLevels(
   stats: Iterable<[string, PeerAudioStatsEntry]> | { forEach(cb: (value: PeerAudioStatsEntry) => void): void },
   trackId: string | undefined,
-): number | null {
+): { input: number | null; output: number } {
+  let output = 0;
   let matched: number | null = null;
   let fallback: number | null = null;
   const inspect = (entry: PeerAudioStatsEntry | undefined) => {
-    if (!entry || entry.type !== "media-source" || entry.kind !== "audio") return;
+    if (!entry || entry.kind !== "audio") return;
     if (typeof entry.audioLevel !== "number" || !Number.isFinite(entry.audioLevel)) return;
+    if (entry.type === "inbound-rtp") output = Math.max(output, entry.audioLevel);
+    if (entry.type !== "media-source") return;
     if (trackId && entry.trackIdentifier === trackId) {
       matched = entry.audioLevel;
     } else if (fallback === null) {
@@ -78,7 +81,7 @@ function readAudioSourceLevel(
       inspect(entry);
     }
   }
-  return matched ?? fallback;
+  return { input: matched ?? fallback, output };
 }
 
 /**
@@ -90,6 +93,8 @@ export function observePeerMicrophoneLevel(
   peerConnection: PeerStatsSource,
   track: MicrophoneTrackLike | undefined,
   onLevel: (level: number | null) => void,
+  onConversationAudio?: () => void,
+  onRemoteAudioLevel?: (level: number) => void,
 ): (() => void) | undefined {
   if (!track || typeof peerConnection?.getStats !== "function") return;
 
@@ -109,7 +114,7 @@ export function observePeerMicrophoneLevel(
       emit(null);
       return;
     }
-    if (!track.enabled || track.muted) {
+    if (!onConversationAudio && !onRemoteAudioLevel && (!track.enabled || track.muted)) {
       emit(0);
       return;
     }
@@ -121,12 +126,12 @@ export function observePeerMicrophoneLevel(
         (stats) => {
           inFlight = false;
           if (stopped || track.readyState !== "live") return;
-          if (!track.enabled || track.muted) {
-            emit(0);
-            return;
-          }
-          const rawLevel = readAudioSourceLevel(stats, track.id);
-          emit(rawLevel === null ? 0 : quantizeAudioLevel(rawLevel));
+          const { input, output } = readPeerAudioLevels(stats, track.id);
+          const mic = track.enabled && !track.muted ? input ?? 0 : 0;
+          // Only delays optional announcements. Never gate actual call audio or change capture.
+          if (mic >= 0.02 || output >= 0.01) onConversationAudio?.();
+          onRemoteAudioLevel?.(output);
+          emit(quantizeAudioLevel(mic));
         },
         () => {
           inFlight = false;

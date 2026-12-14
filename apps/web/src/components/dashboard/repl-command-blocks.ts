@@ -20,7 +20,40 @@ export type ReplCommandStatement = Readonly<{
   goalAction?: GoalSubcommand;
 }>;
 
+const GOAL_TOKEN_RE = /\/goal(?:\s|$)/iu;
+const REPL_COMMAND_KEYWORD_RE =
+  /\/(?:model|effort|reasoning|goal|stop|kill|interrupt)(?:\s|$)|:(?:reborn|handoff:|stop|kill|interrupt)|xmatrix\s+(?:stop|kill|interrupt)\s/iu;
+
+function firstNonWhitespaceIndex(text: string): number {
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code !== 32 && code !== 9 && code !== 10 && code !== 13 && !/\s/u.test(text[i]!)) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function mayContainReplCommandStatement(text: string): boolean {
+  const idx = firstNonWhitespaceIndex(text);
+  if (idx < 0) return false;
+  const code = text.charCodeAt(idx);
+  // '@', '＠', '/', or case-insensitive 'xmatrix ' (`channel.named-stop.v1` / `channel.named-interrupt.v1`)
+  const validStart =
+    code === 64
+    || code === 0xff20
+    || code === 47
+    || ((code === 120 || code === 88) && text.length >= idx + 8 && /^xmatrix\s/iu.test(text.slice(idx, idx + 10)));
+  return validStart && REPL_COMMAND_KEYWORD_RE.test(text);
+}
+
 export function parseGoalCommandStatement(line: string): ReplCommandStatement | undefined {
+  const idx = firstNonWhitespaceIndex(line);
+  if (idx < 0) return undefined;
+  const code = line.charCodeAt(idx);
+  if ((code !== 64 && code !== 0xff20) || !GOAL_TOKEN_RE.test(line)) return undefined;
   const [goal] = parseAgentGoalInvocations(line.trim());
   if (!goal) return undefined;
   return {
@@ -38,6 +71,7 @@ export function parseGoalCommandStatement(line: string): ReplCommandStatement | 
  * non-empty line in `body` is a statement rather than mixed prose.
  */
 export function parseReplCommandStatements(body: string): ReplCommandStatement[] {
+  if (!mayContainReplCommandStatement(body)) return [];
   const trimmed = body.trim();
   if (!trimmed || /^```/m.test(trimmed)) return [];
 
@@ -112,18 +146,6 @@ export function parseReplCommandStatements(body: string): ReplCommandStatement[]
 
 export function isReplCommandBlock(body: string): boolean {
   return parseReplCommandStatements(body).length > 0;
-}
-
-/**
- * Single-line conversational drafts evaluate on `Enter` (zero chat friction),
- * whereas multi-line drafts, fenced code / Norn blocks, and command blocks keep
- * `Edit != Eval` (plain `Enter` edits, explicit `Eval` / `Mod+Enter` evaluates).
- */
-export function requiresExplicitEval(draftText: string): boolean {
-  const trimmed = draftText.trim();
-  if (!trimmed) return false;
-  if (draftText.includes("\n") || /^```/m.test(trimmed)) return true;
-  return isReplCommandBlock(trimmed);
 }
 
 export type BlockDraftPlacement =

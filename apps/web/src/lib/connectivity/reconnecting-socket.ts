@@ -223,6 +223,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
       const heartbeat = this.options.heartbeat;
       let pingTimer: ReturnType<typeof setInterval> | undefined;
       let unsubscribePackets: (() => void) | undefined;
+      let receivedSinceHeartbeat = false;
       const connectTimer = setTimeout(() => {
         if (socket.readyState === WebSocket.CONNECTING) this.backOff();
       }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
@@ -252,6 +253,12 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         if (heartbeat) {
           pingTimer = setInterval(() => {
             if (typeof document !== "undefined" && document.hidden) return;
+            // Any inbound traffic within the last heartbeat window already proves
+            // the connection is live; skip redundant radio ping/pong round-trips.
+            if (receivedSinceHeartbeat) {
+              receivedSinceHeartbeat = false;
+              return;
+            }
             this.probe();
           }, heartbeat.intervalMs);
         }
@@ -260,6 +267,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
       if (this.options.onPacket && socket.subscribePackets) {
         unsubscribePackets = socket.subscribePackets((frames) => {
           if (!live()) return;
+          receivedSinceHeartbeat = true;
           this.clearPong();
           this.options.onPacket?.(socket, frames);
         });
@@ -267,6 +275,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         socket.addEventListener("message", (event) => {
           if (!live()) return;
           // Any frame proves the connection is alive.
+          receivedSinceHeartbeat = true;
           this.clearPong();
           this.options.onMessage?.(socket, event);
         });

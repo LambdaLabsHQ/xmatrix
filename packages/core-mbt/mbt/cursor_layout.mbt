@@ -134,3 +134,114 @@ pub fn cursor_clamp_anchor_x(
     desired
   }
 }
+
+///|
+/// Exact-1 Channel Agent cursor placement slot algebra:
+///   0 = none                     (strictly when `!is_online` — stopped/offline Agents render 0 cursors)
+///   1 = live_memory              (active Agent currently focused on a Memory page)
+///   2 = comment_thread           (Agent anchored on a hosted inline comment whose parent block is visible)
+///   3 = host_block               (Agent anchored on a directly resolved visible host block)
+///   4 = unloaded_older_offscreen (Agent anchored on an unloaded older history block)
+///   5 = fallback_last_host       (online Agent falling back to the Channel's latest visible host block)
+///   6 = tail_slot                (online Agent in a Channel with no renderable host blocks yet)
+#export_name("cursor_agent_placement_slot")
+pub fn cursor_agent_placement_slot(
+  is_online : Bool,
+  is_active : Bool,
+  has_target_page : Bool,
+  has_comment_host : Bool,
+  has_resolved_host_block : Bool,
+  is_unloaded_older_block : Bool,
+  has_last_host_block : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 6,
+  proof_ensure: res => is_online == (res != 0),
+  proof_ensure: res => if !is_online {
+    res == 0
+  } else if is_active && has_target_page {
+    res == 1
+  } else if has_comment_host {
+    res == 2
+  } else if has_resolved_host_block {
+    res == 3
+  } else if is_unloaded_older_block {
+    res == 4
+  } else if has_last_host_block {
+    res == 5
+  } else {
+    res == 6
+  },
+} {
+  if !is_online {
+    0
+  } else if is_active && has_target_page {
+    1
+  } else if has_comment_host {
+    2
+  } else if has_resolved_host_block {
+    3
+  } else if is_unloaded_older_block {
+    4
+  } else if has_last_host_block {
+    5
+  } else {
+    6
+  }
+}
+
+///|
+/// Cold-start / reload fallback block selection for an online Agent with no live
+/// `working_presence` record yet:
+///   0 = none
+///   1 = last_authored (latest block created or edited by this Agent)
+///   2 = active_message (triggering input message from runtimeState.activeMessageId)
+///   3 = last_host (latest visible host block in the Channel)
+///
+/// Law:
+/// - When both `last_authored` and `active_message` exist in the timeline, pick
+///   whichever appears at the later timeline index (`last_authored_idx >= active_msg_idx`
+///   prefers `last_authored`, preventing a written/edited reply from regressing back up
+///   to its triggering prompt while still advancing to a newer follow-up summon).
+#export_name("cursor_fallback_block_choice")
+pub fn cursor_fallback_block_choice(
+  has_last_authored : Bool,
+  last_authored_idx : Int,
+  has_active_msg : Bool,
+  active_msg_idx : Int,
+  has_last_host : Bool,
+) -> Int where {
+  proof_require: last_authored_idx >= 0,
+  proof_require: active_msg_idx >= 0,
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => if has_last_authored && has_active_msg {
+    if last_authored_idx >= active_msg_idx {
+      res == 1
+    } else {
+      res == 2
+    }
+  } else if has_last_authored {
+    res == 1
+  } else if has_active_msg {
+    res == 2
+  } else if has_last_host {
+    res == 3
+  } else {
+    res == 0
+  },
+} {
+  if has_last_authored && has_active_msg {
+    if last_authored_idx >= active_msg_idx {
+      1
+    } else {
+      2
+    }
+  } else if has_last_authored {
+    1
+  } else if has_active_msg {
+    2
+  } else if has_last_host {
+    3
+  } else {
+    0
+  }
+}

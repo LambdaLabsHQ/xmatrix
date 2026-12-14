@@ -1,6 +1,6 @@
 import { channelEditInlineCodeRefPromoted } from "@xmatrix/core-mbt";
 import {
-  AGENT_PRESETS, agentFaceUrl, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
+  AGENT_PRESETS, agentFaceUrl, faceInitials, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
   type MessageReferenceSpan,
 } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -9,7 +9,10 @@ import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { identityStatusDotClass } from "@/components/dashboard/identity-avatar";
 import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
+  MENTION_CHIP_INITIAL_CLASS,
   MENTION_CHIP_LABEL_CLASS,
 } from "@/components/dashboard/mention-chip-face";
 import { mentionChipLabel } from "@/components/dashboard/mention-read-state";
@@ -18,6 +21,7 @@ import {
   PAGE_REFERENCE_CHIP_ICON_CLASS,
   PAGE_REFERENCE_CHIP_LABEL_CLASS,
   PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS,
+  sanitizePageChipTitle,
   splitChipLead,
 } from "@/components/dashboard/page-reference-chip";
 
@@ -33,6 +37,8 @@ import {
 export interface PageReferenceTargets {
   /** The title of a page this reader can see. */
   pageTitle: (pageId: string) => string | null;
+  /** The current head revision of a page, when known (matches Channel read-mode `· rN` badge). */
+  pageRevision?: (pageId: string) => number | null;
   /** The name of a channel this reader can see. */
   channelName: (channelId: string) => string | null;
   openPage: (pageId: string, blockId: string | null) => void;
@@ -108,9 +114,11 @@ function referenceLabel(span: PageSideReference, targets: PageReferenceTargets):
     targets.resolveChannel?.(span.channelId);
     return targets.isChannelResolving?.(span.channelId) ? "…" : "Channel";
   }
-  const title = targets.pageTitle(span.pageId) || "Page";
+  const rawTitle = targets.pageTitle(span.pageId);
+  const title = rawTitle ? sanitizePageChipTitle(rawTitle) : "Page";
   const heading = span.blockId ? `${title} › ${span.blockId}` : title;
-  return span.revision === null ? heading : `${heading} · r${span.revision}`;
+  const revision = span.revision ?? targets.pageRevision?.(span.pageId) ?? null;
+  return revision === null ? heading : `${heading} · r${revision}`;
 }
 
 /** The message chip's markup (page-reference-chip.tsx), built for a place React does not draw. */
@@ -179,16 +187,43 @@ function mentionChip(text: string, mention: PageMention, token: string): HTMLSpa
   chip.contentEditable = "false";
   chip.dataset.testid = "page-mention-chip";
   chip.title = `@${label}`;
+  const avatar = document.createElement("span");
+  avatar.className = MENTION_CHIP_AVATAR_CLASS;
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.contentEditable = "false";
+  const face = document.createElement("span");
+  face.className = MENTION_CHIP_AVATAR_FACE_CLASS;
+  const initialText = Array.from(faceInitials(mention.label))[0] ?? "@";
+  const showInitial = () => {
+    face.replaceChildren();
+    const letter = document.createElement("span");
+    letter.className = MENTION_CHIP_INITIAL_CLASS;
+    letter.dataset.initial = initialText;
+    face.append(letter);
+  };
+  if (mention.imageUrl) {
+    const img = document.createElement("img");
+    img.src = mention.imageUrl;
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.draggable = false;
+    img.className = "size-full rounded-full object-cover";
+    img.addEventListener("error", showInitial, { once: true });
+    face.append(img);
+  } else {
+    showInitial();
+  }
+  avatar.append(face);
   const name = document.createElement("span");
   name.className = MENTION_CHIP_LABEL_CLASS;
   name.textContent = `@${label}`;
-  chip.append(name);
+  chip.append(avatar, name);
   return chip;
 }
 
 /**
  * An `@` that called a live Instance, which the page writes as its name and its conversation (page-instances.ts): one
- * chip, its status dot when live, its name, and the conversation it was called in.
+ * chip, its avatar and status dot when live, its name, and the conversation it was called in.
  */
 function instanceChip(mention: HTMLSpanElement, channelId: string, targets: PageReferenceTargets, name: string,
   status: string | null): HTMLSpanElement {
@@ -198,7 +233,9 @@ function instanceChip(mention: HTMLSpanElement, channelId: string, targets: Page
     const dot = document.createElement("span");
     dot.className = `app-mention-chip-status app-presence-status-dot ${identityStatusDotClass(status)}`;
     dot.setAttribute("aria-hidden", "true");
-    mention.prepend(dot);
+    const labelEl = mention.querySelector(".app-mention-chip-label");
+    if (labelEl) labelEl.before(dot);
+    else mention.prepend(dot);
   }
   const conversation = targets.channelName(channelId);
   if (conversation === null) targets.resolveChannel?.(channelId);
@@ -318,36 +355,71 @@ function docReferences(doc: DocNode, targets: PageReferenceTargets): DocReferenc
 
 export const referencesKey = new PluginKey("page-references");
 
+interface ResolvedDocReference extends DocReference {
+  readonly summon: SummonedMention | null;
+}
+
+/** Binary search for the first reference whose `to >= from` (references are sorted by `from`). */
+function firstOverlappingReferenceIndex(found: readonly ResolvedDocReference[], from: number): number {
+  let lo = 0;
+  let hi = found.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (found[mid]!.to < from) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** `targets` is read on every draw; a transaction carrying `referencesKey` draws again when the names changed. */
 export function referenceChips(targets: () => PageReferenceTargets | undefined): Plugin {
   let editable = () => false;
-  let references: { doc: DocNode; names: number; found: DocReference[] } | null = null;
-  let drawn: { doc: DocNode; key: string; set: DecorationSet } | null = null;
+  let references: { doc: DocNode; names: number; found: readonly ResolvedDocReference[] } | null = null;
+  let drawn: { doc: DocNode; names: number; touchedKey: string; set: DecorationSet } | null = null;
   let names = 0;
   const decorations = (state: EditorState): DecorationSet => {
     const current = targets();
     if (!current) return DecorationSet.empty;
     if (references?.doc !== state.doc || references.names !== names) {
-      references = { doc: state.doc, names, found: docReferences(state.doc, current) };
+      const raw = docReferences(state.doc, current);
+      const found: ResolvedDocReference[] = raw.map((entry) => ({
+        ...entry,
+        summon: entry.chip.mention ? current.summonAt?.(state, entry.from, entry.to) ?? null : null,
+      }));
+      references = { doc: state.doc, names, found };
+    }
+    const found = references.found;
+    if (found.length === 0) {
+      return DecorationSet.empty;
+    }
+    let touchedKey = "";
+    const isEditable = editable();
+    if (isEditable) {
+      const { from, to } = state.selection;
+      for (let i = firstOverlappingReferenceIndex(found, from); i < found.length; i += 1) {
+        const ref = found[i]!;
+        if (ref.from > to) break;
+        if (from <= ref.to && to >= ref.from) {
+          touchedKey += touchedKey ? `,${i}` : `${i}`;
+        }
+      }
+    }
+    if (drawn?.doc === state.doc && drawn.names === names && drawn.touchedKey === touchedKey) {
+      return drawn.set;
     }
     const { from, to } = state.selection;
-    const shown = references.found.filter((reference) =>
-      !(editable() && from <= reference.to && to >= reference.from));
-    const summoned = shown.map(({ chip, from: start, to: end }) =>
-      chip.mention ? current.summonAt?.(state, start, end) ?? null : null);
-    const key = `${names}:${shown.map((reference, index) => `${reference.from}${summoned[index] ? `=${summoned[index].key}` : ""}`)
-      .join(",")}`;
-    if (drawn?.doc === state.doc && drawn.key === key) return drawn.set;
     const set: Decoration[] = [];
-    shown.forEach(({ chip, from: start, to: end }, index) => {
-      set.push(Decoration.inline(start, end, { class: "page-reference-source" }));
-      const summon = summoned[index];
+    for (let i = 0; i < found.length; i += 1) {
+      const entry = found[i]!;
+      if (isEditable && from <= entry.to && to >= entry.from) continue;
+      set.push(Decoration.inline(entry.from, entry.to, { class: "page-reference-source" }));
+      const summon = entry.summon;
       set.push(summon
-        ? Decoration.widget(start, summon.draw, { side: -1, ignoreSelection: true, marks: [], key: summon.key,
+        ? Decoration.widget(entry.from, summon.draw, { side: -1, ignoreSelection: true, marks: [], key: summon.key,
           destroy: (node) => summon.destroy(node as HTMLElement) })
-        : Decoration.widget(start, chip.draw, { side: -1, ignoreSelection: true, marks: [], key: chip.key }));
-    });
-    drawn = { doc: state.doc, key, set: DecorationSet.create(state.doc, set) };
+        : Decoration.widget(entry.from, entry.chip.draw, { side: -1, ignoreSelection: true, marks: [], key: entry.chip.key }));
+    }
+    drawn = { doc: state.doc, names, touchedKey, set: DecorationSet.create(state.doc, set) };
     return drawn.set;
   };
   return new Plugin({

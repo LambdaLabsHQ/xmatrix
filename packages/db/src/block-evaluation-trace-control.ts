@@ -16,6 +16,7 @@ import {
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import type { PostgresMessagePlacement } from "./message-control.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 const MAX_STORED_TURNS_PER_EVALUATION = 64;
 const MAX_LIST_TRACES = 500;
@@ -366,7 +367,10 @@ export class PostgresBlockEvaluationTraceRepository {
   constructor(private readonly database: AuthorityDatabase) {}
 
   upsert(input: UpsertBlockEvaluationTraceInput): Promise<UpsertBlockEvaluationTraceResult> {
-    return this.database.transaction(
+    // XMATRIX-HUB-G0: database-only Monoid upsert with no external side effects;
+    // a 55P03 lock timeout or pre-COMMIT loss aborts cleanly and replays once on a fresh session.
+    return retryTransactionBeforeCommit(
+      this.database,
       {
         requestId: input.requestId,
         operation: "block_evaluation_trace.upsert",
@@ -377,7 +381,9 @@ export class PostgresBlockEvaluationTraceRepository {
   }
 
   settleRunningForInstance(input: SettleRunningBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
-    return this.database.transaction(
+    // XMATRIX-HUB-G0: database-only settle with no external side effects; replay once on 55P03/pre-COMMIT loss.
+    return retryTransactionBeforeCommit(
+      this.database,
       {
         requestId: input.requestId,
         operation: "block_evaluation_trace.settle_running",

@@ -1,0 +1,176 @@
+// xMatrix Unidirectional Integrity Information-Flow Control (IFC) DSL
+//
+// Design axioms (enforced at compile time by `scripts/compile-ifc-dsl.mjs`):
+//   1. Strict atomic integrity lattice: L3 > L2 > L1 > L0.
+//      No union levels, no downcasts, no escape hatches.
+//   2. Strictly pure & immutable: no mutable bindings, no in-place field writes,
+//      no ambient clock/random/DOM/IO reads. Every transition is a total pure
+//      function `(prev, event) -> { next, effect }`.
+//   3. Explicit + implicit (`pc`) flow sealing:
+//      - An expression reading any value of level L has integrity <= L.
+//      - Inside `if (cond)` where `cond` has integrity Lc, the branch's
+//        program-counter integrity `pc` is `min(pc, Lc)`.
+//      - Updating a state field of level Lf requires `min(pc, rhsLevel) >= Lf`.
+//      - Emitting `AtomicCommitPlan` (indivisible body + version + settledOps)
+//        requires `pc >= L2` and all plan arguments `>= L2`.
+//   4. `RenderSink -> Void`: view projections take `L0` and return `Void`,
+//      making it structurally unrepresentable to feed rendered values back.
+
+lattice Integrity = L3 > L2 > L1 > L0;
+
+state DocumentKernel {
+  L3 authored_body_hash: Int64;
+  L3 pending_op_count: Int;
+  L3 active_ticket_id: Int64;
+  L2 committed_body_hash: Int64;
+  L2 committed_version: Int64;
+  L2 settled_op_count: Int;
+  L1 preview_body_hash: Int64;
+  L1 warmup_version: Int64;
+  L1 acked_hint_seq: Int64;
+  L0 runtime_chip_tag: Int;
+  L0 low_branch_flag: Bool;
+  L0 ime_candidate_hash: Int64;
+}
+
+effect WritePlan = AtomicCommitPlan(next_body_hash: Int64, next_version: Int64, next_settled_count: Int) | NoWrite;
+
+// L3 -> L3/L2: Only authored human or authorized Agent commit ops may alter
+// authored body hash, pending count, or emit an indivisible AtomicCommitPlan.
+pure reducer apply_authored_op(
+  s: DocumentKernel,
+  L3 op_body_hash: Int64,
+  L3 op_commit_now: Bool,
+) -> (DocumentKernel, WritePlan) {
+  let next_pending: L3 Int = if op_commit_now { s.pending_op_count } else { s.pending_op_count + 1 };
+  let next_version: L2 Int64 = if op_commit_now { s.committed_version + 1 } else { s.committed_version };
+  let next_committed_hash: L2 Int64 = if op_commit_now { op_body_hash } else { s.committed_body_hash };
+  let next_settled: L2 Int = if op_commit_now { s.settled_op_count + 1 } else { s.settled_op_count };
+  let next_state = DocumentKernel {
+    authored_body_hash: op_body_hash,
+    pending_op_count: next_pending,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: next_committed_hash,
+    committed_version: next_version,
+    settled_op_count: next_settled,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  let plan = if op_commit_now {
+    AtomicCommitPlan(op_body_hash, next_version, next_settled)
+  } else {
+    NoWrite
+  };
+  (next_state, plan)
+}
+
+// L2 -> L2 ONLY: Verified authority checkpoint (attested by PG/DO, NEVER IDB cache)
+// advances committed baseline monotonically without mutating L3 unconfirmed ops.
+pure reducer apply_verified_checkpoint(
+  s: DocumentKernel,
+  L2 checkpoint_body_hash: Int64,
+  L2 checkpoint_version: Int64,
+  L2 checkpoint_settled_count: Int,
+) -> (DocumentKernel, WritePlan) {
+  let advance: L2 Bool = checkpoint_version > s.committed_version;
+  let next_committed_hash: L2 Int64 = if advance { checkpoint_body_hash } else { s.committed_body_hash };
+  let next_committed_version: L2 Int64 = if advance { checkpoint_version } else { s.committed_version };
+  let next_settled: L2 Int = if advance { checkpoint_settled_count } else { s.settled_op_count };
+  let next_state = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: next_committed_hash,
+    committed_version: next_committed_version,
+    settled_op_count: next_settled,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next_state, NoWrite)
+}
+
+// L1 -> L1 ONLY: History warmup / read-only preview cannot touch L3 or L2 and
+// cannot emit AtomicCommitPlan.
+pure reducer ingest_history_warmup(
+  s: DocumentKernel,
+  L1 page_body_hash: Int64,
+  L1 page_version: Int64,
+) -> (DocumentKernel, WritePlan) {
+  let take_page: L1 Bool = page_version > s.warmup_version;
+  let next_preview: L1 Int64 = if take_page { page_body_hash } else { s.preview_body_hash };
+  let next_warmup_ver: L1 Int64 = if take_page { page_version } else { s.warmup_version };
+  let next_state = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: next_preview,
+    warmup_version: next_warmup_ver,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next_state, NoWrite)
+}
+
+// L1 -> L1 ONLY: Persistence ack carries NO body field and can only advance acked_hint_seq.
+pure reducer ingest_persistence_ack(
+  s: DocumentKernel,
+  L1 ack_seq: Int64,
+) -> (DocumentKernel, WritePlan) {
+  let next_ack: L1 Int64 = if ack_seq > s.acked_hint_seq { ack_seq } else { s.acked_hint_seq };
+  let next_state = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: next_ack,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next_state, NoWrite)
+}
+
+// L0 -> L0 ONLY: Runtime chips (:1/machine/model), AI ephemeral previews, and
+// uncommitted IME candidates can only update L0 fields and NEVER emit writes.
+pure reducer ingest_runtime_projection(
+  s: DocumentKernel,
+  L0 chip_tag: Int,
+  L0 branch_flag: Bool,
+  L0 candidate_hash: Int64,
+) -> (DocumentKernel, WritePlan) {
+  let next_state = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: chip_tag,
+    low_branch_flag: branch_flag,
+    ime_candidate_hash: candidate_hash,
+  };
+  (next_state, NoWrite)
+}
+
+// Terminal sink: RenderSink MUST return Void (no data can flow back upstream).
+sink render_document_view(L0 view_state: DocumentKernel) -> Void;

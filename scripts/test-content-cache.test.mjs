@@ -107,3 +107,332 @@ test("invalidates dependents when an imported @xmatrix/* workspace package chang
   assert.deepEqual(afterSeed.cachedFiles, files);
   assert.deepEqual(afterSeed.uncachedFiles, []);
 });
+
+test("resolves pure re-export barrels by named import, follows export-* and #imports, and fails closed on namespace or non-barrel imports", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/core-mbt/package.json": JSON.stringify({
+      name: "@xmatrix/core-mbt",
+      main: "./dist/index.js",
+      imports: { "#mbt": { default: "./generated/core.js" } },
+    }),
+    "packages/core-mbt/generated/core.js": "export const mbtFn = () => 1;\n",
+    "packages/core-mbt/src/index.ts": "import * as mbt from '#mbt';\nexport const coreHelper = () => mbt.mbtFn();\n",
+    "packages/protocol/package.json": JSON.stringify({
+      name: "@xmatrix/protocol",
+      main: "./dist/index.js",
+      exports: { ".": { default: "./dist/index.js" } },
+      dependencies: { "@xmatrix/core-mbt": "workspace:*" },
+    }),
+    "packages/protocol/src/alpha.ts": "export function alphaFn() { return 1; }\nexport type AlphaType = { ok: boolean };\n",
+    "packages/protocol/src/beta.ts": "import { coreHelper } from '@xmatrix/core-mbt';\nexport const betaFn = () => coreHelper();\n",
+    "packages/protocol/src/index.ts": [
+      "// Pure re-export barrel",
+      "export * from './alpha.js';",
+      "export { betaFn } from './beta.js';",
+      "export * from '@xmatrix/core-mbt';",
+      "",
+    ].join("\n"),
+    "packages/db/package.json": JSON.stringify({
+      name: "@xmatrix/db",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+    "packages/db/migrations/0001.sql": "CREATE TABLE items(id int);\n",
+    "packages/db/scripts/migrate.mjs": "export const apply = () => {};\n",
+    "packages/db/src/store-alpha.ts": "import { alphaFn, type AlphaType } from '@xmatrix/protocol';\nexport const readAlpha = (): AlphaType => ({ ok: alphaFn() > 0 });\n",
+    "packages/db/src/store-beta.ts": "import { betaFn } from '@xmatrix/protocol';\nexport const readBeta = () => betaFn();\n",
+    "packages/db/src/index.ts": [
+      "export { readAlpha } from './store-alpha.js';",
+      "export { readBeta } from './store-beta.js';",
+      "",
+    ].join("\n"),
+    "packages/db/test/alpha-postgres.test.mjs": "import { readAlpha } from '../dist/index.js';\nconsole.log(readAlpha());\n",
+    "packages/db/test/beta-postgres.test.mjs": "import { readBeta } from '../dist/index.js';\nconsole.log(readBeta());\n",
+    "packages/db/test/ns-postgres.test.mjs": "import * as db from '../dist/index.js';\nconsole.log(db);\n",
+    "packages/db/test/migration-only-postgres.test.mjs": "import '../scripts/migrate.mjs';\n",
+  });
+
+  const files = [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ];
+
+  partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env }).recordPassed();
+
+  // Mutating core-mbt generated output invalidates beta (transitively imports core-mbt) and namespace fail-closed
+  // test, but leaves alpha and migration-only tests cached.
+  await writeFile(path.join(root, "packages/core-mbt/generated/core.js"), "export const mbtFn = () => 2;\n");
+  const afterMbt = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterMbt.uncachedFiles, [
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterMbt.cachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ]);
+  afterMbt.recordPassed();
+
+  // Mutating protocol/src/alpha.ts invalidates alpha and namespace test only.
+  await writeFile(path.join(root, "packages/protocol/src/alpha.ts"), "export function alphaFn() { return 2; }\nexport type AlphaType = { ok: boolean };\n");
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterAlpha.uncachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterAlpha.cachedFiles, [
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ]);
+  afterAlpha.recordPassed();
+
+  // Mutating a PostgreSQL migration invalidates every forcePostgres test.
+  await writeFile(path.join(root, "packages/db/migrations/0001.sql"), "CREATE TABLE items(id bigint);\n");
+  const afterMigration = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterMigration.uncachedFiles, files);
+  assert.deepEqual(afterMigration.cachedFiles, []);
+  afterMigration.recordPassed();
+
+  // Adding an executable statement to a barrel disqualifies pure-barrel pruning and fails closed.
+  await writeFile(
+    path.join(root, "packages/db/src/index.ts"),
+    "export const sideEffect = 1;\nexport { readAlpha } from './store-alpha.js';\nexport { readBeta } from './store-beta.js';\n",
+  );
+  const afterNonBarrel = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterNonBarrel.uncachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterNonBarrel.cachedFiles, ["packages/db/test/migration-only-postgres.test.mjs"]);
+});
+
+test("ignores TypeScript import().Type queries, prunes destructured await imports, and keeps runtime Promise calls tracked", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({
+      name: "@xmatrix/protocol",
+      main: "./dist/index.js",
+      exports: { ".": { default: "./dist/index.js" } },
+    }),
+    "packages/protocol/src/alpha.ts": "export const alphaFn = () => 1;\nexport type AlphaType = { a: number };\n",
+    "packages/protocol/src/beta.ts": "export const betaFn = () => 2;\n",
+    "packages/protocol/src/index.ts": [
+      "export { alphaFn, type AlphaType } from './alpha.js';",
+      "export { betaFn } from './beta.js';",
+      "",
+    ].join("\n"),
+    "packages/db/package.json": JSON.stringify({
+      name: "@xmatrix/db",
+      version: "1.0.0",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+    "packages/db/src/type-query.ts": [
+      "import { alphaFn } from '@xmatrix/protocol';",
+      "export function run(x: unknown): import('@xmatrix/protocol').AlphaType {",
+      "  return { a: alphaFn() + (x as import('@xmatrix/protocol').AlphaType).a };",
+      "}",
+      "",
+    ].join("\n"),
+    "packages/db/src/runtime-promise.ts": [
+      "export function loadAll() {",
+      "  return import('@xmatrix/protocol').then((m) => m.betaFn());",
+      "}",
+      "",
+    ].join("\n"),
+    "packages/db/test/type-query.test.mjs": "import { run } from '../src/type-query.ts';\nconsole.log(run);\n",
+    "packages/db/test/runtime-promise.test.mjs": "import { loadAll } from '../src/runtime-promise.ts';\nconsole.log(loadAll);\n",
+    "packages/db/test/destructured.test.mjs": "const { alphaFn: fn } = await import('@xmatrix/protocol');\nconsole.log(fn);\n",
+    "packages/db/test/destructured-rest.test.mjs": "const { alphaFn, ...rest } = await import('@xmatrix/protocol');\nconsole.log(alphaFn, rest);\n",
+  });
+
+  const files = [
+    "packages/db/test/type-query.test.mjs",
+    "packages/db/test/runtime-promise.test.mjs",
+    "packages/db/test/destructured.test.mjs",
+    "packages/db/test/destructured-rest.test.mjs",
+  ];
+  partitionCachedTests({ rootDir: root, scope: "db-unit", files, env }).recordPassed();
+
+  // Mutating beta.ts must NOT invalidate type-query.test.mjs or destructured.test.mjs,
+  // while runtime `.then(...)` and `...rest` destructuring stay fail-closed.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export const betaFn = () => 3;\n");
+  const afterBeta = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterBeta.cachedFiles, [
+    "packages/db/test/type-query.test.mjs",
+    "packages/db/test/destructured.test.mjs",
+  ]);
+  assert.deepEqual(afterBeta.uncachedFiles, [
+    "packages/db/test/runtime-promise.test.mjs",
+    "packages/db/test/destructured-rest.test.mjs",
+  ]);
+  afterBeta.recordPassed();
+
+  // Release-commit `"version"` bumps on workspace package.json must not poison test hashes,
+  // whereas structural manifest changes (like dependencies/exports) must invalidate.
+  await writeFile(
+    path.join(root, "packages/db/package.json"),
+    JSON.stringify({
+      name: "@xmatrix/db",
+      version: "5.1.8-beta.1",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+  );
+  const afterVersionBump = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterVersionBump.cachedFiles, files);
+  assert.deepEqual(afterVersionBump.uncachedFiles, []);
+
+  await writeFile(
+    path.join(root, "packages/db/package.json"),
+    JSON.stringify({
+      name: "@xmatrix/db",
+      version: "5.1.8-beta.1",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*", pg: "^8.0.0" },
+    }),
+  );
+  const afterDepChange = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterDepChange.uncachedFiles, files);
+});
+
+test("scopes pnpm-lock.yaml hashing per workspace and fails closed on global or unresolvable edits", async (t) => {
+  const makeLockfile = ({ mermaidVer = "11.0.0", pgVer = "8.13.0", overrideLine = "" } = {}) => [
+    "lockfileVersion: '9.0'",
+    "",
+    "settings:",
+    "  autoInstallPeers: true",
+    ...(overrideLine ? ["", "overrides:", `  ${overrideLine}`] : []),
+    "",
+    "importers:",
+    "",
+    "  .:",
+    "    devDependencies:",
+    "      tsx:",
+    "        specifier: 4.19.0",
+    "        version: 4.19.0",
+    "",
+    "  apps/web:",
+    "    dependencies:",
+    "      mermaid:",
+    `        specifier: ^${mermaidVer}`,
+    `        version: ${mermaidVer}`,
+    "",
+    "  packages/db:",
+    "    dependencies:",
+    "      pg:",
+    `        specifier: ^${pgVer}`,
+    `        version: ${pgVer}`,
+    "",
+    "packages:",
+    "",
+    "  tsx@4.19.0:",
+    "    resolution: {integrity: sha512-tsx}",
+    "",
+    `  mermaid@${mermaidVer}:`,
+    `    resolution: {integrity: sha512-mermaid-${mermaidVer}}`,
+    "",
+    `  pg@${pgVer}:`,
+    `    resolution: {integrity: sha512-pg-${pgVer}}`,
+    "",
+    "snapshots:",
+    "",
+    "  tsx@4.19.0: {}",
+    "",
+    `  mermaid@${mermaidVer}: {}`,
+    "",
+    `  pg@${pgVer}: {}`,
+    "",
+  ].join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "pnpm-lock.yaml": makeLockfile(),
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/test/web.test.mjs": "export const w = 1;\n",
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/test/db.test.mjs": "export const d = 1;\n",
+  });
+  const files = ["apps/web/test/web.test.mjs", "packages/db/test/db.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "lock-test", files, env }).recordPassed();
+
+  // Updating an apps/web-only dependency invalidates apps/web but leaves packages/db cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLockfile({ mermaidVer: "11.1.0" }));
+  const afterWebDep = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterWebDep.uncachedFiles, ["apps/web/test/web.test.mjs"]);
+  assert.deepEqual(afterWebDep.cachedFiles, ["packages/db/test/db.test.mjs"]);
+  afterWebDep.recordPassed();
+
+  // Updating a packages/db dependency invalidates packages/db but leaves apps/web cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLockfile({ mermaidVer: "11.1.0", pgVer: "8.14.0" }));
+  const afterDbDep = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterDbDep.uncachedFiles, ["packages/db/test/db.test.mjs"]);
+  assert.deepEqual(afterDbDep.cachedFiles, ["apps/web/test/web.test.mjs"]);
+  afterDbDep.recordPassed();
+
+  // Updating top-level overrides invalidates every workspace test (fail-closed).
+  await writeFile(
+    path.join(root, "pnpm-lock.yaml"),
+    makeLockfile({ mermaidVer: "11.1.0", pgVer: "8.14.0", overrideLine: "undici: 7.0.0" }),
+  );
+  const afterOverride = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterOverride.uncachedFiles, files);
+  assert.deepEqual(afterOverride.cachedFiles, []);
+});
+
+test("resolves package-local @/ aliases and keeps skipOpaqueIo tests fail-closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/src/components/dashboard/typescript-require.cjs": "const fs = require('node:fs'); exports.install = () => fs.readFileSync;\n",
+    "apps/web/src/lib/alpha.ts": "export const alpha = 1;\n",
+    "apps/web/src/lib/ui/index.tsx": "export const ui = 1;\n",
+    "apps/web/src/lib/consumer.ts": "import { alpha } from '@/lib/alpha';\nimport { ui } from '@/lib/ui';\nexport const v = alpha + ui;\n",
+    "apps/web/src/lib/unrelated.ts": "export const u = 1;\n",
+    "apps/web/src/lib/pure.test.cjs": "require('../components/dashboard/typescript-require.cjs').install();\nconst { v } = require('./consumer.ts');\nconsole.log(v);\n",
+    "apps/web/src/lib/fs-reader.test.cjs": "const fs = require('node:fs');\nfs.readFileSync('docs/guide/foo.md', 'utf8');\n",
+    "apps/web/src/lib/eval-ts.test.cjs": "const { evalTypeScriptModule } = require('../components/dashboard/typescript-require.cjs');\nevalTypeScriptModule('export const x = 1;');\n",
+    "apps/web/src/lib/dyn-req.test.cjs": "const target = './unrelated.ts';\nrequire(target);\n",
+  });
+  const files = [
+    "apps/web/src/lib/pure.test.cjs",
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ];
+  const opts = {
+    rootDir: root,
+    scope: "web-unit",
+    files,
+    skipOpaqueIo: true,
+    ignoreOpaqueFiles: ["apps/web/src/components/dashboard/typescript-require.cjs"],
+    env,
+  };
+
+  const first = partitionCachedTests(opts);
+  assert.deepEqual(first.uncacheableFiles, [
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ]);
+  first.recordPassed();
+
+  // Pure test replays from cache while opaque-IO tests always re-run.
+  const second = partitionCachedTests(opts);
+  assert.deepEqual(second.cachedFiles, ["apps/web/src/lib/pure.test.cjs"]);
+  assert.deepEqual(second.uncachedFiles, [
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ]);
+
+  // Editing an unrelated file keeps pure.test.cjs cached.
+  await writeFile(path.join(root, "apps/web/src/lib/unrelated.ts"), "export const u = 2;\n");
+  assert.deepEqual(partitionCachedTests(opts).cachedFiles, ["apps/web/src/lib/pure.test.cjs"]);
+
+  // Editing an @/-aliased TSX barrel dependency invalidates pure.test.cjs.
+  await writeFile(path.join(root, "apps/web/src/lib/ui/index.tsx"), "export const ui = 2;\n");
+  const afterAliasEdit = partitionCachedTests(opts);
+  assert.deepEqual(afterAliasEdit.cachedFiles, []);
+  assert.deepEqual(afterAliasEdit.uncachedFiles, files);
+});

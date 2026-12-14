@@ -189,12 +189,43 @@ test("a remote sign-in carries a pasted code only on login_finish and answers wi
   }
 });
 
+test("signed-out login details fit one line of 300 UTF-16 code units without splitting a character", () => {
+  for (const [loginDetail, expected] of [
+    ["Please sign in\n\tRun `gemini`.\r\n", "Please sign in Run `gemini`."],
+    [" \n\t ", undefined],
+    ["x".repeat(400), "x".repeat(300)],
+    ["x".repeat(298) + "🔑!", "x".repeat(298) + "🔑"],
+    ["x".repeat(299) + "🔑", "x".repeat(299)],
+    ["Sign in \ud83d", "Sign in \uFFFD"],
+  ]) {
+    const parsed = parseHarnessInventory({
+      ...inventory,
+      items: [{ ...inventory.items[0], login: "signed_out", loginDetail }],
+    });
+    assert.equal(parsed.items[0].loginDetail, expected);
+  }
+  for (const badDetail of [123, "x".repeat(2049)]) {
+    assert.equal(
+      parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_out", loginDetail: badDetail }] }),
+      undefined,
+    );
+  }
+});
+
 test("sign-in is offered exactly for presets with an official headless sign-in", () => {
   const signIn = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "login_start")).map(preset => preset.id);
   assert.deepEqual(signIn.sort(), ["antigravity", "claude", "cline", "codex", "copilot", "cursor", "devin", "grok", "hermes",
     "jcode", "kilo", "kimi", "kiro", "omp", "opencode", "qoder"]);
   const signOut = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "logout")).map(preset => preset.id);
   assert.deepEqual(signOut.sort(), ["claude", "codex", "cursor", "devin", "grok", "hermes", "kimi", "kiro"]);
+  const quotaReset = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "quota_reset")).map(preset => preset.id);
+  assert.deepEqual(quotaReset, ["codex"]);
+  const requestId = "harness:00000000-0000-4000-8000-000000000000";
+  assert.deepEqual(parseHarnessActionRequest({ requestId, presetId: "codex", action: "quota_reset" }),
+    { requestId, presetId: "codex", action: "quota_reset" });
+  assert.throws(() => parseHarnessActionRequest({ requestId, presetId: "codex", action: "quota_reset", code: "abc" }));
+  assert.equal(parseHarnessActionResult({ presetId: "codex", action: "quota_reset", status: "succeeded", outputTail: "Quota reset applied." },
+    { requestId, presetId: "codex", action: "quota_reset" }).status, "succeeded");
   for (const preset of AGENT_PRESETS) {
     const login = preset.management.login;
     if (!login) continue;

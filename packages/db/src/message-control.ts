@@ -12,8 +12,26 @@ import { registrationResourcesWithinOwnerScope } from "./registration-repository
 import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
 import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
-  sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import {
+  ACTIVE_RUN_STATUS_SQL,
+  defaultMessagePosition,
+  isValidMessagePosition,
+  parseAgentRegistrationKey,
+  repoSummonReference,
+  channelVisibilityScope,
+  isReservedAnnotationNamespace,
+  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+  questionnaireStateOf,
+  sha256Hex,
+  SYSTEM_ANNOTATION_AUTHOR,
+  type ChannelFreshInkReadState,
+  type QuestionnaireState,
+} from "@xmatrix/protocol";
+import {
+  serializeFreshInkCursorRow,
+  upsertDeliveryCursorWithFreshInk,
+  validateFreshInkAckInput,
+} from "./fresh-ink-cursor.js";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 import { resolveMessageWorkTarget, type ResolvedMessageWorkTarget } from "./message-work-target.js";
 
@@ -32,6 +50,12 @@ import {
 } from "./channel-capability-policy.js";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { MessageAuthorityError } from "./message-authority-error.js";
+import {
+  assertNoDuplicateSettledRecoveryOps,
+  normalizeDocumentRecoveryOpIds,
+  readReadableChannelBlockRow,
+  settleDocumentRecoveryOpsInTx,
+} from "./document-settled-ops.js";
 import { storedMessagePreview, type MessagePreview } from "./message-preview.js";
 import { PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
@@ -1480,6 +1504,7 @@ export interface MessageHistoryPage {
   messages: Record<string, unknown>[];
   hasMore: boolean;
   principalAckedSequence: number;
+  principalFreshInkReadState?: ChannelFreshInkReadState;
   contentRevision: number;
   historyHeadSequence: number;
 }
@@ -1487,6 +1512,9 @@ export interface MessageHistoryPage {
 type HistoryPageRow = QueryResultRow & {
   history_authorized: boolean | null;
   acknowledged_sequence: string | number | null;
+  cursor_updated_at: Date | string | null;
+  fresh_ink_seen_at: Date | string | null;
+  fresh_ink_seen_blocks: unknown;
   content_revision: string | number | null;
   history_head_sequence: string | number | null;
   message_id: string | null;
@@ -1545,16 +1573,8 @@ export class PostgresMessageRepository {
     return placement;
   }
 
-  /** Runs `work` in one transaction on the Space's placement. */
-  private async inSpace<T>(requestId: string, operation: string, spaceId: string,
-    work: (transaction: DatabaseTransaction) => Promise<T>,
-    supplied?: PostgresMessagePlacement): Promise<T> {
-    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
-    return this.database.transaction({ requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work);
-  }
-
   /** Runs `work` in one database-only transaction on the Space's placement, replaying once before COMMIT. */
-  private async retryInSpace<T>(requestId: string, operation: string, spaceId: string,
+  private async inSpace<T>(requestId: string, operation: string, spaceId: string,
     work: (transaction: DatabaseTransaction) => Promise<T>,
     supplied?: PostgresMessagePlacement): Promise<T> {
     const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
@@ -1563,6 +1583,13 @@ export class PostgresMessageRepository {
       { requestId, operation, placement: { spaceId, shardId, placementEpoch } },
       work,
     );
+  }
+
+  /** Alias retained for clarity at mutation call sites; shares pre-COMMIT replay on a fresh session. */
+  private retryInSpace<T>(requestId: string, operation: string, spaceId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+    supplied?: PostgresMessagePlacement): Promise<T> {
+    return this.inSpace(requestId, operation, spaceId, work, supplied);
   }
 
   /**
@@ -1626,13 +1653,7 @@ export class PostgresMessageRepository {
     const senderPrincipal = input.senderPrincipal
       ? { kind: input.senderPrincipal.kind, id: bounded(input.senderPrincipal.id, "senderPrincipal.id") }
       : undefined;
-    const placement = await this.placement(
-      requestId, "message.prepare-append", spaceId, input.placement,
-    );
-    return this.database.transaction({
-      requestId, operation: "message.prepare-append",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.retryInSpace(requestId, "message.prepare-append", spaceId, async (transaction) => {
       if (!input.runProof && senderPrincipal &&
           senderPrincipal.kind === principal.kind && senderPrincipal.id === principal.id) {
         const row = (await transaction.query<PreparedAppendContextRow>({
@@ -1728,7 +1749,7 @@ export class PostgresMessageRepository {
           : {}),
         ...(workTarget ? { workTarget } : {}),
       };
-    });
+    }, input.placement);
   }
 
   async reserveAppendSequence(input: {
@@ -1742,13 +1763,7 @@ export class PostgresMessageRepository {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const commandId = bounded(input.commandId, "commandId");
     const observedPostgresHead = nonnegative(input.observedPostgresHead, "observedPostgresHead");
-    const placement = await this.placement(
-      requestId, "message.reserve-sequence", spaceId, input.placement,
-    );
-    return this.database.transaction({
-      requestId, operation: "message.reserve-sequence",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.retryInSpace(requestId, "message.reserve-sequence", spaceId, async (transaction) => {
       const existing = (await transaction.query<QueryResultRow & {
         channel_id: string; sequence: string | number; state: "reserved" | "committed";
       }>({
@@ -1837,7 +1852,7 @@ export class PostgresMessageRepository {
         "idempotency_conflict", 409, "Command id was reused",
       );
       return { sequence: Number(raced.sequence), state: raced.state };
-    });
+    }, input.placement);
   }
 
   private async senderIdentityTransaction(
@@ -2302,7 +2317,9 @@ export class PostgresMessageRepository {
               AND m.deleted_at IS NULL LIMIT 1`,
           values: [spaceId, channelId, replyToMessageId], maxRows: 1,
         });
-        if (!replied[0] || (replied[0].author_kind !== "user" && replied[0].author_kind !== "agent")) {
+        const repliedAuthorKind = replied[0]?.author_kind;
+        if (!replied[0] || (repliedAuthorKind !== "user" && repliedAuthorKind !== "agent" &&
+            repliedAuthorKind !== "app" && repliedAuthorKind !== "system")) {
           throw new MessageAuthorityError("invalid_reply_target", 400, "Reply target is unavailable");
         }
         // A reply to a link lands back in the Channel the link came from.
@@ -2314,9 +2331,11 @@ export class PostgresMessageRepository {
             ...(replied[0].origin_instance_id
               ? { requesterInstanceId: replied[0].origin_instance_id } : {}) };
         }
-        const replySubjectId = `${replied[0].author_kind}:${replied[0].author_id}`;
-        if (replySubjectId !== `${senderKind}:${senderId}` && !targets.has(replySubjectId)) {
-          targets.set(replySubjectId, "reply");
+        if (repliedAuthorKind === "user" || repliedAuthorKind === "agent") {
+          const replySubjectId = `${repliedAuthorKind}:${replied[0].author_id}`;
+          if (replySubjectId !== `${senderKind}:${senderId}` && !targets.has(replySubjectId)) {
+            targets.set(replySubjectId, "reply");
+          }
         }
       }
       const waitsOn = new Set((input.waitsOnUserIds ?? []).map((userId) =>
@@ -2622,7 +2641,7 @@ export class PostgresMessageRepository {
     const requestDigest = digest(input.requestDigest, "requestDigest");
     const spaceId = bounded(input.spaceId, "spaceId");
     const placement=await this.placement(requestId,"message.reconcile-append",spaceId);
-    return this.database.transaction({ requestId,operation: "message.reconcile-append",placement: {
+    return retryTransactionBeforeCommit(this.database,{ requestId,operation: "message.reconcile-append",placement: {
       spaceId,shardId: placement.shardId,placementEpoch: placement.placementEpoch } }, async transaction => {
       if (dingtalkEffect) await authorizeDingTalkEffect(transaction,dingtalkEffect.authority,{
         kind: "channel",id: dingtalkEffect.authority.destination.id,channelId: dingtalkEffect.authority.destination.channelId,
@@ -2652,9 +2671,7 @@ export class PostgresMessageRepository {
       "forbidden", 403, "Message receipts require a Human or Agent principal");
     if (principal.kind === "agent" && !input.runProof) throw new MessageAuthorityError(
       "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run", false, "proof_missing");
-    const placement = await this.placement(requestId, "message.http-append-receipt", spaceId);
-    return this.database.transaction({ requestId, operation: "message.http-append-receipt",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, async (tx) => {
+    return this.retryInSpace(requestId, "message.http-append-receipt", spaceId, async (tx) => {
       const effective = await effectiveAppendPrincipal(tx, { spaceId, channelId, principal, runProof: input.runProof },
         "message_active_command_preflight");
       await messageChannelCapability(tx, { spaceId, channelId, principal: effective.principal },
@@ -2864,11 +2881,15 @@ export class PostgresMessageRepository {
     coalesceWindowMs?: number;
     launch?: boolean;
     invocationSelections?: unknown;
+    recoveryOpIds?: readonly string[];
+    /** When false (e.g., 3-way merge dropped incoming hunk or no-op body), only queries already-settled ops without inserting new ones. */
+    settleRecoveryOpIds?: boolean;
     bumpContentRevision?: boolean;
     includeLiveRouting?: boolean;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
+    const normalizedRecoveryOpIds = normalizeDocumentRecoveryOpIds(input.recoveryOpIds);
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
@@ -2907,6 +2928,9 @@ export class PostgresMessageRepository {
             editorUserId: principal.id,
           })
         : undefined;
+      if (normalizedRecoveryOpIds.length > 0) {
+        await assertNoDuplicateSettledRecoveryOps(transaction, { spaceId, docId: messageId, opIds: normalizedRecoveryOpIds });
+      }
       await applyMessageEditRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
@@ -2924,9 +2948,15 @@ export class PostgresMessageRepository {
           now,
         });
       }
+      const allowInsert = input.settleRecoveryOpIds !== false
+        && (input.previousBody === undefined || input.nextBody === undefined || input.previousBody !== input.nextBody);
+      const settledRecoveryOpIds = await settleDocumentRecoveryOpsInTx(transaction, {
+        spaceId, docId: messageId, opIds: normalizedRecoveryOpIds, appliedVersion: entityVersion, allowInsert,
+      });
       const result = {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
         editedAt: now, committedAt: now, bodyHash, senderSnapshotDigest, recordDigest,
+        ...(settledRecoveryOpIds ? { settledRecoveryOpIds } : {}),
       };
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
@@ -3510,36 +3540,13 @@ export class PostgresMessageRepository {
     const blockId = bounded(input.blockId, "blockId");
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 20)), 50);
     return this.inSpace(requestId, "message.block-revisions", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_content_read");
-      const rows = await transaction.query<MutableMessageRow>({
-        name: "block_revision_message_read_v1",
-        text: `SELECT m.* FROM data.messages m
-          WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
-            AND m.deleted_at IS NULL
-          LIMIT 1`,
-        values: [spaceId, channelId, blockId],
-        maxRows: 1,
+      const { row, homeContainerId } = await readReadableChannelBlockRow<MutableMessageRow>(transaction, {
+        spaceId, channelId, blockId, principal,
       });
-      const row = rows[0];
-      if (!row) throw new MessageAuthorityError("message_not_found", 404, "Block not found");
-      const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
-        ? row.home_container_id
-        : row.channel_id;
-      if (homeContainerId !== channelId) {
-        await messageChannelCapability(
-          transaction,
-          { spaceId, channelId: homeContainerId, principal },
-          "message_content_read",
-        );
-      }
       const revisions = await listStoredBlockRevisions(transaction, { spaceId, blockId, limit });
       return {
-        blockId,
-        channelId,
-        homeContainerId,
-        currentVersion: Number(row.entity_version),
-        recalledAt: iso(row.recalled_at),
-        revisions,
+        blockId, channelId, homeContainerId,
+        currentVersion: Number(row.entity_version), recalledAt: iso(row.recalled_at), revisions,
       };
     });
   }
@@ -4200,6 +4207,10 @@ export class PostgresMessageRepository {
     responded?: boolean;
     /** With `responded`: the one message the reader answered (a card they decided), not everything read. */
     respondedMessageId?: string;
+    /** Monotonic server timestamp (ISO UTC) of the newest Fresh Ink update seen across devices. */
+    freshInkSeenAt?: string;
+    /** Out-of-order single-block Fresh Ink acknowledgements `{ [blockId]: changeAtIso }`. */
+    freshInkSeenBlocks?: Record<string, string>;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const commandId = bounded(input.commandId, "commandId");
@@ -4209,6 +4220,8 @@ export class PostgresMessageRepository {
     if (input.sequence !== undefined && (!Number.isSafeInteger(input.sequence) || input.sequence < 0)) {
       throw new MessageAuthorityError("invalid_command", 400, "sequence is invalid");
     }
+    const freshInkInput = validateFreshInkAckInput(input);
+    const hasFreshInkUpdate = freshInkInput.hasUpdate;
     // Only database facts are recorded here; live read/attention fanout follows
     // outside this boundary. A fresh session rechecks capability and idempotency
     // when a connection drops or hits a lock deadline before COMMIT (HUB-EZ).
@@ -4252,40 +4265,16 @@ export class PostgresMessageRepository {
           throw new MessageAuthorityError("invalid_command", 400, "sequence does not match messageId");
         }
       }
-      const sequence = input.sequence ?? messageSequence ?? committedSequence;
+      const sequence = input.sequence ?? messageSequence ?? (hasFreshInkUpdate ? 0 : committedSequence);
       if (sequence > committedSequence) {
         throw new MessageAuthorityError("ack_ahead_of_commit", 409, "Cursor cannot exceed committed sequence");
       }
       const subjectId = `${principal.kind}:${principal.id}`;
-      const cursors = await transaction.query<QueryResultRow & {
-        acknowledged_sequence: string | number; version: string | number; updated_at: Date | string;
-      }>({
-        name: "message_ack_cursor_lock_v1",
-        text: `SELECT acknowledged_sequence, version, updated_at FROM data.delivery_cursors
-          WHERE space_id = $1 AND subject_id = $2 AND channel_id = $3 FOR UPDATE`,
-        values: [spaceId, subjectId, channelId], maxRows: 1,
-      });
-      const currentSequence = Number(cursors[0]?.acknowledged_sequence ?? 0);
-      const ackedSequence = Math.max(currentSequence, sequence);
-      const advanced = !cursors[0] || ackedSequence > currentSequence;
-      const version = cursors[0] ? Number(cursors[0].version) + (advanced ? 1 : 0) : 1;
       const now = new Date().toISOString();
-      await transaction.query({
-        name: "message_ack_cursor_write_v1",
-        text: `INSERT INTO data.delivery_cursors
-          (space_id, subject_id, channel_id, acknowledged_sequence, version, updated_at)
-          VALUES ($1,$2,$3,$4,$5,$6)
-          ON CONFLICT (space_id, subject_id, channel_id) DO UPDATE SET
-            acknowledged_sequence = GREATEST(data.delivery_cursors.acknowledged_sequence,
-              EXCLUDED.acknowledged_sequence),
-            version = CASE WHEN EXCLUDED.acknowledged_sequence >
-              data.delivery_cursors.acknowledged_sequence THEN data.delivery_cursors.version + 1
-              ELSE data.delivery_cursors.version END,
-            updated_at = CASE WHEN EXCLUDED.acknowledged_sequence >
-              data.delivery_cursors.acknowledged_sequence THEN EXCLUDED.updated_at
-              ELSE data.delivery_cursors.updated_at END`,
-        values: [spaceId, subjectId, channelId, ackedSequence, version, now], maxRows: 0,
-      });
+      const { ackedSequence, advanced, version, nextReadAt, freshInkUpdated, freshInkReadState: mergedFreshInkState } =
+        await upsertDeliveryCursorWithFreshInk(transaction, {
+          spaceId, subjectId, channelId, sequence, now, freshInkInput, formatIso: iso,
+        });
       const responded = input.responded === true && (await transaction.query({
         name: "message_ack_attention_respond_v2",
         text: `UPDATE data.message_attention SET awaiting_response=FALSE
@@ -4308,7 +4297,9 @@ export class PostgresMessageRepository {
       }
       const result = {
         subjectId, channelId, ackedSequence, advanced, committedSequence, version,
-        updatedAt: cursors[0] && !advanced ? iso(cursors[0].updated_at) : now,
+        updatedAt: nextReadAt,
+        freshInkUpdated,
+        freshInkReadState: mergedFreshInkState,
         ...(responded ? { responded } : {}),
       };
       await transaction.query({
@@ -4754,20 +4745,28 @@ export class PostgresMessageRepository {
           ) preview ON TRUE
         ), history_metadata AS MATERIALIZED (
           SELECT COALESCE(granted.authorized, FALSE) AS history_authorized,
-            CASE WHEN granted.authorized THEN COALESCE((SELECT acknowledged_sequence
-              FROM data.delivery_cursors
-              WHERE space_id=$1 AND channel_id=$2 AND subject_id=$7 LIMIT 1), 0) END
+            CASE WHEN granted.authorized THEN COALESCE(cursor_row.acknowledged_sequence, 0) END
               AS acknowledged_sequence,
+            CASE WHEN granted.authorized THEN cursor_row.updated_at END
+              AS cursor_updated_at,
+            CASE WHEN granted.authorized THEN cursor_row.fresh_ink_seen_at END
+              AS fresh_ink_seen_at,
+            CASE WHEN granted.authorized THEN cursor_row.fresh_ink_seen_blocks END
+              AS fresh_ink_seen_blocks,
             CASE WHEN granted.authorized THEN COALESCE((SELECT content_revision
               FROM data.channel_content_counters
               WHERE space_id = $1 AND channel_id = $2 LIMIT 1), 0) END AS content_revision,
             CASE WHEN granted.authorized THEN COALESCE((SELECT MAX(timeline_sequence)
               FROM data.messages WHERE space_id = $1 AND channel_id = $2), 0) END
               AS history_head_sequence
-          FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
+          FROM (SELECT 1) one
+          LEFT JOIN authorized_channel granted ON TRUE
+          LEFT JOIN data.delivery_cursors cursor_row
+            ON granted.authorized AND cursor_row.space_id=$1 AND cursor_row.channel_id=$2 AND cursor_row.subject_id=$7
         )
-        SELECT meta.history_authorized,meta.acknowledged_sequence,meta.content_revision,
-          meta.history_head_sequence,
+        SELECT meta.history_authorized,meta.acknowledged_sequence,
+          meta.cursor_updated_at,meta.fresh_ink_seen_at,meta.fresh_ink_seen_blocks,
+          meta.content_revision,meta.history_head_sequence,
           page.*,thread.thread_channel_id,thread.thread_updated_at,
           thread.reply_count,thread.reply_rows
         FROM history_metadata meta
@@ -4794,22 +4793,22 @@ export class PostgresMessageRepository {
         const posParam = pushParam(beforePosition);
         const idParam = pushParam(beforeMessageId);
         extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") < (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
-        queryName = `message_history_position_before_pair${authorSuffix}_v2`;
+        queryName = `message_history_position_before_pair${authorSuffix}_v3`;
       } else if (beforePosition !== null) {
         const posParam = pushParam(beforePosition);
         extraPredicates.push(`AND ${effectivePositionSql} < (${posParam}::text COLLATE "C")`);
-        queryName = `message_history_position_before_pos${authorSuffix}_v2`;
+        queryName = `message_history_position_before_pos${authorSuffix}_v3`;
       } else if (afterPosition !== null && afterMessageId !== null) {
         const posParam = pushParam(afterPosition);
         const idParam = pushParam(afterMessageId);
         extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") > (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
-        queryName = `message_history_position_after_pair${authorSuffix}_v2`;
+        queryName = `message_history_position_after_pair${authorSuffix}_v3`;
       } else if (afterPosition !== null) {
         const posParam = pushParam(afterPosition);
         extraPredicates.push(`AND ${effectivePositionSql} > (${posParam}::text COLLATE "C")`);
-        queryName = `message_history_position_after_pos${authorSuffix}_v2`;
+        queryName = `message_history_position_after_pos${authorSuffix}_v3`;
       } else {
-        queryName = `message_history_position_tail${authorSuffix}_v2`;
+        queryName = `message_history_position_tail${authorSuffix}_v3`;
       }
       pageOrderSql = `${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction}`;
       shownOrderSql = `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`;
@@ -4817,15 +4816,15 @@ export class PostgresMessageRepository {
     } else {
       if (before !== null) {
         extraPredicates.push(`AND timeline_sequence < ${pushParam(before)}::bigint`);
-        queryName = `message_history_sequence_before${authorSuffix}_v6`;
+        queryName = `message_history_sequence_before${authorSuffix}_v7`;
       } else if (after !== null) {
         extraPredicates.push(`AND timeline_sequence > ${pushParam(after)}::bigint`);
-        queryName = `message_history_sequence_after${authorSuffix}_v6`;
+        queryName = `message_history_sequence_after${authorSuffix}_v7`;
       } else if (beforeTime !== null) {
         extraPredicates.push(`AND sent_at < ${pushParam(beforeTime.toISOString())}::timestamptz`);
-        queryName = `message_history_sequence_before_time${authorSuffix}_v6`;
+        queryName = `message_history_sequence_before_time${authorSuffix}_v7`;
       } else {
-        queryName = `message_history_sequence_tail${authorSuffix}_v6`;
+        queryName = `message_history_sequence_tail${authorSuffix}_v7`;
       }
       pageOrderSql = `timeline_sequence ${direction}`;
       shownOrderSql = `shown.timeline_sequence ${direction}`;
@@ -4868,6 +4867,7 @@ export class PostgresMessageRepository {
     const threadSummaries = new Map(threadRows.map((row) => [
       row.root_message_id, serializeThreadSummary(row),
     ]));
+    const principalFreshInkReadState = serializeFreshInkCursorRow(head);
     return {
       messages: page.map((row) => {
         const message = serializeMessage(row);
@@ -4876,6 +4876,7 @@ export class PostgresMessageRepository {
       }),
       hasMore: pageRows.length > limit,
       principalAckedSequence: Number(head?.acknowledged_sequence ?? 0),
+      ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
       contentRevision: Number(head?.content_revision ?? 0),
       historyHeadSequence: Number(head?.history_head_sequence ?? 0),
     };

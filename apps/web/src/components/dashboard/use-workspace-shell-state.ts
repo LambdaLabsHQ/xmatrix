@@ -3,6 +3,7 @@ import { historyResolveHasOlder } from "@xmatrix/core-mbt";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
+import { createChannelReadCounts } from "./channel-read-counts";
 import { useShellReadState } from "./use-shell-read-state";
 import { useChannelReconcile } from "./use-channel-reconcile";
 import { useShellLocationSync } from "./use-shell-location-sync";
@@ -15,7 +16,10 @@ import { createRealtimeChannels } from "./instance-store";
 import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
-import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
+import {
+  applyChannelOpenBundleToCaches,
+  hydrateMissingWindowLayoutDeps,
+} from "./channel-open-bundle-cache";
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -42,6 +46,7 @@ import {
   INITIAL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
+import { isMobileThermalShell } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
 import { useChannelLiveWatch } from "./use-channel-live";
 import { useChannelHistoryWarmup } from "./use-channel-history-warmup";
@@ -104,7 +109,6 @@ import {
   hasAnyDraftAttachments,
   } from "@/components/dashboard/composer-draft-algebra";
 import { createComposerDraftAtom } from "@/components/dashboard/composer-draft-atom";
-import { NEW_PAGE_ID } from "@/components/pages/page-creation";
 import { startWebBuildMonitor } from "@/lib/stale-build-reload";
 import {
   purgeAgentTraceReplicas,
@@ -125,7 +129,7 @@ import { rerankWorkspaceSearch, searchWorkspaceMessages } from "./workspace-mess
 import type { WorkspaceSearchRerank } from "./use-search-rerank";
 import { useWorkspaceShellTailCache } from "./use-workspace-shell-tail-cache";
 import { removeRetiredBrowserReplica } from "@/lib/retired-browser-replica";
-import { useHumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
+import { useHumanFocusHistoryHttpFallback, type ApplyFocusHistory } from "./use-human-focus-history-http-fallback";
 import { humanPushConnected, invalidateWorkspaceResources, type WorkspaceResourceChange } from "./workspace-resource-push";
 import { useSelectedChannelHeadCatchUp } from "./use-selected-channel-head-catch-up";
 import { clearProductMessageAttachmentMediaCache } from "@/lib/relay-v2/product-message-attachment-media";
@@ -193,6 +197,7 @@ import {
   selectedChannelIdAfterRouteChange,
   sortChannels,
   timestampMs,
+  updateChannelFreshInkReadState,
   useIsMobileViewport,
   writeWorkingSpaceCache,
 } from "./workspace-shell-modules";
@@ -286,7 +291,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const channelReadStateUserIdRef = useRef<string | null>(null);
   const desktopBridgeRef = useRef<DesktopBridge | null>(desktopBridge);
-  const channelsRef = useRef<LiveChannel[]>([]);
+  const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
+  // Command handlers need the latest live list at the point of use. A
+  // status report on its own should never materialize the whole list.
+  const [channelsRef] = useState(() => ({ get current() { return realtimeChannels.getSnapshot(); } }));
   const spacesRef = useRef<SerializedSpace[]>([]);
 
   const routeSpaceIdRef = useRef<string | null>(null);
@@ -299,6 +307,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const historyPreloadRef = useRef(new ChannelHistoryPreload<Awaited<ReturnType<typeof fetchChannelHistory>>>());
+  const setChannelsRef = useRef<((updater: (current: LiveChannel[]) => LiveChannel[]) => void) | null>(null);
   const historyPreloadKey = useCallback((accessToken: string, channelId: string) =>
     JSON.stringify([authenticatedUserId, accessToken, channelId]), [authenticatedUserId]);
 
@@ -316,25 +325,31 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       return;
     }
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
-      const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
       const page = await fetchChannelHistory(token, channelId, {
         limit: INITIAL_HISTORY_LIMIT,
-        // Never delay HTTP history behind sidecar queries when the live socket
-        // is up: WS `user_focus_channel` streams `channel_open_bundle` right
-        // after `channel_history` asynchronously.
-        includeOpenBundle: !wsLive,
+        // Always include the window's final-state bundle so preloaded opens paint
+        // prose, Memory slices, PageEditCards, and private connector results in one pass.
+        includeOpenBundle: true,
         signal,
       });
       if (page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
       }
-      void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: page.messages,
-        signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+      const spaceId = page.openBundle?.spaceId
+        ?? realtimeChannels.get(channelId)?.spaceId
+        ?? routeSpaceIdRef.current;
+      await hydrateMissingWindowLayoutDeps({
+        queryClient,
+        userId: authenticatedUserId,
+        spaceId,
+        channelId,
+        token,
+        messages: page.messages,
+        signal,
       });
       return page;
     });
-  }, [historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
+  }, [realtimeChannels, historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -363,7 +378,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string,
     options: Parameters<typeof fetchChannelHistory>[2],
   ) => {
-    const channelSnapshot = channelsRef.current.find((channel) => channel.id === channelId);
+    const channelSnapshot = realtimeChannels.get(channelId);
     const knownHead = channelSnapshot?.historyHeadSequence ?? 0;
     const contentRevision = olderHistoryQueryScopeKey(
       latestChannelContentRevision(channelId)
@@ -384,7 +399,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
-        [channelId, queryScopeHead, options.limit, options.before ?? null,
+        [channelId, queryScopeHead, contentRevision, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null,
           options.beforePosition ?? null, options.beforeMessageId ?? null],
       ),
@@ -410,21 +425,26 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         const isInitialTail = options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
           options.beforeSequence === undefined && options.beforePosition === undefined &&
           options.afterSequence === undefined;
-        const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
           ...(isOlderPageQuery && sharedOptions.timeoutMs === undefined
             ? { timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS }
             : {}),
-          ...(isInitialTail ? { includeOpenBundle: !wsLive } : {}),
+          ...((isInitialTail || isPositionOlderQuery) ? { includeOpenBundle: true } : {}),
           signal,
         });
         if (page.openBundle && authenticatedUserId) {
           applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
         }
-        void prefetchChannelPrivateConnectorResults(queryClient, {
-          userId: authenticatedUserId, token: accessToken, channelId, messages: page.messages,
-          signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+        const spaceId = page.openBundle?.spaceId ?? channelSnapshot?.spaceId ?? routeSpaceIdRef.current;
+        await hydrateMissingWindowLayoutDeps({
+          queryClient,
+          userId: authenticatedUserId,
+          spaceId,
+          channelId,
+          token: accessToken,
+          messages: page.messages,
+          signal,
         });
         return page;
       },
@@ -455,8 +475,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     ) {
       noteAuthoritativeHistoryHead(channelId, page.historyHeadSequence);
     }
+    if (page.principalFreshInkReadState || page.principalAckedSequence !== undefined) {
+      setChannelsRef.current?.((current) => updateChannelFreshInkReadState(
+        current,
+        channelId,
+        page.principalFreshInkReadState,
+        page.principalAckedSequence,
+      ));
+    }
     return page;
-  }, [authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [realtimeChannels, authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
   const timelineActiveRef = useRef(true);
 
@@ -503,13 +531,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [browserHash, setBrowserHash] = useState("");
 
-  const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
   const channels = useSyncExternalStore(
     realtimeChannels.subscribeCatalog,
     realtimeChannels.getCatalogSnapshot,
     realtimeChannels.getCatalogSnapshot,
   );
   const setChannels = realtimeChannels.set;
+  setChannelsRef.current = setChannels;
   const [spaces, setSpaces] = useState<SerializedSpace[]>(() => mobileListFixture?.spaces ?? []);
 
   // Who `spaces` is the answer for. An authoritative empty list is still an
@@ -547,9 +575,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [machineDaemons, setMachineDaemons] = useState<SerializedMachineDaemon[]>([]);
 
-  const [channelReadCounts, setChannelReadCounts] = useState<Record<string, number>>(
-    () => mobileListFixture?.readCounts ?? {}
-  );
+  const [channelReadCounts] = useState(() => createChannelReadCounts(mobileListFixture?.readCounts));
+  const setChannelReadCounts = channelReadCounts.set;
 
   const [channelMentionClearedAt, setChannelMentionClearedAt] = useState<Record<string, number>>({});
 
@@ -559,6 +586,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const {
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     highlightedMessageId,
@@ -569,6 +597,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     finishMessageJumpSeek,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
   } = useMessageJump({ selectedChannelId, timelineScrollRef, setBrowserHash });
 
@@ -803,24 +832,97 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     handleDesktopSidebarResizeKey,
   } = useDesktopSidebarLayout();
 
+  const openChannelRevalidation = useMemo(() => {
+    const listeners = new Set<(channelId: string) => void>();
+    return {
+      request(channelId: string) {
+        for (const listener of listeners) listener(channelId);
+      },
+      subscribe(listener: (channelId: string) => void) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
+  }, []);
+
   const clearChannelHistory = useCallback((channelId?: string): void => {
+    // Clear stale watermarks, revisions, disk cache, and query entries BEFORE
+    // `historyBook.delete(...)`, because `delete()` synchronously notifies
+    // `stopWindowWatch` to start the replacement history read.
     if (channelId === undefined) {
-      historyBook.delete();
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
       olderHistoryPrefetcher.invalidateAll();
+      queryClient.removeQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [],
+        ),
+      });
     } else {
-      historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
       olderHistoryPrefetcher.invalidateChannel(channelId);
+      queryClient.removeQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [channelId],
+        ),
+      });
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
+    if (channelId === undefined) {
+      historyBook.delete();
+    } else {
+      historyBook.delete(channelId);
+    }
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyBook]);
+  }, [authenticatedUserId, historyBook, queryClient]);
+
+  const invalidateStaleChannelHistory = useCallback((
+    channelId: string,
+    options?: { readonly removeMessageId?: string },
+  ): void => {
+    if (selectedChannelIdRef.current !== channelId || !historyBook.has(channelId)) {
+      clearChannelHistory(channelId);
+      return;
+    }
+    // Keep the open conversation's painted rows on screen while an authoritative
+    // window rebuilds in place, instead of deleting `historyBook` and flashing
+    // an empty timeline / "No messages yet." between invalidation and HTTP reply.
+    tailContiguity.forget(channelId);
+    authoritativeHistoryHeadRef.current.delete(channelId);
+    olderHistoryPrefetcher.invalidateChannel(channelId);
+    purgeProductTailCacheChannel(channelId);
+    clearChannelContentRevision(channelId);
+    queryClient.removeQueries({
+      queryKey: xmatrixQueryKeys.domain(
+        { userId: authenticatedUserId || "anonymous" },
+        "message-history",
+        [channelId],
+      ),
+    });
+    if (options?.removeMessageId) {
+      const held = historyBook.get(channelId);
+      if (held) {
+        const remaining = held.messages.filter((entry) => entry.messageId !== options.removeMessageId);
+        if (remaining.length !== held.messages.length && (remaining.length > 0 || !held.hasOlderMessages)) {
+          historyBook.set(channelId, remaining, held.hasOlderMessages, undefined, {
+            olderPositionCursor: "preserve",
+          });
+        }
+      }
+    }
+    openChannelRevalidation.request(channelId);
+    // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
+    // cache hook below (same stable closure pattern as `clearChannelHistory`).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticatedUserId, clearChannelHistory, historyBook, openChannelRevalidation, queryClient]);
 
   const syncChannelSummaryFromHistory = useCallback((channelId: string, messages: ChannelMessage[]) => {
     const messageCount = historyMessageCountEstimate(messages);
@@ -886,6 +988,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     cachedCatalogChannels, setCachedCatalogChannels, hydrateSpaceCatalog,
   } = useWorkspaceShellTailCache({
     user, token, queryClient, mobileListFixture, channels, channelsRef,
+    getChannel: realtimeChannels.get,
+    selectedChannelId,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
@@ -893,7 +997,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef,
     historyChannelIdRef,
     relayPushConnectedRef, relaySocketRef, setLoadingHistory,
-    clearChannelHistory, syncChannelSummaryFromHistory,
+    invalidateStaleChannelHistory, syncChannelSummaryFromHistory,
     onRemoteHistoryMessages: (channelId, messages, hasOlderMessages, clientMessageId) =>
       applyRemoteHistoryRef.current?.(channelId, messages, hasOlderMessages, clientMessageId),
     onRemoteChannelDeleted: (channelId) => applyRemoteDeleteRef.current?.(channelId),
@@ -1022,7 +1126,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   } = useShellReadState({
     user, setChannelReadCounts, setChannelMentionClearedAt, eventsRef, pendingChannelScrollRef,
     timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef: tokenRef, channelsRef,
-    selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
+    realtimeChannels, selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
 
   /** Replaces a Channel's window cleanly after a large disconnect gap (rebuilding contiguous position coverage). */
@@ -1088,8 +1192,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     : routeInfo.conversationKey;
 
   const selectedChannel = useMemo(
-    () => channels.find(channel => channel.id === selectedChannelId) ?? null,
-    [channels, selectedChannelId],
+    () =>
+      channels.find(channel => channel.id === selectedChannelId)
+      ?? (selectedChannelId ? realtimeChannels.get(selectedChannelId) ?? null : null),
+    [channels, realtimeChannels, selectedChannelId],
   );
 
   const resolvedSpaceId = resolveCurrentSpaceId({
@@ -1118,13 +1224,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   useEffect(() => {
     if (!user?.id || !requestedLiveChannelId) return;
-    const hasChannel = channelsRef.current.some((item) => item.id === requestedLiveChannelId);
+    const hasChannel = realtimeChannels.get(requestedLiveChannelId);
     const hasRows = Boolean(historyBook.get(requestedLiveChannelId)?.messages.length) ||
       outgoingMessagesRef.current.some((item) => item.channelId === requestedLiveChannelId);
     if (!hasChannel || !hasRows) {
       requestLiveChannelSnapshot(requestedLiveChannelId);
     }
-  }, [historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
+  }, [realtimeChannels, historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
   const hasChannelRoute = Boolean(routeInfo.channelKey || routeInfo.legacyChannelId);
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
   const isMessagesChannelRoute = routeInfo.view === "messages" && hasChannelRoute;
@@ -1162,12 +1268,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, []);
 
   desktopBridgeRef.current = desktopBridge;
-
-  useEffect(() => {
-    const sync = () => { channelsRef.current = realtimeChannels.getSnapshot(); };
-    sync();
-    return realtimeChannels.subscribe(sync);
-  }, [realtimeChannels]);
 
   spacesRef.current = spaces;
 
@@ -1256,8 +1356,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startWebBuildMonitor({
     canReloadQuietly: () =>
       outgoingMessagesRef.current.length === 0 &&
-      !hasAnyDraftAttachments(composerDraftAtom.getBook()) &&
-      selectedPageIdRef.current !== NEW_PAGE_ID,
+      !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
   }), [composerDraftAtom]);
 
@@ -1324,6 +1423,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     historyTailContiguous,
     beginHistoryTailRead,
     onWarmed: scheduleProductTailCachePersist,
+    noteAuthoritativeHistoryHead,
   });
 
   useEffect(() => {
@@ -1348,13 +1448,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
+  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setChannelReadCounts, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
      Channel that no longer exists, so the deletion read as having failed. */
   const forgetDeletedChannel = useCallback((channelId: string, { broadcast = true } = {}) => {
-    const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
+    const spaceId = realtimeChannels.get(channelId)?.spaceId;
     invalidateAgentTraceChannels([channelId], "close");
     historyBook.delete(channelId);
     tailContiguity.forget(channelId);
@@ -1377,22 +1477,36 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setHistoryError(null);
     replaceBrowserPath(list);
     setBrowserPath(list);
-  }, [historyBook, broadcastChannelDelete, tailContiguity, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
+  }, [channelsRef, realtimeChannels, historyBook, broadcastChannelDelete, tailContiguity, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
+
+  // A full focus page at a newer revision supersedes the previous window.
+  // Merging it would keep rows removed while the socket was away. Appends
+  // after the page's sequence watermark still belong to the live window.
+  const applyFocusHistory = useCallback<ApplyFocusHistory>((channelId, page, heldRevision) => {
+    const { messages, hasMore, contentRevision, historyHeadSequence } = page;
+    if (heldRevision !== undefined && contentRevision !== undefined && contentRevision > heldRevision) {
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain({ userId: authenticatedUserId || "anonymous" }, "message-history", [channelId]),
+      });
+      const arrived = historyHeadSequence === undefined ? [] : historyBook.messages(channelId)
+        .filter((row) => row.sequence !== undefined && row.sequence > historyHeadSequence);
+      replaceChannelHistoryWindow(channelId, [...messages, ...arrived], hasMore, earliestPositionCursor(messages));
+    } else {
+      applyChannelHistory(channelId, messages, hasMore, earliestPositionCursor(messages));
+    }
+    productTailCacheGapRef.current.delete(channelId);
+    productTailCacheHydratedStampsRef.current.delete(channelId);
+  }, [applyChannelHistory, authenticatedUserId, historyBook, productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    queryClient, replaceChannelHistoryWindow]);
 
   const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
     token,
     selectedChannelIdRef,
     historyChannelIdRef,
     channelsRef,
-    applyHistory: (channelId, messages, hasOlderMessages) => {
-      applyChannelHistory(channelId, messages, hasOlderMessages);
-      productTailCacheGapRef.current.delete(channelId);
-      // This window is now network-authoritative; the hydration stamp
-      // barrier only guards windows still made of disk bytes.
-      productTailCacheHydratedStampsRef.current.delete(channelId);
-    },
+    applyHistory: applyFocusHistory,
     recordTailBase: recordHistoryTailBase,
     onChannelNotFound: forgetDeletedChannel,
     setHistoryError,
@@ -1406,7 +1520,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startHumanRelay({
     productTailCacheGapRef, productTailCacheHydratedStampsRef, channelLive,
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
-    invalidateAgentTraceChannels, clearChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
+    invalidateAgentTraceChannels, clearChannelHistory, invalidateStaleChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
     setAgentTraceHistoryPanelState, setAgentTraceHistoryBootstrapRevision, setConnectedSocket,
     tailContiguity, reconcileInstances, reconcileUnconfirmedOnReconnectRef, selectedChannelIdRef,
@@ -1414,25 +1528,29 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     viewerReadsOf, setChannels, channelsRef, historyBook, mergeAndRememberChannelHistory,
     reconcileAgentTraceChannelAccess, setSpaces, setAgentTraceTarget, setAgentsError,
     outboundClientIdsByMessageIdRef, spacesRef, setView, setSelectedChannelId, setBrowserPath, forgetDeletedChannel,
-    applyChannelHistory, recordHistoryTailBase, setHistoryError, setLoadingHistory, lastHumanHistoryResponseRef,
+    applyChannelHistory, applyFocusHistory, recordHistoryTailBase, setHistoryError, setLoadingHistory, lastHumanHistoryResponseRef,
     setOutgoingMessages, broadcastOutgoingRemove, outgoingMessagesRef, outboundPreviewByClientIdRef,
-    nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
+    nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, getAuthoritativeHistoryHead, noteConsecutiveSequenceHead, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
     queueChannelTimelineScroll, composerDraftAtom, requestedLiveChannelIdRef, relaySocketRef, scheduleProductTailCachePersist, tokenRef,
     humanConnectionRef, relaySocketProbeRef,
   }), [
+    channelsRef,
     historyBook,
     viewerReadsOf,
     reconcileInstances,
     applyChannelHistory,
+    applyFocusHistory,
     cancelAgentTraceHistoryBootstrap,
     composerDraftAtom,
     clearChannelHistory,
+    invalidateStaleChannelHistory,
     invalidateAgentTraceChannels,
     forgetDeletedChannel,
     commitChannelHistory,
     mergeAndRememberChannelHistory,
     broadcastOutgoingRemove,
     noteAuthoritativeHistoryHead,
+    getAuthoritativeHistoryHead,
     noteConsecutiveSequenceHead,
     observeChannelReadSequence,
     queueChannelTimelineScroll,
@@ -1482,12 +1600,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   // One still being created has no history and takes no focus yet; both follow once it exists.
   const selectedChannelCreating = Boolean(selectedChannelId && creatingChannelIds.has(selectedChannelId));
+  const lastMobileLeaveReconcileAtRef = useRef(0);
   useEffect(() => {
     const focusedChannelId = conversationViewOpen(view) && !selectedChannelCreating ? selectedChannelId : null;
     const dispatchFocus = () => {
       const socket = relaySocketRef.current;
       const lastRequest = lastHumanFocusRequestRef.current;
       if (lastRequest?.socket === socket && lastRequest.channelId === focusedChannelId) return;
+      const leavingFocusedChannel = lastRequest?.channelId !== null && lastRequest?.channelId !== undefined && focusedChannelId === null;
       sendHumanChannelFocus({
         channelId: focusedChannelId,
         socket,
@@ -1496,7 +1616,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         historyChannelIdRef,
         lastHumanFocusRequestRef,
         channelLive,
+        historyBook,
+        getAuthoritativeHistoryHead,
       });
+      // Mobile Hub sockets drop unfocused presence while inside a channel so the
+      // radio stays silent; reconcile once (throttled) on mobile when returning to Flow list.
+      // Desktop receives live unfocused digests over WS and needs zero HTTP reconcile here.
+      if (leavingFocusedChannel && relayPushConnectedRef.current && isMobileThermalShell()) {
+        const now = Date.now();
+        if (now - lastMobileLeaveReconcileAtRef.current >= 15_000) {
+          lastMobileLeaveReconcileAtRef.current = now;
+          void reconcileInstances();
+        }
+      }
     };
     // Focus a channel immediately (0ms) so Hub replays collaborative cursors & history
     // on the very first turn; keep the short stability delay only when unfocusing (`null`).
@@ -1506,7 +1638,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     const timer = window.setTimeout(dispatchFocus, HUMAN_FOCUS_STABILITY_MS);
     return () => window.clearTimeout(timer);
-  }, [channelLive, selectedChannelCreating, selectedChannelId, view]);
+  }, [channelLive, getAuthoritativeHistoryHead, historyBook, reconcileInstances, selectedChannelCreating, selectedChannelId, view]);
 
   const workspaceQueriesEnabled = Boolean(token && authenticatedUserId && !mobileListFixture);
   useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled && startupBackgroundReady));
@@ -1601,9 +1733,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       requestedChannelId: requestedChannel?.id || null,
     }));
   }, [
+    channelsRef,
     clearChannels,
     authenticatedUserId,
     setChannels,
+    setChannelReadCounts,
     setEvents,
     eventsQuery.data,
     mobileListFixture,
@@ -1647,12 +1781,22 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     routeSpaceId,
   ]);
 
+  const observedChannelReadSeqRef = useRef<{ userId: string | null; byChannel: Map<string, number> }>({
+    userId: null,
+    byChannel: new Map(),
+  });
   useEffect(() => {
     if (!user || channels.length === 0) return;
     if (channelReadStateUserIdRef.current !== user.id) return;
-
+    if (observedChannelReadSeqRef.current.userId !== user.id) {
+      observedChannelReadSeqRef.current = { userId: user.id, byChannel: new Map() };
+    }
+    const observed = observedChannelReadSeqRef.current.byChannel;
     for (const channel of channels) {
-      if (channel.readSequence !== undefined) observeChannelReadSequence(channel.id, channel.readSequence);
+      if (channel.readSequence !== undefined && observed.get(channel.id) !== channel.readSequence) {
+        observed.set(channel.id, channel.readSequence);
+        observeChannelReadSequence(channel.id, channel.readSequence);
+      }
     }
     // Legacy/single-channel payloads can omit the user-scoped hydration: such a
     // Channel keeps the local first-sight baseline until an authoritative list
@@ -1704,7 +1848,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
     historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, getAuthoritativeHistoryHead,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow,
+    subscribeAuthoritativeRefresh: openChannelRevalidation.subscribe,
+    getAuthoritativeHistoryHead,
     productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
     preloadChannelHistory, queryClient, userId: authenticatedUserId,
   }), [
@@ -1712,6 +1858,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     adoptIncrementalHistory,
     applyChannelHistory,
     replaceChannelHistoryWindow,
+    openChannelRevalidation,
     getAuthoritativeHistoryHead,
     beginHistoryTailRead,
     queueChannelTimelineScroll,
@@ -1843,6 +1990,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         limit: OLDER_HISTORY_LIMIT,
         beforePosition: cursor.beforePosition,
         ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+        includeOpenBundle: true,
         timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
         signal,
       }),
@@ -2124,6 +2272,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastTimelineScrollTargetRef,
     pendingChannelScrollRef,
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     beginMessageJumpSeek,
@@ -2136,6 +2285,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setBrowserHash,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
     highlightedMessageId,
     armMessageJumpHighlight,
@@ -2238,6 +2388,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     agentTraceHistoryBootstrapRevision,
     cancelAgentTraceHistoryBootstrap,
     reconcileAgentTraceChannelAccess,
+    reconcileInstances,
     agentConfigDialog,
     setAgentConfigDialog,
     agentConfigForm,
@@ -2272,6 +2423,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     preloadChannelHistory,
     warmChannels,
     noteAuthoritativeHistoryHead,
+    getAuthoritativeHistoryHead,
     selectedChannelCreating,
     cachedCatalogChannels,
     requestLiveChannelSnapshot,

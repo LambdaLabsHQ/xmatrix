@@ -289,6 +289,8 @@ test.describe("desktop collaborator inline stop, popover interrupt, and declarat
     expect(await postedBodies()).toEqual([]);
 
     pushInstance(makeBusyInstance({ pendingModel: "claude-opus-4-6" }));
+    await expect(popover1.locator('[data-agent-tag-chip="model"]')).toContainText("Sonnet 4.6 → Opus 4.6");
+    await page.keyboard.press("Escape");
     await expect(row1.getByTestId("rail-agent-pending-model")).toHaveText("Sonnet 4.6 → Opus 4.6");
 
     pushInstance(makeBusyInstance({

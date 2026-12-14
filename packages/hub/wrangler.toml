@@ -247,6 +247,10 @@ CLIENT_COMPATIBILITY_LEGACY_ADMISSION_ENABLED = "true"
 # earlier channel-level check. Set to "false" (or remove) once the minimum
 # supported CLI sends runId/executionKey; the mint then fails closed for them.
 GITHUB_REPOSITORY_TOKEN_LEGACY_UNBOUND_ENABLED = "true"
+# Layer-2 async Flow -> Memory automatic organization: settled Flows crystallize
+# durable conclusions into Memory pages without requiring manual blank-page creation.
+# Set to "false" as an instant kill-switch.
+MEMORY_ORGANIZER_ENABLED = "true"
 # RELAY_R2_CAPABILITY_HMAC_SECRET is a dedicated Worker secret, configured with
 # `wrangler secret put`; it must never be added to this vars table.
 

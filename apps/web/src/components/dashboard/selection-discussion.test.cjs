@@ -45,4 +45,12 @@ test("a page discussion's first message shows only what was written; a message's
   // Anything else is shown as written, and a head with nothing after it keeps its quote.
   assert.equal(foldedDiscussionBody("> just a quote\n\nreply"), "> just a quote\n\nreply");
   assert.equal(foldedDiscussionBody(quotedMessage(page, { body: "", selections: [] }).body).startsWith("> In progress"), true);
+
+  // Unified `/p/<seg>` short links fold the same way as legacy `/app/.../pages?page=...` links.
+  const shortPage = discussionQuote("In progress", { label: "Relay › Status",
+    href: "https://xmatrix.page/p/relay-a1b2c3d4e5f6#status" }, true);
+  assert.equal(foldedDiscussionBody(quotedMessage(shortPage, { body: "@auto check", selections: [] }).body), "@auto check");
+  const bareShortPage = discussionQuote("In progress", { label: "Relay › Status",
+    href: "https://xmatrix.page/p/a1b2c3d4e5f6" }, true);
+  assert.equal(foldedDiscussionBody(quotedMessage(bareShortPage, { body: "@auto check", selections: [] }).body), "@auto check");
 });

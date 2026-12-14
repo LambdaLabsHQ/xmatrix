@@ -9,6 +9,7 @@ import { ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, Clock, Flag, La
 
 import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
+import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
@@ -27,7 +28,6 @@ import { commentBody, commentTaker } from "./page-comment";
 import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_CARD_CLASS, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
   OverviewBriefings, OverviewSuggestedActionsCard, formatBriefingAsOf, useBriefingStretch,
   useOverviewBriefingStretches, type BriefingSelection } from "./page-overview-briefing";
-import { OverviewDreamSection } from "./page-overview-dream";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges,
   overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough,
   overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey, type OverviewHandled, type OverviewNeed,
@@ -275,7 +275,7 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                           : signal.kind === "need" ? statusInkClass("attention")
                           : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}
                         aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate font-medium">{signal.text}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium"><InlineRowPreview text={signal.text} /></span>
                     </li>
                   ))}
                 </ul>
@@ -521,7 +521,7 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
       <div className="min-w-0">
         <button type="button" onClick={onOpen} aria-expanded={open}
           className="line-clamp-2 text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">
-          {waiting?.bodyPreview || channel.name}
+          {waiting?.bodyPreview ? <InlineRowPreview text={waiting.bodyPreview} /> : channel.name}
         </button>
         <NeedMeta where={channel.name ?? null} who={waiting?.from.label ?? null} agent={waiting?.from.kind === "agent"} at={at} />
         {writing ? (
@@ -850,7 +850,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               {open_(older)} asked more than a week ago
             </button>
           )}
-          {showOlder && older.length > 0 && <div className="mt-1 rounded-2xl bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
+          {showOlder && older.length > 0 && <div className="app-paper-card mt-1 rounded-[10px] bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
         </section>
       )}
       {problems.rows.length > 0 && (
@@ -933,7 +933,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   );
 
   return (
-    <div className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", phone && "pb-[env(safe-area-inset-bottom)]")}
+    <div className={cn("app-page-overview relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", phone && "pb-[env(safe-area-inset-bottom)]")}
       data-testid="pages-overview">
       {!phone && (
         <div className="app-page-band shrink-0 px-6 lg:px-12">
@@ -955,14 +955,6 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           <div className="min-w-0 @[760px]:col-start-1">
             <OverviewBriefings windows={briefingState.windows} opened={briefingState.opened} onToggle={briefingState.toggle}
               reads={briefingState.reads} title={titleOf} onOpenSection={onOpenSection} scrollerRef={scrollerRef} />
-            <OverviewDreamSection
-              spaceId={spaceId}
-              token={token}
-              pages={pages}
-              onOpenSection={onOpenSection}
-              onOpenConversation={(conversationId) => open(conversationId)}
-              onDiscuss={onDiscuss}
-            />
           </div>
           {!openConversationId && <div ref={todoSectionRef} className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>

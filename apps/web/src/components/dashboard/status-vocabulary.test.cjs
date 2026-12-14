@@ -103,12 +103,11 @@ function eachCssRuleBlock(visit) {
 }
 
 test("rounded paper surfaces never draw a curved left highlight rail", () => {
-  /* Product owner ruling (2026-12-04): combining border-radius with a colored
-     left inset rail (`inset 3px 0 0` / `border-l-4` on a rounded card) bends
-     the stripe into a curved left arc ("左侧高亮的弧形" AI slop). Rounded cards
-     and notices are pure flat paper slips; only explicitly square-cornered
-     surfaces (`rounded-none`) such as ProblemCard may carry a sharp vertical
-     left rule. */
+  /* Product owner ruling (2026-12-04, extended to ProblemCard on 2026-12-10):
+     combining border-radius with a colored left inset rail (`inset 3px 0 0` /
+     `border-l-4` on a rounded card) bends the stripe into a curved left arc.
+     Rounded cards and notices — including ProblemCard — are pure flat paper
+     slips with no left highlight rail. */
   const NON_ZERO_ROUNDED = /(?:^|[\s"'`!])rounded(?:-(?!none(?:!|(?=$|[\s"'`])))[a-z0-9[\].]+)?!?(?=$|[\s"'`])/u;
   const LEFT_INSET_RAIL_CLASS = /shadow-\[inset_(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))_0_0|\bborder-[ls]-(?:[348]|\[[2-9]\d*px\])/;
   const offenders = findTsLineOffenders((line) => NON_ZERO_ROUNDED.test(line) && LEFT_INSET_RAIL_CLASS.test(line));
@@ -201,7 +200,7 @@ test("embedded Memory windows stay flat paper slips without card borders, shadow
     { name: "outer border utility (triggers globals.css glass card shadow)", re: /(?:^|[\s"'`])border(?=$|[\s"'`])/u },
     { name: "shadow utility", re: /\bshadow-/u },
     { name: "card/white background", re: /\bbg-(?:card|white)\b|var\(--card\)/u },
-    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
   ]);
   assert.deepEqual(
     offenders,
@@ -223,7 +222,7 @@ test("Codex Voice UI stays in-place on flat paper/PaperPopover without detached 
     { name: "floating card/popover background", re: /\bbg-(?:card|popover)\b/u },
     { name: "card/popover drop shadow", re: /\bshadow-(?:md|lg|xl|2xl)\b/u },
     { name: "outer border utility", re: /(?:^|[\s"'`])border(?:-[a-z0-9[\].]+)?(?=$|[\s"'`])/u },
-    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
     { name: "spinning loader", re: /\b(?:Loader2|animate-spin)\b/u },
   ]);
   assert.deepEqual(
@@ -264,18 +263,24 @@ test("completion dropdown stays a flat PaperPopover with xmatrix-app portal scop
   );
 });
 
-test("message jump highlight uses warm paper style without a square black left rail or outer slab around paper cards", () => {
-  /* Product owner ruling (2026-12-09): jumping to a message or AskCard must
-     share xMatrix's rounded warm-paper visual language — never wrapping cards
-     in a sharp-cornered cold-grey slab (`rounded-none` + `--primary`) with a
-     3px solid black left rail (`inset_3px_0_0_var(--primary)`). Standalone
-     paper cards carry the highlight directly on their own rounded contour. */
+test("message jump highlight uses borderless warm paper style with a 6px brass margin dot and no outline box or left rail", () => {
+  /* Product owner ruling (2026-12-09, refined 2026-12-10): jumping to a message
+     or Needs-you AskCard must stay pure borderless warm paper — never wrapping
+     cards in a sharp-cornered grey slab, a black left rail, or a 1.5px brown
+     perimeter border (`inset_0_0_0_1.5px`). Standalone paper cards keep
+     `box-shadow: none` with a subtle luminous tint and a 6px brass margin dot. */
   const rowFramesFile = tree.files(/row-frames\.ts$/);
   assert.equal(rowFramesFile.length, 1, "expected row-frames.ts");
   const rowFramesSrc = strippedOfComments(tree.read(rowFramesFile[0]));
   assert.match(rowFramesSrc, /MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME/u);
   assert.match(rowFramesSrc, /MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME/u);
   assert.match(rowFramesSrc, /has-\[>\[data-has-card-body\]_\.app-paper-card\]:bg-transparent!/u);
+  assert.match(rowFramesSrc, /\[&_\.app-paper-card\]:\[box-shadow:none\]!/u);
+  assert.doesNotMatch(
+    rowFramesSrc,
+    /inset_0_0_0_/u,
+    "MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME must not draw an inset outline border around paper cards"
+  );
 
   const jumpLines = findTsLineOffenders((line) => (
     /\bmessage-jump-highlight\b/.test(line)
@@ -318,4 +323,192 @@ test("NornRequestCard options render as minimal flat paper rows without nested s
     "NornRequestCard option rows must stay minimal flat paper rows without nested sub-card boxes or hover rings:\n" +
       offenders.join("\n")
   );
+});
+
+test("ProblemCard uses the 5.0 compact rounded warm-paper slip style without a red left rail or square-corner override", () => {
+  /* Product owner ruling (2026-12-10): in Flow's live-document paradigm,
+     runtime status and problem slips share the same flat 10px warm-paper slip
+     language as AskCard and PullRequestSlip — never bulky square boxes with a
+     3px crimson left rail or 17px extrabold alarm headings. */
+  const problemCard = tree.files(/\.tsx$/).filter((file) => tree.basename(file) === "problem-card.tsx");
+  assert.equal(problemCard.length, 1, "expected problem-card.tsx");
+  const src = strippedOfComments(tree.read(problemCard[0]));
+  assert.match(src, /\brounded-\[10px\]/u, "ProblemCard must use 10px rounded warm-paper slip corners");
+  assert.doesNotMatch(src, /\brounded-none\b/u, "ProblemCard must not revert to square corners");
+  assert.doesNotMatch(src, /shadow-\[inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "ProblemCard must not draw a left vertical highlight rail");
+  assert.doesNotMatch(src, /\bfont-extrabold\b/u, "ProblemCard must use calm font-semibold headings instead of extrabold");
+  const globalsFile = tree.files(/globals\.css$/);
+  assert.equal(globalsFile.length, 1, "expected globals.css");
+  const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
+  assert.doesNotMatch(globalsSrc, /\.app-problem-card[^{]*\{[^}]*border-radius\s*:\s*0/u, "globals.css must not force square corners inside ProblemCard");
+});
+
+test("Flow prose stays free of inline Fresh Ink bars, green edit washes, and top Ripple Receipt pills", () => {
+  /* Product owner ruling (2026-12-10): matching Page #1522, Flow prose always
+     renders current truth with zero inline update markings, green highlight
+     washes, per-block `± 对比` / `已读` action bars, or top green Ripple Receipt
+     pills. Offscreen updates by Agents or collaborators surface solely through
+     the existing `WorkingCursorEdgeCounter` jump pills. */
+  const dashboardFiles = tree.files(/\.tsx?$/);
+  const offenders = findForbiddenMatches(dashboardFiles, [
+    { name: "FreshInkDiffBar component", re: /\bFreshInkDiffBar\b/u },
+    { name: "RippleReceiptPill component", re: /\bRippleReceiptPill\b/u },
+    { name: "fresh-ink-bar testid", re: /\bfresh-ink-bar\b/u },
+    { name: "ripple-receipt-pill testid", re: /\bripple-receipt-pill\b/u },
+    { name: "app-fresh-ink-trace class", re: /\bapp-fresh-ink-trace\b/u },
+    { name: "dataFreshInk attribute", re: /\bdataFreshInk\b/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "Flow prose must stay free of inline Fresh Ink bars/washes and top Ripple Receipt pills:\n" +
+      offenders.join("\n")
+  );
+});
+
+test("MessageNeedsYouBar Done button uses flat borderless paper style without glass pill or shadow", () => {
+  /* Product owner ruling (2026-12-11): the inline Needs-you Done button sits
+     directly on Flow's warm paper ground and must render in flat borderless
+     paper style (no raised translucent-white glass pill, no drop shadow, no
+     backdrop blur, no capsule border-radius). Paper action overrides in
+     globals.css also cover `.app-message-timeline` and `.app-page-overview`
+     so board glass never leaks onto Flow or Overview paper surfaces. */
+  const barFiles = tree.files(/message-needs-you-bar\.tsx$/);
+  assert.equal(barFiles.length, 1, "expected message-needs-you-bar.tsx");
+  const barSrc = strippedOfComments(tree.read(barFiles[0]));
+  assert.doesNotMatch(barSrc, /\bactionClass\b/u, "MessageNeedsYouBar must not opt into raised board actionClass pills");
+  assert.match(barSrc, /\[box-shadow:none\]/u, "MessageNeedsYouBar Done button must explicitly remain shadowless");
+  const offenders = findForbiddenMatches(barFiles, [
+    { name: "glass/white background", re: /\bbg-(?:card|white)\b/u },
+    { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "MessageNeedsYouBar must stay flat warm paper without glass fill, blur, or drop shadow:\n" +
+      offenders.join("\n")
+  );
+
+  const globalsFile = tree.files(/globals\.css$/);
+  assert.equal(globalsFile.length, 1, "expected globals.css");
+  const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
+  assert.match(
+    globalsSrc,
+    /:is\(\.app-tool-detail,\s*\.app-tool-list,\s*\.app-paper-card,\s*\.app-message-timeline,\s*\.app-page-overview\)/u,
+    "globals.css paper action overrides must cover .app-message-timeline and .app-page-overview"
+  );
+});
+
+test("Memory Dream Flow header controls and Rules popover use flat PaperPopover paper style with MoonStar icon and no native select", () => {
+  /* Product owner ruling (2026-12-11): `Dream now` and `Rules` in the
+     Memory Dream Flow header sit on the shared warm paper `.app-panel-header`
+     band alongside `Voice`, `History`, and `Share`. Every Dream trigger uses
+     the unified `MoonStar` icon, and the Rules popover renders as a pure flat
+     `PaperPopover` — never `LiquidGlassCard`, `app-dialog-panel`, nested
+     `<section>` glass cards, board `actionClass` pills, bordered chrome,
+     backdrop blur, drop shadows, or native `<select>`. */
+  const dreamFiles = tree.files(/page-overview-dream\.tsx$/);
+  assert.equal(dreamFiles.length, 1, "expected page-overview-dream.tsx");
+  const dreamSrc = strippedOfComments(tree.read(dreamFiles[0]));
+  assert.match(dreamSrc, /<PaperPopover\b/u, "DreamRulesDialog must compose PaperPopover");
+  assert.doesNotMatch(dreamSrc, /\bLiquidGlassCard\b/u, "DreamRulesDialog must not use LiquidGlassCard");
+  assert.doesNotMatch(dreamSrc, /\bapp-dialog-panel\b/u, "DreamRulesDialog must not use glass app-dialog-panel");
+  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream controls must not opt into raised board actionClass pills");
+  assert.doesNotMatch(dreamSrc, /\bSparkles\b/u, "Memory Dream must use MoonStar, not Sparkles");
+  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must not use native <select>");
+  assert.match(dreamSrc, /<MoonStar\b/u, "Memory Dream buttons must render the MoonStar icon");
+  const moonStarCount = (dreamSrc.match(/<MoonStar\b/gu) ?? []).length;
+  assert.ok(
+    moonStarCount >= 3,
+    `expected MoonStar across Memory sidebar entry + mobile topbar + desktop Flow header, found ${moonStarCount}`
+  );
+  const offenders = findForbiddenMatches(dreamFiles, [
+    { name: "glass/white background", re: /\bbg-(?:card|white)\b/u },
+    { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
+    { name: "bordered chrome triggering board glass", re: /\bborder-border\b/u },
+    { name: "nested <section> box", re: /<section(?:\s|>|$)/u },
+    { name: "bordered rounded box (triggers globals.css glass shadow)", re: /\brounded-(?:md|lg|xl)\b[^\n]*(?:^|[\s"'`])border(?=$|[\s"'`])/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "page-overview-dream.tsx must stay pure flat warm paper without LiquidGlass, nested cards, border chrome, blur, or drop shadow:\n" +
+      offenders.join("\n")
+  );
+});
+
+test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderless warm-paper slips without outer borders, shadows, divider grids, or left rails", () => {
+  /* Product owner ruling (2026-12-11): live-document task plans, GFM callouts,
+     and code blocks share xMatrix's flat 10px borderless warm-paper slip
+     language (aligned with AskCard, ProblemCard, PullRequestSlip, and
+     blockquote) — never bordered table grids, shaded header bands, drop
+     shadows, 1px inset outlines, or nested card-in-card receipts. */
+  const taskClassesFile = tree.files(/task-card-classes\.ts$/);
+  const calloutModelFile = tree.files(/callout-model\.ts$/);
+  const rendererFile = tree.files(/page-doc-react-renderer\.tsx$/);
+  assert.equal(taskClassesFile.length, 1, "expected task-card-classes.ts");
+  assert.equal(calloutModelFile.length, 1, "expected callout-model.ts");
+  assert.equal(rendererFile.length, 1, "expected page-doc-react-renderer.tsx");
+
+  const taskSrc = strippedOfComments(tree.read(taskClassesFile[0]));
+  assert.match(taskSrc, /\brounded-\[10px\]/u, "TaskPlanCard must use xMatrix's 10px warm-paper slip radius");
+  assert.match(taskSrc, /\bborder-0\b/u, "TaskPlanCard must remain borderless");
+  assert.match(taskSrc, /\bshadow-none\b/u, "TaskPlanCard must remain shadowless");
+  assert.match(taskSrc, /TASK_HEADER_LABEL_CLASS[\s\S]*text-\[14px\]\s+font-semibold[\s\S]*text-foreground/u, "TaskPlanCard header title must stay prominent 14px semibold ink");
+  assert.match(taskSrc, /\[&_div\.app-connector-receipt\]:bg-transparent/u, "nested PullRequestSlip inside TaskPlanCard must fuse transparently without card-in-card shading");
+  assert.doesNotMatch(taskSrc, /\[border:1px_solid_/u, "TaskPlanCard must not draw a 1px outer perimeter border");
+  assert.doesNotMatch(taskSrc, /\[border-width:/u, "TaskPlanCard step marks must stay borderless flat paper discs with zero wireframe stroke");
+  assert.doesNotMatch(taskSrc, /\[box-shadow:0_1px_/u, "TaskPlanCard must not cast a drop shadow");
+  assert.doesNotMatch(taskSrc, /inset_0_1px_0/u, "TaskPlanCard must not draw horizontal row-divider grids");
+  assert.doesNotMatch(taskSrc, /inset_0_-1px_0/u, "TaskPlanCard header must not draw a bottom divider band");
+  assert.doesNotMatch(taskSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "TaskPlanCard must not draw a left vertical highlight rail");
+  assert.doesNotMatch(taskSrc, /\bdark:/u, "TaskPlanCard must stay single-theme Wood light without dead dark: overrides");
+
+  const pageDocCssFile = tree.files(/page-document\.css$/);
+  assert.equal(pageDocCssFile.length, 1, "expected page-document.css");
+  const pageDocCss = strippedOfComments(tree.read(pageDocCssFile[0]));
+  const taskInputBlocks = pageDocCss.match(/li\.page-task[^{]*>\s*input(?::checked)?\s*\{[^}]*\}/gu) ?? [];
+  assert.ok(taskInputBlocks.length >= 4, "expected li.page-task > input rules in page-document.css");
+  for (const block of taskInputBlocks) {
+    assert.match(block, /\bborder\s*:\s*0\b/u, "li.page-task > input must remain borderless (border: 0) with zero wireframe ring");
+    assert.doesNotMatch(block, /\bborder-color\s*:/u, "li.page-task > input must not paint a wireframe border-color");
+  }
+  const uncheckedTaskInputBlocks = taskInputBlocks.filter((block) => !block.includes(":checked"));
+  assert.ok(uncheckedTaskInputBlocks.length >= 2, "expected base and theme-reset unchecked li.page-task > input rules");
+  for (const block of uncheckedTaskInputBlocks) {
+    assert.match(block, /var\(--task-disc-bg,/u, "unchecked li.page-task > input must honor --task-disc-bg so active step discs are never overwritten to gray");
+    assert.match(block, /var\(--task-disc-img,/u, "unchecked li.page-task > input must honor --task-disc-img so active step core dot renders");
+    assert.match(block, /var\(--task-disc-size,/u, "unchecked li.page-task > input must honor --task-disc-size so radial gradient is full-disc");
+  }
+  assert.match(taskSrc, /--task-disc-bg:/u, "taskCheckboxClass('active') must drive --task-disc-bg");
+  assert.match(taskSrc, /--task-disc-img:radial-gradient\(/u, "taskCheckboxClass('active') must drive --task-disc-img");
+  assert.match(taskSrc, /--task-disc-size:100%/u, "taskCheckboxClass('active') must drive --task-disc-size:100%");
+
+  const calloutSrc = strippedOfComments(tree.read(calloutModelFile[0]));
+  assert.match(calloutSrc, /\brounded-\[10px\]/u, "DocumentCalloutCard must use 10px warm-paper slip corners");
+  assert.doesNotMatch(calloutSrc, /inset_0_0_0_1px/u, "DocumentCalloutCard must stay borderless without 1px inset outlines");
+  assert.doesNotMatch(calloutSrc, /\bdark:/u, "DocumentCalloutCard must stay single-theme Wood light");
+
+  const codeFrameFile = tree.files(/code-block-frame\.ts$/);
+  assert.equal(codeFrameFile.length, 1, "expected code-block-frame.ts");
+  const codeFrameSrc = strippedOfComments(tree.read(codeFrameFile[0]));
+  const codeBlockLines = codeFrameSrc.split(/\r?\n/u).filter((line) => line.includes("message-code-block"));
+  assert.ok(codeBlockLines.length > 0, "expected message-code-block container in code-block-frame.ts");
+  for (const line of codeBlockLines) {
+    assert.doesNotMatch(line, /\[border:1px_solid_/u, "MarkdownCodeBlock must stay borderless warm paper");
+    assert.doesNotMatch(line, /\[box-shadow:0_1px_/u, "MarkdownCodeBlock must stay shadowless warm paper");
+  }
+
+  const attributedQuoteFile = tree.files(/attributed-quote-model\.ts$/);
+  assert.equal(attributedQuoteFile.length, 1, "expected attributed-quote-model.ts");
+  const attributedQuoteSrc = strippedOfComments(tree.read(attributedQuoteFile[0]));
+  assert.match(attributedQuoteSrc, /rounded-t-\[10px\]!/u, "Attributed quote body must use 10px warm-paper slip top corners");
+  assert.match(attributedQuoteSrc, /rounded-b-\[10px\]!/u, "Attributed quote source footer must use 10px warm-paper slip bottom corners");
+  assert.match(attributedQuoteSrc, /border-0!/u, "Attributed quote slip must remain borderless");
+  assert.match(attributedQuoteSrc, /shadow-none!/u, "Attributed quote slip must remain shadowless");
+  assert.doesNotMatch(attributedQuoteSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "Attributed quote slip must never draw a left vertical highlight rail");
+  assert.doesNotMatch(attributedQuoteSrc, /inset_0_1px_0/u, "Attributed quote slip must use inset before: hairline rather than box-shadow divider");
+  assert.doesNotMatch(attributedQuoteSrc, /\bdark:/u, "Attributed quote slip must stay single-theme Wood light");
 });

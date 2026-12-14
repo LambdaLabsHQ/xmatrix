@@ -153,6 +153,43 @@ function messageSearchFrom(value: string | undefined):
   return null;
 }
 
+function executionCtxKeepAlive(c: PagingRouteContext): ((task: Promise<unknown>) => void) | undefined {
+  try {
+    const ctx = c.executionCtx;
+    if (ctx && typeof ctx.waitUntil === "function") {
+      return (task: Promise<unknown>) => ctx.waitUntil(task);
+    }
+  } catch {
+    // Unit tests invoke Hono routes without a Cloudflare ExecutionContext.
+  }
+  return undefined;
+}
+
+async function readWithOptionalLiveHumanPresence<T>(
+  c: PagingRouteContext,
+  boundary: ChannelCatalogPagingBoundary,
+  enabled: boolean,
+  readCatalog: () => Promise<T>,
+): Promise<{ result: T; sessions: LiveHumanSessionSnapshot[] | null }> {
+  const presenceAbort = enabled ? new AbortController() : undefined;
+  const keepAlive = executionCtxKeepAlive(c);
+  const sessionsPromise = enabled
+    ? tryLoadLiveHumanPresenceFromRuntime(boundary.getRelayRuntime(c.env), c.req.url, 250, {
+      ...(keepAlive ? { keepAlive } : {}),
+      signal: presenceAbort!.signal,
+    })
+    : Promise.resolve([] as LiveHumanSessionSnapshot[]);
+  let result: T;
+  try {
+    result = await readCatalog();
+  } catch (error) {
+    presenceAbort?.abort();
+    keepAlive?.(sessionsPromise.then(() => undefined, () => undefined));
+    throw error;
+  }
+  return { result, sessions: await sessionsPromise };
+}
+
 export function registerChannelCatalogPagingRoutes(
   app: Hono<{ Bindings: Env }>,
   boundary: ChannelCatalogPagingBoundary = hubBoundary,
@@ -211,13 +248,11 @@ export function registerChannelCatalogPagingRoutes(
     }
     // Validate the complete query before starting optional work. Presence and
     // the authorized catalog read can then proceed concurrently.
-    const sessionsPromise = countsOnly
-      ? Promise.resolve([] as LiveHumanSessionSnapshot[])
-      : tryLoadLiveHumanPresenceFromRuntime(boundary.getRelayRuntime(c.env), c.req.url, 250);
-    const result = await boundary.channelCatalogPage(c.env, {
-      spaceId, principal: { kind: "user", id: userId }, view, filter, query, limit: 50, countsOnly,
-      includeCounts: countsOnly || includeCounts, ...(cursor ? { cursor } : {}),
-    });
+    const { result, sessions } = await readWithOptionalLiveHumanPresence(c, boundary, !countsOnly, () =>
+      boundary.channelCatalogPage(c.env, {
+        spaceId, principal: { kind: "user", id: userId }, view, filter, query, limit: 50, countsOnly,
+        includeCounts: countsOnly || includeCounts, ...(cursor ? { cursor } : {}),
+      }));
     const {
       openChannelHumanMemberIdsBySpace = {},
       ...payload
@@ -225,7 +260,6 @@ export function registerChannelCatalogPagingRoutes(
       nextCursor: BoundChannelCatalogCursor["position"] | null;
       openChannelHumanMemberIdsBySpace?: OpenChannelHumanMemberIdsBySpace;
     };
-    const sessions = await sessionsPromise;
     return c.json({
       ...payload,
       // Omission preserves a client's hydrated roster; an empty map would
@@ -279,21 +313,18 @@ export function registerChannelCatalogPagingRoutes(
       return c.json({ error: "Known Instance ids are invalid" }, 400);
     }
     const includeParticipants = body?.includeParticipants !== false;
-    const sessionsPromise = includeParticipants
-      ? tryLoadLiveHumanPresenceFromRuntime(boundary.getRelayRuntime(c.env), c.req.url, 250)
-      : Promise.resolve([] as LiveHumanSessionSnapshot[]);
-    const result = await boundary.resolveChannelCatalog(c.env, {
-      spaceId, principal: { kind: "user", id: userId }, channelIds, ...(routeToken ? { routeToken } : {}),
-      includeParticipants,
-      ...(knownInstanceIds !== undefined ? { knownInstanceIds: [...new Set(knownInstanceIds as string[])] } : {}),
-    });
+    const { result, sessions } = await readWithOptionalLiveHumanPresence(c, boundary, includeParticipants, () =>
+      boundary.resolveChannelCatalog(c.env, {
+        spaceId, principal: { kind: "user", id: userId }, channelIds, ...(routeToken ? { routeToken } : {}),
+        includeParticipants,
+        ...(knownInstanceIds !== undefined ? { knownInstanceIds: [...new Set(knownInstanceIds as string[])] } : {}),
+      }));
     const {
       openChannelHumanMemberIdsBySpace = {},
       ...resolved
     } = result as unknown as ChannelCatalogResolveResult & {
       openChannelHumanMemberIdsBySpace?: OpenChannelHumanMemberIdsBySpace;
     };
-    const sessions = await sessionsPromise;
     return c.json({
       ...resolved,
       channels: !includeParticipants ? (resolved.channels ?? [])

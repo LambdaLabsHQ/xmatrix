@@ -46,7 +46,10 @@ export function computeMergedBlockBody(prevBody: string, nextBody: string): Merg
  * Returns true when a Flow timeline row is a co-editable prose block eligible for
  * cross-block navigation, merging, and whole-Flow selection.
  */
-export function isCoEditableFlowRow(candidate: TimelineItem): boolean {
+export function isCoEditableFlowRow(
+  candidate: TimelineItem,
+  isStreaming?: (item: TimelineItem) => boolean,
+): boolean {
   return Boolean(
     !candidate.autoFold
     && !candidate.connectorCalls?.length
@@ -54,6 +57,7 @@ export function isCoEditableFlowRow(candidate: TimelineItem): boolean {
     && !candidate.isEvent
     && !candidate.githubSlip
     && !candidate.writing
+    && !isStreaming?.(candidate)
     && timelineItemActivity(candidate)?.kind !== "work"
     && candidate.senderKind !== "system"
     && candidate.senderKind !== "app"
@@ -67,22 +71,26 @@ export function findAdjacentCoEditableRow(
   rows: readonly TimelineItem[],
   fromId: string,
   direction: "up" | "down",
+  isStreaming?: (item: TimelineItem) => boolean,
 ): TimelineItem | undefined {
   const idx = rows.findIndex((item) => item.messageId === fromId);
   if (idx < 0) return undefined;
   const step = direction === "up" ? -1 : 1;
   for (let i = idx + step; i >= 0 && i < rows.length; i += step) {
     const candidate = rows[i]!;
-    if (isCoEditableFlowRow(candidate)) return candidate;
+    if (isCoEditableFlowRow(candidate, isStreaming)) return candidate;
   }
   return undefined;
 }
 
 /** Finds the last co-editable Flow row in the current timeline. */
-export function findLastCoEditableRow(rows: readonly TimelineItem[]): TimelineItem | undefined {
+export function findLastCoEditableRow(
+  rows: readonly TimelineItem[],
+  isStreaming?: (item: TimelineItem) => boolean,
+): TimelineItem | undefined {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const candidate = rows[i]!;
-    if (isCoEditableFlowRow(candidate)) return candidate;
+    if (isCoEditableFlowRow(candidate, isStreaming)) return candidate;
   }
   return undefined;
 }

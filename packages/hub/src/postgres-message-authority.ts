@@ -7,9 +7,11 @@ import {
   ContentControlError,
   MessageAuthorityError,
   PostgresBlockEvaluationTraceRepository,
+  PostgresDocumentSettledOpsRepository,
   type UpsertBlockEvaluationTraceResult,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
+  normalizeDocumentRecoveryOpIds,
   readBatchChannelHistoryTails,
   SpaceControlError,
   type AuthorityDatabase,
@@ -31,7 +33,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -171,7 +173,7 @@ function record(value: unknown, field: string): Record<string, unknown> {
 }
 
 /** How xMatrix's own messages present their author. */
-const XMATRIX_MESSAGE_SENDER_SNAPSHOT = {
+export const XMATRIX_MESSAGE_SENDER_SNAPSHOT = {
   identityId: `system:${XMATRIX_SYSTEM_AUTHOR_ID}`, kind: "system", userId: "", email: "",
   label: XMATRIX_SYSTEM_LABEL, name: XMATRIX_SYSTEM_LABEL, avatarUrl: XMATRIX_SYSTEM_AVATAR_URL,
 };
@@ -467,9 +469,18 @@ export function postgresMessageFailure(error: unknown): {
   // retryable 503 of its own.
   if (error instanceof MessageAuthorityError || error instanceof ContentControlError ||
       (error instanceof SpaceControlError && (error.status < 500 || error.retryable))) {
-    return { status: error.status, body: { error: error.message, code: error.code, retryable: error.retryable },
-      outage: error.retryable && error.status === 503, reported: false,
-      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}) };
+    return {
+      status: error.status,
+      body: {
+        error: error.message,
+        code: error.code,
+        retryable: error.retryable,
+        ...(error instanceof MessageAuthorityError && error.details !== undefined ? { details: error.details } : {}),
+      },
+      outage: error.retryable && error.status === 503,
+      reported: false,
+      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}),
+    };
   }
   if (postgresTransactionConflict(error)) {
     reportPostgresConflict(error);
@@ -529,6 +540,13 @@ export async function postgresMessageAppend(
   if (imported && (appAuthorId || xmatrixAuthor || command.agentRunProof || command.senderId !== undefined ||
       command.threadRootCopyAuthorKind || actor.kind !== "user")) {
     throw new MessageAuthorityError("invalid_command", 400, "Imported message author is invalid");
+  }
+  if (appAuthorId && !hasValidAppMessagePresentation(command.residual?.appMetadata)) {
+    throw new MessageAuthorityError(
+      "invalid_app_message_presentation",
+      400,
+      "App-authored messages must declare a structured presentation (xmatrixEventCard, fact block, private receipt, or system_fact)",
+    );
   }
   // App, xMatrix and imported messages present their own author; principal still authorizes them.
   const presentedAuthor = appAuthorId ? { kind: "app" as const, id: appAuthorId }
@@ -645,9 +663,19 @@ export async function postgresMessageAppend(
           [WORK_TARGET_INSTANCE_KEY]: workTargetMetadataValue(resolvedWorkTarget),
         }
       : sanitizedAppMetadata;
+    const persistedAfterMessageId =
+      typeof command.afterMessageId === "string" && command.afterMessageId.trim().length > 0
+        ? command.afterMessageId.trim()
+        : undefined;
     const effectiveResidual = (() => {
-      if (rawResidual === undefined && !resolvedWorkTarget) return undefined;
+      if (rawResidual === undefined && !resolvedWorkTarget && !persistedAfterMessageId) return undefined;
       const base = rawResidual ? { ...rawResidual } : {};
+      if (
+        persistedAfterMessageId &&
+        !(typeof base.afterMessageId === "string" && base.afterMessageId.trim().length > 0)
+      ) {
+        base.afterMessageId = persistedAfterMessageId;
+      }
       if (effectiveAppMetadata && Object.keys(effectiveAppMetadata).length > 0) {
         base.appMetadata = effectiveAppMetadata;
       } else {
@@ -1035,6 +1063,9 @@ export async function postgresMessageHistory(
     historyHeadSequence: result.historyHeadSequence,
     contentAuthority: { protocolVersion: 1, contentRevision: result.contentRevision },
     principalAckedSequence: result.principalAckedSequence,
+    ...(result.principalFreshInkReadState
+      ? { principalFreshInkReadState: result.principalFreshInkReadState }
+      : {}),
     fullHistory: {
       sources: ["postgres-authority", "immutable-payload-objects"],
       independentOfLongLivedProjection: true,
@@ -1270,17 +1301,25 @@ export async function postgresMessageAcknowledge(
     );
   const sequence = input.sequence === undefined ? undefined : Number(input.sequence);
   const messageId = input.messageId === undefined ? undefined : bounded(input.messageId, "messageId");
+  const freshInkSeenAt = typeof input.freshInkSeenAt === "string" ? input.freshInkSeenAt : undefined;
+  const freshInkSeenBlocks = input.freshInkSeenBlocks && typeof input.freshInkSeenBlocks === "object" && !Array.isArray(input.freshInkSeenBlocks)
+    ? input.freshInkSeenBlocks as Record<string, string>
+    : undefined;
+  const optionalAckFields = {
+    ...(input.responded === true ? { responded: true } : {}),
+    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...(freshInkSeenAt === undefined ? {} : { freshInkSeenAt }),
+    ...(freshInkSeenBlocks === undefined ? {} : { freshInkSeenBlocks }),
+  };
   const requestDigest = await sha256Hex(canonicalJson({
     channelId, principal: actor,
     ...(sequence === undefined ? {} : { sequence }),
     ...(messageId === undefined ? {} : { messageId }),
-    ...(input.responded === true ? { responded: true } : {}),
-    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...optionalAckFields,
   }));
   return messages.acknowledge({
     requestId, commandId, requestDigest, spaceId, channelId, principal: actor, sequence, messageId,
-    ...(input.responded === true ? { responded: true } : {}),
-    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...optionalAckFields,
   });
 }
 
@@ -1592,6 +1631,7 @@ async function prepareEditedCandidate(
   editedAt: string;
   stored: ReturnType<typeof postgresPreparedMessage>;
   recordBlockRevision: boolean;
+  mergeDroppedIncoming: boolean;
 }> {
   const { spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family, actorSnapshot } = input;
   const bundle = decodeLocalPayloadBundle(candidate);
@@ -1624,6 +1664,7 @@ async function prepareEditedCandidate(
   let body = family === "edit-message"
     ? canonicalizeAttachmentRefsByList(incomingBody, candidateAttachments)
     : incomingBody;
+  let mergeDroppedIncoming = false;
   if (family === "edit-message") {
     if (input.baseBody !== undefined) {
       const normalizedBase = canonicalizeAttachmentRefsByList(
@@ -1659,18 +1700,26 @@ async function prepareEditedCandidate(
         sameLastWriter,
       );
       if (mergeMode === "same_actor_word_merge_or_incoming") {
-        const wordMerge = mergePageWords(
-          `${normalizedBase}\n`,
-          `${normalizedCurrent}\n`,
-          `${normalizedIncoming}\n`,
-        );
-        body = wordMerge.ok
-          ? normalizeMessageBodyForMerge(wordMerge.text)
-          : body;
+        // Monotonic prefix continuation by the same last writer never drops any committed characters.
+        if (normalizedIncoming.startsWith(normalizedCurrent)) {
+          body = normalizedIncoming;
+        } else {
+          const wordMerge = mergePageWords(
+            `${normalizedBase}\n`,
+            `${normalizedCurrent}\n`,
+            `${normalizedIncoming}\n`,
+          );
+          body = wordMerge.ok
+            ? normalizeMessageBodyForMerge(wordMerge.text)
+            : body;
+        }
         if (utf8ByteLength(body) > 64 * 1024) {
           throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }
       } else if (mergeMode === "cross_actor_converge_prefer_incoming") {
+        // Converge cleanly without conflict markers or 409 quarantine banners
+        // (matching Pages `page-session.ts` & `channel-block-session.ts`;
+        // prior revisions remain preserved in `data.block_revisions`).
         const merged = mergePageConverging(
           `${normalizedBase}\n`,
           `${normalizedCurrent}\n`,
@@ -1738,7 +1787,7 @@ async function prepareEditedCandidate(
   const stored = postgresPreparedMessage(prepared);
   const recordBlockRevision = family === "edit-message" &&
     (isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor);
-  return { bundle, body, incomingBody, editedAt, stored, recordBlockRevision };
+  return { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming };
 }
 
 export async function postgresMessageMutation(
@@ -1823,26 +1872,50 @@ export async function postgresMessageMutation(
           ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
         });
         if (attempt === 0) initialCandidateBody = preparedEdit.bundle.body;
-        const { bundle, body, incomingBody, editedAt, stored, recordBlockRevision } = preparedEdit;
+        const { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming } = preparedEdit;
         const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
           ? input.sourceExecutionId.trim().slice(0, 300)
           : undefined;
         const launchOnEdit = family === "edit-message" && actor.kind === "user" && input.notifyAgents === true;
         const selectionMatchesBody = body === incomingBody;
-        const result = await messages.updatePrepared({
-          ...base,
-          family,
-          editedAt,
-          prepared: stored,
-          recordBlockRevision,
-          previousBody: bundle.body,
-          nextBody: body,
-          includeLiveRouting: family === "edit-message",
-          ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
-          ...(launchOnEdit ? { launch: true } : {}),
-          ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
-            ? { invocationSelections: input.invocationSelections } : {}),
-        });
+        const recoveryOpIds = family === "edit-message" && input.recoveryOpIds !== undefined
+          ? normalizeDocumentRecoveryOpIds(input.recoveryOpIds)
+          : [];
+        const settleRecoveryOpIds = !mergeDroppedIncoming && body !== bundle.body;
+        let result: Record<string, unknown>;
+        try {
+          result = await messages.updatePrepared({
+            ...base,
+            family,
+            editedAt,
+            prepared: stored,
+            recordBlockRevision,
+            previousBody: bundle.body,
+            nextBody: body,
+            includeLiveRouting: family === "edit-message",
+            ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
+            ...(launchOnEdit ? { launch: true } : {}),
+            ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
+              ? { invocationSelections: input.invocationSelections } : {}),
+            ...(recoveryOpIds.length > 0 ? { recoveryOpIds, settleRecoveryOpIds } : {}),
+          });
+        } catch (updateError: unknown) {
+          if (updateError instanceof MessageAuthorityError && updateError.code === "recovery_op_already_settled") {
+            throw new MessageAuthorityError(
+              updateError.code,
+              updateError.status,
+              updateError.message,
+              updateError.retryable,
+              updateError.reason,
+              {
+                ...updateError.details,
+                currentBody: bundle.body,
+                rejectedIncomingBody: incomingBody,
+              },
+            );
+          }
+          throw updateError;
+        }
         if (family !== "edit-message") return result;
         const { liveRouting, ...editResult } = result;
         const editedMessage: Record<string, unknown> = {
@@ -2544,16 +2617,24 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
       if (outcome.unchanged) {
         return { unchanged: true, outcome };
       }
+      const nextAppMetadata = {
+        ...existingMetadata,
+        ...outcome.appMetadata,
+      };
+      if (!hasValidAppMessagePresentation(nextAppMetadata)) {
+        throw new MessageAuthorityError(
+          "invalid_app_message_presentation",
+          400,
+          "App-authored fact updates must preserve a structured presentation",
+        );
+      }
       return {
         unchanged: false,
         outcome,
         body: outcome.body,
         residual: {
           ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
-          appMetadata: {
-            ...existingMetadata,
-            ...outcome.appMetadata,
-          },
+          appMetadata: nextAppMetadata,
         },
         digestPayload: { body: outcome.body, appMetadata: outcome.appMetadata },
       };
@@ -3026,6 +3107,40 @@ export async function postgresBlockHistory(
     blockId: bounded(input.blockId, "blockId"),
     principal: actor,
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  });
+}
+
+/**
+ * Authoritatively queries PostgreSQL (`data.document_settled_ops`) for which
+ * client recovery operation IDs have already been atomically settled on this
+ * Channel block.
+ */
+export async function postgresListSettledDocumentOpIds(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+    opIds: readonly string[];
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{
+  blockId: string;
+  channelId: string;
+  currentVersion: number;
+  settledRecoveryOpIds: string[];
+}> {
+  const db = dependencies.database ?? database(env);
+  const { actor, requestId, channelId, spaceId } =
+    await postgresMessageQueryContextFromDependencies(env, input, "settled-ops", dependencies);
+  const settledOps = new PostgresDocumentSettledOpsRepository(db);
+  return settledOps.listSettledDocumentOpIds({
+    requestId,
+    spaceId,
+    channelId,
+    blockId: bounded(input.blockId, "blockId"),
+    principal: actor,
+    opIds: normalizeDocumentRecoveryOpIds(input.opIds),
   });
 }
 

@@ -10,9 +10,37 @@ import {
 import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
+import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
+import { codeBlockFoldKey, type DocumentBlockFoldStore } from "@/components/document/block-fold-store";
+import {
+  hydrateMermaidCanvasElement,
+  isMermaidLanguage,
+  normalizeMermaidSource,
+} from "@/components/document/mermaid-renderer";
+import {
+  CODE_BLOCK_CARD_BASE_CLASS,
+  CODE_BLOCK_CARD_STANDALONE_RADIUS,
+  CODE_BLOCK_CODE_BASE_CLASS,
+  CODE_BLOCK_CODE_UNWRAPPED_CLASS,
+  CODE_BLOCK_CODE_WRAPPED_CLASS,
+  CODE_BLOCK_COLLAPSED_WRAP_CLASS,
+  CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_MERMAID_CANVAS_CLASS,
+  CODE_BLOCK_MERMAID_ERROR_CLASS,
+  CODE_BLOCK_PRE_BASE_CLASS,
+  CODE_BLOCK_PRE_PADDING_NORMAL,
+  countCodeLines,
+  createCodeBlockExpandDom,
+  createCodeBlockHeaderDom,
+  LONG_CODE_LINE_THRESHOLD,
+  shouldCollapseLongCode,
+  syncCodeBlockExpandDom,
+  syncCodeBlockHeaderDom,
+  type CodeBlockExpandDomRefs,
+  type CodeBlockHeaderDomRefs,
+} from "@/components/document/code-block-frame";
 import {
   formatMediaDownloadProgress,
   MEDIA_DOWNLOAD_PROGRESS_BAR_CLASS,
@@ -363,10 +391,15 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           this.mediaEl = img;
         }
         this.lastUrl = effectiveUrl;
-      } else if (this.mediaEl instanceof HTMLImageElement && this.mediaEl.alt !== label) {
-        this.mediaEl.alt = label;
-        if (this.openBtn) {
-          this.openBtn.setAttribute("aria-label", `Open ${label}`);
+      } else if (this.mediaEl instanceof HTMLImageElement) {
+        if (this.mediaEl.alt !== label) {
+          this.mediaEl.alt = label;
+          if (this.openBtn) {
+            this.openBtn.setAttribute("aria-label", `Open ${label}`);
+          }
+        }
+        if (this.openBtn && refId && this.openBtn.dataset.lightboxOrigin !== refId) {
+          this.openBtn.dataset.lightboxOrigin = refId;
         }
       } else if (this.mediaEl instanceof HTMLVideoElement) {
         this.mediaEl.controls = !progress;
@@ -615,6 +648,350 @@ export function liveBlockImageView(
 }
 
 class LiveBlockCodeBlockNodeView implements NodeView {
+  dom: HTMLDivElement;
+  contentDOM: HTMLElement;
+  private node: DocNode;
+  private view?: EditorView;
+  private getPos?: () => number | undefined;
+  private readonly mermaidOnly: boolean;
+  private headerRefs: CodeBlockHeaderDomRefs;
+  private mermaidCanvas: HTMLDivElement | null = null;
+  private mermaidErrorBanner: HTMLDivElement | null = null;
+  private bodyWrap: HTMLDivElement;
+  private preEl: HTMLPreElement;
+  private fadeEl: HTMLDivElement | null = null;
+  private expandRefs: CodeBlockExpandDomRefs | null = null;
+  private foldKey: string;
+  private wrapped: boolean;
+  private expanded: boolean;
+  private showMermaidSource: boolean;
+  private mermaidError: string | null = null;
+  private lastRenderedMermaidSource: string | null = null;
+  private cancelMermaidRender: (() => void) | null = null;
+  private copied = false;
+  private copiedTimer: number | null = null;
+  private getFoldStore?: () => DocumentBlockFoldStore | undefined;
+
+  constructor(
+    node: DocNode,
+    getFoldStore?: () => DocumentBlockFoldStore | undefined,
+    options?: {
+      readonly view?: EditorView;
+      readonly getPos?: () => number | undefined;
+      readonly mermaidOnly?: boolean;
+    },
+  ) {
+    this.node = node;
+    this.view = options?.view;
+    this.getPos = options?.getPos;
+    this.mermaidOnly = Boolean(options?.mermaidOnly);
+    this.getFoldStore = getFoldStore;
+    const language = this.normalizedLanguage(node);
+    const text = (node.textContent ?? "").replace(/\n$/u, "");
+    this.foldKey = codeBlockFoldKey(language, text);
+    const store = this.getFoldStore?.();
+    this.wrapped = Boolean(store?.wrappedCodeBlocks.has(this.foldKey));
+    this.expanded = Boolean(store?.expandedCodeBlocks.has(this.foldKey));
+    this.showMermaidSource = !normalizeMermaidSource(text) || Boolean(store?.sourceViewMermaidBlocks.has(this.foldKey));
+
+    this.dom = document.createElement("div");
+    this.dom.className = `${CODE_BLOCK_CARD_BASE_CLASS} ${CODE_BLOCK_CARD_STANDALONE_RADIUS}`;
+
+    this.headerRefs = createCodeBlockHeaderDom(document, {
+      onToggleMode: () => {
+        this.mermaidError = null;
+        this.showMermaidSource = !this.showMermaidSource;
+        const currentStore = this.getFoldStore?.();
+        if (currentStore) {
+          if (this.showMermaidSource) currentStore.sourceViewMermaidBlocks.add(this.foldKey);
+          else currentStore.sourceViewMermaidBlocks.delete(this.foldKey);
+        }
+        this.syncPresentation();
+        if (this.showMermaidSource && this.view && !this.view.isDestroyed && this.view.editable && this.getPos) {
+          const pos = this.getPos();
+          if (typeof pos === "number") {
+            const targetPos = Math.min(pos + 1 + this.node.content.size, this.view.state.doc.content.size);
+            try {
+              this.view.dispatch(
+                this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, targetPos)),
+              );
+              this.view.focus();
+            } catch {
+              // Ignore transient selection errors if node moved concurrently.
+            }
+          }
+        }
+      },
+      onToggleWrap: () => {
+        this.wrapped = !this.wrapped;
+        const currentStore = this.getFoldStore?.();
+        if (currentStore) {
+          if (this.wrapped) currentStore.wrappedCodeBlocks.add(this.foldKey);
+          else currentStore.wrappedCodeBlocks.delete(this.foldKey);
+        }
+        this.syncPresentation();
+      },
+      onCopy: () => {
+        const raw = (this.node.textContent ?? "").replace(/\n$/u, "");
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(raw).catch(() => undefined);
+        }
+        this.copied = true;
+        this.syncPresentation();
+        if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
+        this.copiedTimer = window.setTimeout(() => {
+          this.copiedTimer = null;
+          this.copied = false;
+          this.syncPresentation();
+        }, 1400);
+      },
+    });
+
+    this.bodyWrap = document.createElement("div");
+    this.preEl = document.createElement("pre");
+    this.preEl.className = `${CODE_BLOCK_PRE_BASE_CLASS} ${CODE_BLOCK_PRE_PADDING_NORMAL}`;
+    this.contentDOM = document.createElement("code");
+    this.preEl.append(this.contentDOM);
+    this.bodyWrap.append(this.preEl);
+
+    this.dom.append(this.headerRefs.header, this.bodyWrap);
+    this.syncPresentation();
+  }
+
+  private normalizedLanguage(node: DocNode): string {
+    const rawInfo = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    return /^([A-Za-z0-9_+-]+)/u.exec(rawInfo)?.[1] ?? "";
+  }
+
+  private ensureMermaidElements(): { canvas: HTMLDivElement; errorBanner: HTMLDivElement } {
+    if (!this.mermaidCanvas) {
+      const canvas = document.createElement("div");
+      canvas.className = CODE_BLOCK_MERMAID_CANVAS_CLASS;
+      canvas.contentEditable = "false";
+      canvas.dataset.inlineEditBypass = "true";
+      canvas.dataset.mermaidCanvas = "true";
+      this.mermaidCanvas = canvas;
+    }
+    if (!this.mermaidErrorBanner) {
+      const banner = document.createElement("div");
+      banner.className = CODE_BLOCK_MERMAID_ERROR_CLASS;
+      banner.contentEditable = "false";
+      banner.dataset.inlineEditBypass = "true";
+      banner.setAttribute("role", "status");
+      banner.hidden = true;
+      this.mermaidErrorBanner = banner;
+    }
+    if (!this.mermaidCanvas.parentNode) {
+      if (typeof this.dom.insertBefore === "function") {
+        this.dom.insertBefore(this.mermaidCanvas, this.bodyWrap);
+      } else {
+        this.dom.append(this.mermaidCanvas);
+      }
+    }
+    if (!this.mermaidErrorBanner.parentNode) {
+      if (typeof this.dom.insertBefore === "function") {
+        this.dom.insertBefore(this.mermaidErrorBanner, this.bodyWrap);
+      } else {
+        this.dom.append(this.mermaidErrorBanner);
+      }
+    }
+    return { canvas: this.mermaidCanvas, errorBanner: this.mermaidErrorBanner };
+  }
+
+  private teardownMermaidElements(): void {
+    this.cancelMermaidRender?.();
+    this.cancelMermaidRender = null;
+    this.lastRenderedMermaidSource = null;
+    this.mermaidError = null;
+    if (this.mermaidCanvas) {
+      this.mermaidCanvas.remove();
+      this.mermaidCanvas = null;
+    }
+    if (this.mermaidErrorBanner) {
+      this.mermaidErrorBanner.remove();
+      this.mermaidErrorBanner = null;
+    }
+  }
+
+  private syncPresentation(): void {
+    const language = this.normalizedLanguage(this.node);
+    const text = (this.node.textContent ?? "").replace(/\n$/u, "");
+    const lineCount = countCodeLines(text);
+    const label = codeLanguageLabel(language);
+    const isMermaid = isMermaidLanguage(language);
+    const normalizedMermaid = isMermaid ? normalizeMermaidSource(text) : "";
+    const effectiveShowSource = !isMermaid || this.showMermaidSource || !normalizedMermaid;
+    const showingDiagram = isMermaid && !effectiveShowSource && !this.mermaidError;
+
+    if (language) {
+      this.dom.dataset.language = language;
+      this.dom.dataset.languageLabel = label.name;
+      this.preEl.dataset.language = language;
+    } else {
+      delete this.dom.dataset.language;
+      delete this.dom.dataset.languageLabel;
+      delete this.preEl.dataset.language;
+    }
+    if (isMermaid) {
+      this.dom.dataset.mermaid = "true";
+    } else {
+      delete this.dom.dataset.mermaid;
+    }
+
+    syncCodeBlockHeaderDom(this.headerRefs, {
+      language,
+      displayName: label.name,
+      kind: label.kind,
+      lineCount,
+      wrapped: this.wrapped,
+      copied: this.copied,
+      isMermaid,
+      showMermaidSource: effectiveShowSource || Boolean(this.mermaidError),
+    });
+
+    if (isMermaid) {
+      const { canvas, errorBanner } = this.ensureMermaidElements();
+      if (!effectiveShowSource) {
+        if (this.lastRenderedMermaidSource !== normalizedMermaid) {
+          this.cancelMermaidRender?.();
+          this.lastRenderedMermaidSource = normalizedMermaid;
+          this.mermaidError = null;
+          let inSync = true;
+          this.cancelMermaidRender = hydrateMermaidCanvasElement(canvas, normalizedMermaid, {
+            onRendered: () => {
+              this.mermaidError = null;
+              if (!inSync) this.syncPresentation();
+            },
+            onError: (message) => {
+              this.mermaidError = message || "Unable to render diagram";
+              if (!inSync) this.syncPresentation();
+            },
+          });
+          inSync = false;
+        }
+        const showError = Boolean(this.mermaidError);
+        canvas.hidden = showError;
+        errorBanner.hidden = !showError;
+        errorBanner.textContent = showError ? (this.mermaidError ?? "") : "";
+        this.bodyWrap.hidden = !showError;
+      } else {
+        canvas.hidden = true;
+        errorBanner.hidden = true;
+        errorBanner.textContent = "";
+        this.bodyWrap.hidden = false;
+      }
+    } else {
+      this.teardownMermaidElements();
+      this.bodyWrap.hidden = false;
+    }
+
+    this.contentDOM.className = `${CODE_BLOCK_CODE_BASE_CLASS} ${
+      this.wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS
+    }`;
+
+    const isCollapsibleLong = !showingDiagram && lineCount > LONG_CODE_LINE_THRESHOLD;
+    const isCollapsedLong = !showingDiagram && shouldCollapseLongCode({
+      lineCount,
+      hasTrace: false,
+      userExpanded: this.expanded,
+      caretInside: false,
+    });
+
+    this.bodyWrap.className = isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : "";
+    if (isCollapsedLong) {
+      if (!this.fadeEl) {
+        const fade = document.createElement("div");
+        fade.setAttribute("aria-hidden", "true");
+        fade.contentEditable = "false";
+        fade.className = CODE_BLOCK_FADE_CLASS;
+        this.bodyWrap.append(fade);
+        this.fadeEl = fade;
+      }
+    } else if (this.fadeEl) {
+      this.fadeEl.remove();
+      this.fadeEl = null;
+    }
+
+    if (isCollapsibleLong) {
+      if (!this.expandRefs) {
+        this.expandRefs = createCodeBlockExpandDom(document, () => {
+          this.expanded = !this.expanded;
+          const store = this.getFoldStore?.();
+          if (store) {
+            if (this.expanded) store.expandedCodeBlocks.add(this.foldKey);
+            else store.expandedCodeBlocks.delete(this.foldKey);
+          }
+          this.syncPresentation();
+        });
+        this.dom.append(this.expandRefs.button);
+      }
+      syncCodeBlockExpandDom(this.expandRefs, lineCount, this.expanded);
+    } else if (this.expandRefs) {
+      this.expandRefs.button.remove();
+      this.expandRefs = null;
+    }
+  }
+
+  update(node: DocNode): boolean {
+    if (node.type !== this.node.type) return false;
+    const nextLanguage = this.normalizedLanguage(node);
+    if (this.mermaidOnly && !isMermaidLanguage(nextLanguage)) return false;
+    this.node = node;
+    const nextText = (node.textContent ?? "").replace(/\n$/u, "");
+    const nextKey = codeBlockFoldKey(nextLanguage, nextText);
+    if (nextKey !== this.foldKey) {
+      const store = this.getFoldStore?.();
+      if (store) {
+        if (this.expanded) {
+          store.expandedCodeBlocks.delete(this.foldKey);
+          store.expandedCodeBlocks.add(nextKey);
+        }
+        if (this.wrapped) {
+          store.wrappedCodeBlocks.delete(this.foldKey);
+          store.wrappedCodeBlocks.add(nextKey);
+        }
+        if (this.showMermaidSource) {
+          store.sourceViewMermaidBlocks.delete(this.foldKey);
+          store.sourceViewMermaidBlocks.add(nextKey);
+        }
+      }
+      this.foldKey = nextKey;
+    }
+    this.syncPresentation();
+    return true;
+  }
+
+  destroy(): void {
+    this.cancelMermaidRender?.();
+    this.cancelMermaidRender = null;
+    if (this.copiedTimer !== null) {
+      window.clearTimeout(this.copiedTimer);
+      this.copiedTimer = null;
+    }
+  }
+
+  stopEvent(event: Event): boolean {
+    const target = event.target instanceof Node ? event.target : null;
+    if (!target) return false;
+    if (this.headerRefs.header.contains(target)) return true;
+    if (this.mermaidCanvas?.contains(target)) return true;
+    if (this.mermaidErrorBanner?.contains(target)) return true;
+    if (this.expandRefs?.button.contains(target)) return true;
+    return false;
+  }
+
+  ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
+    const target = mutation.target;
+    if (this.headerRefs.header === target || this.headerRefs.header.contains(target)) return true;
+    if (this.mermaidCanvas && (this.mermaidCanvas === target || this.mermaidCanvas.contains(target))) return true;
+    if (this.mermaidErrorBanner && (this.mermaidErrorBanner === target || this.mermaidErrorBanner.contains(target))) return true;
+    if (this.expandRefs && (this.expandRefs.button === target || this.expandRefs.button.contains(target))) return true;
+    if (this.fadeEl && (this.fadeEl === target || this.fadeEl.contains(target))) return true;
+    return mutation.type === "attributes" && (target === this.dom || target === this.bodyWrap || target === this.preEl || target === this.contentDOM);
+  }
+}
+
+class PlainPageCodeBlockNodeView implements NodeView {
   dom: HTMLPreElement;
   contentDOM: HTMLElement;
   private node: DocNode;
@@ -628,29 +1005,50 @@ class LiveBlockCodeBlockNodeView implements NodeView {
   }
 
   private syncLanguage(node: DocNode): void {
-    const language = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
-    if (language) {
-      this.dom.dataset.language = language;
-      this.dom.dataset.languageLabel = codeLanguageLabel(language).name;
-    } else {
-      delete this.dom.dataset.language;
-      delete this.dom.dataset.languageLabel;
-    }
+    const rawInfo = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    if (rawInfo) this.dom.dataset.language = rawInfo;
+    else delete this.dom.dataset.language;
   }
 
   update(node: DocNode): boolean {
     if (node.type !== this.node.type) return false;
-    const prevLang = this.node.attrs.language;
+    const rawInfo = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    const lang = /^([A-Za-z0-9_+-]+)/u.exec(rawInfo)?.[1] ?? "";
+    if (isMermaidLanguage(lang)) return false;
     this.node = node;
-    if (prevLang !== node.attrs.language) {
-      this.syncLanguage(node);
-    }
+    this.syncLanguage(node);
     return true;
+  }
+
+  ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
+    return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.contentDOM);
   }
 }
 
-export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
-  return (node) => new LiveBlockCodeBlockNodeView(node);
+export function liveBlockCodeBlockView(
+  getFoldStore?: () => DocumentBlockFoldStore | undefined,
+): (node: DocNode, view?: EditorView, getPos?: () => number | undefined) => NodeView {
+  return (node, view, getPos) => new LiveBlockCodeBlockNodeView(node, getFoldStore, { view, getPos });
+}
+
+/**
+ * Memory Page `code_block` NodeView: renders `mermaid` fences with the shared
+ * interactive Mermaid card while keeping every other language as plain `<pre><code>`
+ * for 0px parity with `PageDocumentStatic`.
+ */
+export function pageMermaidCodeBlockView(): (
+  node: DocNode,
+  view: EditorView,
+  getPos: () => number | undefined,
+) => NodeView {
+  return (node, view, getPos) => {
+    const rawInfo = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    const lang = /^([A-Za-z0-9_+-]+)/u.exec(rawInfo)?.[1] ?? "";
+    if (isMermaidLanguage(lang)) {
+      return new LiveBlockCodeBlockNodeView(node, undefined, { view, getPos, mermaidOnly: true });
+    }
+    return new PlainPageCodeBlockNodeView(node);
+  };
 }
 
 const PICTURE_ROW_KEY = new PluginKey<DecorationSet>("live-block-picture-row");
@@ -716,7 +1114,7 @@ export const MESSAGE_TABLE_SCROLL_CLASS_NAME =
   "message-table-scroll mt-3 max-w-full min-w-0 w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0 [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
 
 export const MESSAGE_TABLE_CLASS_NAME =
-  "message-table table-auto w-full min-w-max overflow-visible border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:relative [&_:is(th,td)]:box-border [&_:is(th,td)]:align-top [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):is(.page-cell-short,[data-short-cell])]:whitespace-nowrap! [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0";
+  "message-table table-auto w-full min-w-max overflow-visible border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:relative [&_:is(th,td)]:box-border [&_:is(th,td)]:align-top [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):is(.page-cell-short,[data-short-cell])]:whitespace-nowrap! [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0 [&_th]:bg-[color-mix(in_oklch,var(--foreground)_2.8%,transparent)] [&_tbody_tr]:transition-[background-color] [&_tbody_tr]:duration-120 [&_tbody_tr:hover>td]:bg-[color-mix(in_oklch,var(--foreground)_2.2%,transparent)]";
 
 export const TABLE_CARET_REVEAL_MARGIN_PX = 24;
 
@@ -785,8 +1183,17 @@ export function restoreTableScrollOffsets(
  */
 export function revealCaretInHorizontalTable(view: EditorView): void {
   if (view.isDestroyed || !view.hasFocus()) return;
+  const { $head } = view.state.selection;
+  let insideTable = false;
+  for (let depth = $head.depth; depth > 0; depth -= 1) {
+    if ($head.node(depth).type.spec.tableRole === "table") {
+      insideTable = true;
+      break;
+    }
+  }
+  if (!insideTable) return;
   try {
-    const head = view.state.selection.head;
+    const head = $head.pos;
     const { node } = view.domAtPos(head);
     const el = node instanceof HTMLElement ? node : node.parentElement;
     const scroller = el?.closest<HTMLElement>(".message-table-scroll");

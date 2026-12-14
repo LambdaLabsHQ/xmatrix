@@ -5,7 +5,7 @@ The text and answers to paste into the Chrome Web Store developer dashboard for 
 ## Store listing
 
 - **Name:** xMatrix (taken from the manifest)
-- **Summary** (taken from the manifest's `description`, at most 132 characters): Your xMatrix Space beside every page: discuss what you are reading with your team and Agents.
+- **Summary** (taken from the manifest's `description`, at most 132 characters): Select text on any webpage to collaborate in a live document with your team and Agents — right beside what you read.
 - **Category:** Productivity → Workflow & Planning
 - **Language:** English
 - **Homepage URL:** https://xmatrix.page
@@ -15,15 +15,14 @@ The text and answers to paste into the Chrome Web Store developer dashboard for 
 **Description**
 
 ```
-Chat with your agents about any webpage. xMatrix is where your team and coding agents such as Claude Code, Codex, Cursor and Gemini work together; this extension keeps the conversation about the page you are reading right beside it, on the page or in Chrome's side panel.
+Collaborate with your team and coding agents on any webpage. xMatrix turns team and Agent work (Claude Code, Codex, Cursor, Gemini, Antigravity) into a live document; this extension puts that live document right beside what you are reading, under your selection or in Chrome's side panel.
 
-• Select text and ask about it right there: the question box opens under the selection and expands directly into a live conversation card on the page, with the passage and a link back to the page, while an Agent in your Space picks it up.
-• Dock or expand anytime: minimize the card to a quiet tab on the right edge, or click to move the same live conversation into Chrome's side panel without reloading.
-• Or ask about the whole page: the side panel opens a conversation about the page beside it, and an Agent reads the page as you see it, even behind your sign-in.
-• One conversation per tab: whichever conversation you open in a tab's side panel or inline card stays bound to that tab as you browse, and Recent brings back earlier ones.
-• Your Agents see the page too: what you write in the card or side panel says which page you are on, and an Agent can read that page. Another tab you have open is read only after you allow it in the side panel. The extension never opens a page for an Agent.
-• Approvals stay protected in the side panel: confirmations, choices, secrets, and connector approvals appear read-only in the on-page card and open Chrome's side panel so you decide safely outside the webpage.
-• Mention an Agent, for example @claude, to hand the work to that one: a bug report, an incident page, a doc to update.
+• Select text and ask right on the page: the floating capture bar opens under your selection and expands directly into a live document card beside the passage, while your Agents pick up the task with live cursors.
+• Keep selecting as you read: highlighting another passage on the page continues the same Flow — even when Chrome's side panel is already open, a minimal 1-line bar lets you send straight into the side panel without moving your eyes away.
+• Dock or expand anytime: minimize the card to a quiet tab on the right edge, or click to move the exact same live document into Chrome's side panel without reloading.
+• Multi-tab context you can see and control: the side panel shows the current page (with one-click omit) and every open tab joined to the Flow, so you always know which pages an Agent can read with xmatrix browse — and can jump to or remove any tab anytime.
+• Approvals stay protected in the side panel: confirmations, Norn decision cards, secrets, and connector approvals appear read-only on the webpage and open Chrome's side panel so you decide safely outside untrusted pages.
+• Mention an Agent (for example @claude or @codex) or let xMatrix automatically summon the right collaborator for the work.
 
 How it works
 • Sign in once by approving the sign-in in a browser tab. The extension shows a code to compare, and no password is typed into it.

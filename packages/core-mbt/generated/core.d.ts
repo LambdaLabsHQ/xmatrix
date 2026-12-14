@@ -36,6 +36,17 @@ export function turn_retry_is_active(state: MoonBit.Int): MoonBit.Bool;
 
 export function turn_retry_delay_ms(used: MoonBit.Int): MoonBit.Int64;
 
+export function attention_live_frame_target_mode(has_structural_target: MoonBit.Bool,
+                                                 has_working_presence_block: MoonBit.Bool,
+                                                 has_attention_anchor: MoonBit.Bool,
+                                                 wp_matches_work_block: MoonBit.Bool,
+                                                 wp_matches_active_trigger: MoonBit.Bool,
+                                                 is_writing_frame: MoonBit.Bool): MoonBit.Int;
+
+export function attention_resolve_char_span_mode(has_input_offset: MoonBit.Bool,
+                                                 same_resolved_block: MoonBit.Bool,
+                                                 next_verb: MoonBit.Int): MoonBit.Int;
+
 export function attention_is_presence_alive(is_user: MoonBit.Bool,
                                             now: MoonBit.Int64,
                                             since: MoonBit.Int64,
@@ -56,6 +67,7 @@ export function attention_leave_keeps_prev(has_prev: MoonBit.Bool,
 export function attention_decide_rest(has_prev: MoonBit.Bool,
                                       has_input_container: MoonBit.Bool,
                                       same_container: MoonBit.Bool,
+                                      allow_cross_container_return: MoonBit.Bool,
                                       has_resolved_actor: MoonBit.Bool,
                                       has_resolved_container: MoonBit.Bool,
                                       has_resolved_block: MoonBit.Bool): MoonBit.Int;
@@ -66,20 +78,25 @@ export function attention_decide_focus(has_prev: MoonBit.Bool,
                                        prev_verb: MoonBit.Int,
                                        prev_since: MoonBit.Int64,
                                        next_verb: MoonBit.Int,
+                                       same_object: MoonBit.Bool,
                                        soft_read: MoonBit.Bool,
                                        has_resolved_block: MoonBit.Bool,
                                        has_explicit_since: MoonBit.Bool,
                                        explicit_since: MoonBit.Int64,
                                        now_ms: MoonBit.Int64): any;
 
-export function attention_resolve_continuous_since(has_explicit_since: MoonBit.Bool,
-                                                   explicit_since: MoonBit.Int64,
-                                                   has_prev: MoonBit.Bool,
-                                                   same_container: MoonBit.Bool,
-                                                   prev_verb: MoonBit.Int,
-                                                   next_verb: MoonBit.Int,
-                                                   prev_since: MoonBit.Int64,
-                                                   now_ms: MoonBit.Int64): MoonBit.Int64;
+export function attention_resolve_phase_since(has_explicit_since: MoonBit.Bool,
+                                              explicit_since: MoonBit.Int64,
+                                              has_prev: MoonBit.Bool,
+                                              same_container: MoonBit.Bool,
+                                              prev_verb: MoonBit.Int,
+                                              next_verb: MoonBit.Int,
+                                              same_object: MoonBit.Bool,
+                                              prev_since: MoonBit.Int64,
+                                              now_ms: MoonBit.Int64): MoonBit.Int64;
+
+export function attention_clamp_since(raw_since: MoonBit.Int64,
+                                      now_ms: MoonBit.Int64): MoonBit.Int64;
 
 export function attention_is_busy_verb(verb: MoonBit.Int): MoonBit.Bool;
 
@@ -107,6 +124,41 @@ export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
 
 export function block_resolve_one_level_parent(is_under: MoonBit.Bool,
                                                target_has_parent: MoonBit.Bool): any;
+
+export function block_session_stream_abort_rollback_mode(unpersisted: MoonBit.Bool,
+                                                         raw_eq_pre_stream: MoonBit.Bool,
+                                                         human_edited_during_stream: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_stream_open_merge_mode(dirty: MoonBit.Bool,
+                                                     unpersisted: MoonBit.Bool,
+                                                     raw_eq_committed: MoonBit.Bool,
+                                                     mode_is_append: MoonBit.Bool,
+                                                     initial_non_empty: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_dormant_reload_action(has_persisted: MoonBit.Bool,
+                                                    is_stale_version: MoonBit.Bool,
+                                                    is_clean_body_drift: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_external_unnotified_after(prior_unnotified: MoonBit.Bool,
+                                                        incoming_notifies_agents: MoonBit.Bool): MoonBit.Bool;
+
+export function block_session_idle_settle_action(has_active_agent_stream: MoonBit.Bool,
+                                                 active_clients: MoonBit.Int,
+                                                 has_pending_edits: MoonBit.Bool,
+                                                 has_unnotified_commit: MoonBit.Bool,
+                                                 hibernate_if_idle: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_alarm_action(has_active_agent_stream: MoonBit.Bool,
+                                           active_clients: MoonBit.Int,
+                                           has_pending_edits: MoonBit.Bool,
+                                           defer_empty: MoonBit.Bool,
+                                           has_unnotified_commit: MoonBit.Bool,
+                                           has_incomplete_decl: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_disconnect_plan(remaining_clients: MoonBit.Int,
+                                              dirty: MoonBit.Bool,
+                                              tombstoned: MoonBit.Bool,
+                                              has_active_agent_stream: MoonBit.Bool): MoonBit.Int;
 
 export function block_session_crdt_reconnect_action(has_synced_once: MoonBit.Bool,
                                                     has_server_epoch: MoonBit.Bool,
@@ -253,6 +305,12 @@ export function channel_doc_clamp_char_span(body_len: MoonBit.Int,
                                             raw_start: MoonBit.Int,
                                             raw_end: MoonBit.Int): any;
 
+export function channel_edit_code_block_collapsed(line_count: MoonBit.Int,
+                                                  threshold: MoonBit.Int,
+                                                  has_trace: MoonBit.Bool,
+                                                  user_expanded: MoonBit.Bool,
+                                                  caret_inside: MoonBit.Bool): MoonBit.Bool;
+
 export function css_utilities_beat_base_prosemirror(pm_spec: MoonBit.Int,
                                                     pm_order: MoonBit.Int,
                                                     util_spec: MoonBit.Int,
@@ -263,8 +321,12 @@ export function css_edit_override_beats_prosemirror(pm_spec: MoonBit.Int,
                                                     override_spec: MoonBit.Int,
                                                     override_order: MoonBit.Int): MoonBit.Bool;
 
-export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
-                                               display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
+export function channel_edit_seed_plan(is_writing_new: MoonBit.Bool,
+                                       is_stream_active: MoonBit.Bool,
+                                       is_smooth_draining: MoonBit.Bool,
+                                       has_persisted_overlay: MoonBit.Bool,
+                                       has_remote_draft: MoonBit.Bool,
+                                       seed_differs_from_history: MoonBit.Bool): MoonBit.Int;
 
 export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
@@ -323,8 +385,12 @@ export function channel_edit_row_slot_visible(slot_kind: MoonBit.Int,
                                               has_card_body: MoonBit.Bool,
                                               slot_eligible: MoonBit.Bool): MoonBit.Bool;
 
-export function channel_edit_surface_mode(edit_requested: MoonBit.Bool,
-                                          editor_chunk_ready: MoonBit.Bool): MoonBit.Int;
+export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
+                                                 editor_chunk_ready: MoonBit.Bool,
+                                                 is_writing_new: MoonBit.Bool,
+                                                 is_stream_active: MoonBit.Bool,
+                                                 is_smooth_draining: MoonBit.Bool,
+                                                 was_already_editing: MoonBit.Bool): MoonBit.Int;
 
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
@@ -374,6 +440,17 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              has_ordinal: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
+
+export function comment_crystallize_transition(current_status: MoonBit.Int,
+                                               caller_is_agent: MoonBit.Bool,
+                                               mode: MoonBit.Int,
+                                               has_peer_resolver: MoonBit.Bool,
+                                               target_is_auto_or_unaddressed: MoonBit.Bool,
+                                               has_target_channel: MoonBit.Bool): any;
+
+export function comment_thread_visible_window(total_entries: MoonBit.Int,
+                                              max_collapsed: MoonBit.Int,
+                                              expanded: MoonBit.Bool): any;
 
 export function comment_visual_line_compare(ref_top: MoonBit.Int,
                                             ref_bottom: MoonBit.Int,
@@ -497,6 +574,20 @@ export function comment_ast_run_map_range(raw_start: MoonBit.Int64,
                                           run_rendered_start: MoonBit.Int64,
                                           run_rendered_end: MoonBit.Int64): any;
 
+export function cursor_fallback_block_choice(has_last_authored: MoonBit.Bool,
+                                             last_authored_idx: MoonBit.Int,
+                                             has_active_msg: MoonBit.Bool,
+                                             active_msg_idx: MoonBit.Int,
+                                             has_last_host: MoonBit.Bool): MoonBit.Int;
+
+export function cursor_agent_placement_slot(is_online: MoonBit.Bool,
+                                            is_active: MoonBit.Bool,
+                                            has_target_page: MoonBit.Bool,
+                                            has_comment_host: MoonBit.Bool,
+                                            has_resolved_host_block: MoonBit.Bool,
+                                            is_unloaded_older_block: MoonBit.Bool,
+                                            has_last_host_block: MoonBit.Bool): MoonBit.Int;
+
 export function cursor_clamp_anchor_x(desired: MoonBit.Int,
                                       width: MoonBit.Int,
                                       avail_width: MoonBit.Int): MoonBit.Int;
@@ -540,6 +631,22 @@ export function default_model_catalog_index(explicit_default_idx: MoonBit.Int,
                                             param_model_idx: MoonBit.Int,
                                             catalog_len: MoonBit.Int,
                                             allow_param_fallback: MoonBit.Bool): MoonBit.Int;
+
+export function desktop_updater_event_step(event: MoonBit.Int,
+                                           manual_check: MoonBit.Bool,
+                                           manual_download: MoonBit.Bool,
+                                           current_status: MoonBit.Int): any;
+
+export function desktop_updater_check_admission(checks_enabled: MoonBit.Bool,
+                                                current_status: MoonBit.Int,
+                                                checking_in_flight: MoonBit.Bool,
+                                                manual_check: MoonBit.Bool): any;
+
+export function desktop_updater_init_step(init_phase: MoonBit.Int,
+                                          event: MoonBit.Int,
+                                          checks_enabled: MoonBit.Bool,
+                                          is_quitting: MoonBit.Bool,
+                                          current_status: MoonBit.Int): any;
 
 export function workspace_launch_target_allowed(is_xmatrix_owned_dir: MoonBit.Bool): MoonBit.Bool;
 
@@ -711,6 +818,12 @@ export function iv_double_tap_scale_milli(current_scale_milli: MoonBit.Int64,
                                           natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
 
 export function iv_max_zoom_milli(natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
+
+export function ios_hub_mobile_fanout_policy(is_mobile: MoonBit.Bool,
+                                             has_focused_channel: MoonBit.Bool,
+                                             same_channel: MoonBit.Bool,
+                                             is_edit_only_update: MoonBit.Bool,
+                                             is_user_attention_event: MoonBit.Bool): any;
 
 export function ios_thermal_runtime_policy(is_ios: MoonBit.Bool,
                                            ws_push_live: MoonBit.Bool,
@@ -891,6 +1004,22 @@ export function marked_channel_body_admitted(event_kind: MoonBit.Int,
                                              is_control: MoonBit.Bool,
                                              bare_char_count: MoonBit.Int): MoonBit.Bool;
 
+export function memory_page_write_budget_decision(principal_is_agent: MoonBit.Bool,
+                                                  page_net_grew: MoonBit.Bool,
+                                                  page_after_over_hard: MoonBit.Bool,
+                                                  page_growth_significant: MoonBit.Bool,
+                                                  section_hard_growth: MoonBit.Bool,
+                                                  soft_warn: MoonBit.Bool): MoonBit.Int;
+
+export function memory_norn_auto_retire_decision(is_page_program: MoonBit.Bool,
+                                                 state_completed: MoonBit.Bool,
+                                                 has_stop_or_error: MoonBit.Bool,
+                                                 source_matches: MoonBit.Bool,
+                                                 is_governance: MoonBit.Bool,
+                                                 agent_suggest_only: MoonBit.Bool,
+                                                 elapsed_ms: MoonBit.Int64,
+                                                 grace_ms: MoonBit.Int64): MoonBit.Int;
+
 export function memory_dream_proposal_guard(proposal_kind: MoonBit.Int,
                                             target_can_edit: MoonBit.Bool,
                                             target_is_governance: MoonBit.Bool,
@@ -912,16 +1041,24 @@ export function memory_dream_schedule_decision(has_pages: MoonBit.Bool,
                                                max_attempts: MoonBit.Int,
                                                retry_backoff_elapsed: MoonBit.Bool): MoonBit.Int;
 
+export function memory_organizer_create_guard(has_parent_id: MoonBit.Bool,
+                                              parent_valid_and_compatible: MoonBit.Bool,
+                                              space_has_hierarchy: MoonBit.Bool,
+                                              has_duplicate_page: MoonBit.Bool): MoonBit.Int;
+
 export function memory_organizer_action_gate(action_kind: MoonBit.Int,
                                              has_target_page: MoonBit.Bool,
-                                             has_section_id: MoonBit.Bool,
+                                             has_section_updates: MoonBit.Bool,
                                              has_title: MoonBit.Bool,
                                              has_non_empty_body: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_run_eligibility(has_new_messages: MoonBit.Bool,
                                                  quiet_elapsed_ms: MoonBit.Int64,
                                                  quiet_threshold_ms: MoonBit.Int64,
+                                                 cooldown_elapsed_ms: MoonBit.Int64,
+                                                 cooldown_ms: MoonBit.Int64,
                                                  has_in_flight: MoonBit.Bool,
+                                                 has_active_agent: MoonBit.Bool,
                                                  watermark_current: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_write_guard(flow_is_closed: MoonBit.Bool,
@@ -1150,6 +1287,26 @@ export function quota_retry_evaluate_readiness(quota_open: MoonBit.Bool,
 export function quota_retry_decide_choice(state: MoonBit.Int,
                                           action: MoonBit.Int): any;
 
+export function channel_block_reveal_policy(already_revealed: MoonBit.Bool,
+                                            layout_deps_ready: MoonBit.Bool,
+                                            dep_failed_or_timed_out: MoonBit.Bool,
+                                            is_collapsed_detail: MoonBit.Bool,
+                                            revealed_block_version: MoonBit.Int,
+                                            incoming_block_version: MoonBit.Int,
+                                            revealed_stream_progress: MoonBit.Int,
+                                            incoming_stream_progress: MoonBit.Int,
+                                            is_manual_retry: MoonBit.Bool): any;
+
+export function timeline_top_spacer_anchor_step_x10(viewport_height_x10: MoonBit.Int,
+                                                    content_height_before_x10: MoonBit.Int,
+                                                    top_spacer_before_x10: MoonBit.Int,
+                                                    scroll_top_before_x10: MoonBit.Int,
+                                                    anchor_doc_top_before_x10: MoonBit.Int,
+                                                    prepended_height_x10: MoonBit.Int,
+                                                    has_older_after: MoonBit.Bool,
+                                                    already_revealed: MoonBit.Bool,
+                                                    user_driving_scroll: MoonBit.Bool): any;
+
 export function retry_response_should_retry(ok: MoonBit.Bool,
                                             defers_retry: MoonBit.Bool,
                                             attempt: MoonBit.Int,
@@ -1189,15 +1346,13 @@ export function routing_clamp_observed_ms(observed_ms: MoonBit.Int64,
 
 export function scroll_plan_reading_scroll_event_x10(layout_delta_x10: MoonBit.Int,
                                                      scroll_delta_x10: MoonBit.Int,
-                                                     is_user_scrolling: MoonBit.Bool,
-                                                     pending_echo_x10: MoonBit.Int): any;
+                                                     block_write_during_scroll: MoonBit.Bool,
+                                                     pending_prepend: MoonBit.Bool): any;
 
 export function scroll_plan_reading_compensate_x10(layout_delta_x10: MoonBit.Int,
                                                    scroll_delta_x10: MoonBit.Int,
-                                                   viewport_drift_x10: MoonBit.Int,
-                                                   is_user_scrolling: MoonBit.Bool,
-                                                   no_write_during_scroll: MoonBit.Bool,
-                                                   pending_echo_x10: MoonBit.Int): any;
+                                                   block_write_during_scroll: MoonBit.Bool,
+                                                   pending_prepend: MoonBit.Bool): any;
 
 export function scroll_anchor_offset_delta_x10(same_total_count: MoonBit.Bool,
                                                was_index: MoonBit.Int,
@@ -1213,8 +1368,18 @@ export function scroll_plan_deviation_step_x10(prev_dev_x10: MoonBit.Int,
                                                scroll_top_x10: MoonBit.Int,
                                                defer_to_margin: MoonBit.Bool): any;
 
-export function scroll_bounded_layout_correction_x10(doc_top_delta_x10: MoonBit.Int,
-                                                     relative_drift_x10: MoonBit.Int): MoonBit.Int;
+export function flow_cross_block_delete_plan(first_len: MoonBit.Int,
+                                             raw_first_start: MoonBit.Int,
+                                             last_len: MoonBit.Int,
+                                             raw_last_end: MoonBit.Int,
+                                             has_middle_editable: MoonBit.Bool,
+                                             has_middle_barrier: MoonBit.Bool,
+                                             replacement_len: MoonBit.Int): any;
+
+export function flow_block_selection_splice_bounds(body_len: MoonBit.Int,
+                                                   raw_start: MoonBit.Int,
+                                                   raw_end: MoonBit.Int,
+                                                   replacement_len: MoonBit.Int): any;
 
 export function reading_selection_phase(elapsed_ms: MoonBit.Int64,
                                         duration_ms: MoonBit.Int64,
@@ -1350,3 +1515,107 @@ export function collaborator_fence_step(open_kind: MoonBit.Int,
                                         line_is_collab_info: MoonBit.Bool): any;
 
 export function markdown_parse_fence_line(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function ifc_stream_persisted_merge_decision(has_local: MoonBit.Bool,
+                                                    local_entity: MoonBit.Int64,
+                                                    local_live: MoonBit.Int64,
+                                                    has_explicit_entity: MoonBit.Bool,
+                                                    incoming_entity: MoonBit.Int64,
+                                                    is_tombstone: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_history_row_merge_decision(held_recalled: MoonBit.Bool,
+                                               incoming_recalled: MoonBit.Bool,
+                                               held_version: MoonBit.Int64,
+                                               incoming_version: MoonBit.Int64,
+                                               held_edited_at: MoonBit.Int64,
+                                               incoming_edited_at: MoonBit.Int64): MoonBit.Int;
+
+export function ifc_ime_reduce(prev_phase: MoonBit.Int,
+                               session_id: MoonBit.Int,
+                               session_committed: MoonBit.Bool,
+                               has_candidate: MoonBit.Bool,
+                               event_kind: MoonBit.Int,
+                               is_trusted: MoonBit.Bool,
+                               is_composing: MoonBit.Bool,
+                               has_data: MoonBit.Bool,
+                               has_user_focus_gesture: MoonBit.Bool): any;
+
+export function ifc_validate_live_token_pin(item_deleted: MoonBit.Bool,
+                                            start_pos: MoonBit.Int,
+                                            end_pos: MoonBit.Int,
+                                            first_item_matches: MoonBit.Bool,
+                                            trigger_text_matches: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_live_anchor_rebase_mode(is_selection: MoonBit.Bool,
+                                            anchor_intact: MoonBit.Bool,
+                                            text_unchanged: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_resolve_anchor_decision(predecessor_discarded: MoonBit.Bool,
+                                            anchor_item_live: MoonBit.Bool,
+                                            has_causal_diff: MoonBit.Bool,
+                                            context_unique_and_matched: MoonBit.Bool,
+                                            target_span_overlapped: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_rebase_insert_pos(local_pos: MoonBit.Int,
+                                      remote_pos: MoonBit.Int,
+                                      remote_len: MoonBit.Int): MoonBit.Int;
+
+export function ifc_op_ledger_replay_decision(op_disposition: MoonBit.Int,
+                                              higher_seq_settled: MoonBit.Bool,
+                                              undo_occurred_later: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_op_fifo_can_commit(has_prev: MoonBit.Bool,
+                                       prev_disposition: MoonBit.Int): MoonBit.Bool;
+
+export function ifc_dsl_ni_ingest_runtime_projection_holds(s1: any,
+                                                           s2: any,
+                                                           chip_tag_a: MoonBit.Int,
+                                                           branch_flag_a: MoonBit.Bool,
+                                                           candidate_hash_a: MoonBit.Int64,
+                                                           chip_tag_b: MoonBit.Int,
+                                                           branch_flag_b: MoonBit.Bool,
+                                                           candidate_hash_b: MoonBit.Int64): MoonBit.Bool;
+
+export function ifc_dsl_ingest_runtime_projection(s: any,
+                                                  chip_tag: MoonBit.Int,
+                                                  branch_flag: MoonBit.Bool,
+                                                  candidate_hash: MoonBit.Int64): any;
+
+export function ifc_dsl_ni_ingest_persistence_ack_holds(s1: any,
+                                                        s2: any,
+                                                        ack_seq_a: MoonBit.Int64,
+                                                        ack_seq_b: MoonBit.Int64): MoonBit.Bool;
+
+export function ifc_dsl_ingest_persistence_ack(s: any,
+                                               ack_seq: MoonBit.Int64): any;
+
+export function ifc_dsl_ni_ingest_history_warmup_holds(s1: any,
+                                                       s2: any,
+                                                       page_body_hash_a: MoonBit.Int64,
+                                                       page_version_a: MoonBit.Int64,
+                                                       page_body_hash_b: MoonBit.Int64,
+                                                       page_version_b: MoonBit.Int64): MoonBit.Bool;
+
+export function ifc_dsl_ingest_history_warmup(s: any,
+                                              page_body_hash: MoonBit.Int64,
+                                              page_version: MoonBit.Int64): any;
+
+export function ifc_dsl_ni_apply_verified_checkpoint_holds(s1: any,
+                                                           s2: any,
+                                                           checkpoint_body_hash: MoonBit.Int64,
+                                                           checkpoint_version: MoonBit.Int64,
+                                                           checkpoint_settled_count: MoonBit.Int): MoonBit.Bool;
+
+export function ifc_dsl_apply_verified_checkpoint(s: any,
+                                                  checkpoint_body_hash: MoonBit.Int64,
+                                                  checkpoint_version: MoonBit.Int64,
+                                                  checkpoint_settled_count: MoonBit.Int): any;
+
+export function ifc_dsl_ni_apply_authored_op_holds(s1: any,
+                                                   s2: any,
+                                                   op_body_hash: MoonBit.Int64,
+                                                   op_commit_now: MoonBit.Bool): MoonBit.Bool;
+
+export function ifc_dsl_apply_authored_op(s: any,
+                                          op_body_hash: MoonBit.Int64,
+                                          op_commit_now: MoonBit.Bool): any;

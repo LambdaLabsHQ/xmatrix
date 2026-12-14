@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  applyResolvedLaunchConditionsToBody,
   reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,
   reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
+  resolveHandoffHarness,
 } from "../src/channel-collaborators-reconcile.ts";
 
 function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} } = {}) {
@@ -53,6 +53,46 @@ function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} 
   };
   return { port, calls };
 }
+
+test("self changes only the caller's settings without clearing a goal or removing a peer", async () => {
+  const facts = [
+    { agent: "codex", ordinal: 1, instanceId: "peer", model: "other" },
+    { agent: "codex", ordinal: 2, instanceId: "own", machine: "Mac", repo: "org/repo",
+      model: "base", effort: "medium", goal: "finish the test" },
+  ];
+  const { port, calls } = createFakePort({ facts });
+  const apply = declaration => reconcileChannelCollaborators({ declaration, port, selfInstanceId: "own" });
+  assert.equal((await apply("self effort:medium")).body.ok, true);
+  assert.deepEqual(calls, []);
+  assert.equal((await apply("self effort:high")).body.ok, true);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "codex:2", kind: "effort", value: "high" },
+    { op: "syncBirthplace", instanceId: "own", ordinal: 2, target: "codex:2",
+      mode: { kind: "update", effort: "high" } },
+  ]);
+  calls.length = 0;
+  assert.equal((await apply("self model:other effort:high")).body.ok, true);
+  assert.deepEqual(calls.map(item => item.op), ["switchControl", "switchControl", "syncBirthplace"]);
+  assert.deepEqual(calls[2].mode, { kind: "update", model: "other", effort: "high" });
+});
+
+test("self requires the current writable instance and rejects mixed or malformed declarations", async () => {
+  const facts = [{ agent: "codex", ordinal: 1, instanceId: "own" }];
+  for (const [selfInstanceId, canWrite] of [[undefined, true], ["gone", true], ["own", false]]) {
+    const { port, calls } = createFakePort({ facts, canWrite });
+    const result = await reconcileChannelCollaborators({ declaration: "self effort:high", port, selfInstanceId });
+    assert.equal(result.status, 403);
+    assert.deepEqual(calls, []);
+  }
+  const { port, calls } = createFakePort({ facts });
+  for (const declaration of ["self", "self effort:", "self effort:low effort:high", "self effort:high machine:Mac",
+    "self goal:other", "self fast:true", "self model:test repo:org/repo", "self model:test\n@codex:1",
+    "@codex:1\nself effort:high", "self pwd:/tmp", "self @codex:1"]) {
+    const result = await reconcileChannelCollaborators({ declaration, port, selfInstanceId: "own" });
+    assert.equal(result.status, 400, declaration);
+    assert.deepEqual(calls, []);
+  }
+});
 
 function createReadTrackedPort(options) {
   let readCalls = 0;
@@ -263,68 +303,19 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
   ]);
 });
 
-test("applyResolvedLaunchConditionsToBody materializes inferred launch parameters onto bare summons in place", () => {
-  // Bare @antigravity after Chinese prose gets inferred machine/model/effort/repo written into body.
-  const bare = "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity";
-  assert.equal(
-    applyResolvedLaunchConditionsToBody(bare, [
-      {
-        selectionIndex: 0,
-        agent: "antigravity",
-        machine: "MacBook",
-        model: "gemini-3-pro",
-        effort: "high",
-        repo: "LambdaLabsHQ/xmatrix",
-      },
-    ]),
-    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-3-pro effort:high repo:LambdaLabsHQ/xmatrix",
-  );
+test("Phase 2 (#110-4 + #115-4): Hub does NOT auto-rewrite user message bodies on launch backfill, Agent connect, or lifecycle API port", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const hubSrcDir = resolve(import.meta.dirname, "../src");
+  const channelMessagesSrc = readFileSync(resolve(hubSrcDir, "channel-messages.ts"), "utf8");
+  const postCommitSrc = readFileSync(resolve(hubSrcDir, "product-message-post-commit.ts"), "utf8");
+  const instancePortSrc = readFileSync(resolve(hubSrcDir, "runtime-transport/postgres-agent-instance-port.ts"), "utf8");
+  const reconcileSrc = readFileSync(resolve(hubSrcDir, "channel-collaborators-reconcile.ts"), "utf8");
 
-  // @auto materializes to the chosen harness + inferred parameters.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@auto 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "codex",
-        machine: "LinuxBox",
-        model: "gpt-5.4",
-      },
-    ]),
-    "@codex machine:LinuxBox model:gpt-5.4 修一下",
-  );
-
-  // Partial author conditions preserve author fields and backfill missing inferred parameters.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@claude repo:LambdaLabsHQ/xmatrix 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "claude",
-        machine: "srv-demo",
-        model: "opus",
-        effort: "high",
-      },
-    ]),
-    "@claude repo:LambdaLabsHQ/xmatrix machine:srv-demo model:opus effort:high 修一下",
-  );
-
-  // @auto with all conditions written still materializes the chosen harness.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@auto repo:LambdaLabsHQ/xmatrix 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "codex",
-      },
-    ]),
-    "@codex repo:LambdaLabsHQ/xmatrix 修一下",
-  );
-
-  // Already-materialized summon with no new inferred fields returns null (no-op).
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@antigravity machine:MacBook effort:high", [
-      { selectionIndex: 0, agent: "antigravity" },
-    ]),
-    null,
-  );
+  assert.equal(channelMessagesSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
+  assert.equal(postCommitSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
+  assert.equal(instancePortSrc.includes("bindBirthplaceInstanceOnConnect"), false);
+  assert.equal(reconcileSrc.includes("async syncBirthplace("), false);
 });
 
 test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, handoff, and reconfigure declaratively", async () => {
@@ -354,10 +345,11 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
   assert.equal(reborn.status, 200);
 
   const handedOff = await reconcileChannelCollaboratorAction({
-    action: { kind: "handoff", target: "claude:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
+    action: { kind: "handoff", target: "claude:1", instanceId: "ch:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
     port,
   });
   assert.equal(handedOff.status, 200);
+  assert.equal(calls.find((c) => c.op === "handoff")?.instanceId, "ch:1");
 
   const reconfigured = await reconcileChannelCollaboratorAction({
     action: { kind: "reconfigure", target: "claude:1", model: "sonnet", effort: null, goal: null },
@@ -444,6 +436,26 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
     bulkCalls.map((c) => (c.op === "syncBirthplace" ? `${c.op}:${c.target}:${c.mode.kind}` : c.op)),
     ["stopAll", "syncBirthplace:claude:1:remove", "syncBirthplace:codex:2:remove"],
   );
+
+  assert.equal(resolveHandoffHarness("auto"), undefined);
+  assert.equal(resolveHandoffHarness("Auto"), undefined);
+  assert.equal(resolveHandoffHarness("antigravity"), "antigravity");
+  assert.equal(resolveHandoffHarness("agy"), "antigravity");
+  assert.equal(resolveHandoffHarness("claude_code"), "claude");
+  assert.equal(resolveHandoffHarness("codex"), "codex");
+
+  const defaultToPort = createFakePort({
+    facts: [{ agent: "claude", ordinal: 2, instanceId: "ch:2" }],
+  });
+  const defaultToHandoff = await reconcileChannelCollaboratorAction({
+    action: { kind: "handoff", target: "claude:2", instanceId: "ch:2", to: { agent: "" } },
+    port: defaultToPort.port,
+  });
+  assert.equal(defaultToHandoff.status, 200);
+  assert.equal(defaultToPort.calls[0].op, "handoff");
+  assert.equal(defaultToPort.calls[0].instanceId, "ch:2");
+  assert.equal(defaultToPort.calls[0].to.agent, "auto");
+  assert.equal(defaultToPort.calls[0].to.ordinal, 2);
 });
 
 test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances without calling syncBirthplace", async () => {
@@ -529,4 +541,123 @@ test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly w
   assert.deepEqual(calls, [
     { op: "switchControl", target: "codex:3", kind: "model", value: "o3" },
   ]);
+});
+
+test("stop reconciles stale presence when target is already offline and forwards instanceId to stopResting", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const reconcileSrc = readFileSync(resolve(import.meta.dirname, "../src/channel-collaborators-reconcile.ts"), "utf8");
+
+  // Resting stop passes exact instanceId alongside mention so renamed/drifted slots still stop.
+  assert.match(reconcileSrc, /intervention\.stopResting\(channelId,\s*\{[\s\S]*instanceId[\s\S]*\}\)/u);
+  // Already-offline skipped stops re-push authoritative terminal Instance records so stale UIs clear immediately.
+  assert.match(reconcileSrc, /publishChannelPresenceChanged\([\s\S]*reconcileInstanceId/u);
+  // Self-reconfigure continuation is strictly scoped to callerInstanceId and frame-only delivery.
+  assert.match(reconcileSrc, /if \(instanceId !== callerInstanceId \|\| requestIds\.length === 0\) return;/u);
+  assert.match(reconcileSrc, /frameOnly:\s*true/u);
+  // Handoff forwards the source's true work site without letting `to.repo`/`to.pwd` shadow conflict detection.
+  assert.match(reconcileSrc, /const sourceRepository = metaStr\("remoteRepo"\) \?\? metaStr\("checkoutRepo"\);/u);
+});
+
+function createSelfReconfigureHarness(switchControl) {
+  const continuations = [];
+  const { port } = createFakePort({
+    facts: [
+      { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "Mac", model: "sonnet", effort: "low" },
+    ],
+  });
+  return {
+    continuations,
+    port: {
+      ...port,
+      ...(switchControl ? { switchControl } : {}),
+      async continueSelfReconfigure(input) {
+        continuations.push(input);
+      },
+    },
+  };
+}
+
+test("self-reconfigure triggers continueSelfReconfigure once with both switchRequestIds and never leaks internal fields", async () => {
+  let seq = 0;
+  const { port, continuations } = createSelfReconfigureHarness(async (input) => {
+    seq += 1;
+    return {
+      kind: "reconfigure",
+      target: input.target,
+      status: "queued",
+      instanceId: "ch:6",
+      detail: `${input.kind} -> ${input.value}`,
+      switchRequestId: `req-${seq}`,
+      changed: true,
+    };
+  });
+
+  const res = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:opus  effort:high",
+    port,
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.equal(continuations.length, 1);
+  assert.deepEqual(continuations[0], {
+    instanceId: "ch:6",
+    target: "antigravity:6",
+    requestIds: ["req-1", "req-2"],
+    summary: "model=opus, effort=high",
+  });
+  for (const entry of res.body.applied) {
+    assert.equal("switchRequestId" in entry, false);
+    assert.equal("changed" in entry, false);
+  }
+});
+
+test("failed, no-op, or goal-only reconfigure never triggers continueSelfReconfigure", async () => {
+  // Partial failure: model succeeds, effort fails -> must NOT auto-continue.
+  const partialFailHarness = createSelfReconfigureHarness(async (input) => (
+    input.kind === "effort"
+      ? { kind: "reconfigure", target: input.target, status: "error", detail: "effort unsupported" }
+      : {
+          kind: "reconfigure",
+          target: input.target,
+          status: "queued",
+          instanceId: "ch:6",
+          detail: `model -> ${input.value}`,
+          switchRequestId: "req-model",
+          changed: true,
+        }
+  ));
+  const partialFail = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:opus  effort:xhigh",
+    port: partialFailHarness.port,
+  });
+  assert.equal(partialFail.body.ok, false);
+  assert.equal(partialFailHarness.continuations.length, 0);
+
+  // No-op switch (changed: false) -> must NOT auto-continue.
+  const noOpHarness = createSelfReconfigureHarness(async (input) => ({
+    kind: "reconfigure",
+    target: input.target,
+    status: "applied",
+    instanceId: "ch:6",
+    detail: `${input.kind} -> ${input.value}`,
+    switchRequestId: "req-noop",
+    changed: false,
+  }));
+  const noOp = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:sonnet  effort:high",
+    port: noOpHarness.port,
+  });
+  assert.equal(noOp.body.ok, true);
+  assert.equal(noOpHarness.continuations.length, 0);
+
+  // Goal-only reconfigure -> must NOT auto-continue.
+  const goalOnlyHarness = createSelfReconfigureHarness();
+  const goalOnly = await reconcileChannelCollaborators({
+    declaration: '@antigravity:6  machine:Mac  model:sonnet  effort:low  goal:"ship tests"',
+    port: goalOnlyHarness.port,
+  });
+  assert.equal(goalOnly.body.ok, true);
+  assert.equal(goalOnlyHarness.continuations.length, 0);
 });

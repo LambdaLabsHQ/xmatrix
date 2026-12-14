@@ -8,7 +8,7 @@ import { connectorStripeAccountRepository } from "./connectors/credentials";
 import { listMailboxes, updateMailbox } from "./connectors/gmail-mailboxes";
 import { ProviderRequestError } from "./connectors/http";
 import { STRIPE_ACCOUNT_ID } from "./connectors/stripe-oauth";
-import { listXAccounts, removeXAccount } from "./connectors/x-accounts";
+import { connectXAccount, listXAccounts, removeXAccount, validateXOAuth1Credentials } from "./connectors/x-accounts";
 import { jsonErrors, readBoundedRequestBody, requestErrorStatus, requireAuth, requireHumanAuth } from "./index-shared";
 import type { Env } from "./types";
 
@@ -34,7 +34,7 @@ async function reconcileCollection(env: Env, spaceId: string, userId: string, pr
 }
 
 function registerAdminCollection(app: Hono<{ Bindings: Env }>, config: {
-  methods: ("GET" | "PUT" | "DELETE")[]; routes: string[]; agentDenied: string;
+  methods: ("GET" | "POST" | "PUT" | "DELETE")[]; routes: string[]; agentDenied: string;
   deniedError?: string; fallbackError: string;
   handle: (c: Context<{ Bindings: Env }>, user: AuthUser, spaceId: string) => Promise<Response>;
 }) {
@@ -71,12 +71,26 @@ export function registerConnectorAccountRoutes(app: Hono<{ Bindings: Env }>): vo
   });
 
   registerAdminCollection(app, {
-    methods: ["GET", "DELETE"],
+    methods: ["GET", "POST", "DELETE"],
     routes: [HUB_ROUTES.space_app_connection_x_accounts(":spaceId"), HUB_ROUTES.space_app_connection_x_account(":spaceId", ":accountId")],
     agentDenied: "A Space admin manages X accounts",
     fallbackError: "X accounts could not be managed",
     async handle(c, user, spaceId) {
       if (c.req.method === "GET") return c.json({ accounts: await listXAccounts(c.env, { spaceId, actorUserId: user.id }) }, 200, NO_STORE);
+      if (c.req.method === "POST") {
+        const body = await readJson(c.req.raw, 16_384);
+        if (body === "too_large") return c.json({ error: "Request is too large" }, 413);
+        if (body === "invalid") return c.json({ error: "Provide valid X OAuth 1.0a credentials" }, 400);
+        const expectedAccountId = typeof body.expectedAccountId === "string" && body.expectedAccountId.trim()
+          ? body.expectedAccountId.trim() : undefined;
+        if (expectedAccountId !== undefined && !/^[1-9][0-9]{0,19}$/u.test(expectedAccountId)) {
+          return c.json({ error: "Invalid X account ID" }, 400);
+        }
+        const credentials = validateXOAuth1Credentials(body);
+        const accounts = await connectXAccount(c.env, { spaceId, actorUserId: user.id, credentials, expectedAccountId });
+        await reconcileCollection(c.env, spaceId, user.id, "x", "x-account", accounts.length);
+        return c.json({ accounts }, 200, NO_STORE);
+      }
       const body = await readJson(c.req.raw, 512);
       if (body === "too_large") return c.json({ error: "Request is too large" }, 413);
       const id = c.req.param("accountId");

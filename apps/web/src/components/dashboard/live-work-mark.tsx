@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext } from "react";
+import type { AgentRegistrationSummary } from "@xmatrix/protocol";
 
 /**
  * Stops an Instance from its cursor popover or details surface. Provided by the
@@ -11,6 +12,7 @@ export type LiveWorkControls = Readonly<{
   stop: (instanceId: string) => void;
   stopping: ReadonlySet<string>;
   openTrace?: (instanceId: string) => void;
+  registrations?: readonly AgentRegistrationSummary[];
 }>;
 
 export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(null);

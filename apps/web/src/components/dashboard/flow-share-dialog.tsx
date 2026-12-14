@@ -1,14 +1,29 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, Users } from "lucide-react";
-import { publicSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
-import { CopyButton, ShareDialog, ShareRow } from "@/components/pages/page-chrome";
-import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
-import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
+import { Globe, Lock, Users } from "lucide-react";
+import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
+import { ShareDialog, ShareFooter } from "@/components/pages/page-chrome";
+import {
+  ShareAccessList,
+  ShareGuestBar,
+  SharePublicRows,
+  type ShareAccessChoice,
+  type ShareAccessLevel,
+} from "@/components/pages/page-share-readers";
+import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { absoluteChannelUrl } from "./channel-links";
+import {
+  absoluteChannelUrl,
+  channelShareSnapshotTag,
+  effectiveChannelShareState,
+  matchesChannelSnapshotBase,
+  syncChannelShareSnapshot,
+} from "./channel-links";
+
+type ChannelSharePatch = Partial<Pick<ChannelSnapshot, "publicId" | "publicSlug" | "published" | "mode">>;
 
 export interface FlowShareDialogProps {
   readonly open: boolean;
@@ -20,6 +35,19 @@ export interface FlowShareDialogProps {
   readonly spaces: SerializedSpace[];
   readonly admin: boolean;
   readonly canEdit: boolean;
+  readonly onChannelUpdated?: (
+    channelId: string,
+    patch: ChannelSharePatch,
+    matchesBase?: (current: ChannelSnapshot) => boolean,
+  ) => void;
+}
+
+function channelSharingQueryKey(userId: string, channel: ChannelSnapshot) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-sharing", [
+    channel.spaceId,
+    channel.id,
+    channelShareSnapshotTag(channel),
+  ]);
 }
 
 /**
@@ -38,99 +66,218 @@ export function FlowShareDialog({
   spaces,
   admin,
   canEdit,
+  onChannelUpdated,
 }: FlowShareDialogProps) {
   const queryClient = useQueryClient();
-  const queryKey = xmatrixQueryKeys.domain({ userId }, "channel-sharing", [channel.spaceId, channel.id]);
+  const [, setOverlayTick] = useState(0);
+  const effectiveShare = effectiveChannelShareState(channel);
+  const displayChannel: ChannelSnapshot =
+    effectiveShare.publicId === (channel.publicId ?? null)
+    && effectiveShare.publicSlug === (channel.publicSlug ?? null)
+    && effectiveShare.published === (Boolean(channel.published) && channel.mode === "open")
+    && effectiveShare.mode === channel.mode
+      ? channel
+      : {
+          ...channel,
+          publicId: effectiveShare.publicId,
+          publicSlug: effectiveShare.publicSlug,
+          published: effectiveShare.published,
+          mode: effectiveShare.mode,
+        };
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onChannelUpdatedRef = useRef(onChannelUpdated);
+  onChannelUpdatedRef.current = onChannelUpdated;
+  const applySharingState = (baseChannel: ChannelSnapshot, next: ChannelSharingState) => {
+    const patch: ChannelSharePatch = {
+      publicId: next.publicId ?? null,
+      publicSlug: next.publicSlug ?? null,
+      published: Boolean(next.published),
+      mode: next.mode,
+    };
+    const targetId = next.channelId || baseChannel.id;
+    const baseTag = channelShareSnapshotTag(baseChannel);
+    const patchedChannel: ChannelSnapshot = { ...baseChannel, id: targetId, ...patch };
+    const patchedTag = channelShareSnapshotTag(patchedChannel);
+    const currentChannel = channelRef.current;
+    const sameChannelStillActive = currentChannel.id === targetId;
+    if (sameChannelStillActive && !matchesChannelSnapshotBase(currentChannel, baseChannel)) {
+      if (patchedTag !== baseTag) {
+        queryClient.removeQueries({ queryKey: channelSharingQueryKey(userId, baseChannel), exact: true });
+      }
+      void queryClient.invalidateQueries({ queryKey: channelSharingQueryKey(userId, currentChannel), exact: true });
+      return;
+    }
+    if (patchedTag !== baseTag) {
+      queryClient.removeQueries({ queryKey: channelSharingQueryKey(userId, baseChannel), exact: true });
+    }
+    queryClient.setQueryData(channelSharingQueryKey(userId, patchedChannel), next);
+    if (onChannelUpdatedRef.current) {
+      onChannelUpdatedRef.current(targetId, patch, (item) => matchesChannelSnapshotBase(item, baseChannel));
+    } else {
+      syncChannelShareSnapshot(baseChannel, patch);
+      setOverlayTick((tick) => tick + 1);
+    }
+  };
+  const queryKey = channelSharingQueryKey(userId, displayChannel);
   const sharing = useQuery({
     queryKey,
     enabled: open && Boolean(token),
-    queryFn: ({ signal }) => pageApi.channelSharing(channel.id, token, signal).then((result) => result.sharing),
+    queryFn: ({ signal }) => {
+      const startedChannel = channel;
+      const startedDisplay = displayChannel;
+      const startedTag = channelShareSnapshotTag(startedDisplay);
+      return pageApi.channelSharing(startedChannel.id, token, signal).then((result) => {
+        if (
+          openRef.current
+          && channelRef.current.id === startedChannel.id
+          && matchesChannelSnapshotBase(channelRef.current, startedChannel)
+          && channelShareSnapshotTag(startedDisplay) === startedTag
+        ) {
+          applySharingState(startedChannel, result.sharing);
+        }
+        return result.sharing;
+      });
+    },
   });
   const state = sharing.data;
-  const settle = (next: ChannelSharingState) => {
-    queryClient.setQueryData(queryKey, next);
+  const settle = (targetChannel: ChannelSnapshot, next: ChannelSharingState) => {
+    applySharingState(targetChannel, next);
   };
 
   const space = spaces.find((item) => item.id === channel.spaceId);
   const memberCount = space?.members.length ?? 0;
-  const appLink = absoluteChannelUrl(channel, spaces);
-  const readerPath = `/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
-  const guestLink = `${appAddressOrigin()}${readerPath}`;
-  const publicLink = state?.publicId
-    ? `${siteAddressOrigin()}${publicSharePath("channel", {
-        publicId: state.publicId,
-        publicSlug: state.publicSlug,
-        title: channel.name,
-      })}`
-    : `${siteAddressOrigin()}${readerPath}`;
-  const restricted = (state?.mode ?? channel.mode) === "closed";
-  const published = Boolean(state?.published);
+  const restricted = (state?.mode ?? displayChannel.mode) === "closed";
+  const published = Boolean(state?.published ?? displayChannel.published) && !restricted;
+  const publicHistoryEnabled = Boolean(state?.publicHistoryEnabled) && published && !restricted;
+  const resolvedPublicId = state?.publicId ?? displayChannel.publicId ?? null;
+  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (displayChannel.publicSlug ?? null);
+  const buildFlowShareLink = (id: string | null, slug: string | null, pub: boolean) =>
+    id
+      ? `${siteAddressOrigin()}${unifiedSharePath("channel", {
+          publicId: id,
+          publicSlug: slug,
+          title: channel.name,
+          published: pub && !restricted,
+        })}`
+      : absoluteChannelUrl(channel, spaces);
+  const shareLink = buildFlowShareLink(resolvedPublicId, resolvedPublicSlug, published);
+  const waitingForPublicId = !resolvedPublicId && sharing.isPending;
+  const resolveCopyLink = !resolvedPublicId
+    ? async () => {
+        const result = await sharing.refetch();
+        if (result.isError) return null;
+        const fresh = result.data;
+        const freshRestricted = (fresh?.mode ?? channel.mode) === "closed";
+        const freshId = fresh?.publicId ?? channel.publicId ?? null;
+        const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (channel.publicSlug ?? null);
+        const freshPublished = Boolean(fresh?.published ?? channel.published) && !freshRestricted;
+        return buildFlowShareLink(freshId, freshSlug, freshPublished);
+      }
+    : undefined;
 
-  const readers = (
-    <>
-      <ShareRow
-        icon={restricted ? Lock : Users}
-        title={restricted ? "Private channel" : "Everyone in this Space"}
-        detail={restricted
-          ? "Only members added to this channel."
-          : `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`}
-      >
-        <CopyButton text={appLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
-      </ShareRow>
-      {admin && (
-        <>
-          <ShareGuestSection
-            guests={state?.guests ?? []}
-            ready={Boolean(state)}
-            publicLink={guestLink}
-            onAdd={(emails) => pageApi.channelAddGuests(channel.id, token, emails).then((result) => {
-              settle(result.sharing);
-              return result;
-            })}
-            onRemove={(email) => pageApi.channelRemoveGuest(channel.id, token, email).then((result) => {
-              settle(result.sharing);
-            })}
-            addErrorAction="Couldn't share this page"
-            removeErrorAction="Couldn't stop sharing this page"
-          />
-          <SharePublicSection
-            published={published}
-            restricted={restricted}
-            restrictedDetail="A private channel stays in the Space."
-            toggleLabel="Anyone with the link can read this flow"
-            failureAction="Couldn't change who can read this page"
-            publicLink={publicLink}
-            publicId={state?.publicId}
-            publicSlug={state?.publicSlug}
-            openTitle="Open the public flow"
-            warningText="Public: anyone with the link sees this flow and its updates."
-            onToggle={() => pageApi.channelPublish(channel.id, token, !published).then((result) => {
-              settle(result.sharing);
-            })}
-            onSaveSlug={(slug) => pageApi.channelSetPublicSlug(channel.id, token, slug).then((result) => {
-              settle(result.sharing);
-            })}
-          />
-        </>
-      )}
-    </>
-  );
+  const peopleDetail = `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`;
+  const accessLevel: ShareAccessLevel = restricted ? "restricted" : published ? "public" : "space";
+  const spaceDetail = `Everyone in this Space · ${peopleDetail}`;
+  const publicDetail = "Anyone with the link sees this flow and its updates";
+  const publicBody = admin && published && !restricted ? (
+    <SharePublicRows
+      publicLink={shareLink}
+      publicId={resolvedPublicId}
+      publicSlug={resolvedPublicSlug}
+      publicHistoryEnabled={publicHistoryEnabled}
+      openTitle="Preview the public flow"
+      failureAction="Couldn't change who can read this page"
+      onSaveSlug={(slug) => {
+        const targetChannel = channel;
+        return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
+      onTogglePublicHistory={(enabled) => {
+        const targetChannel = channel;
+        return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
+    />
+  ) : null;
+
+  const accessOptions: readonly ShareAccessChoice<ShareAccessLevel>[] = admin && !restricted
+    ? [
+        { value: "space", label: "Space only", detail: spaceDetail, icon: Users },
+        { value: "public", label: "Public", detail: publicDetail, icon: Globe, body: publicBody },
+      ]
+    : [
+        restricted
+          ? { value: "restricted", label: "Private channel", detail: "Only members added to this channel", icon: Lock }
+          : published
+            ? { value: "public", label: "Public", detail: publicDetail, icon: Globe }
+            : { value: "space", label: "Space only", detail: spaceDetail, icon: Users },
+      ];
 
   return (
     <ShareDialog
       open={open}
       anchor={anchor}
       onClose={onClose}
-      readers={readers}
+      readers={(rulesSlot) => (
+        <>
+          {admin && (
+            <ShareGuestBar
+              guests={state?.guests ?? []}
+              ready={Boolean(state)}
+              onAdd={(emails) => {
+                const targetChannel = channel;
+                return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
+                  settle(targetChannel, result.sharing);
+                  return result;
+                });
+              }}
+              onRemove={(email) => {
+                const targetChannel = channel;
+                return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
+                  settle(targetChannel, result.sharing);
+                });
+              }}
+              addErrorAction="Couldn't share this page"
+              removeErrorAction="Couldn't stop sharing this page"
+            />
+          )}
+          <ShareAccessList
+            level={accessLevel}
+            failureAction="Couldn't change who can read this page"
+            options={accessOptions}
+            onChange={admin && !restricted ? (next) => {
+              const targetChannel = channel;
+              return pageApi.channelPublish(targetChannel.id, token, next === "public").then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            } : undefined}
+          />
+          {rulesSlot}
+          <ShareFooter
+            text={shareLink}
+            busy={waitingForPublicId}
+            disabled={waitingForPublicId}
+            onResolveText={resolveCopyLink}
+            previewUrl={published && !restricted ? `${shareLink}?preview=1` : null}
+            previewTitle="Preview the public flow"
+          />
+        </>
+      )}
       canPublish={false}
       canEdit={canEdit}
       suggestOnly={state?.agentSuggestOnly}
       rulesPage={undefined}
-      onToggleSuggestOnly={() =>
-        pageApi.channelSuggestOnly(channel.id, token, !state?.agentSuggestOnly).then((result) => {
-          settle(result.sharing);
-        })
-      }
+      onToggleSuggestOnly={() => {
+        const targetChannel = channel;
+        return pageApi.channelSuggestOnly(targetChannel.id, token, !state?.agentSuggestOnly).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
       onToggleRulesPage={() => Promise.resolve()}
     />
   );

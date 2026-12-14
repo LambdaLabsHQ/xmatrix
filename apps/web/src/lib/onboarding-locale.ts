@@ -17,6 +17,9 @@ function subscribe(onChange: () => void): () => void {
   return () => window.removeEventListener("languagechange", onChange);
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_LANGUAGE = () => "";
+
 function browserLanguage(): string {
   return navigator.languages?.[0] ?? navigator.language ?? "";
 }
@@ -53,6 +56,13 @@ export function useOnboardingCopy(spaceId: string | null | undefined, token: str
 export const ReaderLocaleContext = createContext<OnboardingLocale | null>(null);
 
 export function useReaderLocale(): OnboardingLocale {
-  const browser = useBrowserOnboardingLocale();
-  return useContext(ReaderLocaleContext) ?? browser;
+  const fromContext = useContext(ReaderLocaleContext);
+  const browser = onboardingLocale(
+    useSyncExternalStore(
+      fromContext ? NOOP_SUBSCRIBE : subscribe,
+      fromContext ? EMPTY_LANGUAGE : browserLanguage,
+      EMPTY_LANGUAGE,
+    ),
+  );
+  return fromContext ?? browser;
 }

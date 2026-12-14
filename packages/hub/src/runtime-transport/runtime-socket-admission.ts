@@ -59,7 +59,7 @@ export function closedIfRefused(socket: WebSocket, admit: RuntimeSocketAdmit | u
 /** Answers and closes a connect this cell refused. */
 export function refuseConnect(
   sockets: {
-    send(ws: WebSocket, message: never): void;
+    sendOutput(ws: WebSocket, message: never): boolean;
     sendFailure(ws: WebSocket, requestId: string | undefined, error: unknown, fallback: string): void;
     remove(ws: WebSocket): void;
   },
@@ -69,7 +69,7 @@ export function refuseConnect(
   fallback: string,
 ): void {
   if (admission === "upgrade_required") {
-    sockets.send(ws, { type: "error", requestId, message: "Client upgrade required" } as never);
+    sockets.sendOutput(ws, { type: "error", requestId, message: "Client upgrade required" } as never);
   } else {
     sockets.sendFailure(ws, requestId, new RuntimeClientOperationError("runtime_cell_foreign"), fallback);
   }

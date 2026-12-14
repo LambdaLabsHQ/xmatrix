@@ -25,9 +25,9 @@ const connected = (harnesses, registeredHarnesses = []) => status({
 
 test("the command carries only the setup id, per platform", () => {
   assert.equal(setupInstallCommand(INTENT, "unix"),
-    `curl -fsSL https://xmatrix.sh/install.sh | bash -s -- --connect ${INTENT}`);
+    `curl -fsSL https://xmatrix.page/install.sh | bash -s -- --connect ${INTENT}`);
   assert.equal(setupInstallCommand(INTENT, "windows"),
-    `$env:XMATRIX_CONNECT='${INTENT}'; irm https://xmatrix.sh/install.ps1 | iex`);
+    `$env:XMATRIX_CONNECT='${INTENT}'; irm https://xmatrix.page/install.ps1 | iex`);
   assert.equal(defaultInstallPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "windows");
   assert.equal(defaultInstallPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)"), "unix");
 });

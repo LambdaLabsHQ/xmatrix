@@ -1,0 +1,1 @@
+xMatrix 5.1.1 delivers the Desktop release with dual `xmatrix.sh` / `xmatrix.page` and `auth.xmatrix.page` trust for the upcoming workspace domain migration, updated `xmatrix.page` documentation and release-notes links, and the aligned `5.1.1` CLI bundle.

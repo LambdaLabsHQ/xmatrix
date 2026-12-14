@@ -5,54 +5,16 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   EMPTY_COMPOSER_PASTE_SENTINEL,
   captureDismissedCompletion,
+  capturePassiveSummonDismissal,
   composerCompletionHandlesKeyDown,
-  composerDraftCursor,
-  composerPointerFocusSelection,
-  emptyPasteAnchorSelection,
   isCompletionDismissed,
-  isComposerImeBeforeInput,
   scheduleTextareaSelection,
   stripEmptyPasteSentinel,
 } = require("./composer-caret.ts");
 const { isImeKeyDown } = require("../../lib/ime-keydown.ts");
 
-test("empty composer paste anchor keeps a collapsed caret instead of selecting the sentinel", () => {
-  assert.equal(EMPTY_COMPOSER_PASTE_SENTINEL.length, 1);
-  assert.deepEqual(emptyPasteAnchorSelection(0), { start: 0, end: 0 });
-  assert.notDeepEqual(
-    emptyPasteAnchorSelection(0),
-    { start: 0, end: EMPTY_COMPOSER_PASTE_SENTINEL.length },
-    "selecting the zero-width sentinel reproduces the focused-without-visible-caret state"
-  );
-});
-
-test("composer shell focus places the caret at real draft position when the textarea contains only the sentinel", () => {
-  assert.deepEqual(
-    composerPointerFocusSelection({
-      draftLength: 0,
-      textareaValueLength: EMPTY_COMPOSER_PASTE_SENTINEL.length,
-    }),
-    { start: 0, end: 0 }
-  );
-});
-
-test("composer shell focus still moves to the end for real draft text", () => {
-  assert.deepEqual(
-    composerPointerFocusSelection({
-      draftLength: 5,
-      textareaValueLength: 5,
-    }),
-    { start: 5, end: 5 }
-  );
-});
-
 test("composer paste handling strips sentinel characters before inserting text", () => {
   assert.equal(stripEmptyPasteSentinel(`${EMPTY_COMPOSER_PASTE_SENTINEL}hello`), "hello");
-});
-
-test("composer input cursor excludes the empty-paste sentinel on either side of typed text", () => {
-  assert.equal(composerDraftCursor(`@${EMPTY_COMPOSER_PASTE_SENTINEL}`, 1), 1);
-  assert.equal(composerDraftCursor(`${EMPTY_COMPOSER_PASTE_SENTINEL}@`, 2), 1);
 });
 
 /** Run `check` with a window whose next animation frame runs only when `runFrame` is called. */
@@ -129,12 +91,6 @@ test("a delayed selection applies while its textarea and value are still current
   });
 });
 
-test("composer IME beforeinput detection recognizes composition text", () => {
-  assert.equal(isComposerImeBeforeInput({ inputType: "insertCompositionText" }), true);
-  assert.equal(isComposerImeBeforeInput({ isComposing: true }), true);
-  assert.equal(isComposerImeBeforeInput({ inputType: "insertText" }), false);
-});
-
 test("IME keydown detection covers browsers that only report the IME key code", () => {
   assert.equal(isImeKeyDown({ isComposing: true }), true);
   assert.equal(isImeKeyDown({ keyCode: 229 }), true);
@@ -206,5 +162,45 @@ test("scoped completion dismissal stays closed while typing prose after a summon
   assert.equal(
     isCompletionDismissed(mentionDismissed, { slashStart: null, referenceStart: null, mentionStart: 8, summonContinuation: null }),
     false,
+  );
+});
+
+test("passive IME summon dismissal hides only the trailing-space list and never blocks subsequent value completion", () => {
+  const trailingSpaceCtx = {
+    slashStart: null,
+    referenceStart: null,
+    mentionStart: null,
+    summonContinuation: { start: 0, text: "@antigravity repo:owner/xmatrix" },
+    passiveSummonContinuation: true,
+  };
+  const passiveDismissed = capturePassiveSummonDismissal(trailingSpaceCtx);
+  assert.deepEqual(passiveDismissed, {
+    kind: "summon-passive",
+    start: 0,
+    text: "@antigravity repo:owner/xmatrix",
+  });
+
+  // Still hidden while on the trailing space with no value typed.
+  assert.equal(isCompletionDismissed(passiveDismissed, trailingSpaceCtx), true);
+
+  // Once IME commits a value word (e.g. `Lap`, `high`, `高`), `passiveSummonContinuation` is false so value completion opens.
+  assert.equal(
+    isCompletionDismissed(passiveDismissed, {
+      ...trailingSpaceCtx,
+      mentionStart: 32,
+      passiveSummonContinuation: false,
+    }),
+    false,
+  );
+
+  // Explicit Escape/Space dismissal still suppresses value/prose words on that same summon.
+  const explicitDismissed = captureDismissedCompletion(trailingSpaceCtx);
+  assert.equal(
+    isCompletionDismissed(explicitDismissed, {
+      ...trailingSpaceCtx,
+      mentionStart: 32,
+      passiveSummonContinuation: false,
+    }),
+    true,
   );
 });

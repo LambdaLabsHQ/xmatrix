@@ -151,15 +151,19 @@ test("consecutive stalled turns without recovery update one living notice in pla
   assert.match(updatedNotices[0].body, /across 2 turns\./u);
 
   // Transitioning to idle settles running evaluation traces once (not on repeated idle heartbeats).
+  const idleAt = Date.now();
   await port.execute(session, {
     type: "presence_update",
     status: "idle",
-    runtimeState: { status: "idle", updatedAtMillis: Date.now() },
+    runtimeState: { status: "idle", updatedAtMillis: idleAt },
   });
+  // Mirror AgentInstanceRuntimeTransport.dispatch updating the hibernated session state after execute().
+  session.run.instanceStatus = "idle";
+  session.presentation = { runtimeState: { status: "idle", updatedAtMillis: idleAt } };
   await port.execute(session, {
     type: "presence_update",
     status: "idle",
-    runtimeState: { status: "idle", updatedAtMillis: Date.now() + 1000 },
+    runtimeState: { status: "idle", updatedAtMillis: idleAt + 1000 },
   });
   assert.equal(settledCalls.length, 1, "idle transition settles running traces once per idle stretch");
 
@@ -188,4 +192,24 @@ test("consecutive stalled turns without recovery update one living notice in pla
   await openInProgressTrace("req-eval-2", "eval-2");
   await port.disconnected(session);
   assert.equal(settledCalls.length, 2, "disconnect settles open evaluation traces");
+});
+
+test("rehydrated busy session settles running evaluation traces on idle even without in-memory trace history (post-DO-hibernation)", async () => {
+  const settledCalls = [];
+  const { port } = recordingAgentInstancePort({
+    async settleEvaluationTracesForInstance(input) {
+      settledCalls.push(input);
+      return [];
+    },
+  });
+  const session = channelInstanceSession();
+  session.run.instanceStatus = "busy";
+  session.presentation = { runtimeState: { status: "running", activeChannelId: "channel", activeMessageId: "m-1" } };
+
+  await port.execute(session, {
+    type: "presence_update",
+    status: "idle",
+    runtimeState: { status: "idle", updatedAtMillis: Date.now() },
+  });
+  assert.equal(settledCalls.length, 1, "busy -> idle settles DB running traces without relying on volatile in-memory state");
 });

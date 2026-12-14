@@ -287,14 +287,21 @@ const LANGUAGE_NAMES: Record<string, string> = {
   py: "Python", python: "Python", rb: "Ruby", ruby: "Ruby", go: "Go", golang: "Go", rs: "Rust", rust: "Rust",
   swift: "Swift", kotlin: "Kotlin", kt: "Kotlin", java: "Java", c: "C", cpp: "C++", php: "PHP",
   sql: "SQL", diff: "Diff", patch: "Diff", css: "CSS", html: "HTML", xml: "XML", svg: "SVG",
-  md: "Markdown", markdown: "Markdown", norn: "Norn", dockerfile: "Dockerfile", docker: "Dockerfile", text: "Text", txt: "Text",
+  md: "Markdown", markdown: "Markdown", mermaid: "Mermaid", mmd: "Mermaid", norn: "Norn", dockerfile: "Dockerfile", docker: "Dockerfile", text: "Text", txt: "Text",
 };
 const TERMINAL_LANGUAGES = new Set(["bash", "sh", "shell", "zsh", "console", "shellsession", "powershell", "ps1", "fish"]);
 const DATA_LANGUAGES = new Set(["json", "jsonc", "yaml", "yml", "toml", "ini"]);
+const DIAGRAM_LANGUAGES = new Set(["mermaid", "mmd"]);
 
-/** How a fence's language reads above its code: a proper name, and whether it is a terminal, data or source. */
-export function codeLanguageLabel(language: string): { name: string; kind: "terminal" | "data" | "source" } {
+/** How a fence's language reads above its code: a proper name, and whether it is a terminal, data, diagram, or source. */
+export function codeLanguageLabel(language: string): { name: string; kind: "terminal" | "data" | "diagram" | "source" } {
   const key = language.toLowerCase();
-  const kind = TERMINAL_LANGUAGES.has(key) ? "terminal" : DATA_LANGUAGES.has(key) ? "data" : "source";
+  const kind = TERMINAL_LANGUAGES.has(key)
+    ? "terminal"
+    : DATA_LANGUAGES.has(key)
+      ? "data"
+      : DIAGRAM_LANGUAGES.has(key)
+        ? "diagram"
+        : "source";
   return { name: LANGUAGE_NAMES[key] ?? language, kind };
 }

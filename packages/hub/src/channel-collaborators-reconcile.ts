@@ -5,15 +5,15 @@ import {
 } from "@xmatrix/core-mbt";
 import type { InstanceBirthplace } from "@xmatrix/db";
 import {
+  agentPresetById,
+  agentPresetForLauncher,
   collaboratorFactsFromPresence,
   diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   hasBirthplaceDeclarationCandidates,
-  parseCollaboratorDeclaration,
-  planBirthplaceStopMutation,
-  rewriteBirthplaceSummonExpression,
+  parseCollaboratorReconcileDeclaration,
   type AutoLaunchTags,
   type BirthplaceLiveInstance,
   type BirthplaceRewriteMode,
@@ -25,10 +25,9 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { channelMessageCommand } from "./channel-messages";
+import { publishChannelPresenceChanged } from "./channel-live-judgment";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
-import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
@@ -48,7 +47,22 @@ export interface ChannelCollaboratorReconcilePort {
     target: string;
     kind: "model" | "effort";
     value: string;
-  }): Promise<CollaboratorReconcileActionResult>;
+  }): Promise<CollaboratorReconcileActionResult & {
+    readonly switchRequestId?: string;
+    readonly changed?: boolean;
+  }>;
+  /**
+   * Auto-continue an Agent Instance in the same process/session after it
+   * reconfigured its own model or effort declaratively. Only invoked when all
+   * requested control switches in the reconfigure action succeeded and at least
+   * one switch actually changed configuration.
+   */
+  continueSelfReconfigure?(input: {
+    instanceId: string;
+    target: string;
+    requestIds: string[];
+    summary: string;
+  }): Promise<void>;
   setGoal(input: {
     target: string;
     goal: string | null;
@@ -56,6 +70,7 @@ export interface ChannelCollaboratorReconcilePort {
   handoff(input: {
     target: string;
     ordinal: number;
+    instanceId?: string;
     to: CollaboratorFact;
   }): Promise<CollaboratorReconcileActionResult>;
   stop(input: {
@@ -136,6 +151,7 @@ async function executeCollaboratorActions(
         const result = await port.handoff({
           target: action.target,
           ordinal: action.ordinal,
+          ...(action.instanceId ? { instanceId: action.instanceId } : {}),
           to: action.to,
         });
         applied.push(result);
@@ -170,21 +186,30 @@ async function executeCollaboratorActions(
         let appliedEffort: string | null | undefined;
         let appliedGoal: string | null | undefined;
         let resolvedInstanceId = action.instanceId;
+        const switchedRequestIds: string[] = [];
+        const switchedSummaries: string[] = [];
+        let anyControlFailed = false;
 
         if (action.model !== undefined) {
           if (action.model === null) {
             appliedModel = null;
             applied.push({ kind: "reconfigure", target: action.target, status: "applied", detail: "model cleared" });
           } else {
-            const result = await port.switchControl({
+            const { switchRequestId, changed, ...wireResult } = await port.switchControl({
               target: action.target,
               kind: "model",
               value: action.model,
             });
-            applied.push(result);
-            if (result.status !== "error") {
+            applied.push(wireResult);
+            if (wireResult.status !== "error") {
               appliedModel = action.model;
-              if (result.instanceId) resolvedInstanceId = result.instanceId;
+              if (wireResult.instanceId) resolvedInstanceId = wireResult.instanceId;
+              if (switchRequestId && changed !== false) {
+                switchedRequestIds.push(switchRequestId);
+                switchedSummaries.push(`model=${action.model}`);
+              }
+            } else {
+              anyControlFailed = true;
             }
           }
         }
@@ -193,15 +218,21 @@ async function executeCollaboratorActions(
             appliedEffort = null;
             applied.push({ kind: "reconfigure", target: action.target, status: "applied", detail: "effort cleared" });
           } else {
-            const result = await port.switchControl({
+            const { switchRequestId, changed, ...wireResult } = await port.switchControl({
               target: action.target,
               kind: "effort",
               value: action.effort,
             });
-            applied.push(result);
-            if (result.status !== "error") {
+            applied.push(wireResult);
+            if (wireResult.status !== "error") {
               appliedEffort = action.effort;
-              if (result.instanceId) resolvedInstanceId = result.instanceId;
+              if (wireResult.instanceId) resolvedInstanceId = wireResult.instanceId;
+              if (switchRequestId && changed !== false) {
+                switchedRequestIds.push(switchRequestId);
+                switchedSummaries.push(`effort=${action.effort}`);
+              }
+            } else {
+              anyControlFailed = true;
             }
           }
         }
@@ -232,6 +263,19 @@ async function executeCollaboratorActions(
               ...(appliedEffort !== undefined ? { effort: appliedEffort } : {}),
               ...(appliedGoal !== undefined ? { goal: appliedGoal } : {}),
             },
+          }).catch(() => null);
+        }
+        if (
+          !anyControlFailed &&
+          switchedRequestIds.length > 0 &&
+          resolvedInstanceId &&
+          typeof port.continueSelfReconfigure === "function"
+        ) {
+          await port.continueSelfReconfigure({
+            instanceId: resolvedInstanceId,
+            target: action.target,
+            requestIds: switchedRequestIds,
+            summary: switchedSummaries.join(", "),
           }).catch(() => null);
         }
         break;
@@ -592,15 +636,23 @@ export async function reconcileChannelCollaboratorAction(input: {
 
   let reconcileAction: CollaboratorReconcileAction;
   switch (action.kind) {
-    case "handoff":
+    case "handoff": {
+      const toSpec = action.to && typeof action.to === "object"
+        ? {
+            ...action.to,
+            agent: typeof action.to.agent === "string" && action.to.agent.trim() ? action.to.agent.trim() : "auto",
+            ordinal: action.to.ordinal ?? effectiveOrdinal,
+          }
+        : { agent: "auto", ordinal: effectiveOrdinal };
       reconcileAction = {
         kind: "handoff",
         target: effectiveTarget,
         ordinal: effectiveOrdinal,
         ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
-        to: action.to,
+        to: toSpec,
       };
       break;
+    }
     case "reconfigure":
       reconcileAction = {
         kind: "reconfigure",
@@ -626,6 +678,8 @@ export async function reconcileChannelCollaboratorAction(input: {
 
 export async function reconcileChannelCollaborators(input: {
   declaration: string;
+  /** Authenticated Run of this Channel only. Never supplied by the body. */
+  selfInstanceId?: string;
   port: ChannelCollaboratorReconcilePort;
 }): Promise<ReconcileChannelCollaboratorsResult> {
   if (input.declaration.length > MAX_DECLARATION_CHARS) {
@@ -639,7 +693,7 @@ export async function reconcileChannelCollaborators(input: {
     };
   }
 
-  const parsed = parseCollaboratorDeclaration(input.declaration);
+  const parsed = parseCollaboratorReconcileDeclaration(input.declaration);
   if (parsed.errors.length > 0) {
     return {
       status: 400,
@@ -655,7 +709,18 @@ export async function reconcileChannelCollaborators(input: {
   const current = await input.port.readCurrentFacts();
   if (!current.canWrite) return channelWriteForbidden("edit");
 
-  const diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
+  // A full declaration removes omitted slots. A self change must never
+  // include peers in either side of the diff, even when they just joined.
+  let diff;
+  if (parsed.scope === "self") {
+    const self = input.selfInstanceId && current.facts.find(fact => fact.instanceId === input.selfInstanceId);
+    if (!self || !self.ordinal) {
+      return { status: 403, body: { ok: false, applied: [], error: "Self settings require a resident Agent Run in this Channel" } };
+    }
+    diff = diffCollaboratorDeclarations([self], [{ ...self, ...parsed.settings }]);
+  } else {
+    diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
+  }
   if (diff.errors.length > 0) {
     return {
       status: 400,
@@ -703,14 +768,29 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message.trim() : fallback;
 }
 
+function errorCodeOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.trim() ? code.trim() : undefined;
+}
+
+export function resolveHandoffHarness(agent: string): string | undefined {
+  const trimmed = agent.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return undefined;
+  return agentPresetById(trimmed.toLowerCase())?.id ?? agentPresetForLauncher(trimmed)?.id ?? trimmed;
+}
+
 /** Hub Authority adapter wiring pure collaborator diffs to existing Runtime primitives. */
 export function createChannelCollaboratorReconcilePort(input: {
   env: Env;
   channelId: string;
   actorUserId: string;
   requestId: string;
+  /** Set when an active Agent Run reconciles collaborators itself; scopes in-process self-reconfigure continuation. */
+  callerInstanceId?: string;
 }): ChannelCollaboratorReconcilePort {
   const { env, channelId, actorUserId, requestId } = input;
+  const callerInstanceId = input.callerInstanceId?.trim() || undefined;
   const sourceMessageId = `collaborators-reconcile:${requestId}`.slice(0, 180);
   const principal = { kind: "user" as const, id: actorUserId };
 
@@ -777,13 +857,23 @@ export function createChannelCollaboratorReconcilePort(input: {
           actorUserId,
           sourceMessageId: `${sourceMessageId}:${kind}:${target}`.slice(0, 200),
         });
-        const outcome = await controlPort.switchControl({ channelId, target, kind, value });
+        const outcome = await controlPort.switchControl({
+          channelId,
+          target,
+          kind,
+          value,
+          ...(callerInstanceId ? { includeSwitchReceipt: true } : {}),
+        });
         if (outcome.status === "switched") {
+          const changed = Boolean(outcome.nextTurn) ||
+            !outcome.previousValue ||
+            outcome.previousValue.toLowerCase() !== outcome.selected.toLowerCase();
           return {
             kind: "reconfigure",
             target,
             status: outcome.nextTurn || outcome.onWake ? "queued" : "applied",
             ...(outcome.instanceId ? { instanceId: outcome.instanceId } : {}),
+            ...(!outcome.onWake && outcome.switchRequestId ? { switchRequestId: outcome.switchRequestId, changed } : {}),
             detail: outcome.summary || `${kind} -> ${outcome.selected}`,
           };
         }
@@ -806,6 +896,27 @@ export function createChannelCollaboratorReconcilePort(input: {
         };
       }
     },
+
+    ...(callerInstanceId
+      ? {
+          async continueSelfReconfigure({ instanceId, requestIds, summary }) {
+            // Only auto-continue the calling Agent Instance itself — never wake
+            // another Agent or a human-edited collaborator.
+            if (instanceId !== callerInstanceId || requestIds.length === 0) return;
+            const controlPort = createProductAgentControlAuthorityPort({
+              env,
+              actorUserId,
+              sourceMessageId: `${sourceMessageId}:self-continue:${instanceId}`.slice(0, 200),
+            });
+            await controlPort.continueTurn?.(channelId, {
+              instanceId,
+              requestIds,
+              frameOnly: true,
+              body: `Your in-process configuration switch (${summary}) is now active in this same session. Continue and complete the unfinished task without repeating the switch or duplicating what you already wrote.`,
+            });
+          },
+        }
+      : {}),
 
     async setGoal({ target, goal }) {
       try {
@@ -845,7 +956,7 @@ export function createChannelCollaboratorReconcilePort(input: {
       }
     },
 
-    async handoff({ target, ordinal, to }) {
+    async handoff({ target, ordinal, instanceId, to }) {
       try {
         const agentName = target.replace(/:[1-9]\d*$/u, "");
         const mentionPort = createProductAgentMentionAuthorityPort({
@@ -857,18 +968,28 @@ export function createChannelCollaboratorReconcilePort(input: {
           channelId,
           agentName,
           channelInstanceId: ordinal,
+          ...(instanceId ? { instanceId } : {}),
         });
         if (!source) {
-          return { kind: "handoff", target, status: "error", detail: `No handoff source found for @${target}` };
+          return {
+            kind: "handoff",
+            target,
+            status: "error",
+            code: "lifecycle_source_not_found",
+            detail: `No handoff source found for @${target}`,
+          };
         }
         const tags = launchTagsFromFact(to);
         delete tags.harness;
+        const successorHarness = resolveHandoffHarness(to.agent);
         const metaStr = (key: string) =>
           typeof source.metadata[key] === "string" && (source.metadata[key] as string).trim()
             ? (source.metadata[key] as string).trim()
             : undefined;
-        const repository = to.repo ?? metaStr("remoteRepo") ?? metaStr("checkoutRepo");
-        const directory = to.pwd ?? (!repository && !metaStr("managedWorkspaceKey") ? source.workspace?.canonicalCwd : undefined);
+        const sourceRepository = metaStr("remoteRepo") ?? metaStr("checkoutRepo");
+        const sourceDirectory = !sourceRepository && !metaStr("managedWorkspaceKey")
+          ? source.workspace?.canonicalCwd
+          : undefined;
         const birthplace = await runtimeRepository(env).findInstanceBirthplace({
           requestId: `collab-handoff-birthplace:${requestId}:${ordinal}`.slice(0, 200),
           channelId,
@@ -884,10 +1005,10 @@ export function createChannelCollaboratorReconcilePort(input: {
           sourceMessageId: handoffSourceMessageId,
           sourceRunId: source.runId,
           sourceInstanceId: source.instanceId,
-          sourceAddress: `@${target}`,
-          ...(to.agent.toLowerCase() !== "auto" ? { harness: to.agent } : {}),
+          sourceAddress: `@${source.agentName}:${ordinal}`,
+          ...(successorHarness ? { harness: successorHarness } : {}),
           request: to.goal ? `/goal ${to.goal}` : "",
-          ...(repository ? { repository } : directory ? { directory } : {}),
+          ...(sourceRepository ? { repository: sourceRepository } : sourceDirectory ? { directory: sourceDirectory } : {}),
           ...(source.launchMachineId ? { preferredMachine: source.launchMachineId } : {}),
           ...(Object.keys(tags).length > 0 ? { tags } : {}),
         });
@@ -899,10 +1020,12 @@ export function createChannelCollaboratorReconcilePort(input: {
           detail: result.agentName,
         };
       } catch (error) {
+        const code = errorCodeOf(error);
         return {
           kind: "handoff",
           target,
           status: "error",
+          ...(code ? { code } : {}),
           detail: errorMessage(error, `Failed to hand off @${target}`),
         };
       }
@@ -955,7 +1078,11 @@ export function createChannelCollaboratorReconcilePort(input: {
           };
         }
         if (intervention.stopResting) {
-          const stopped = await intervention.stopResting(channelId, { mention: target, exclude: [] });
+          const stopped = await intervention.stopResting(channelId, {
+            mention: target,
+            ...(instanceId ? { instanceId } : {}),
+            exclude: [],
+          });
           if (stopped.length > 0) {
             await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch(() => null);
             return {
@@ -966,10 +1093,21 @@ export function createChannelCollaboratorReconcilePort(input: {
             };
           }
         }
+        // The Instance is already terminal/offline in Authority, yet the caller
+        // still attempted to stop it (typically because a client holds a stale
+        // resident record). Re-push its authoritative terminal record now so
+        // every connected viewer retires the ghost immediately.
+        const reconcileInstanceId = instanceId?.trim() || (ordinal !== undefined ? `${channelId}:${ordinal}` : undefined);
+        await publishChannelPresenceChanged(
+          env,
+          channelId,
+          reconcileInstanceId ? [reconcileInstanceId] : [],
+        ).catch(() => null);
         return {
           kind: "stop",
           target,
           status: "skipped",
+          ...(reconcileInstanceId ? { instanceId: reconcileInstanceId } : {}),
           detail: `@${target} is already offline`,
         };
       } catch (error) {
@@ -1127,65 +1265,6 @@ export function createChannelCollaboratorReconcilePort(input: {
       }
     },
 
-    async syncBirthplace({ instanceId, target, ordinal, mode }) {
-      const birthplace = await runtimeRepository(env).findInstanceBirthplace({
-        requestId: `collab-birthplace-find:${requestId}:${ordinal}`.slice(0, 200),
-        channelId,
-        ...(instanceId ? { instanceId } : {}),
-        ordinal,
-      });
-      if (!birthplace) return null;
-      const block = await postgresReadCollaborativeChannelBlock(env, {
-        channelId,
-        blockId: birthplace.sourceMessageId,
-        principal,
-      }).catch(() => null);
-      if (!block) return null;
-      const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
-      if (mode.kind === "remove") {
-        const stopPlan = planBirthplaceStopMutation(block.body, {
-          ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-          agentName,
-          ordinal,
-        });
-        if (stopPlan.kind === "keep_unchanged") {
-          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-        }
-        // Never auto-delete the host document block: surgically remove only the declaration span in place.
-        await channelMessageCommand(env, channelId, "edit-message", {
-          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-          messageId: birthplace.sourceMessageId,
-          channelId,
-          body: stopPlan.body,
-          baseBody: block.body,
-          notifyAgents: false,
-          skipLaunchDispatch: true,
-          principal,
-        });
-        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-      }
-      const nextBody = rewriteBirthplaceSummonExpression(block.body, {
-        ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-        agentName,
-        ordinal,
-        mode,
-      });
-      if (nextBody === null) {
-        return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-      }
-      await channelMessageCommand(env, channelId, "edit-message", {
-        commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-        messageId: birthplace.sourceMessageId,
-        channelId,
-        body: nextBody,
-        baseBody: block.body,
-        notifyAgents: false,
-        skipLaunchDispatch: true,
-        principal,
-      });
-      return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-    },
-
     async listBirthplaceInstances(birthplaceMessageId) {
       return runtimeRepository(env).listBirthplaceInstances({
         requestId: `collab-birthplace-list:${requestId}`.slice(0, 200),
@@ -1195,48 +1274,3 @@ export function createChannelCollaboratorReconcilePort(input: {
     },
   };
 }
-
-/**
- * Materializes `:N` (`@agent:N`) onto the instance's birthplace declaration
- * once the Agent Instance connects and becomes live (`Runtime -> Doc`).
- * Idempotent on reconnects and loop-free (`notifyAgents: false`, `skipLaunchDispatch: true`).
- */
-export async function bindBirthplaceInstanceOnConnect(input: {
-  readonly env: Env;
-  readonly channelId: string;
-  readonly instanceId: string;
-  readonly ordinal: number;
-  readonly actorUserId: string;
-  readonly agentName?: string;
-  readonly requestId?: string;
-}): Promise<{ sourceMessageId: string; updated: boolean } | null> {
-  if (!input.channelId || !input.instanceId || !input.actorUserId) {
-    return null;
-  }
-  const port = createChannelCollaboratorReconcilePort({
-    env: input.env,
-    channelId: input.channelId,
-    actorUserId: input.actorUserId,
-    requestId: input.requestId ?? `bind:${input.instanceId}:${input.ordinal}`,
-  });
-  const plan = collaboratorBirthplaceSyncPlan({
-    origin: "reconcile_api",
-    actionKind: "bind_ordinal",
-    actionSucceeded: Number.isInteger(input.ordinal) && input.ordinal >= 1,
-    hasBirthplace: typeof port.syncBirthplace === "function",
-  });
-  if (plan.rewriteMode !== "bind") return null;
-  const agent = input.agentName?.trim().replace(/:[1-9]\d*$/u, "") || undefined;
-  return await port.syncBirthplace?.({
-    instanceId: input.instanceId,
-    target: agent ? `${agent}:${input.ordinal}` : `agent:${input.ordinal}`,
-    ordinal: input.ordinal,
-    mode: {
-      kind: "bind",
-      ...(agent ? { agent } : {}),
-      ordinal: input.ordinal,
-    },
-  }) ?? null;
-}
-
-export { applyResolvedLaunchConditionsToBody } from "./channel-messages";

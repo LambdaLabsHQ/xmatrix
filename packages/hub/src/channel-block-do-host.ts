@@ -1,4 +1,9 @@
 import {
+  blockSessionAlarmAction,
+  blockSessionDormantReloadAction,
+  blockSessionIdleSettleAction,
+} from "@xmatrix/core-mbt";
+import {
   messagePublicationEvidence,
   type BlockStreamMode,
   type BlockStreamPlacement,
@@ -36,8 +41,17 @@ import type { Env } from "./types";
 const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
 const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
 export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 2_500;
+/** Safety-net settle alarm for a silent (`notifyAgents: false`) commit whose client stops before the 3.5s settle flush. */
+export const CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS = 6_000;
+export const CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS = 6;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
+const STORAGE_ALARM_RETRY_KEY = "channelBlockAlarmRetryCount";
+
+export function channelBlockAlarmRetryDelayMs(attemptIndex: number): number {
+  const clamped = Math.min(Math.max(0, Math.floor(attemptIndex)), CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS - 1);
+  return CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS * (2 ** clamped);
+}
 
 interface ChannelBlockSocketAttachment {
   readonly kind: "channel-block";
@@ -60,6 +74,39 @@ interface ChannelBlockTicket {
 interface ChannelBlockIdentity {
   readonly channelId: string;
   readonly blockId: string;
+}
+
+export function buildBlockStreamCreateCommand(input: {
+  readonly baseCommand: Record<string, unknown>;
+  readonly convergedBody: string;
+  readonly placement?: BlockStreamPlacement;
+}): Record<string, unknown> {
+  const existingResidual = input.baseCommand.residual &&
+      typeof input.baseCommand.residual === "object" &&
+      !Array.isArray(input.baseCommand.residual)
+    ? input.baseCommand.residual as Record<string, unknown>
+    : {};
+  const placementAfter = typeof input.placement?.afterMessageId === "string"
+    ? input.placement.afterMessageId.trim()
+    : "";
+  const placementUnder = typeof input.placement?.underMessageId === "string"
+    ? input.placement.underMessageId.trim()
+    : "";
+  const placementReplyTo = typeof input.placement?.replyToMessageId === "string"
+    ? input.placement.replyToMessageId.trim()
+    : "";
+  const mergedResidual: Record<string, unknown> = {
+    ...existingResidual,
+    ...(placementReplyTo ? { replyToMessageId: placementReplyTo } : {}),
+    ...(placementAfter ? { afterMessageId: placementAfter } : {}),
+  };
+  return {
+    ...input.baseCommand,
+    body: input.convergedBody,
+    ...(placementAfter ? { afterMessageId: placementAfter } : {}),
+    ...(placementUnder ? { underMessageId: placementUnder } : {}),
+    ...(Object.keys(mergedResidual).length > 0 ? { residual: mergedResidual } : {}),
+  };
 }
 
 export function isChannelBlockSocket(socket: WebSocket): boolean {
@@ -124,7 +171,7 @@ export class ChannelBlockDoHost {
       channelId,
       blockId,
       loadBlock: (principal) => this.loadAuthoritativeHead(channelId, blockId, principal),
-      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, notifyAgents, invocationSelections }) => {
+      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, notifyAgents, invocationSelections, recoveryOpIds }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
           messageId: blockId,
@@ -135,6 +182,7 @@ export class ChannelBlockDoHost {
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
           ...(notifyAgents ? { notifyAgents: true } : {}),
           ...(notifyAgents && invocationSelections !== undefined ? { invocationSelections } : {}),
+          ...(recoveryOpIds !== undefined && recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
           skipYjsSync: true,
           principal: { kind: "user", id: principal.id },
         });
@@ -155,6 +203,9 @@ export class ChannelBlockDoHost {
             : {}),
           ...(Array.isArray(receipt.wokenInstanceIds)
             ? { wokenInstanceIds: receipt.wokenInstanceIds as string[] }
+            : {}),
+          ...(Array.isArray(receipt.settledRecoveryOpIds)
+            ? { settledRecoveryOpIds: receipt.settledRecoveryOpIds as string[] }
             : {}),
         };
       },
@@ -282,16 +333,24 @@ export class ChannelBlockDoHost {
               const head = prefetchedHead
                 ?? await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
               const isStaleVersion = head.entityVersion > effectivePersisted.entityVersion;
+              const hasPersistedUnnotified =
+                effectivePersisted.unnotifiedCommit === true
+                || (
+                  typeof effectivePersisted.lastNotifiedBody === "string"
+                  && effectivePersisted.lastNotifiedBody.replace(/\r\n?/gu, "\n").trim()
+                    !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim()
+                );
               const isCleanBodyDrift =
                 !effectivePersisted.dirty
+                && !hasPersistedUnnotified
                 && head.body.replace(/\r\n?/gu, "\n").trim() !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim();
-              if (isStaleVersion || isCleanBodyDrift) {
-                if (!effectivePersisted.dirty) {
-                  await this.ctx.storage.delete(STORAGE_STATE_KEY);
-                  effectivePersisted = null;
-                } else {
-                  newerExternalHead = head;
-                }
+              const reloadAction = blockSessionDormantReloadAction({
+                hasPersisted: true,
+                isStaleVersion,
+                isCleanBodyDrift,
+              });
+              if (reloadAction === "apply_newer_head_preserve_epoch") {
+                newerExternalHead = head;
               }
             } catch {
               /* fall back to persisted snapshot when Postgres lookup fails transiently */
@@ -325,10 +384,18 @@ export class ChannelBlockDoHost {
     if (principal && this.session && !this.session.loaded) {
       const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
       await this.session.ensureLoaded(principal, persisted ?? null, prefetchedHead);
+    } else if (!principal && this.session && !this.session.loaded) {
+      // Self-reload persisted CRDT snapshot for 0-socket alarm wakes after hibernation so
+      // dirty edits or unnotified commits stranded in DO storage are guaranteed to flush.
+      const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
+      if (persisted) {
+        await this.session.ensureLoaded(persisted.lastEditor, persisted, prefetchedHead);
+      }
     } else if (
       prefetchedHead
       && this.session?.loaded
       && !this.session.hasPendingEdits
+      && !this.session.hasUnnotifiedCommit
       && this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0
       && prefetchedHead.entityVersion > this.session.currentEntityVersion
     ) {
@@ -341,8 +408,8 @@ export class ChannelBlockDoHost {
     return this.session;
   }
 
-  private async scheduleIdleCommit(options?: { readonly reset?: boolean }): Promise<void> {
-    const at = Date.now() + CHANNEL_BLOCK_IDLE_COMMIT_MS;
+  private async scheduleIdleCommit(options?: { readonly reset?: boolean; readonly delayMs?: number }): Promise<void> {
+    const at = Date.now() + (options?.delayMs ?? CHANNEL_BLOCK_IDLE_COMMIT_MS);
     if (options?.reset) {
       await this.ctx.storage.setAlarm(at);
       return;
@@ -359,6 +426,10 @@ export class ChannelBlockDoHost {
     }
   }
 
+  private async clearAlarmRetries(): Promise<void> {
+    await this.ctx.storage.delete(STORAGE_ALARM_RETRY_KEY);
+  }
+
   private requireLoadedStreamSession(channelId: string, blockId: string): ChannelBlockSession | Response {
     if (!this.session?.loaded) {
       return Response.json(
@@ -371,12 +442,31 @@ export class ChannelBlockDoHost {
   }
 
   private async settleIdleAlarmAfterMutation(session: ChannelBlockSession, hibernateIfIdle: boolean): Promise<void> {
-    if (session.hasPendingEdits) {
+    const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
+    const action = blockSessionIdleSettleAction({
+      hasActiveAgentStream: session.hasActiveAgentStream,
+      activeClients,
+      hasPendingEdits: session.hasPendingEdits,
+      hasUnnotifiedCommit: session.hasUnnotifiedCommit,
+      hibernateIfIdle,
+    });
+    if (action === "schedule_dirty_alarm") {
       await this.scheduleIdleCommit({ reset: true });
       return;
     }
+    if (action === "schedule_unnotified_alarm") {
+      if (session.hasIncompleteDeclaration()) {
+        await this.clearIdleCommit();
+        if (hibernateIfIdle && activeClients === 0 && !session.hasActiveAgentStream) {
+          session.hibernate();
+        }
+        return;
+      }
+      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
+      return;
+    }
     await this.clearIdleCommit();
-    if (hibernateIfIdle && this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
+    if (action === "clear_alarm_and_hibernate") {
       session.hibernate();
     }
   }
@@ -442,6 +532,7 @@ export class ChannelBlockDoHost {
         body?: string;
         authorLabel?: string;
         authorId?: string;
+        notifyAgents?: boolean;
       }>().catch(() => null);
       if (
         !body?.channelId ||
@@ -465,6 +556,7 @@ export class ChannelBlockDoHost {
         body: body.body,
         authorLabel: body.authorLabel || "external",
         ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
+        ...(typeof body.notifyAgents === "boolean" ? { notifyAgents: body.notifyAgents } : {}),
       });
       await this.settleIdleAlarmAfterMutation(session, true);
       return Response.json(outcome);
@@ -487,7 +579,7 @@ export class ChannelBlockDoHost {
         return Response.json({ error: "Invalid channel block submit-edit payload" }, { status: 400 });
       }
       const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
-      if (activeSockets.length === 0) {
+      if (activeSockets.length === 0 && !this.session?.hasActiveAgentStream) {
         return Response.json({ handled: false, reason: "no_live_editors" });
       }
       this.bind(payload.channelId, payload.blockId);
@@ -502,6 +594,7 @@ export class ChannelBlockDoHost {
           ...(typeof command.baseBody === "string" ? { baseBody: command.baseBody } : {}),
           authorLabel: payload.authorLabel || "external",
           ...(typeof payload.authorId === "string" && payload.authorId ? { authorId: payload.authorId } : {}),
+          ...(typeof command.notifyAgents === "boolean" ? { notifyAgents: command.notifyAgents } : {}),
           commitExternal: async (convergedBody) => {
             const { baseBody: _ignoredBase, ...restCommand } = command;
             const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
@@ -520,11 +613,7 @@ export class ChannelBlockDoHost {
             return committed;
           },
         });
-        if (session.hasPendingEdits) {
-          await this.scheduleIdleCommit({ reset: true });
-        } else {
-          await this.clearIdleCommit();
-        }
+        await this.settleIdleAlarmAfterMutation(session, false);
         return Response.json({ handled: true, receipt });
       } catch (error) {
         const status = error && typeof error === "object" && "status" in error && typeof (error as { status?: unknown }).status === "number"
@@ -557,6 +646,8 @@ export class ChannelBlockDoHost {
         placement?: BlockStreamPlacement;
         from?: MessageSender;
         since?: number;
+        minLiveRev?: number;
+        initialSeq?: number;
         principal?: ChannelBlockSessionPrincipal;
       }>().catch(() => null);
       if (
@@ -598,6 +689,9 @@ export class ChannelBlockDoHost {
         ...(payload.placement ? { placement: payload.placement } : {}),
         ...(payload.from ? { from: payload.from } : {}),
         ...(typeof payload.since === "number" ? { since: payload.since } : {}),
+        ...(typeof payload.minLiveRev === "number" ? { minLiveRev: payload.minLiveRev } : {}),
+        ...(typeof payload.initialSeq === "number" && Number.isSafeInteger(payload.initialSeq) && payload.initialSeq > 0
+          ? { initialSeq: payload.initialSeq } : {}),
       });
       return Response.json(outcome);
     }
@@ -654,26 +748,16 @@ export class ChannelBlockDoHost {
       const result = await loaded.closeAgentStream({
         ownerId: payload.ownerId,
         ...(typeof payload.finalBody === "string" ? { finalBody: payload.finalBody } : {}),
-        commitStream: async ({ isCreate, convergedBody, placement }) => {
+        commitStream: async ({ isCreate, convergedBody, baseBody, placement }) => {
           if (isCreate) {
             if (!payload.createCommand) {
               throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
             }
-            const existingResidual = payload.createCommand.residual &&
-                typeof payload.createCommand.residual === "object" &&
-                !Array.isArray(payload.createCommand.residual)
-              ? payload.createCommand.residual as Record<string, unknown>
-              : {};
-            const mergedResidual = placement?.replyToMessageId
-              ? { ...existingResidual, replyToMessageId: placement.replyToMessageId }
-              : existingResidual;
-            const createCmd: Record<string, unknown> = {
-              ...payload.createCommand,
-              body: convergedBody,
-              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
-              ...(placement?.underMessageId ? { underMessageId: placement.underMessageId } : {}),
-              ...(Object.keys(mergedResidual).length > 0 ? { residual: mergedResidual } : {}),
-            };
+            const createCmd = buildBlockStreamCreateCommand({
+              baseCommand: payload.createCommand,
+              convergedBody,
+              placement,
+            });
             const committed = await appendChannelMessage(this.env, payload.channelId!, createCmd);
             const committedSenderSnapshot = committed.senderSnapshot &&
                 typeof committed.senderSnapshot === "object" &&
@@ -695,10 +779,14 @@ export class ChannelBlockDoHost {
             const appMetadata = residual?.appMetadata && typeof residual.appMetadata === "object" && !Array.isArray(residual.appMetadata)
               ? residual.appMetadata as Record<string, unknown>
               : undefined;
+            const committedAfterMessageId =
+              (typeof placement?.afterMessageId === "string" && placement.afterMessageId.trim())
+              || (typeof residual?.afterMessageId === "string" && residual.afterMessageId.trim())
+              || undefined;
             const committedPlacement = {
               ...(typeof committed.position === "string" ? { position: committed.position } : {}),
               ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
-              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+              ...(committedAfterMessageId ? { afterMessageId: committedAfterMessageId } : {}),
             };
             const committedEntityVersion = typeof committed.entityVersion === "number" && committed.entityVersion >= 1
               ? committed.entityVersion
@@ -739,6 +827,8 @@ export class ChannelBlockDoHost {
                 scheduleBackground: scheduleBg,
                 sequence: Number(committed.sequence),
                 ...(createCmd.launch === false ? { skipFirstMessageAutoStart: true } : {}),
+                ...(committed.reused !== true && createCmd.invocationSelections === undefined
+                  ? { hasInvocationSelections: false } : {}),
                 ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
                 ...(committedWorkTarget(committed) ? { workTarget: committedWorkTarget(committed) } : {}),
               }).catch(() => undefined);
@@ -756,6 +846,7 @@ export class ChannelBlockDoHost {
           const { baseBody: _ignoredBase, ...restEdit } = payload.editCommand;
           const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
             ...restEdit,
+            baseBody,
             body: convergedBody,
             skipYjsSync: true,
           });
@@ -789,10 +880,7 @@ export class ChannelBlockDoHost {
       }
       this.bind(payload.channelId, payload.blockId);
       const outcome = this.session.abortAgentStream({ ownerId: payload.ownerId });
-      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
-      if (!this.session.hasPendingEdits && activeSockets.length === 0) {
-        this.session.hibernate();
-      }
+      await this.settleIdleAlarmAfterMutation(this.session, true);
       return Response.json(outcome);
     }
 
@@ -874,8 +962,13 @@ export class ChannelBlockDoHost {
       socket.close(1003, "Invalid channel block Yjs frame");
       return;
     }
+    if (session.currentEditEpoch !== editEpochBefore) {
+      await this.clearAlarmRetries();
+    }
     if (session.hasPendingEdits) {
       await this.scheduleIdleCommit({ reset: session.currentEditEpoch !== editEpochBefore });
+    } else if (session.hasUnnotifiedCommit && !session.hasIncompleteDeclaration()) {
+      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
     } else {
       await this.clearIdleCommit();
     }
@@ -886,10 +979,11 @@ export class ChannelBlockDoHost {
     if (!attachment || attachment.kind !== "channel-block") return;
     this.bind(attachment.channelId, attachment.blockId);
     const session = await this.ready(attachment.principal);
-    await session?.disconnect(attachment.connectionId);
-    if (this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
-      await this.clearIdleCommit();
-    }
+    if (!session) return;
+    await session.disconnect(attachment.connectionId);
+    // Preserve retry alarms when a disconnect flush fails transiently and dirty/unnotified
+    // edits remain in DO storage (never drop alarms unconditionally on 0 sockets).
+    await this.settleIdleAlarmAfterMutation(session, false);
   }
 
   async onAlarm(): Promise<void> {
@@ -899,15 +993,78 @@ export class ChannelBlockDoHost {
       return;
     }
     const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
-    if (session.hasPendingEdits && !session.shouldDeferIdleFlush({ allowTombstoneEmpty: activeClients === 0 })) {
-      await session.flush({
-        notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
-        reason: activeClients === 0 ? "disconnect" : "idle",
-      });
+    const action = blockSessionAlarmAction({
+      hasActiveAgentStream: session.hasActiveAgentStream,
+      activeClients,
+      hasPendingEdits: session.hasPendingEdits,
+      deferEmpty: session.shouldDeferIdleFlush({ allowTombstoneEmpty: activeClients === 0 }),
+      hasUnnotifiedCommit: session.hasUnnotifiedCommit,
+      hasIncompleteDecl: session.hasIncompleteDeclaration(),
+    });
+    if (action === "keep_active_no_flush") {
+      await this.clearAlarmRetries();
+      return;
     }
-    if (activeClients === 0) {
+    if (action === "hibernate_clean") {
+      await this.clearAlarmRetries();
       session.hibernate();
       await this.ctx.storage.deleteAlarm();
+      return;
     }
+    const editEpochBefore = session.currentEditEpoch;
+    let threwTransient = false;
+    if (action === "flush_dirty_keep_active" || action === "flush_dirty_and_hibernate") {
+      try {
+        await session.flush({
+          notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
+          reason: activeClients === 0 ? "disconnect" : "idle",
+        });
+      } catch {
+        threwTransient = true;
+      }
+    } else if (action === "flush_unnotified_keep_active" || action === "flush_unnotified_and_hibernate") {
+      try {
+        await session.flush({
+          notifyAgents: true,
+          reason: activeClients === 0 ? "disconnect" : "idle",
+        });
+      } catch {
+        threwTransient = true;
+      }
+    }
+    const outcome = threwTransient ? "transient_error" : session.lastFlushOutcome;
+    if (outcome === "transient_error" && (session.hasPendingEdits || session.hasUnnotifiedCommit)) {
+      const retries = (await this.ctx.storage.get<number>(STORAGE_ALARM_RETRY_KEY)) ?? 0;
+      if (retries < CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS) {
+        await this.ctx.storage.put(STORAGE_ALARM_RETRY_KEY, retries + 1);
+        await this.scheduleIdleCommit({ reset: true, delayMs: channelBlockAlarmRetryDelayMs(retries) });
+        return;
+      }
+      await this.clearAlarmRetries();
+      if (activeClients === 0) session.hibernate();
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.clearAlarmRetries();
+    if (outcome === "committed" && session.hasPendingEdits && session.currentEditEpoch !== editEpochBefore) {
+      await this.scheduleIdleCommit({ reset: true });
+      return;
+    }
+    if (
+      outcome === "committed"
+      && !session.hasPendingEdits
+      && session.hasUnnotifiedCommit
+      && !session.hasIncompleteDeclaration()
+    ) {
+      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
+      return;
+    }
+    if (
+      activeClients === 0
+      && (action === "flush_dirty_and_hibernate" || action === "flush_unnotified_and_hibernate")
+    ) {
+      session.hibernate();
+    }
+    await this.ctx.storage.deleteAlarm();
   }
 }

@@ -69,3 +69,51 @@ test("create mentions resolve names to one registration or a harness capability"
     ["@codex:once", { kind: "capability", harness: "codex" }],
   ], "an ambiguous name across harnesses stays text");
 });
+
+test("explicit picker selections keep their target while non-overlapping condition-first summons still derive", async () => {
+  const mixedBody = '@codex review, and @machine:"My Mac" repo:owner/repo check';
+  const mixedHash = await digestCanonicalCloneCborV1(mixedBody);
+  const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine:1", harness: "codex" };
+  const envelope = {
+    schemaVersion: 1,
+    sourceRevision: 1,
+    sourceBodyHash: mixedHash,
+    selections: [{ start: 0, end: 6, text: "@codex", target: { kind: "registration", key } }],
+  };
+  const tx = { query: async query => {
+    if (query.name.startsWith("channel_capability")) return [{ channel_id: "channel", space_id: "space", mode: "open", metadata_json: {}, version: 1 }];
+    if (query.name === "message_invocation_selections_source_v1") return [{
+      author_kind: "user",
+      author_id: "owner",
+      timeline_sequence: 9,
+      body_hash: mixedHash,
+      input_version: 1,
+      agent_invocation_targets_json: { selections: envelope, launch: true },
+    }];
+    return [];
+  } };
+  const derived = await readMessageInvocationSelections(tx, {
+    spaceId: "space",
+    channelId: "channel",
+    messageId: "message",
+    actorUserId: "owner",
+    body: mixedBody,
+    deriveFromText: true,
+  });
+  assert.deepEqual(derived.selections.map(item => [item.text, item.target]), [
+    ["@codex", { kind: "registration", key }],
+    ['@machine:"My Mac"', { kind: "auto" }],
+  ]);
+  // Without deriveFromText (legacy Space), only the stored envelope is returned.
+  const legacy = await readMessageInvocationSelections(tx, {
+    spaceId: "space",
+    channelId: "channel",
+    messageId: "message",
+    actorUserId: "owner",
+    body: mixedBody,
+    deriveFromText: false,
+  });
+  assert.deepEqual(legacy.selections.map(item => [item.text, item.target]), [
+    ["@codex", { kind: "registration", key }],
+  ]);
+});

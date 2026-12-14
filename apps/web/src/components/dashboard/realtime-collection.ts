@@ -118,6 +118,66 @@ export function createRealtimeCollection<T extends { id: string }>(initial: T[] 
         byId.get(id) !== commit.byId.get(id));
       publish(commit.items, commit.byId, changedKeys, kind);
     },
+    /** Replace one existing item by id (and optionally reposition it) without
+     * rebuilding or scanning the full keyed index. */
+    patchOne(
+      id: string,
+      update: (current: T) => T,
+      reposition?: (items: readonly T[], index: number, item: T) => T[],
+      kind: "catalog" | "live" = "catalog",
+    ): boolean {
+      const before = byId.get(id);
+      if (!before) return false;
+      const after = update(before);
+      if (after === before) return false;
+      if (orderBy) {
+        this.set(current => {
+          let index = current.indexOf(before);
+          if (index < 0) index = current.findIndex(item => item.id === id);
+          if (index < 0) return current;
+          if (reposition) return reposition(current, index, after);
+          const copy = current.slice();
+          copy[index] = after;
+          return copy;
+        }, kind);
+        return true;
+      }
+      const catalogChanged = kind === "catalog";
+      if (!catalogChanged && liveMapOwned) {
+        (byId as Map<string, T>).set(id, after);
+      } else {
+        const nextById = new Map(byId);
+        nextById.set(id, after);
+        byId = nextById;
+        liveMapOwned = !catalogChanged;
+      }
+      if (!reposition && !catalogChanged) {
+        snapshotDirty = true;
+      } else {
+        const current = snapshot();
+        let index = current.indexOf(before);
+        if (index < 0) index = current.findIndex(item => item.id === id);
+        if (index >= 0) {
+          if (reposition) {
+            live = reposition(current, index, after);
+          } else {
+            const copy = current.slice();
+            copy[index] = after;
+            live = copy;
+          }
+          snapshotDirty = false;
+        } else {
+          snapshotDirty = true;
+        }
+        if (catalogChanged) {
+          const resolved = snapshot();
+          catalog = resolved;
+          catalogById = byId;
+        }
+      }
+      notify([id], catalogChanged);
+      return true;
+    },
     /** Whole live cards replace by id; a complete array is needed only by a
      * reader. Name changes sort now so stable ties retain cross-batch order. */
     receive(incoming: readonly T[], captureSnapshot?: (items: T[], previous: T[]) => void) {
@@ -194,13 +254,15 @@ export type RealtimeCollection<T extends { id: string }> = ReturnType<typeof cre
  * live report, including the worst case where nothing currently matches. */
 export function realtimeCollectionAny<T extends { id: string }>(
   store: Pick<RealtimeCollection<T>, "get" | "getSnapshot" | "subscribeChanges">, matches: (item: T) => boolean) {
-  let source = store.getSnapshot();
+  let source: T[] | undefined = store.getSnapshot();
   let matching = new Set(source.filter(matches).map(item => item.id));
   let watching = false;
   let stopWatching: (() => void) | undefined;
   const listeners = new Set<() => void>();
   const update = (keys: readonly string[]) => {
-    source = store.getSnapshot();
+    // Keyed notifications keep the set current. Only an unwatched interval
+    // can require another full read (including a gap before subscribing).
+    source = undefined;
     const before = matching.size > 0;
     for (const id of keys) {
       const item = store.get(id);
@@ -209,20 +271,21 @@ export function realtimeCollectionAny<T extends { id: string }>(
     }
     if (before !== (matching.size > 0)) for (const notify of listeners) notify();
   };
+  const catchUp = () => {
+    if (watching) return;
+    const current = store.getSnapshot();
+    if (source === current) return;
+    source = current;
+    matching = new Set(current.filter(matches).map(item => item.id));
+  };
   return {
     invalidate: update,
     getSnapshot() {
-      if (!watching && source !== store.getSnapshot()) {
-        source = store.getSnapshot();
-        matching = new Set(source.filter(matches).map(item => item.id));
-      }
+      catchUp();
       return matching.size > 0;
     },
     subscribe(notify: () => void) {
-      if (source !== store.getSnapshot()) {
-        source = store.getSnapshot();
-        matching = new Set(source.filter(matches).map(item => item.id));
-      }
+      catchUp();
       watching = true;
       listeners.add(notify);
       stopWatching ??= store.subscribeChanges(update);

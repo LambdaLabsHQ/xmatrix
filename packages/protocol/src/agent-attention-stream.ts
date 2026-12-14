@@ -16,6 +16,7 @@ import {
   attentionDecideFocus,
   attentionDecideRest,
   attentionLeaveKeepsPrev,
+  attentionResolveCharSpanMode,
 } from "@xmatrix/core-mbt";
 import {
   dedupStream,
@@ -78,6 +79,10 @@ export type AgentAttentionInput =
       readonly actor?: WorkingPresenceActor;
       readonly container?: AttentionContainer;
       readonly blockId?: string;
+      readonly charOffset?: number;
+      readonly charEnd?: number;
+      /** True when an Agent finishes Page work and returns to rest on its host Channel. */
+      readonly allowCrossContainerReturn?: boolean;
       readonly at: number;
     }
   | {
@@ -161,6 +166,53 @@ function mergeActor(
   };
 }
 
+function samePhaseObject(
+  prevVerb: WorkingPresenceVerb | undefined,
+  prevObject: string | undefined,
+  nextVerb: WorkingPresenceVerb,
+  nextObject: string | undefined,
+): boolean {
+  if (prevObject === nextObject) return true;
+  // Late detail enrichment on the same active tool (`"Read"` -> `"Read · dock.tsx"`) keeps the tool's start time.
+  if (
+    prevVerb === "tool"
+    && nextVerb === "tool"
+    && Boolean(prevObject)
+    && Boolean(nextObject)
+    && nextObject!.startsWith(`${prevObject} · `)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveLocusCharSpan(
+  prev: AttentionLocus | null,
+  sameTarget: boolean,
+  blockId: string | undefined,
+  inputOffset: number | undefined,
+  inputEnd: number | undefined,
+  nextVerb: WorkingPresenceVerb,
+): { readonly charOffset?: number; readonly charEnd?: number } {
+  const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
+  const mode = attentionResolveCharSpanMode({
+    hasInputOffset: inputOffset !== undefined,
+    sameResolvedBlock,
+    nextVerb,
+  });
+  if (mode === "clear") return {};
+  if (mode === "use_input") {
+    return {
+      charOffset: inputOffset,
+      ...(inputEnd !== undefined ? { charEnd: inputEnd } : {}),
+    };
+  }
+  return {
+    ...(prev?.charOffset !== undefined ? { charOffset: prev.charOffset } : {}),
+    ...(prev?.charEnd !== undefined ? { charEnd: prev.charEnd } : {}),
+  };
+}
+
 /**
  * Pure fold step computing the single authoritative `AttentionLocus | null` for
  * one Agent Instance via the Z3-proved `@xmatrix/core-mbt` attention algebra.
@@ -184,6 +236,7 @@ function reduceAgentLocus(
       hasPrev: prev !== null,
       hasInputContainer: input.container !== undefined,
       sameContainer: sameInputContainer,
+      allowCrossContainerReturn: Boolean(input.allowCrossContainerReturn),
       hasResolvedActor: actor !== undefined,
       hasResolvedContainer: container !== undefined,
       hasResolvedBlock: blockId !== undefined,
@@ -194,6 +247,7 @@ function reduceAgentLocus(
       actor: actor!,
       container: container!,
       blockId: blockId!,
+      ...resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd, "idle"),
       verb: "idle",
       since: input.at,
     };
@@ -202,6 +256,7 @@ function reduceAgentLocus(
   const sameTarget = prev !== null && sameAttentionContainer(prev.container, input.container);
   const actor = mergeActor(input.actor, prev?.actor) ?? input.actor;
   const blockId = input.blockId ?? (sameTarget ? prev.blockId : undefined) ?? input.fallbackBlockId;
+  const sameObject = prev !== null && samePhaseObject(prev.verb, prev.object, input.verb, input.object);
   const decision = attentionDecideFocus({
     hasPrev: prev !== null,
     sameContainer: sameTarget,
@@ -209,6 +264,7 @@ function reduceAgentLocus(
     prevVerb: prev?.verb ?? "idle",
     prevSince: prev?.since ?? 0,
     nextVerb: input.verb,
+    sameObject,
     softRead: Boolean(input.softRead),
     hasResolvedBlock: blockId !== undefined,
     explicitSince: input.explicitSince,
@@ -216,28 +272,22 @@ function reduceAgentLocus(
   });
   if (decision.action === "keep_prev") return prev;
   if (decision.action === "clear") return null;
+  const charSpan = resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd, input.verb);
   if (decision.action === "emit_idle") {
     return {
       actor,
       container: input.container,
       blockId: blockId!,
+      ...charSpan,
       verb: "idle",
       since: decision.since,
     };
   }
-  const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
-  const charOffset = input.charOffset !== undefined
-    ? input.charOffset
-    : (sameResolvedBlock ? prev.charOffset : undefined);
-  const charEnd = input.charEnd !== undefined
-    ? input.charEnd
-    : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
   return {
     actor,
     container: input.container,
     ...(blockId ? { blockId } : {}),
-    ...(charOffset !== undefined ? { charOffset } : {}),
-    ...(charEnd !== undefined ? { charEnd } : {}),
+    ...charSpan,
     verb: input.verb,
     ...(input.object ? { object: input.object } : {}),
     ...(decision.keepWaitingOn && input.waitingOn ? { waitingOn: input.waitingOn } : {}),

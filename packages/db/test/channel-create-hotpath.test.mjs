@@ -30,8 +30,9 @@ function fixture({ check = allowed, insert = true, headConflicts = 0 } = {}) {
               result_json: JSON.parse(query.values[4]) };
             return [];
           case "channel_create_checks_v2": return check ? [check] : [];
-          case "channel_create_v4": return insert
-            ? [{ channel_id: input.channelId, search_rank_sequence: "pg:00000000000000000042" }] : [];
+          case "channel_create_v5": return insert
+            ? [{ channel_id: input.channelId, search_rank_sequence: "pg:00000000000000000042", public_id: query.values[5] }] : [];
+          case "public_share_route_ensure_v1": return [{ public_id: query.values[0] }];
           case "space_control_head_advance_v1":
             if (conflicts-- > 0) throw Object.assign(
               new Error("could not serialize access due to concurrent update"), { code: "40001" });
@@ -70,8 +71,8 @@ test("a create outlasts a burst of commits on its Space's control head", async (
 test("participant intake remains authority-derived", async () => {
   const f = fixture({ check: { ...allowed, role: "participant" } });
   await f.repository.createChannel({ ...input, metadata: { intakeOf: "someone-else" } });
-  const insert = f.calls.find((query) => query.name === "channel_create_v4");
-  assert.equal(JSON.parse(insert.values[5]).intakeOf, input.principal.id);
+  const insert = f.calls.find((query) => query.name === "channel_create_v5");
+  assert.equal(JSON.parse(insert.values[6]).intakeOf, input.principal.id);
 });
 
 test("insert conflicts still reject a concurrent duplicate ID", async () => {
@@ -95,7 +96,7 @@ test("retry replays the original rank and never allocates or inserts again", asy
   const second = await f.repository.createChannel(input);
   assert.deepEqual(second, first);
   assert.equal(first.searchRankSeq, "pg:00000000000000000042");
-  assert.equal(f.calls.filter((query) => query.name === "channel_create_v4").length, 1);
+  assert.equal(f.calls.filter((query) => query.name === "channel_create_v5").length, 1);
   await assert.rejects(f.repository.createChannel({ ...input, name: "Different request" }),
     (error) => error.code === "idempotency_conflict");
 });
@@ -103,7 +104,7 @@ test("retry replays the original rank and never allocates or inserts again", asy
 test("combined checks and inline rank allocation parse as PostgreSQL", async () => {
   const f = fixture();
   await f.repository.createChannel(input);
-  for (const name of ["channel_create_checks_v2", "channel_create_v4"]) {
+  for (const name of ["channel_create_checks_v2", "channel_create_v5"]) {
     const query = f.calls.find((query) => query.name === name);
     assert.ok(query);
     await parse(query.text);

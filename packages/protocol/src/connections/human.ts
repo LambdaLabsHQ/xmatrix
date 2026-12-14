@@ -98,9 +98,25 @@ export interface HumanFocusChannelMessage {
   includeOpenBundle?: boolean;
   /** Optional: include channel document outline entries inside `channel_open_bundle`. */
   includeOutline?: boolean;
+  /** Optional: caller's cached contentRevision for zero-body unchanged/delta focus replies. */
+  knownContentRevision?: number;
+  /** Optional: caller's cached authoritative head sequence paired with `knownContentRevision`. */
+  knownHeadSequence?: number;
 }
 
-/** Sidecar datasets bundled for a newly focused/opened Channel to avoid per-Channel HTTP & CORS fanout. */
+/** Lightweight layout-only page summary for inline `page:<id>` chips (title + section headings + headRevision, no body). */
+export interface ChannelOpenBundlePageSummary {
+  pageId: string;
+  title: string;
+  headRevision: number;
+  sections?: Record<string, string>;
+}
+
+export type ChannelOpenBundlePrivateConnectorResult =
+  | { status: "ok"; detail: string }
+  | { status: "unavailable" };
+
+/** Sidecar datasets bundled for a newly focused/opened Channel or adjacent spatial region to paint final layout in one pass. */
 export interface ChannelOpenBundle {
   channelId: string;
   spaceId: string;
@@ -116,6 +132,16 @@ export interface ChannelOpenBundle {
     spaceId: string;
     edits: unknown[];
   };
+  memoryCursorTrail?: unknown[];
+  linkedPages?: unknown[];
+  /** Layout-only page metadata keyed by `pageId` for inline `page:` chips. */
+  pageSummaries?: Record<string, ChannelOpenBundlePageSummary>;
+  /** Full current `PageDocument` records keyed by `pageId` for inline Memory windows & PageEditCards in this region. */
+  pageDocuments?: Record<string, unknown>;
+  /** Historical `PageDocument` revisions keyed by `${pageId}:${revision}` for PageEditCard diffs & Memory auto-diff baselines. */
+  pageRevisions?: Record<string, unknown>;
+  /** Retained private connector results owned by the requesting Human keyed by `messageId`. */
+  privateConnectorResults?: Record<string, ChannelOpenBundlePrivateConnectorResult>;
   outline?: {
     entries: unknown[];
   };
@@ -239,7 +265,7 @@ export type HumanChannelCatalogChangedMessage = {
  * change of it, and the client re-reads it on that frame instead of on a timer.
  */
 export const WORKSPACE_RESOURCE_KINDS = [
-  "channel_transfers", "cross_space_reads", "connector_action_requests", "launch_targets",
+  "channel_transfers", "cross_space_reads", "connector_action_requests", "launch_targets", "page_comments",
 ] as const;
 
 export type WorkspaceResourceKind = (typeof WORKSPACE_RESOURCE_KINDS)[number];
@@ -414,6 +440,10 @@ export type HumanServerMessage =
       contentAuthority?: { protocolVersion: number; contentRevision: number };
       /** Channel head timeline sequence when this page was read, when known. */
       historyHeadSequence?: number;
+      /** True when `knownContentRevision` matched Hub and `messages` is empty (304) or a tail delta after `knownHeadSequence`. */
+      unchanged?: boolean;
+      /** Atomic window-scoped sidecar bundle hydrated synchronously before committing `messages` for single-pass final layout. */
+      openBundle?: ChannelOpenBundle | null;
     }
   | HumanChannelOpenBundleMessage;
 

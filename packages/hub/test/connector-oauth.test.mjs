@@ -201,7 +201,7 @@ test("Notion refresh rotates the access and refresh token together using Basic-a
 
 test("disconnecting a Google or Composio connection forgets its grant but keeps generated ingress secrets", () => {
   const tokens = { oauthToken: null, oauthRefreshToken: null, oauthExpiresAt: null };
-  for (const id of ["google", "googlecalendar", "googleadsense", "googleanalytics", "googlebusinessprofile", "gcp"]) {
+  for (const id of ["google", "googlecalendar", "googleadsense", "googleadmob", "googleanalytics", "googlebusinessprofile", "gcp"]) {
     assert.deepEqual(grantFieldsForgottenOnDisconnect(id), tokens, id);
   }
   assert.deepEqual(grantFieldsForgottenOnDisconnect("googlesearchconsole"), { ...tokens, oauthScopes: null });
@@ -231,4 +231,15 @@ test("Google token refusals distinguish Cloud reauthentication and never echo ar
       assert.equal(fetch.calls.length, 1, "an authorization refusal is not retried");
     } finally { fetch.restore(); }
   }
+});
+
+test("Cloudflare Zone Settings scopes are opt-in and never mutate another deployment's grants", async () => {
+  const base = { CONNECTOR_CLOUDFLARE_CLIENT_ID: "id", CONNECTOR_CLOUDFLARE_CLIENT_SECRET: "test" };
+  const client = oauthClient({ ...base, CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE: "1" }, "cloudflare");
+  const url = new URL(await oauthAuthorizeUrl(client, { spaceId: "s", userId: "u", redirectUri: "https://hub.test/callback" }));
+  const scopes = url.searchParams.get("scope").split(" ");
+  const normal = oauthClient(base, "cloudflare").manifest.oauth.scopes;
+  assert.ok(normal.includes("dns.write"));
+  assert.ok(!normal.some(scope => scope.startsWith("zone-settings.")));
+  assert.deepEqual(scopes, [...normal, "zone-settings.read", "zone-settings.write"]);
 });

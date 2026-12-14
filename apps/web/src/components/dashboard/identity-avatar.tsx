@@ -64,7 +64,7 @@ interface IdentityAvatarProps {
   size?: IdentityAvatarSize;
   shape?: IdentityAvatarShape;
   showKindBadge?: boolean;
-  /** False where the avatar already sits inside a glass surface: glass never nests. */
+  /** True only where the avatar sits directly on wood (or a glass design bench); paper and nested glass stay flat. */
   glass?: boolean;
   className?: string;
   /** Replaces the default hover text, where the avatar says what its holder is doing. */
@@ -82,7 +82,7 @@ export const IdentityAvatar = memo(function IdentityAvatar({
   size = "md",
   shape = "rounded",
   showKindBadge = false,
-  glass = true,
+  glass = false,
   className,
   title: titleOverride,
   onClick,
@@ -116,7 +116,7 @@ export const IdentityAvatar = memo(function IdentityAvatar({
       aria-label={ariaLabel}
       data-rest={rest}
     >
-      {/* The disc is the composer's glass, small: the same pill primitive, lens included. */}
+      {/* Flat by default on paper and inside glass cards; opt into liquid glass only on wood. */}
       <LiquidGlassPill
         enabled={glass && !bareMark}
         data-avatar-tone={tone}

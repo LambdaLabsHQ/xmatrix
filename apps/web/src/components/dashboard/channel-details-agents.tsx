@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, ChevronLeft, Compass, Cpu, FolderOpen, Loader2, Monitor, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
   detailsErrorCodeText,
@@ -19,13 +19,16 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
+import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { PaperPopover } from "@/components/ui/material-surfaces";
+import { RepoOcticon } from "@/components/ui/octicons";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
+import { buildHandoffSuccessorOptions, type HandoffActionResult, type HandoffSuccessorOption } from "./handoff-candidates";
+import { HandoffTargetPicker } from "./handoff-target-picker";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
 import type { TimelineJumpTarget } from "./use-message-jump";
 import { useOwnerMachineDaemons } from "./use-owner-harness-account";
@@ -49,11 +52,15 @@ import {
 } from "./agent-work-intent";
 import { agentWorkCanReborn, agentWorkDisplayStatus, NO_BUSY_INSTANCES } from "./agent-work-view";
 import { Face } from "./face";
+import { HarnessQuotaReset } from "./harness-quota-reset";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
+import { buildRailAgentQuietMeta, type QuietMetaKind } from "./rail-agent-quiet-meta";
 import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
-import { formatInstanceLiveProgress } from "./instance-live-state";
+import { useInvocationInspector } from "./invocation-inspector-context";
+import { buildLaunchInspectorEntry } from "./mention-invocation-chip";
+import { formatInstanceLiveProgress, resolveLivePhaseSince } from "./instance-live-state";
 import { useWorkingCursorForAgent, useWorkingCursors } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { WorkingCursorRow } from "./working-cursor-row";
@@ -71,6 +78,7 @@ import {
   formatMember,
   memberPresence,
   presenceStatusLabel,
+  StatusChipBadge,
 } from "./workspace-shell-recovered";
 
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
@@ -91,7 +99,12 @@ export type ChannelDetailsAgentControlsProps = {
   onStopAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onInterruptAgentInstance?: (target: string, instanceId?: string, ordinal?: number) => void;
   onRebornAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
-  onHandoffAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
+  onHandoffAgentInstance?: (
+    agentId: string,
+    instance: SerializedAgentInstance,
+    agentLabel: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
   onRunChannelCommand?: (body: string) => void;
   onPrefillCommand?: (commandPrefix: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
@@ -122,6 +135,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   onOpenAgentTrace,
   onJumpToMessage,
   renderChips,
+  inspectedInstanceId,
+  onInspectInstance,
 }: ChannelDetailsAgentControlsProps & {
   channel: LiveChannel;
   space: SerializedSpace | null;
@@ -130,6 +145,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   machines?: readonly CollaboratorMachineInfo[];
   canEditCollaborators?: boolean;
   token?: string;
+  inspectedInstanceId?: string | null;
+  onInspectInstance?: (instanceId: string | null) => void;
   renderChips: (props: {
     instance: SerializedAgentInstance;
     usageLimit?: UsageLimitSummary;
@@ -137,7 +154,26 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     onAfterPrefill?: () => void;
   }) => ReactNode;
 }) {
+  const [localInspectedId, setLocalInspectedId] = useState<string | null>(null);
+  const activeInspectedId = onInspectInstance ? (inspectedInstanceId ?? null) : localInspectedId;
+  const setInspectedId = onInspectInstance ?? setLocalInspectedId;
   const launches = useChannelAgentLaunches(channel, token ?? null, timeline).data?.launches ?? NO_LAUNCHES;
+  const inspector = useInvocationInspector();
+  const launchByInstanceId = useMemo(() => {
+    const map = new Map<string, SerializedAgentLaunch>();
+    for (const launch of launches) {
+      if (launch.instanceId) {
+        const prev = map.get(launch.instanceId);
+        if (!prev || Date.parse(launch.updatedAt || launch.createdAt) >= Date.parse(prev.updatedAt || prev.createdAt)) {
+          map.set(launch.instanceId, launch);
+        }
+      }
+      if (launch.runId && !map.has(launch.runId)) {
+        map.set(launch.runId, launch);
+      }
+    }
+    return map;
+  }, [launches]);
   const workingCursors = useWorkingCursors();
   const humanCollaborators = useMemo(
     () => buildRailHumanCollaborators({ channel, space, currentUserId, workingCursors }),
@@ -184,6 +220,168 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     && pendingLaunches.length === 0
   ) return null;
 
+  const builtAgents: Array<{
+    key: string;
+    props: RailAgentRowProps;
+    registration?: { ownerUserId: string; machineId: string; harness: string };
+  }> = [];
+  for (const item of agentItems) {
+    const presence = memberPresence(channel, item.member);
+    if (presence.kind !== "agent") continue;
+    const registration = presence.registration;
+    const label = formatMember(channel, item.member);
+    const instance = item.instance;
+    const workItem = workByInstanceId.get(instance.id);
+    const owner = space?.members.find((member) => member.userId === registration?.ownerUserId);
+    const ownerLabel = owner?.name || owner?.email || registration?.ownerUserId;
+    const machineId = instance.machineId ?? registration?.machineId;
+    const accountLabel = registration?.ownerUserId === currentUserId
+      ? ownerHarnessLoginAccount(ownerDaemons.data, machineId, registration?.harness, currentUserId)
+      : undefined;
+    const machineTarget = machineId ? { machineId, ownerUserId: registration?.ownerUserId } : undefined;
+    const machineLabel = registrationMachineName(
+      registrations,
+      machineId,
+      registration?.ownerUserId,
+    ) || "Unnamed machine";
+    const machineBusy = registrationMachineBusy(
+      registrations,
+      machineId,
+      registration?.ownerUserId,
+    );
+    const displayLabel = instance.channelInstanceId
+      ? `@${label}:${instance.channelInstanceId}`
+      : `@${label}`;
+    const mention = instance.channelInstanceId ? `@${label}:${instance.channelInstanceId}` : undefined;
+    const workspaceTag = channelAgentInstanceWorkspaceTag(instance, workspaces);
+    const usageLimit = agentInstanceUsageLimit(presence, instance);
+    const displayStatus = workItem ? agentWorkDisplayStatus(workItem) : instance.status;
+    const waiting = displayStatus === "waiting" ? instance.runtimeState?.waiting : undefined;
+    const issue = instance.runtimeState?.issue;
+    const notice = instance.runtimeState?.notice;
+    const wakeFailureReason = instance.rest === "wake_failed" && instance.restReason
+      ? instance.restReason
+      : undefined;
+    const canReborn = workItem ? agentWorkCanReborn(workItem) : Boolean(
+      instance.channelInstanceId && /^[1-9]\d*$/.test(instance.channelInstanceId.trim()),
+    );
+    const traceTarget: AgentTraceTarget = workItem?.target ?? {
+      id: item.member,
+      instanceId: instance.id,
+      instanceIds: [instance.id],
+      exactInstanceIds: [instance.id],
+      instanceScoped: true,
+      channelId: channel.id,
+      connectedAt: instance.connectedAt,
+      name: label,
+      status: instance.status,
+      gitBranch: instance.gitBranch,
+      runtimeState: instance.runtimeState,
+      usage: instance.usage,
+    };
+    const anchorMessageId = agentWorkAnchorMessageId(timeline, instance.id);
+    const controlLabel = instance.label || displayLabel;
+    const stopping = stoppingAgentInstanceIds.has(instance.id);
+    const reborning = reborningAgentInstanceIds.has(instance.id);
+    const rowIntentSince = workItem ? intentSince.get(workItem.key) : undefined;
+    const rowIntentStale = displayStatus === "busy" && Boolean(workItem?.intent)
+      && rowIntentSince !== undefined && Math.max(0, now - rowIntentSince) >= INTENT_STALE_MS;
+    const rowNow = waiting || issue || notice || rowIntentStale ? now : 0;
+
+    const matchedLaunch = launchByInstanceId.get(instance.id);
+
+    rowActionsRef.current.set(instance.id, {
+      renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
+      onOpenTrace: () => onOpenAgentTrace(traceTarget),
+      onOpenSummon: matchedLaunch && inspector?.available
+        ? () => inspector.open(buildLaunchInspectorEntry({
+            launch: matchedLaunch,
+            boundOrdinal: instance.channelInstanceId,
+          }))
+        : undefined,
+      onInterrupt:
+        onInterruptAgentInstance && mention
+          ? () => {
+              const rawOrd = instance.channelInstanceId?.trim();
+              const ordinal = rawOrd && /^[1-9]\d*$/u.test(rawOrd) ? Number(rawOrd) : undefined;
+              onInterruptAgentInstance(mention, instance.id, ordinal);
+            }
+          : undefined,
+      onStop: onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined,
+      onReborn: onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined,
+      onHandoff: onHandoffAgentInstance
+        ? (successorAgent) => onHandoffAgentInstance(item.member, instance, label, successorAgent)
+        : undefined,
+      handoffOptions: buildHandoffSuccessorOptions(registrations, {
+        harness: registration?.harness,
+        machineId,
+        ownerUserId: registration?.ownerUserId,
+      }),
+    });
+
+    builtAgents.push({
+      key: item.key,
+      registration,
+      props: {
+        face: { kind: "agent", name: label, harness: registration?.harness ?? null, id: instance.id },
+        instance,
+        displayLabel,
+        controlLabel,
+        presenceLabel: waiting ? "Waiting" : agentInstancePresenceLabel(instance, usageLimit),
+        presenceTitle: usageLimit?.severity === "limit"
+          ? usageLimit.title
+          : waiting ? "Waiting" : agentInstancePresenceLabel(instance, usageLimit),
+        displayStatus,
+        waiting,
+        issue,
+        notice,
+        wakeFailureReason,
+        intent: workItem?.intent,
+        intentSince: rowIntentSince,
+        now: rowNow,
+        usageLimit,
+        ownerLabel,
+        accountLabel,
+        machineLabel,
+        machineBusy,
+        machineTarget,
+        workspaceTag,
+        mention,
+        rowActionsRef,
+        anchorMessageId,
+        currentUserId,
+        canStop: workItem ? workItem.canStop !== false : true,
+        canReborn,
+        stopping,
+        reborning,
+        hasInterrupt: Boolean(onInterruptAgentInstance && mention),
+        hasStop: Boolean(onStopAgentInstance),
+        hasReborn: Boolean(onRebornAgentInstance),
+        hasHandoff: Boolean(onHandoffAgentInstance),
+        hasSummon: Boolean(matchedLaunch && inspector?.available),
+        onInspect: () => setInspectedId(instance.id),
+        onJumpToMessage,
+        onRunCommand: onRunChannelCommand,
+      },
+    });
+  }
+
+  const inspectedAgent = activeInspectedId
+    ? builtAgents.find((entry) => entry.props.instance.id === activeInspectedId)
+    : undefined;
+
+  if (inspectedAgent) {
+    return (
+      <RailAgentDetailsPanel
+        {...inspectedAgent.props}
+        token={token}
+        registration={inspectedAgent.registration}
+        registrations={registrations}
+        onBack={() => setInspectedId(null)}
+      />
+    );
+  }
+
   return (
     <DetailBlock
       title="Collaborators"
@@ -199,135 +397,25 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
             onJumpToMessage={onJumpToMessage}
           />
         ))}
-        {agentItems.map((item) => {
-          const presence = memberPresence(channel, item.member);
-          if (presence.kind !== "agent") return null;
-          const registration = presence.registration;
-          const label = formatMember(channel, item.member);
-          const instance = item.instance;
-          const workItem = workByInstanceId.get(instance.id);
-          const owner = space?.members.find((member) => member.userId === registration?.ownerUserId);
-          const ownerLabel = owner?.name || owner?.email || registration?.ownerUserId;
-          const machineId = instance.machineId ?? registration?.machineId;
-          const accountLabel = registration?.ownerUserId === currentUserId
-            ? ownerHarnessLoginAccount(ownerDaemons.data, machineId, registration?.harness, currentUserId)
-            : undefined;
-          const machineTarget = machineId ? { machineId, ownerUserId: registration?.ownerUserId } : undefined;
-          const machineLabel = registrationMachineName(
-            registrations,
-            machineId,
-            registration?.ownerUserId,
-          ) || "Unnamed machine";
-          const machineBusy = registrationMachineBusy(
-            registrations,
-            machineId,
-            registration?.ownerUserId,
-          );
-          const displayLabel = instance.channelInstanceId
-            ? `@${label}:${instance.channelInstanceId}`
-            : `@${label}`;
-          const mention = instance.channelInstanceId ? `@${label}:${instance.channelInstanceId}` : undefined;
-          const workspaceTag = channelAgentInstanceWorkspaceTag(instance, workspaces);
-          const usageLimit = agentInstanceUsageLimit(presence, instance);
-          const displayStatus = workItem ? agentWorkDisplayStatus(workItem) : instance.status;
-          const waiting = displayStatus === "waiting" ? instance.runtimeState?.waiting : undefined;
-          const issue = instance.runtimeState?.issue;
-          const notice = instance.runtimeState?.notice;
-          const wakeFailureReason = instance.rest === "wake_failed" && instance.restReason
-            ? instance.restReason
-            : undefined;
-          const canReborn = workItem ? agentWorkCanReborn(workItem) : Boolean(
-            instance.channelInstanceId && /^[1-9]\d*$/.test(instance.channelInstanceId.trim()),
-          );
-          const traceTarget: AgentTraceTarget = workItem?.target ?? {
-            id: item.member,
-            instanceId: instance.id,
-            instanceIds: [instance.id],
-            exactInstanceIds: [instance.id],
-            instanceScoped: true,
-            channelId: channel.id,
-            connectedAt: instance.connectedAt,
-            name: label,
-            status: instance.status,
-            gitBranch: instance.gitBranch,
-            runtimeState: instance.runtimeState,
-            usage: instance.usage,
-          };
-          const anchorMessageId = agentWorkAnchorMessageId(timeline, instance.id);
-          const controlLabel = instance.label || displayLabel;
-          const stopping = stoppingAgentInstanceIds.has(instance.id);
-          const reborning = reborningAgentInstanceIds.has(instance.id);
-          const rowIntentSince = workItem ? intentSince.get(workItem.key) : undefined;
-          const rowIntentStale = displayStatus === "busy" && Boolean(workItem?.intent)
-            && rowIntentSince !== undefined && Math.max(0, now - rowIntentSince) >= INTENT_STALE_MS;
-          const rowNow = waiting || issue || notice || rowIntentStale ? now : 0;
-
-          rowActionsRef.current.set(instance.id, {
-            renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
-            onOpenTrace: () => onOpenAgentTrace(traceTarget),
-            onInterrupt:
-              onInterruptAgentInstance && mention
-                ? () => {
-                    const rawOrd = instance.channelInstanceId?.trim();
-                    const ordinal = rawOrd && /^[1-9]\d*$/u.test(rawOrd) ? Number(rawOrd) : undefined;
-                    onInterruptAgentInstance(mention, instance.id, ordinal);
-                  }
-                : undefined,
-            onStop: onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined,
-            onReborn: onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined,
-            onHandoff: onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined,
-          });
-
+        {builtAgents.map((entry) => (
+          <RailAgentRow key={entry.key} {...entry.props} />
+        ))}
+        {pendingLaunches.map((item) => {
+          const pendingLaunch = launchByInstanceId.get(item.instance.id);
           return (
-            <RailAgentRow
+            <PendingLaunchRow
               key={item.key}
-              face={{ kind: "agent", name: label, harness: registration?.harness ?? null, id: instance.id }}
-              instance={instance}
-              displayLabel={displayLabel}
-              controlLabel={controlLabel}
-              presenceLabel={waiting ? "Waiting" : agentInstancePresenceLabel(instance, usageLimit)}
-              presenceTitle={usageLimit?.severity === "limit"
-                ? usageLimit.title
-                : waiting ? "Waiting" : agentInstancePresenceLabel(instance, usageLimit)}
-              displayStatus={displayStatus}
-              waiting={waiting}
-              issue={issue}
-              notice={notice}
-              wakeFailureReason={wakeFailureReason}
-              intent={workItem?.intent}
-              intentSince={rowIntentSince}
-              now={rowNow}
-              usageLimit={usageLimit}
-              ownerLabel={ownerLabel}
-              accountLabel={accountLabel}
-              machineLabel={machineLabel}
-              machineBusy={machineBusy}
-              machineTarget={machineTarget}
-              workspaceTag={workspaceTag}
-              mention={mention}
-              rowActionsRef={rowActionsRef}
-              anchorMessageId={anchorMessageId}
-              currentUserId={currentUserId}
-              canStop={workItem ? workItem.canStop !== false : true}
-              canReborn={canReborn}
-              stopping={stopping}
-              reborning={reborning}
-              hasInterrupt={Boolean(onInterruptAgentInstance && mention)}
-              hasStop={Boolean(onStopAgentInstance)}
-              hasReborn={Boolean(onRebornAgentInstance)}
-              hasHandoff={Boolean(onHandoffAgentInstance)}
-              onJumpToMessage={onJumpToMessage}
-              onRunCommand={onRunChannelCommand}
+              item={item}
+              onOpenDetails={() => {
+                if (pendingLaunch && inspector?.available) {
+                  inspector.open(buildLaunchInspectorEntry({ launch: pendingLaunch }));
+                  return;
+                }
+                onOpenAgentTrace(item.target);
+              }}
             />
           );
         })}
-        {pendingLaunches.map((item) => (
-          <PendingLaunchRow
-            key={item.key}
-            item={item}
-            onOpenTrace={() => onOpenAgentTrace(item.target)}
-          />
-        ))}
         {inactiveHumans.map((human) => (
           <RailHumanRow
             key={human.key}
@@ -427,19 +515,19 @@ const RailHumanRow = memo(function RailHumanRow({
 
 const PendingLaunchRow = memo(function PendingLaunchRow({
   item,
-  onOpenTrace,
+  onOpenDetails,
 }: {
   item: AgentWorkItem;
-  onOpenTrace: () => void;
+  onOpenDetails: () => void;
 }) {
   const displayStatus = agentWorkDisplayStatus(item);
   return (
     <div className="flex h-10 w-full min-w-0 items-center rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
       <button
         type="button"
-        title={`Open @${item.agentLabel} instance details`}
-        aria-label={`Open @${item.agentLabel} instance details`}
-        onClick={onOpenTrace}
+        title={`Open @${item.agentLabel} summon details`}
+        aria-label={`Open @${item.agentLabel} summon details`}
+        onClick={onOpenDetails}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-primary"
       >
         <Face of={item.face} status={displayStatus} size="xs" className="shrink-0" />
@@ -458,10 +546,12 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
 type RailAgentRowActions = {
   renderChips: (onAfterPrefill: () => void) => ReactNode;
   onOpenTrace: () => void;
+  onOpenSummon?: () => void;
   onInterrupt?: () => void;
   onStop?: () => void;
   onReborn?: () => void;
-  onHandoff?: () => void;
+  onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  handoffOptions: readonly HandoffSuccessorOption[];
 };
 
 type RailAgentRowProps = {
@@ -498,6 +588,8 @@ type RailAgentRowProps = {
   hasStop: boolean;
   hasReborn: boolean;
   hasHandoff: boolean;
+  hasSummon: boolean;
+  onInspect: () => void;
   onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
   onRunCommand?: (body: string) => void;
 };
@@ -545,6 +637,7 @@ function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowPr
     || prev.hasStop !== next.hasStop
     || prev.hasReborn !== next.hasReborn
     || prev.hasHandoff !== next.hasHandoff
+    || prev.hasSummon !== next.hasSummon
     || prev.onJumpToMessage !== next.onJumpToMessage
     || prev.onRunCommand !== next.onRunCommand
     || prev.rowActionsRef !== next.rowActionsRef
@@ -569,11 +662,67 @@ function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowPr
     && shallowEqualObject(prev.machineBusy, next.machineBusy)
     && shallowEqualObject(prev.workspaceTag, next.workspaceTag)
     && shallowEqualObject(prev.usageLimit, next.usageLimit)
+    && sameOptionalJson(prev.instance.statusChips, next.instance.statusChips)
+    && sameOptionalJson(prev.instance.usage, next.instance.usage)
     && sameOptionalJson(prev.waiting, next.waiting)
     && sameOptionalJson(prev.issue, next.issue)
     && sameOptionalJson(prev.notice, next.notice)
     && sameOptionalJson(prev.wakeFailureReason, next.wakeFailureReason)
   );
+}
+
+const QUIET_META_ICON: Record<QuietMetaKind, typeof Cpu> = {
+  model: Cpu,
+  machine: Monitor,
+  repo: RepoOcticon as unknown as typeof Cpu,
+  workspace: FolderOpen,
+};
+
+function useRailAgentLiveMetrics({
+  instanceId,
+  displayStatus,
+  waiting,
+  intent,
+  intentSince,
+  now,
+  anchorMessageId,
+  hasJump,
+}: {
+  instanceId: string;
+  displayStatus: string;
+  waiting?: AgentRuntimeWaiting;
+  intent?: string;
+  intentSince?: number;
+  now: number;
+  anchorMessageId?: string;
+  hasJump: boolean;
+}) {
+  const liveProgress = useInstanceLiveProgress(instanceId);
+  const workingCursor = useWorkingCursorForAgent(instanceId);
+  const liveNow = useNow(1000, Boolean(liveProgress || workingCursor));
+  const liveStep = formatInstanceLiveProgress(liveProgress);
+  const livePhaseSince = resolveLivePhaseSince(liveProgress, workingCursor);
+  const liveElapsed = livePhaseSince !== undefined ? workElapsed(liveNow - livePhaseSince) : "";
+  const waitingSubject = waiting ? agentWaitingSubject(waiting) : undefined;
+  const waitingElapsed = waiting ? Math.max(0, now - waiting.sinceMillis) : 0;
+  const waitingStale = Boolean(waiting) && waitingElapsed >= WAITING_STALE_MS;
+  const quietFor = intentSince === undefined ? 0 : Math.max(0, now - intentSince);
+  const intentStale = displayStatus === "busy" && Boolean(intent) && quietFor >= INTENT_STALE_MS;
+  const effectiveAnchorMessageId = workingCursor?.blockId ?? liveProgress?.anchorMessageId ?? anchorMessageId;
+  const canLocate = Boolean(effectiveAnchorMessageId && hasJump);
+  return {
+    workingCursor,
+    liveNow,
+    liveStep,
+    liveElapsed,
+    waitingSubject,
+    waitingElapsed,
+    waitingStale,
+    quietFor,
+    intentStale,
+    effectiveAnchorMessageId,
+    canLocate,
+  };
 }
 
 const RailAgentRow = memo(function RailAgentRow({
@@ -592,8 +741,6 @@ const RailAgentRow = memo(function RailAgentRow({
   intentSince,
   now,
   usageLimit,
-  ownerLabel,
-  accountLabel,
   machineLabel,
   machineBusy,
   machineTarget,
@@ -603,96 +750,64 @@ const RailAgentRow = memo(function RailAgentRow({
   anchorMessageId,
   currentUserId,
   canStop,
-  canReborn,
   stopping,
   reborning,
-  hasInterrupt,
   hasStop,
-  hasReborn,
-  hasHandoff,
+  onInspect,
   onJumpToMessage,
   onRunCommand,
 }: RailAgentRowProps) {
   const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
-  const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
   const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
-  const onReborn = hasReborn ? () => rowActionsRef.current.get(instance.id)?.onReborn?.() : undefined;
-  const onHandoff = hasHandoff ? () => rowActionsRef.current.get(instance.id)?.onHandoff?.() : undefined;
-  const renderChips = (onAfterPrefill: () => void) =>
-    rowActionsRef.current.get(instance.id)?.renderChips(onAfterPrefill) ?? null;
   const locale = useReaderLocale();
   const wakeFailure = wakeFailureReason ? failureReasonCopy(wakeFailureReason, locale) : undefined;
-  const problemCopy = PROBLEM_COPY[locale];
   const rowRef = useRef<HTMLDivElement | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [armedAction, setArmedAction] = useState<"reborn" | "stop" | "inline-stop" | null>(null);
-  const liveProgress = useInstanceLiveProgress(instance.id);
-  const workingCursor = useWorkingCursorForAgent(instance.id);
-  const liveNow = useNow(1000, Boolean(liveProgress || workingCursor));
+  const [inlineStopArmed, setInlineStopArmed] = useState(false);
 
   useEffect(() => {
-    if (!armedAction && !detailsOpen) return;
+    if (!inlineStopArmed) return;
     return listenForOverlayDismissal(
       (event) => {
-        if (
-          event.target instanceof Element
-          && event.target.closest("[data-agent-tag-selector-popover], [data-machine-load-tip]")
-        ) {
-          return;
-        }
         if (!(event.target instanceof Node && rowRef.current?.contains(event.target))) {
-          setArmedAction(null);
-          setDetailsOpen(false);
+          setInlineStopArmed(false);
         }
       },
-      () => {
-        if (armedAction) {
-          setArmedAction(null);
-          return;
-        }
-        setDetailsOpen(false);
-      },
+      () => setInlineStopArmed(false),
     );
-  }, [armedAction, detailsOpen]);
+  }, [inlineStopArmed]);
 
   const controlsBusy = stopping || reborning;
-  const pressArmed = (action: "reborn" | "stop" | "inline-stop", run: () => void) => {
-    if (armedAction !== action) {
-      setArmedAction(action);
-      return;
-    }
-    setArmedAction(null);
-    run();
-  };
-
-  const liveStep = formatInstanceLiveProgress(liveProgress);
-  const liveElapsed = liveProgress ? workElapsed(liveNow - liveProgress.since) : "";
-
-  const waitingSubject = waiting ? agentWaitingSubject(waiting) : undefined;
-  const waitingElapsed = waiting ? Math.max(0, now - waiting.sinceMillis) : 0;
-  const waitingStale = Boolean(waiting) && waitingElapsed >= WAITING_STALE_MS;
-
-  const quietFor = intentSince === undefined ? 0 : Math.max(0, now - intentSince);
-  const intentStale = displayStatus === "busy" && Boolean(intent) && quietFor >= INTENT_STALE_MS;
-
-  const effectiveAnchorMessageId = workingCursor?.blockId ?? liveProgress?.anchorMessageId ?? anchorMessageId;
-  const canLocate = Boolean(effectiveAnchorMessageId && onJumpToMessage);
-  const toggleDetails = () => {
-    setDetailsOpen((open) => {
-      setArmedAction(null);
-      return !open;
-    });
-  };
+  const {
+    workingCursor,
+    liveNow,
+    liveStep,
+    liveElapsed,
+    waitingSubject,
+    waitingElapsed,
+    waitingStale,
+    intentStale,
+    effectiveAnchorMessageId,
+    canLocate,
+  } = useRailAgentLiveMetrics({
+    instanceId: instance.id,
+    displayStatus,
+    waiting,
+    intent,
+    intentSince,
+    now,
+    anchorMessageId,
+    hasJump: Boolean(onJumpToMessage),
+  });
   const handleRowClick = () => {
-    if (armedAction) setArmedAction(null);
+    if (inlineStopArmed) setInlineStopArmed(false);
     if (effectiveAnchorMessageId && onJumpToMessage) {
       onJumpToMessage(effectiveAnchorMessageId);
       return;
     }
-    toggleDetails();
+    onInspect();
   };
 
-  // Single deduplicated status phrase & elapsed time for the resting single-line row.
+  // Single deduplicated status phrase & elapsed time for the resting row.
   const compactAction = waiting && waitingSubject
     ? waitingSubject.word
     : liveStep
@@ -704,25 +819,28 @@ const RailAgentRow = memo(function RailAgentRow({
     ? elapsedLabel(waitingElapsed)
     : liveElapsed || "";
 
-  const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
-  const capabilitiesReported = Array.isArray(instance.capabilities);
-  const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
-  const showInterrupt = isBusy && canStop && Boolean(onInterrupt);
   const showStop = canStop && Boolean(onStop);
-  const inlineStopArmed = armedAction === "inline-stop";
-  const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
   const pendingModelSummary = agentInstancePendingModelSummary(instance);
-  const showControls = canStop && Boolean(showInterrupt || showStop || (canReborn && (onReborn || onHandoff)));
-  const triggerInterrupt = () => {
-    if (!supportsInterrupt || !onInterrupt) return;
-    setArmedAction(null);
-    setDetailsOpen(false);
-    onInterrupt();
-  };
+  const quietMeta = useMemo(
+    () => buildRailAgentQuietMeta({
+      instance,
+      machineLabel,
+      machineBusy,
+      machineTarget,
+      workspaceTag,
+      usageLimit,
+    }),
+    [instance, machineLabel, machineBusy, machineTarget, workspaceTag, usageLimit],
+  );
+  const hasQuietMeta = quietMeta.items.length > 0 || quietMeta.exceptionChip !== null;
   const triggerInlineStop = () => {
     if (!onStop || controlsBusy) return;
-    if (detailsOpen) setDetailsOpen(false);
-    pressArmed("inline-stop", onStop);
+    if (!inlineStopArmed) {
+      setInlineStopArmed(true);
+      return;
+    }
+    setInlineStopArmed(false);
+    onStop();
   };
   void onRunCommand;
   const pendingModelBadge = pendingModelSummary ? (
@@ -734,7 +852,7 @@ const RailAgentRow = memo(function RailAgentRow({
         title={`下一轮起用 ${pendingModelSummary.pending}（点击查看或切换模型）`}
         onClick={(event) => {
           event.stopPropagation();
-          setDetailsOpen(true);
+          onInspect();
         }}
         className={cn(
           "max-w-[9rem] shrink-0 truncate rounded px-1 py-0.5 text-[10.5px] font-medium hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-primary",
@@ -770,7 +888,7 @@ const RailAgentRow = memo(function RailAgentRow({
       onBlur={(event) => {
         const next = event.relatedTarget as Node | null;
         if (!next || event.currentTarget.contains(next)) return;
-        if (inlineStopArmed) setArmedAction(null);
+        if (inlineStopArmed) setInlineStopArmed(false);
       }}
       className={cn(
         "hidden h-6 shrink-0 items-center justify-center rounded-md transition-all focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40",
@@ -796,7 +914,7 @@ const RailAgentRow = memo(function RailAgentRow({
       data-rail-agent-avatar={instance.id}
       onClick={(event) => {
         event.stopPropagation();
-        if (armedAction) setArmedAction(null);
+        if (inlineStopArmed) setInlineStopArmed(false);
         onOpenTrace();
       }}
       className="app-detail-agent-avatar-button shrink-0 rounded-full! border-0! bg-transparent! p-0! [box-shadow:none]! backdrop-filter-none! transform-none! before:content-none! after:content-none! focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-[color-mix(in_oklch,var(--ring)_52%,transparent)]!"
@@ -809,11 +927,11 @@ const RailAgentRow = memo(function RailAgentRow({
       type="button"
       title={`Details and controls for ${controlLabel}`}
       aria-label={`Details and controls for ${controlLabel}`}
-      aria-expanded={detailsOpen}
       data-rail-agent-details-trigger={instance.id}
       onClick={(event) => {
         event.stopPropagation();
-        toggleDetails();
+        if (inlineStopArmed) setInlineStopArmed(false);
+        onInspect();
       }}
       className="inline-flex size-[36px] md:size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
     >
@@ -831,11 +949,11 @@ const RailAgentRow = memo(function RailAgentRow({
   return (
     <div
       ref={rowRef}
-      className="relative w-full"
+      className="group relative w-full rounded-lg transition-colors hover:bg-foreground/[0.04]"
       data-rail-agent={instance.id}
       data-rail-agent-compact="true"
     >
-      {workingCursor ? (
+      {workingCursor && !(waiting && workingCursor.verb === "idle") ? (
         <WorkingCursorRow
           record={effectiveAnchorMessageId && !workingCursor.blockId
             ? { ...workingCursor, blockId: effectiveAnchorMessageId }
@@ -846,15 +964,19 @@ const RailAgentRow = memo(function RailAgentRow({
           now={liveNow}
           currentUserId={currentUserId}
           onJump={onJumpToMessage ? (messageId, sequence, actorKey) => {
-            if (armedAction) setArmedAction(null);
+            if (inlineStopArmed) setInlineStopArmed(false);
             onJumpToMessage(messageId, sequence, actorKey);
           } : undefined}
-          onFallbackClick={toggleDetails}
+          onFallbackClick={onInspect}
           trailing={rowTrailing}
+          className={cn("hover:bg-transparent", hasQuietMeta && "h-8 px-1.5")}
         />
       ) : (
         <div
-          className="group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]"
+          className={cn(
+            "flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden px-1.5",
+            hasQuietMeta ? "h-8" : "h-10",
+          )}
           data-rail-live-step={liveStep ? "true" : undefined}
         >
           {avatarButton}
@@ -892,6 +1014,38 @@ const RailAgentRow = memo(function RailAgentRow({
         </div>
       )}
 
+      {hasQuietMeta && (
+        <div
+          data-rail-agent-quiet-meta={instance.id}
+          className="flex min-w-0 items-center justify-between gap-1.5 pb-1.5 pl-[28px] pr-1.5 text-[11px] leading-4 text-muted-foreground"
+        >
+          <div className="flex h-4 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 overflow-hidden">
+            {quietMeta.items.map((item) => {
+              const Icon = QUIET_META_ICON[item.kind];
+              return (
+                <span
+                  key={item.kind}
+                  data-quiet-meta={item.kind}
+                  title={item.title}
+                  className="inline-flex max-w-[128px] shrink-0 items-center gap-1"
+                >
+                  <Icon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                  <span className="truncate">{item.text}</span>
+                </span>
+              );
+            })}
+          </div>
+          {quietMeta.exceptionChip && (
+            <span
+              className="shrink-0 [&_.app-status-chip-badge]:py-0 [&_.app-status-chip-badge]:text-[11px]"
+              data-rail-agent-exception-chip={quietMeta.exceptionChip.id}
+            >
+              <StatusChipBadge chip={quietMeta.exceptionChip} />
+            </span>
+          )}
+        </div>
+      )}
+
       {(issue || notice || wakeFailureReason) && (
         <div className="mt-0.5 space-y-0.5 px-1.5 pb-1">
           {(issue || notice) && (
@@ -906,87 +1060,284 @@ const RailAgentRow = memo(function RailAgentRow({
           )}
         </div>
       )}
+    </div>
+  );
+}, areRailAgentRowPropsEqual);
 
-      {detailsOpen && (
-        <PaperPopover
-          data-rail-agent-popover={instance.id}
-          className="relative z-20 mt-1 space-y-2 rounded-[10px] p-2.5 text-left text-xs shadow-sm ring-1 ring-border/70"
+function RailAgentDetailsPanel({
+  face,
+  instance,
+  displayLabel,
+  controlLabel,
+  presenceLabel,
+  presenceTitle,
+  displayStatus,
+  waiting,
+  issue,
+  notice,
+  wakeFailureReason,
+  intent,
+  intentSince,
+  now,
+  ownerLabel,
+  accountLabel,
+  machineLabel,
+  machineBusy,
+  machineTarget,
+  workspaceTag,
+  rowActionsRef,
+  anchorMessageId,
+  currentUserId,
+  canStop,
+  canReborn,
+  stopping,
+  reborning,
+  hasInterrupt,
+  hasStop,
+  hasReborn,
+  hasHandoff,
+  hasSummon,
+  onJumpToMessage,
+  token,
+  registration,
+  registrations,
+  onBack,
+}: RailAgentRowProps & {
+  token?: string;
+  registration?: { ownerUserId: string; machineId: string; harness: string };
+  registrations: MachineRegistrations;
+  onBack: () => void;
+}) {
+  const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
+  const onOpenSummon = hasSummon ? () => rowActionsRef.current.get(instance.id)?.onOpenSummon?.() : undefined;
+  const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
+  const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
+  const onReborn = hasReborn ? () => rowActionsRef.current.get(instance.id)?.onReborn?.() : undefined;
+  const onHandoff = hasHandoff
+    ? (successorAgent: string) => rowActionsRef.current.get(instance.id)?.onHandoff?.(successorAgent)
+    : undefined;
+  const getHandoffOptions = () =>
+    rowActionsRef.current.get(instance.id)?.handoffOptions
+    ?? [{ agent: "auto", label: "Auto", detail: "Best available" }];
+  const renderChips = (onAfterPrefill: () => void) =>
+    rowActionsRef.current.get(instance.id)?.renderChips(onAfterPrefill) ?? null;
+
+  const locale = useReaderLocale();
+  const wakeFailure = wakeFailureReason ? failureReasonCopy(wakeFailureReason, locale) : undefined;
+  const problemCopy = PROBLEM_COPY[locale];
+  const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+
+  useEffect(() => {
+    setArmedAction(null);
+    setHandoffOpen(false);
+  }, [instance.id]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (typeof document !== "undefined" && document.querySelector("[data-agent-tag-selector-popover]")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (handoffOpen) {
+        setHandoffOpen(false);
+        return;
+      }
+      if (armedAction) {
+        setArmedAction(null);
+        return;
+      }
+      onBack();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [armedAction, handoffOpen, onBack]);
+
+  const controlsBusy = stopping || reborning;
+  const pressArmed = (action: "reborn" | "stop", run: () => void) => {
+    if (armedAction !== action) {
+      setArmedAction(action);
+      return;
+    }
+    setArmedAction(null);
+    run();
+  };
+
+  const {
+    workingCursor,
+    liveStep,
+    liveElapsed,
+    waitingSubject,
+    waitingElapsed,
+    waitingStale,
+    quietFor,
+    intentStale,
+    effectiveAnchorMessageId,
+    canLocate,
+  } = useRailAgentLiveMetrics({
+    instanceId: instance.id,
+    displayStatus,
+    waiting,
+    intent,
+    intentSince,
+    now,
+    anchorMessageId,
+    hasJump: Boolean(onJumpToMessage),
+  });
+  const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
+  const capabilitiesReported = Array.isArray(instance.capabilities);
+  const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
+  const showInterrupt = isBusy && canStop && Boolean(onInterrupt);
+  const showStop = canStop && Boolean(onStop);
+  const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
+  const showControls = canStop && Boolean(showInterrupt || showStop || (canReborn && (onReborn || onHandoff)));
+
+  const triggerInterrupt = () => {
+    if (!supportsInterrupt || !onInterrupt) return;
+    setArmedAction(null);
+    onBack();
+    onInterrupt();
+  };
+
+  const statusDetail = liveStep || (intent && intent !== presenceLabel ? intent : "");
+  const matchedRegistration = registration
+    ? registrations.find((entry) =>
+        entry.key.ownerUserId === registration.ownerUserId &&
+        entry.key.machineId === registration.machineId &&
+        entry.key.harness === registration.harness)
+    : undefined;
+  const resetCredits = instance.usage?.quotaAccount?.resetCredits ?? matchedRegistration?.live?.quota?.account?.resetCredits;
+  const resetTarget = registration
+    ? { machineName: machineLabel ?? matchedRegistration?.machineName, key: registration }
+    : undefined;
+
+  return (
+    <section
+      data-rail-agent-details={instance.id}
+      data-rail-agent-popover={instance.id}
+      aria-label={`Details for ${controlLabel}`}
+      className="app-detail-sheet app-paper-tile space-y-3 px-4 py-3.5 text-left text-xs"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          data-rail-agent-back
+          onClick={onBack}
+          aria-label="Back to Collaborators"
+          className={actionClass({ variant: "quiet", size: "sm" }, "-ml-2 gap-0.5 px-1.5 font-semibold")}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-[13px] font-semibold text-foreground">{displayLabel}</p>
-              <p className="truncate text-[11px] capitalize text-muted-foreground" title={presenceTitle}>
-                {presenceLabel}
-              </p>
-            </div>
+          <ChevronLeft className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>Collaborators</span>
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onOpenSummon && (
             <button
               type="button"
               onClick={() => {
-                setDetailsOpen(false);
-                onOpenTrace();
+                onBack();
+                onOpenSummon();
               }}
               className={RAIL_CONTROL_BUTTON_CLASS}
-              aria-label={`Open trace for ${controlLabel}`}
+              aria-label={`Open summon details for ${controlLabel}`}
             >
-              <Activity className="size-3" aria-hidden="true" />
-              <span>Trace</span>
+              <Compass className="size-3" aria-hidden="true" />
+              <span>{locale === "zh" ? "召唤" : "Summon"}</span>
             </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onBack();
+              onOpenTrace();
+            }}
+            className={RAIL_CONTROL_BUTTON_CLASS}
+            aria-label={`Open trace for ${controlLabel}`}
+          >
+            <Activity className="size-3" aria-hidden="true" />
+            <span>Trace</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5">
+        <Face of={face} status={displayStatus} size="sm" className="shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13.5px] font-semibold leading-tight text-foreground">{displayLabel}</p>
+          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] text-muted-foreground" title={presenceTitle}>
+            <span className="shrink-0 capitalize">{presenceLabel}</span>
+            {statusDetail && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="truncate">{statusDetail}</span>
+              </>
+            )}
+            {liveElapsed && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0 tabular-nums">{liveElapsed}</span>
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {waiting && waitingSubject && (
+        <div
+          className={cn(
+            "rounded-[8px] bg-foreground/[0.045] px-2.5 py-1.5 text-[11px] leading-4",
+            waitingStale && statusInkClass("attention"),
+          )}
+          data-waiting={waiting.kind}
+          role="status"
+          aria-label={agentWaitingPhrase(waiting, now)}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <waitingSubject.icon className="size-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate font-medium" title={waitingSubject.word}>
+              {waitingSubject.word}
+            </span>
+            <span
+              className="shrink-0 tabular-nums text-muted-foreground"
+              title={`since ${clockLabel(waiting.sinceMillis)}`}
+            >
+              {elapsedLabel(waitingElapsed)}
+            </span>
           </div>
-
-          {waiting && waitingSubject && (
-            <div
-              className={cn(
-                "rounded-[8px] bg-foreground/[0.045] px-2 py-1.5 text-[11px] leading-4",
-                waitingStale && statusInkClass("attention"),
-              )}
-              data-waiting={waiting.kind}
-              role="status"
-              aria-label={agentWaitingPhrase(waiting, now)}
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <waitingSubject.icon className="size-3 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate font-medium" title={waitingSubject.word}>
-                  {waitingSubject.word}
-                </span>
-                <span
-                  className="shrink-0 tabular-nums text-muted-foreground"
-                  title={`since ${clockLabel(waiting.sinceMillis)}`}
-                >
-                  {elapsedLabel(waitingElapsed)}
-                </span>
-              </div>
-              {waiting.details?.slice(0, 2).map((detail, index) => (
-                <p key={index} className="mt-0.5 truncate text-[11px] text-muted-foreground" title={detail}>
-                  {detail}
-                </p>
-              ))}
-            </div>
-          )}
-
-          {intent && intent !== compactAction && (
-            <p
-              className={cn(
-                "text-[11px] leading-4 text-muted-foreground",
-                intentStale && statusInkClass("attention"),
-              )}
-              title={intent}
-            >
-              {intent}
-              {intentStale ? ` · unchanged ${elapsedLabel(quietFor)}` : ""}
+          {waiting.details?.slice(0, 2).map((detail, index) => (
+            <p key={index} className="mt-0.5 truncate text-[11px] text-muted-foreground" title={detail}>
+              {detail}
             </p>
+          ))}
+        </div>
+      )}
+
+      {intent && intent !== statusDetail && (
+        <p
+          className={cn(
+            "text-[11px] leading-4 text-muted-foreground",
+            intentStale && statusInkClass("attention"),
           )}
+          title={intent}
+        >
+          {intent}
+          {intentStale ? ` · unchanged ${elapsedLabel(quietFor)}` : ""}
+        </p>
+      )}
 
-          <AgentIdentityLabels
-            owner={ownerLabel}
-            account={accountLabel}
-            machine={machineLabel}
-            machineBusy={machineBusy}
-            machineTarget={machineTarget}
-            workspace={workspaceTag}
-            wrap
-          />
+      {(issue || notice) && (
+        <div className="flex flex-wrap items-center gap-1 [&>*]:ml-0">
+          <AgentRuntimeNotice issue={issue} notice={notice} now={now} onOpenTrace={onOpenTrace} />
+        </div>
+      )}
 
-          {wakeFailure && (wakeFailure.code || wakeFailure.detail) && (
+      {wakeFailure && (
+        <div className="space-y-1">
+          <p className="text-[11px] leading-4 text-destructive" role="note" title={wakeFailure.primary}>
+            {wakeFailure.primary}
+          </p>
+          {(wakeFailure.code || wakeFailure.detail) && (
             <details className="text-[11px] text-muted-foreground [&_summary]:cursor-pointer">
               <summary>{problemCopy.detailsLabel}</summary>
               <div className="mt-1 space-y-0.5 font-mono text-[10.5px] [overflow-wrap:anywhere]">
@@ -995,109 +1346,136 @@ const RailAgentRow = memo(function RailAgentRow({
               </div>
             </details>
           )}
+        </div>
+      )}
 
-          <div className="flex min-w-0 overflow-hidden">{renderChips(() => setDetailsOpen(false))}</div>
+      <div className="flex min-w-0 overflow-hidden [&_.app-live-agent-header-chips]:mt-0">
+        {renderChips(onBack)}
+      </div>
 
-          {(showControls || canLocate) && (
-            <div
-              className="flex flex-wrap items-center gap-1 pt-0.5"
-              role="toolbar"
-              aria-label={`Controls for ${controlLabel}`}
-              onBlur={(event) => {
-                const next = event.relatedTarget as Node | null;
-                // On iOS Safari / WKWebView, tapping an armed button blurs
-                // focus with relatedTarget === null before click fires;
-                // outside taps and Escape are already handled by
-                // listenForOverlayDismissal above.
-                if (!next || event.currentTarget.contains(next)) return;
-                setArmedAction(null);
+      <HarnessQuotaReset
+        compact
+        target={resetTarget}
+        resetCredits={resetCredits}
+        now={now}
+        token={token}
+        userId={currentUserId}
+      />
+
+      <AgentIdentityLabels
+        owner={ownerLabel}
+        account={accountLabel}
+        machine={machineLabel}
+        machineBusy={machineBusy}
+        machineTarget={machineTarget}
+        workspace={workspaceTag}
+        wrap
+      />
+
+      {handoffOpen && canStop && canReborn && onHandoff ? (
+        <HandoffTargetPicker
+          sourceLabel={controlLabel}
+          options={getHandoffOptions()}
+          onBack={() => setHandoffOpen(false)}
+          onHandoff={onHandoff}
+          onComplete={() => {
+            setHandoffOpen(false);
+            onBack();
+          }}
+        />
+      ) : (showControls || canLocate) && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-1"
+          role="toolbar"
+          aria-label={`Controls for ${controlLabel}`}
+          onBlur={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (!next || event.currentTarget.contains(next)) return;
+            setArmedAction(null);
+          }}
+        >
+          {canLocate && (
+            <button
+              type="button"
+              aria-label={`Locate ${controlLabel}`}
+              data-action="locate"
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              onClick={() => {
+                onBack();
+                onJumpToMessage?.(effectiveAnchorMessageId!);
               }}
             >
-              {canLocate && (
-                <button
-                  type="button"
-                  aria-label={`Locate ${controlLabel}`}
-                  data-action="locate"
-                  className={RAIL_CONTROL_BUTTON_CLASS}
-                  onClick={() => {
-                    setDetailsOpen(false);
-                    onJumpToMessage?.(effectiveAnchorMessageId!);
-                  }}
-                >
-                  <ArrowUpRight className="size-3" aria-hidden="true" />
-                  <span>Locate</span>
-                </button>
-              )}
-              {canStop && canReborn && onHandoff && (
-                <button
-                  type="button"
-                  aria-label={`Hand off ${controlLabel}`}
-                  disabled={controlsBusy}
-                  data-action="handoff"
-                  className={RAIL_CONTROL_BUTTON_CLASS}
-                  onClick={() => {
-                    setArmedAction(null);
-                    setDetailsOpen(false);
-                    onHandoff();
-                  }}
-                >
-                  <ArrowRightLeft className="size-3" aria-hidden="true" />
-                  <span>Handoff</span>
-                </button>
-              )}
-              {canStop && canReborn && onReborn && (
-                <button
-                  type="button"
-                  aria-label={armedAction === "reborn" ? `Confirm reborn ${controlLabel}` : `Reborn ${controlLabel}`}
-                  disabled={controlsBusy}
-                  data-action="reborn"
-                  data-armed={armedAction === "reborn" || undefined}
-                  className={RAIL_CONTROL_BUTTON_CLASS}
-                  onClick={() => pressArmed("reborn", onReborn)}
-                >
-                  {reborning
-                    ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
-                    : <RefreshCw className="size-3" aria-hidden="true" />}
-                  <span>{armedAction === "reborn" ? "Confirm" : "Reborn"}</span>
-                </button>
-              )}
-              {showInterrupt && (
-                <button
-                  type="button"
-                  aria-label={supportsInterrupt
-                    ? `Interrupt ${controlLabel}`
-                    : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
-                  title={supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint}
-                  disabled={!supportsInterrupt || controlsBusy}
-                  data-action="interrupt"
-                  data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}
-                  className={RAIL_CONTROL_BUTTON_CLASS}
-                  onClick={triggerInterrupt}
-                >
-                  <Pause className="size-3" aria-hidden="true" />
-                  <span>Interrupt</span>
-                </button>
-              )}
-              {canStop && onStop && (
-                <button
-                  type="button"
-                  aria-label={armedAction === "stop" ? `Confirm stop ${controlLabel}` : `Stop ${controlLabel}`}
-                  disabled={controlsBusy}
-                  data-action="stop"
-                  data-armed={armedAction === "stop" || undefined}
-                  className={RAIL_CONTROL_BUTTON_CLASS}
-                  onClick={() => pressArmed("stop", onStop)}
-                >
-                  {stopping
-                    ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
-                    : <Square className="size-2.5 fill-current" aria-hidden="true" />}
-                  <span>{armedAction === "stop" ? "Confirm" : "Stop"}</span>
-                </button>
-              )}
-            </div>
+              <ArrowUpRight className="size-3" aria-hidden="true" />
+              <span>Locate</span>
+            </button>
           )}
-        </PaperPopover>
+          {canStop && canReborn && onHandoff && (
+            <button
+              type="button"
+              aria-label={`Hand off ${controlLabel}`}
+              disabled={controlsBusy}
+              data-action="handoff"
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              onClick={() => {
+                setArmedAction(null);
+                setHandoffOpen(true);
+              }}
+            >
+              <ArrowRightLeft className="size-3" aria-hidden="true" />
+              <span>Handoff</span>
+            </button>
+          )}
+          {canStop && canReborn && onReborn && (
+            <button
+              type="button"
+              aria-label={armedAction === "reborn" ? `Confirm reborn ${controlLabel}` : `Reborn ${controlLabel}`}
+              disabled={controlsBusy}
+              data-action="reborn"
+              data-armed={armedAction === "reborn" || undefined}
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              onClick={() => pressArmed("reborn", onReborn)}
+            >
+              {reborning
+                ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+                : <RefreshCw className="size-3" aria-hidden="true" />}
+              <span>{armedAction === "reborn" ? "Confirm" : "Reborn"}</span>
+            </button>
+          )}
+          {showInterrupt && (
+            <button
+              type="button"
+              aria-label={supportsInterrupt
+                ? `Interrupt ${controlLabel}`
+                : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
+              title={supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint}
+              disabled={!supportsInterrupt || controlsBusy}
+              data-action="interrupt"
+              data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              onClick={triggerInterrupt}
+            >
+              <Pause className="size-3" aria-hidden="true" />
+              <span>Interrupt</span>
+            </button>
+          )}
+          {canStop && onStop && (
+            <button
+              type="button"
+              aria-label={armedAction === "stop" ? `Confirm stop ${controlLabel}` : `Stop ${controlLabel}`}
+              disabled={controlsBusy}
+              data-action="stop"
+              data-armed={armedAction === "stop" || undefined}
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              onClick={() => pressArmed("stop", onStop)}
+            >
+              {stopping
+                ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+                : <Square className="size-2.5 fill-current" aria-hidden="true" />}
+              <span>{armedAction === "stop" ? "Confirm" : "Stop"}</span>
+            </button>
+          )}
+        </div>
       )}
-    </div>
+    </section>
   );
-}, areRailAgentRowPropsEqual);
+}

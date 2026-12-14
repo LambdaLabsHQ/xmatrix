@@ -1,4 +1,4 @@
-import { boundedGitHubFactMessageId, nonEmptyFactString } from "./github-fact-common.js";
+import { boundedGitHubFactMessageId, isoFactTimestamp, nonEmptyFactString } from "./github-fact-common.js";
 
 /**
  * A fact GitHub reported about a subscribed pull request: its live status
@@ -51,6 +51,8 @@ export interface GitHubPullRequestLatestCi {
   state: "running" | "passed" | "failed";
   failed?: GitHubPullRequestFactCheck[];
   more?: number;
+  /** ISO-8601 UTC timestamp when this CI run started on `sha`. */
+  startedAt?: string;
   settledAt?: string;
 }
 
@@ -177,12 +179,14 @@ function parseLatestCi(raw: unknown): GitHubPullRequestLatestCi | undefined {
   const failed = parseChecks(entry.failed);
   const more = typeof entry.more === "number" && Number.isSafeInteger(entry.more) && entry.more > 0
     ? entry.more : 0;
+  const startedAt = isoFactTimestamp(entry.startedAt);
   const settledAt = nonEmptyFactString(entry.settledAt);
   return {
     sha,
     state,
     ...(failed.length > 0 ? { failed } : {}),
     ...(more > 0 ? { more } : {}),
+    ...(startedAt ? { startedAt } : {}),
     ...(settledAt ? { settledAt } : {}),
   };
 }

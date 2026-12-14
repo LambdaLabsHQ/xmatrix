@@ -44,16 +44,30 @@ test("a receipt's Web is the one its channel deploys", () => {
     ["1.3.1-beta.7", "https://beta.xmatrix.sh"],
     ["1.3.1-beta.10", "https://beta.xmatrix.sh"],
     ["1.3.2-beta.1", "https://beta.xmatrix.sh"],
+    ["5.1.0-beta.1", "https://beta.xmatrix.page"],
     ["10.0.0-beta.1", "https://beta.xmatrix.sh"],
     ["1.3.1", "https://xmatrix.sh"],
+    ["5.1.0", "https://xmatrix.page"],
   ]) {
     const identity = { ...expected, tag: `xmatrix-v${version}` };
     const candidate = { ...receipt, releaseTag: identity.tag, version, webUrl };
     assert.equal(verifyProductionDeploymentReceipt(candidate, identity), candidate);
-    const otherWeb = webUrl === "https://xmatrix.sh" ? "https://beta.xmatrix.sh" : "https://xmatrix.sh";
+    const otherWeb = webUrl.includes("beta.") ? "https://xmatrix.page" : "https://beta.xmatrix.page";
     assert.throws(() => verifyProductionDeploymentReceipt({ ...candidate, webUrl: otherWeb }, identity),
       /different deployed surface/u, version);
   }
+});
+
+test("a hub receipt accepts both legacy .sh and cutover .page Hub origins", () => {
+  for (const hubUrl of ["https://xmatrix-hub.xmatrix.sh", "https://hub.xmatrix.page"]) {
+    const identity = { ...expected, scope: "hub" };
+    const candidate = { ...receipt, scope: "hub", components: ["hub"], webUrl: undefined, hubUrl };
+    assert.equal(verifyProductionDeploymentReceipt(candidate, identity), candidate);
+  }
+  assert.throws(() => verifyProductionDeploymentReceipt(
+    { ...receipt, scope: "hub", components: ["hub"], webUrl: undefined, hubUrl: "https://hub.other.example" },
+    { ...expected, scope: "hub" },
+  ), /different deployed surface/u);
 });
 
 function runReceiptCommand(candidate, identity) {

@@ -5,7 +5,10 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   buildConversationRows,
   foldSummary,
+  formatGitHubRunningElapsed,
+  pullRequestRunningCiStartedAt,
   timelineItemWorkflowRun,
+  workflowRunEntryStartedAt,
 } = require("./conversation-activity-rows.ts");
 const {
   PR_SLIP_DEFAULT_VISIBLE_TAIL,
@@ -565,4 +568,264 @@ test("buildConversationRows absorbs same-channel norn request cards onto their s
   assert.equal(rows[0].ownedNornCards?.length, 1);
   assert.equal(rows[0].ownedNornCards?.[0]?.messageId, "norn:ref1:0");
   assert.equal(rows[1].messageId, "norn:ref2:0");
+});
+
+test("consecutive turn_stalled notices fold into a single status row per instance or legacy stretch", () => {
+  sequence = 0;
+  const xmatrix = { id: "user:xmatrix", name: "xMatrix", kind: "user" };
+  const makeStalled = (min, extraMeta = {}) => said(xmatrix, "This agent may be stuck", min, {
+    provenance: "system_fact",
+    metadata: {
+      xmatrixProvenance: "system_fact",
+      xmatrixSystemNotice: true,
+      source: "turn_stalled",
+      ...extraMeta,
+    },
+  });
+
+  // Three legacy stalled notices without address/minutes fold into one row keeping the latest entry.
+  const s1 = makeStalled(1, { instanceId: "ch-1:3" });
+  const s2 = makeStalled(2, { instanceId: "ch-1:3" });
+  const s3 = makeStalled(3, { instanceId: "ch-1:3" });
+  const otherInstance = makeStalled(4, { instanceId: "ch-1:4", address: "@codex:4", stalledMinutes: 5 });
+  const prose = said(yiming, "Checking status", 5);
+  const legacy1 = makeStalled(6);
+  const legacy2 = makeStalled(7);
+
+  const rows = buildConversationRows([s1, s2, s3, otherInstance, prose, legacy1, legacy2]);
+  assert.equal(rows.length, 4, "3 same-instance stalled + 1 other-instance stalled + 1 prose + 2 legacy stalled => 4 rows");
+  assert.equal(rows[0].messageId, s3.messageId, "keeps the newest stalled notice as the primary row");
+  assert.equal(rows[0].foldedStalledNotices?.length, 3);
+  assert.deepEqual(rows[0].folded?.map((item) => item.messageId), [s1.messageId, s2.messageId, s3.messageId]);
+  assert.equal(rows[1].messageId, otherInstance.messageId, "different instance stays separate");
+  assert.equal(rows[1].foldedStalledNotices, undefined);
+  assert.equal(rows[2].messageId, prose.messageId, "prose interrupts and stays whole");
+  assert.equal(rows[3].messageId, legacy2.messageId, "legacy notices without instanceId fold together");
+  assert.equal(rows[3].foldedStalledNotices?.length, 2);
+});
+
+test("declarative inline absorption folds referenced GitHub workflow-run/PR facts and settled connector write groups into the citing prose block while keeping replied/pending rows standalone", () => {
+  sequence = 0;
+  const agent = { id: "agent:antigravity", author: "antigravity:1", kind: "agent", instance: "ch-1:1" };
+  const appStore = { id: "app:appstoreconnect", author: "App Store Connect", kind: "app" };
+  const runUrl = "https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/48809696646";
+  const ascUrl = "https://appstoreconnect.apple.com/apps/6798056938/distribution";
+
+  const summary = said(
+    agent,
+    [
+      "**iOS 1.0.7 已提交审核**：",
+      `- 正式送审包：[iOS TestFlight #62](${runUrl})`,
+      `- 待完成：查看 [App Store Connect](${ascUrl})`,
+    ].join("\n"),
+    1,
+    { messageId: "m-summary" },
+  );
+  const runFact = said(
+    github,
+    `[iOS TestFlight #62](${runUrl})（LambdaLabsHQ/NomadCafe）· 已通过`,
+    2,
+    {
+      messageId: "app:github:run:48809696646:ch-1",
+      provenance: "system_fact",
+      metadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixGitHubWorkflowRun: {
+          kind: "completed",
+          repository: "LambdaLabsHQ/NomadCafe",
+          run: { name: "iOS TestFlight", number: 62, url: runUrl },
+          verdict: "passed",
+        },
+      },
+    },
+  );
+  const cmd1 = said(agent, "@appstoreconnect:create_version:com.madebyrobot.nomadcafe 1.0.7", 3, { messageId: "c-1" });
+  const cmd2 = said(agent, "@appstoreconnect:submit:com.madebyrobot.nomadcafe 1.0.7", 4, { messageId: "c-2" });
+  const rec1 = said(
+    appStore,
+    `App connector command status:\n- App Store Connect create_version: completed; Created 1.0.7. — ${ascUrl}.`,
+    5,
+    { messageId: "system:c-1:appstoreconnect", replyToMessageId: "c-1", provenance: "system_fact", metadata: { xmatrixProvenance: "system_fact" } },
+  );
+  const rec2 = said(
+    appStore,
+    `App connector command status:\n- App Store Connect submit: completed; Submitted 1.0.7. — ${ascUrl}.`,
+    6,
+    { messageId: "system:c-2:appstoreconnect", replyToMessageId: "c-2", provenance: "system_fact", metadata: { xmatrixProvenance: "system_fact" } },
+  );
+
+  const rows = buildConversationRows([summary, runFact, cmd1, cmd2, rec1, rec2]);
+  assert.equal(rows.length, 1, "referenced run fact and receipt-URL-matched settled connector group absorb into the prose block");
+  assert.equal(rows[0].messageId, "m-summary");
+  assert.equal(rows[0].ownedGitHubSlips?.length, 1);
+  assert.equal(rows[0].ownedConnectorGroups?.length, 1);
+  assert.equal(rows[0].ownedConnectorGroups?.[0]?.connectorCalls?.length, 2);
+
+  // If a human replies directly on the GitHub run fact, it must NOT be absorbed.
+  const humanReply = said(yiming, "Checking this run", 7, { parentMessageId: "app:github:run:48809696646:ch-1" });
+  const rowsWithReply = buildConversationRows([summary, runFact, humanReply]);
+  assert.equal(rowsWithReply.length, 3, "replied-to GitHub fact stays standalone");
+  assert.equal(rowsWithReply[0].ownedGitHubSlips, undefined);
+});
+
+test("contiguous duplicate app fact events coalesce by entity key keeping highest monotonic rank", () => {
+  const rel11Pre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    1,
+    { messageId: "app:github:d11-pre:c-1", sequence: 11 },
+  );
+  const rel11Cre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    2,
+    { messageId: "app:github:d11-cre:c-1", sequence: 12 },
+  );
+  const rel11Pub = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.11)).",
+    3,
+    { messageId: "app:github:d11-pub:c-1", sequence: 13 },
+  );
+  // Out-of-order beta.13: created -> published -> prereleased. Published must still win!
+  const rel13Cre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    4,
+    { messageId: "app:github:d13-cre:c-1", sequence: 14 },
+  );
+  const rel13Pub = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.13)).",
+    5,
+    { messageId: "app:github:d13-pub:c-1", sequence: 15 },
+  );
+  const rel13Pre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    6,
+    { messageId: "app:github:d13-pre:c-1", sequence: 16 },
+  );
+
+  const rows = buildConversationRows([rel11Pre, rel11Cre, rel11Pub, rel13Cre, rel13Pub, rel13Pre]);
+  assert.equal(rows.length, 2, "6 release transition deliveries collapse into 2 release rows");
+  assert.equal(rows[0].messageId, "app:github:d11-pub:c-1");
+  assert.equal(rows[0].sequence, 13);
+  assert.equal(rows[0].folded?.length, 3);
+  assert.equal(rows[1].messageId, "app:github:d13-pub:c-1", "out-of-order prereleased never overrides published");
+  assert.equal(rows[1].sequence, 16);
+  assert.equal(rows[1].folded?.length, 3);
+});
+
+test("running GitHub workflow and PR CI elapsed helpers prefer explicit startedAt and fall back cleanly", () => {
+  const item = { sentAt: "2026-12-12T20:50:00Z", editedAt: "2026-12-12T20:58:00Z" };
+  assert.equal(
+    workflowRunEntryStartedAt({ startedAt: "2026-12-12T20:59:10Z" }, item, 2),
+    "2026-12-12T20:59:10Z",
+  );
+  assert.equal(
+    workflowRunEntryStartedAt({}, item, 1),
+    "2026-12-12T20:50:00Z",
+    "single-run legacy block falls back to sentAt",
+  );
+  assert.equal(
+    workflowRunEntryStartedAt({}, item, 2),
+    "2026-12-12T20:58:00Z",
+    "multi-run legacy block falls back to editedAt before sentAt",
+  );
+  assert.equal(
+    pullRequestRunningCiStartedAt({ startedAt: "2026-12-12T20:59:30Z" }, item),
+    "2026-12-12T20:59:30Z",
+  );
+  assert.equal(
+    pullRequestRunningCiStartedAt({}, item),
+    "2026-12-12T20:58:00Z",
+  );
+
+  const nowMs = Date.parse("2026-12-12T21:03:25Z");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T21:03:10Z", nowMs), "15s");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T20:59:10Z", nowMs), "4m 15s");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T19:58:25Z", nowMs), "1h 5m");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T21:03:30Z", nowMs), "0s", "future clock skew clamps to 0s");
+  assert.equal(formatGitHubRunningElapsed("not-a-date", nowMs), undefined);
+  assert.equal(formatGitHubRunningElapsed(undefined, nowMs), undefined);
+});
+
+function systemProblem(sender, body, metadata) {
+  return said(sender, body, 1, { provenance: "system_fact",
+    metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...metadata } });
+}
+
+function failedTurn(sender, number, quota = false) {
+  return systemProblem(sender, "Request refused\nFailure reference: " + number, { xmatrixTurnFailure: true,
+    xmatrixFailureEvidence: { version: 1, category: "provider", ...(quota ? { usageLimit: {} } : {}) } });
+}
+
+test("repeated model failures and their retry offers occupy one row across unrelated speech", () => {
+  const events = [1, 2, 3, 4].flatMap(n => {
+    const failure = failedTurn(claude1, n, true);
+    return [failure, systemProblem(yiming, "Retry", { kind: "xmatrix.quota-retry-offer",
+      sourceMessageId: failure.messageId, xmatrixQuotaRetryId: String(n).repeat(64) })];
+  });
+  const other = said(claude2, "Still working", 1);
+  const rows = buildConversationRows([...events.slice(0, 2), other, ...events.slice(2)]);
+  assert.deepEqual(rows.map(row => row.id), [events[0].id, other.id]);
+  assert.equal(rows[0].problem?.count, 4);
+  assert.equal(rows[0].problem?.latest.body, "Request refused\nFailure reference: 4");
+  assert.equal(rows[0].problem?.retry?.metadata.xmatrixQuotaRetryId, "4".repeat(64));
+  assert.deepEqual(rows[0].folded.map(row => row.id), events.map(row => row.id));
+  assert.equal(buildConversationRows([events[1]])[0].id, events[1].id, "an unloaded source leaves its offer usable");
+});
+
+test("independent Instances, real recovery and new error types start separate problems", () => {
+  const a = failedTurn(claude1, 1), b = failedTurn(claude2, 2), again = failedTurn(claude1, 3);
+  const recovered = said(claude1, "Fixed", 2), later = failedTurn(claude1, 4);
+  const limited = failedTurn(claude1, 5, true);
+  const rows = buildConversationRows([a, b, again, recovered, later, limited]);
+  assert.deepEqual(rows.map(row => row.id), [a.id, b.id, recovered.id, later.id, limited.id]);
+  assert.equal(rows[0].problem.count, 2);
+});
+
+test("startup failures across Runs and rejected launches fold by target, preserving other actionable notices", () => {
+  const start = (id, n) => systemProblem(yiming, "Failed " + n, { source: "machine_run_failure",
+    runId: id + "#" + n, machineId: "host", failureCode: "startup_failed" });
+  const reject = (sourceMention, n) => systemProblem(yiming, "Refused", { kind: "xmatrix.launch-rejection.v1",
+    sourceMention, sourceMessageId: "msg-" + n, code: "registration_launch_changed" });
+  const rows = buildConversationRows([start("i-1", 1), start("i-1", 2), start("i-2", 1),
+    reject("@a", 1), reject("@b", 2), reject("@a", 3)]);
+  assert.deepEqual(rows.map(row => row.problem?.count ?? 1), [2, 1, 2, 1]);
+  assert.equal(rows[2].problem.latest.metadata.sourceMessageId, "msg-3");
+  const orphan = systemProblem(yiming, "Unknown", { source: "machine_run_failure", failureCode: "startup_failed" });
+  assert.equal(buildConversationRows([orphan, { ...orphan, id: "b", messageId: "b" }]).length, 2);
+});
+
+test("independent refused summons keep their own actions under one target, across unrelated talk", () => {
+  const rejected = (target, source, extra) => systemProblem(yiming, "Failed", {
+    sourceMention: target, sourceMessageId: source, kind: "xmatrix.machine-offline.v1",
+    offline: [{ machineId: "laptop" }], ...extra,
+  });
+  const a = rejected("@test", "first"), b = rejected("@test", "second");
+  const different = rejected("@test", "third", { offline: [{ machineId: "desktop" }] });
+  const unrelated = said(claude2, "Working", 1, { senderMention: "other:1" });
+  const answer = said(claude1, "Started", 1, { senderMention: "test:2" });
+  const latest = rejected("@test", "last");
+  const rows = buildConversationRows([a, unrelated, b, answer, latest, different]);
+  assert.deepEqual(rows.map(r => r.id), [a.id, unrelated.id, answer.id, latest.id, different.id]);
+  assert.deepEqual(rows[0].folded.map(m => m.metadata.sourceMessageId), ["first", "second"]);
+  const signIn = { kind: "xmatrix.harness-signed-out.v1",
+    signedOut: { harness: "codex", program: "Codex", machineId: "laptop" } };
+  assert.equal(buildConversationRows([rejected("@test", "a", signIn), rejected("@test", "b", signIn)])[0].problem.count, 2);
+  const quota = { kind: "xmatrix.quota-retry-offer", xmatrixQuotaRetryId: "a".repeat(64) };
+  assert.equal(buildConversationRows([rejected("@test", "a", quota), rejected("@test", "b", quota)])[0].problem.count, 2);
+});
+
+test("distinct causes, untrusted notices and quoted failures stay independently addressable", () => {
+  const a = failedTurn(claude1, 1), b = failedTurn(claude1, 2);
+  const different = { ...b, body: "A new problem" };
+  assert.equal(buildConversationRows([a, different]).length, 2);
+  assert.equal(buildConversationRows([a, { ...b, senderModelId: "other" }]).length, 2);
+  assert.equal(buildConversationRows([a, { ...b, metadata: { ...b.metadata, xmatrixSystemNotice: false } }]).length, 2);
+  assert.equal(buildConversationRows([a, b, said(yiming, "Investigate", 2, { replyToMessageId: b.messageId })]).length, 3);
+  const projected = buildConversationRows([{ ...a, problemUpdate: { count: 3 } }, b]);
+  assert.equal(projected[0].problem.count, 4);
 });

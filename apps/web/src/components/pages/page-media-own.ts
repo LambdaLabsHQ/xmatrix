@@ -1,5 +1,5 @@
 import type { Node as DocNode } from "prosemirror-model";
-import { PluginKey, type EditorState, type Transaction } from "prosemirror-state";
+import { PluginKey, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 
 /**
@@ -117,4 +117,67 @@ export function releasePageMedia(
   if (held.holders > 0 || local.get(name) !== held) return;
   local.delete(name);
   revoke(held.url);
+}
+
+function findFirstTitleHeading(doc: DocNode): { pos: number; end: number; index: number } | null {
+  for (let index = 0, pos = 0; index < doc.childCount; pos += doc.child(index).nodeSize, index += 1) {
+    const node = doc.child(index);
+    if (node.type === pageSchema.nodes.heading && node.attrs.level === 1) {
+      return { pos, end: pos + node.nodeSize, index };
+    }
+  }
+  return null;
+}
+
+function targetsRange(span: { pos: number; end: number }, from: number, to: number): boolean {
+  return from === to
+    ? from >= span.pos && from < span.end
+    : from < span.end && to > span.pos;
+}
+
+/**
+ * Builds the ProseMirror transaction inserting pasted/dropped media nodes.
+ * When the target lands inside the document's opening title `<h1>`, redirects
+ * the media into a body paragraph directly below the title heading so raw
+ * `![image.png](xmatrix:page-media/...)` syntax never becomes the page title.
+ */
+export function buildPageMediaInsertTransaction(
+  state: EditorState,
+  imageNodes: readonly DocNode[],
+  at: number | null | "end",
+): { tr: Transaction; range: { from: number; to: number } } {
+  const insertedSize = imageNodes.reduce((sum, node) => sum + node.nodeSize, 0);
+  if (at === "end") {
+    const endPos = state.doc.content.size;
+    const paragraph = pageSchema.nodes.paragraph.create(null, imageNodes);
+    return {
+      tr: state.tr.insert(endPos, paragraph),
+      range: { from: endPos, to: endPos },
+    };
+  }
+  const insertAt = at === null ? null : Math.min(at, state.doc.content.size);
+  const targetFrom = insertAt ?? state.selection.from;
+  const targetTo = insertAt ?? state.selection.to;
+  const firstH1 = findFirstTitleHeading(state.doc);
+  if (firstH1 && targetsRange(firstH1, targetFrom, targetTo)) {
+    const nextChild = firstH1.index + 1 < state.doc.childCount ? state.doc.child(firstH1.index + 1) : null;
+    if (nextChild && nextChild.type === pageSchema.nodes.paragraph && nextChild.content.size === 0) {
+      const insidePos = firstH1.end + 1;
+      const tr = state.tr.insert(insidePos, imageNodes);
+      tr.setSelection(TextSelection.near(tr.doc.resolve(insidePos + insertedSize)));
+      return { tr, range: { from: insidePos, to: insidePos } };
+    }
+    const insertPos = firstH1.end;
+    const paragraph = pageSchema.nodes.paragraph.create(null, imageNodes);
+    const tr = state.tr.insert(insertPos, paragraph);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(insertPos + 1 + insertedSize)));
+    return { tr, range: { from: insertPos, to: insertPos } };
+  }
+  const tr = insertAt === null
+    ? state.tr.replaceWith(state.selection.from, state.selection.to, imageNodes)
+    : state.tr.insert(insertAt, imageNodes);
+  const range = insertAt === null
+    ? { from: state.selection.from, to: state.selection.to }
+    : { from: insertAt, to: insertAt };
+  return { tr, range };
 }

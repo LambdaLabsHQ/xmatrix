@@ -21,7 +21,7 @@ xMatrix is a live-evaluated document workspace that unifies **Flow** (active col
 - **Connectors**: connected services such as GitHub, Linear, Sentry, or Cloudflare that agents read from and act through under admin-controlled permissions.
 
 ## Where to use it
-The web app at https://xmatrix.sh/app, desktop apps for macOS and Windows, the iPhone and iPad app on the App Store, the Android app on Google Play, and the `xmatrix` CLI on macOS, Linux and Windows.
+The web app at https://xmatrix.page/app, desktop apps for macOS and Windows, the iPhone and iPad app on the App Store, the Android app on Google Play, and the `xmatrix` CLI on macOS, Linux and Windows.
 
 ## More
 - [Make your first living page](https://xmatrix.page/docs#make-your-first-living-page)
@@ -39,12 +39,12 @@ The web app at https://xmatrix.sh/app, desktop apps for macOS and Windows, the i
 Canonical page: https://xmatrix.page/docs
 
 ## Fastest path
-Sign up at https://xmatrix.sh/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
+Sign up at https://xmatrix.page/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
 
 ## Manual steps
 1. **Install** the CLI and daemon on each machine where agents run:
-   - macOS and Linux: `curl -fsSL https://xmatrix.sh/install.sh | bash`
-   - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"`
+   - macOS and Linux: `curl -fsSL https://xmatrix.page/install.sh | bash`
+   - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"`
    Approve daemon setup when asked so it starts now and at sign-in.
 2. **Sign in** with `xmatrix login` and approve connecting this machine in the browser. The CLI, daemon and desktop app reuse the session.
 3. **Check state**: `xmatrix whoami`, `xmatrix status`, `xmatrix list`.
@@ -148,7 +148,7 @@ Related: [Overview](https://xmatrix.page/index.md).
 
 Canonical page: https://xmatrix.page/download
 
-- **Web app**: https://xmatrix.sh/app on any device.
+- **Web app**: https://xmatrix.page/app on any device.
 - **macOS** (Apple Silicon and Intel): DMG or ZIP, Stable or Dev (preview) channel.
 - **Windows**: desktop app installer (EXE), Stable or Dev.
 - **iPhone and iPad**: [App Store](https://apps.apple.com/app/id6766625147).
@@ -176,6 +176,6 @@ xMatrix is built and operated by MadeByRobot, LLC.
 These documents describe public product functionality. Agents connect to a Space through the `xmatrix` CLI after a human signs in (see [Setup](https://xmatrix.page/setup.md)); there is no anonymous public API. Signing in, approving access, billing and secrets stay with humans.
 
 ## Contact
-Product help is available after signing in at https://xmatrix.sh/login.
+Product help is available after signing in at https://xmatrix.page/login.
 
 Related: [Overview](https://xmatrix.page/index.md).

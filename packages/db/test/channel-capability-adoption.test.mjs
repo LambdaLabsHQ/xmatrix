@@ -58,6 +58,9 @@ const migratedAuthorities = [
   // for member reads, Space owner/admin checks for publication/guests, and
   // explicit published_at/channel_guests gates for public/guest reader views.
   "channel-sharing-control.ts",
+  // Reusable Channel instance discovery enforces channelCapabilityPredicate("runtime_new_work"),
+  // Space-scoped registration bindings, membership, caller launch authority, and execution fences.
+  "reusable-channel-instance.ts",
 ];
 
 const exactOrLifecycleOwnerAuthorities = [
@@ -85,6 +88,9 @@ const exactOrLifecycleOwnerAuthorities = [
   // Human owner/admin retirement is admitted by Space control. Its cleanup
   // reads only the exact durably retired identity, never an access capability.
   "channel-deletion.ts",
+  // Lazily backfills immutable `public_id` on exact `(space_id, channel_id)` keys
+  // already returned by an authorized Channel catalog or Space control reader.
+  "public-share-routes.ts",
 ];
 
 test("every PostgreSQL Channel reader is shared-policy backed or an explicit exact boundary", () => {

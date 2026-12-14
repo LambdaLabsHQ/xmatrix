@@ -41,9 +41,24 @@ function syntaxSpans(doc: DocNode, pos: number): SyntaxSpan[] {
   const $pos = doc.resolve(pos);
   const parent = $pos.parent;
   if (!parent.isTextblock || parent.type.spec.code) return [];
+  const beforeMarks = $pos.nodeBefore?.isText ? $pos.nodeBefore.marks : null;
+  const afterMarks = $pos.nodeAfter?.isText ? $pos.nodeAfter.marks : null;
+  if ((!beforeMarks || beforeMarks.length === 0) && (!afterMarks || afterMarks.length === 0)) {
+    return [];
+  }
   const found: SyntaxSpan[] = [];
   for (const kind of INNER_FIRST) {
     const type = marks[kind];
+    // Fast-path: a mark run can only touch `pos` if `nodeBefore` or `nodeAfter` carries `type`
+    // (for links, end is exclusive so only `afterMarks` or interior of `nodeBefore`/`nodeAfter` matches;
+    // checking both adjacent nodes is still O(1) and handles interior splits where `$pos` is inside a text node).
+    const touchedBefore = beforeMarks ? type.isInSet(beforeMarks) : null;
+    const touchedAfter = afterMarks ? type.isInSet(afterMarks) : null;
+    if (!touchedBefore && !touchedAfter) continue;
+    if (kind === "link" && !touchedAfter && !$pos.textOffset) {
+      // Caret sits strictly at the closing boundary of a link with no continuing same-href link after it.
+      continue;
+    }
     let runFrom: number | null = null;
     let runHref: string | null = null;
     let cursor = $pos.start();
@@ -84,34 +99,62 @@ function syntaxToken(text: string, href?: string): HTMLElement {
   return span;
 }
 
-/**
- * Markers for the caret's block and the marks around the caret. Widgets, not
- * CSS generated text: the editor can still map a click onto the real text.
- * @testonly
- */
-export function syntaxDecorations(state: EditorState): DecorationSet {
+interface SyntaxPlan {
+  readonly sig: string;
+  readonly codeRange: { readonly from: number; readonly to: number } | null;
+  readonly blockStart: number;
+  readonly blockMarker: string;
+  readonly spans: readonly SyntaxSpan[];
+}
+
+function computeSyntaxPlan(state: EditorState): SyntaxPlan {
   const $pos = state.selection.$head;
   const parent = $pos.parent;
-  if (!parent.isTextblock) return DecorationSet.empty;
-  const drawn: Decoration[] = [];
-  if (parent.type === nodes.code_block) {
-    drawn.push(Decoration.node($pos.before(), $pos.after(), { class: "page-md-open" }, { fence: true }));
-    return DecorationSet.create(state.doc, drawn);
+  if (!parent.isTextblock) {
+    return { sig: "", codeRange: null, blockStart: 0, blockMarker: "", spans: [] };
   }
-  if (parent.type.spec.code) return DecorationSet.empty;
+  if (parent.type === nodes.code_block) {
+    const from = $pos.before();
+    const to = $pos.after();
+    return { sig: `code:${from}:${to}`, codeRange: { from, to }, blockStart: 0, blockMarker: "", spans: [] };
+  }
+  if (parent.type.spec.code) {
+    return { sig: "", codeRange: null, blockStart: 0, blockMarker: "", spans: [] };
+  }
   let quotes = 0;
   for (let depth = $pos.depth; depth > 0; depth--) if ($pos.node(depth).type === nodes.blockquote) quotes += 1;
-  let marker = quotes ? `${">".repeat(quotes)} ` : "";
+  let blockMarker = quotes ? `${">".repeat(quotes)} ` : "";
   if (parent.type === nodes.heading) {
     const level = Math.min(6, Math.max(1, Number(parent.attrs.level) || 1));
-    marker += `${"#".repeat(level)} `;
+    blockMarker += `${"#".repeat(level)} `;
   }
-  if (marker) {
-    drawn.push(Decoration.widget($pos.start(), () => syntaxToken(marker), {
-      side: -20, ignoreSelection: true, marks: [], key: "md-block", syntax: marker,
+  const blockStart = blockMarker ? $pos.start() : 0;
+  const spans = syntaxSpans(state.doc, $pos.pos);
+  if (!blockMarker && spans.length === 0) {
+    return { sig: "", codeRange: null, blockStart: 0, blockMarker: "", spans };
+  }
+  let sig = blockMarker ? `b:${blockStart}:${blockMarker}` : "";
+  for (let i = 0; i < spans.length; i += 1) {
+    const s = spans[i]!;
+    sig += `|${s.kind}:${s.from}:${s.to}:${s.href ?? ""}`;
+  }
+  return { sig, codeRange: null, blockStart, blockMarker, spans };
+}
+
+function buildSyntaxDecorationsFromPlan(doc: DocNode, plan: SyntaxPlan): DecorationSet {
+  if (!plan.sig) return DecorationSet.empty;
+  if (plan.codeRange) {
+    return DecorationSet.create(doc, [
+      Decoration.node(plan.codeRange.from, plan.codeRange.to, { class: "page-md-open" }, { fence: true }),
+    ]);
+  }
+  const drawn: Decoration[] = [];
+  if (plan.blockMarker) {
+    drawn.push(Decoration.widget(plan.blockStart, () => syntaxToken(plan.blockMarker), {
+      side: -20, ignoreSelection: true, marks: [], key: "md-block", syntax: plan.blockMarker,
     }));
   }
-  for (const span of syntaxSpans(state.doc, $pos.pos)) {
+  for (const span of plan.spans) {
     const open = delimiter(span.kind, "open", span.href);
     const close = delimiter(span.kind, "close", span.href);
     drawn.push(Decoration.widget(span.from, () => syntaxToken(open), {
@@ -121,10 +164,19 @@ export function syntaxDecorations(state: EditorState): DecorationSet {
       side: 1, ignoreSelection: true, marks: [], key: `md-close-${span.kind}-${span.to}`, syntax: close,
     }));
   }
-  return drawn.length ? DecorationSet.create(state.doc, drawn) : DecorationSet.empty;
+  return drawn.length ? DecorationSet.create(doc, drawn) : DecorationSet.empty;
 }
 
-export const syntaxKey = new PluginKey<{ held: boolean; shown: DecorationSet }>("page-syntax");
+/**
+ * Markers for the caret's block and the marks around the caret. Widgets, not
+ * CSS generated text: the editor can still map a click onto the real text.
+ * @testonly
+ */
+export function syntaxDecorations(state: EditorState): DecorationSet {
+  return buildSyntaxDecorationsFromPlan(state.doc, computeSyntaxPlan(state));
+}
+
+export const syntaxKey = new PluginKey<{ held: boolean; sig: string; shown: DecorationSet }>("page-syntax");
 
 /**
  * The markers follow the caret once the button is up. Those it leaves can take whole lines, as a long link's
@@ -155,10 +207,27 @@ export function syntaxPlugin(): Plugin {
   return new Plugin({
     key: syntaxKey,
     state: {
-      init: (_config, state) => ({ held: false, shown: syntaxDecorations(state) }),
+      init: (_config, state) => {
+        const plan = computeSyntaxPlan(state);
+        return { held: false, sig: plan.sig, shown: buildSyntaxDecorationsFromPlan(state.doc, plan) };
+      },
       apply: (tr, value, _old, state) => {
-        const held = tr.getMeta(syntaxKey) ?? value.held;
-        return { held, shown: held ? value.shown.map(tr.mapping, tr.doc) : syntaxDecorations(state) };
+        const metaHeld = tr.getMeta(syntaxKey) as boolean | undefined;
+        const held = metaHeld ?? value.held;
+        if (!tr.docChanged && !tr.selectionSet && metaHeld === undefined) return value;
+        if (held) {
+          if (!tr.docChanged && held === value.held) return value;
+          return {
+            held,
+            sig: tr.docChanged ? "\u0000held" : value.sig,
+            shown: tr.docChanged ? value.shown.map(tr.mapping, tr.doc) : value.shown,
+          };
+        }
+        const plan = computeSyntaxPlan(state);
+        if (!tr.docChanged && held === value.held && plan.sig === value.sig) {
+          return value;
+        }
+        return { held, sig: plan.sig, shown: buildSyntaxDecorationsFromPlan(state.doc, plan) };
       },
     },
     props: {

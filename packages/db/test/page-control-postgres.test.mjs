@@ -247,6 +247,14 @@ integration("pages: what a change resulted in is kept with its revision and make
     assert.deepEqual((await call("read", { principal: owner, pageId })).page.revisionInfo.result,
       { kind: "shipped", text: "Replay is on beta" });
     assert.equal((await call("read", { principal: owner, pageId, revision: 1 })).page.revisionInfo.result, undefined);
+    // `tree()` carries head revision freshness, authors, and the newest recorded result for the Recent view.
+    const treeAtRev2 = (await call("tree", { principal: owner })).pages.find((entry) => entry.pageId === pageId);
+    assert.ok(treeAtRev2?.lastEditedAt, "tree exposes head content revision timestamp");
+    assert.deepEqual(treeAtRev2?.lastEditedBy?.map((author) => author.id), [ids.owner]);
+    assert.deepEqual(
+      treeAtRev2?.latestResult ? { ...treeAtRev2.latestResult, createdAt: "" } : null,
+      { revision: 2, kind: "shipped", text: "Replay is on beta", block: { id: "status", title: "Status" }, createdAt: "" },
+    );
     const [result, ...more] = (await overview()).results;
     assert.deepEqual(more, []);
     assert.deepEqual({ ...result, createdAt: "", authors: result.authors.map((author) => author.id) }, { pageId, title: "Plan",
@@ -871,20 +879,21 @@ integration("public pages: an owner publishes a page every member reads, and any
     const published = await publish(owner, roadmap.pageId);
     assert.equal(typeof published.page.publishedAt, "string");
     assert.match(published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
-    assert.equal(published.page.publicSlug, null);
+    assert.equal(published.page.publicSlug, "roadmap");
     const q4Published = await publish(owner, q4.pageId);
     assert.match(q4Published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
+    assert.equal(q4Published.page.publicSlug, "q4");
 
     const { page } = await read(roadmap.pageId);
     assert.equal(page.title, "Roadmap");
     assert.equal(page.spaceName, "Pages test");
     assert.equal(page.body, "# Roadmap\n\nHow it stands.\n");
     assert.equal(page.publicId, published.page.publicId);
-    assert.equal(page.publicSlug, null);
+    assert.equal(page.publicSlug, "roadmap");
     assert.deepEqual(page.authors, [{ kind: "user", label: "Owner" }]);
     assert.deepEqual(
       page.children,
-      [{ pageId: q4.pageId, title: "Q4", publicId: q4Published.page.publicId, publicSlug: null }],
+      [{ pageId: q4.pageId, title: "Q4", publicId: q4Published.page.publicId, publicSlug: "q4" }],
       "only published children are listed",
     );
     await assert.rejects(read(draft.pageId), code("page_not_found"));
@@ -930,6 +939,27 @@ integration("public pages: an owner publishes a page every member reads, and any
     assert.equal(headSlugged.canonicalSegment, `roadmap-2026-${published.page.publicId}`);
     assert.equal(headSlugged.etag, byIdSlugged.etag);
     assert.notEqual(headSlugged.etag, headEdited.etag, "slug change must change ETag");
+
+    // Phase 1 schema accepts `public_slug = ''` (bare-ID lock) for zero-downtime rollout;
+    // Hub starts writing `''` in Phase 2 after Stable Web understands it.
+    await client.query("UPDATE data.pages SET public_slug = '' WHERE space_id = $1 AND page_id = $2", [ids.space, roadmap.pageId]);
+    const headBareLocked = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.equal(headBareLocked.canonicalSegment, published.page.publicId);
+    await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner, publicSlug: "Roadmap 2026!",
+    });
+
+    // Legacy published Latin rows (`public_slug IS NULL`) preserve their pre-rename URL on first title edit.
+    const legacyEn = (await create("Agent Setup", { body: "# Agent Setup\n\nSteps.\n" })).page;
+    await publish(owner, legacyEn.pageId);
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id = $1 AND page_id = $2", [ids.space, legacyEn.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner,
+      baseRevision: legacyEn.headRevision, body: "# Agent Setup Guide\n\nSteps.\n",
+    });
+    const legacyEnHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: legacyEn.publicId });
+    assert.equal(legacyEnHead.canonicalSegment, `agent-setup-${legacyEn.publicId}`);
+    await publish(owner, legacyEn.pageId, false);
 
     // Restricting the page later takes it off the public web without unpublishing it.
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
@@ -992,9 +1022,28 @@ integration("shared pages: an owner shares a page with an address, whose reader 
     const seen = await read(client_.pageId);
     assert.equal(seen.audience, "guest");
     assert.equal(seen.page.title, "Acme");
-    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status", publicId: null, publicSlug: null }],
+    assert.match(status.publicId ?? "", /^[a-z0-9]{12}$/u);
+    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status", publicId: status.publicId, publicSlug: null }],
       "the pages below it are listed, a restricted one is not");
     assert.equal((await read(status.pageId)).audience, "guest", "a page below the shared one is read through it");
+    // Unpublished short-ID reader & resolver enforce the exact same authorization boundaries.
+    const guestByShortId = await pages.sharedReadByPublicId({
+      requestId: r(), publicId: client_.publicId, userId: "guest-user", email: "maya@acme.example",
+    });
+    assert.equal(guestByShortId.audience, "guest");
+    assert.equal(guestByShortId.page.pageId, client_.pageId);
+    const memberResolved = await pages.resolveByPublicId({
+      requestId: r(), publicId: other.publicId, principal: member, email: "member@example.com",
+    });
+    assert.equal(memberResolved.audience, "member");
+    assert.equal(memberResolved.targetId, other.pageId);
+    await assert.rejects(
+      pages.resolveByPublicId({
+        requestId: r(), publicId: other.publicId, principal: { kind: "user", id: "outsider" }, email: "outsider@example.com",
+      }),
+      code("page_not_found"),
+      "unauthorized caller receives 404 for unpublished short link",
+    );
     await assert.rejects(read(internal.pageId), code("page_not_found"), "a restricted page below stays restricted");
     await assert.rejects(read(other.pageId), code("page_not_found"), "nothing else of the Space");
     await assert.rejects(read(client_.pageId, "someone@else.example"), code("page_not_found"));
@@ -1302,13 +1351,14 @@ integration("an Agent message shows the page revisions its Instance committed th
     const { page } = await pages.create({ requestId: r(), spaceId: ids.space, principal: owner, title: "Plan",
       body: "# Plan\n\nDraft.\n" });
     const at = (seconds) => new Date(Date.now() + seconds * 1000);
-    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance) => client.query(`INSERT INTO data.messages
+    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance, editedAt = null, legacyBody = "hello") => client.query(`INSERT INTO data.messages
       (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
-       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at)
-      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7,$7,$3,'hello',$7)`,
-    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt]);
-    const edit = (baseRevision, body) => pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId,
-      principal: agent, baseRevision, conversationIds: [ids.open], body });
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,edited_at,updated_at,search_rank_sequence,legacy_body,created_at)
+      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7::timestamptz,$8::timestamptz,COALESCE($8::timestamptz,$7::timestamptz),$3,$9,$7::timestamptz)`,
+    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt, editedAt, legacyBody]);
+    const edit = (baseRevision, body, cursorAnchor) => pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId,
+      principal: agent, baseRevision, conversationIds: [ids.open], body,
+      ...(cursorAnchor !== undefined ? { cursorAnchor } : {}) });
     await message("asked", 1, at(-120), "user", ids.member);
     await edit(1, "# Plan\n\nBudget.\n");
     await edit(2, "# Plan\n\nBudget 2.\n");
@@ -1328,6 +1378,82 @@ integration("an Agent message shows the page revisions its Instance committed th
       revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }],
       result: { kind: "decided", text: "Budget raised to 2" } }],
     "a person's message and a revision someone else made show nothing");
+    // Live-evolved Agent block: an Agent opens its progress block first (`sent_at`), edits a page,
+    // then updates the same block in place (`edited_at > sent_at`). Those edits must attach to it
+    // without leaking into a subsequent Agent message.
+    await message("live-reply", 4, at(150), "agent", ids.instance, at(210));
+    await edit(4, "# Plan\n\nBudget 4.\n");
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 5, at(180)],
+    );
+    await edit(5, "# Plan\n\nBudget 5.\n");
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 6, at(240)],
+    );
+    await message("third-reply", 5, at(270));
+    assert.deepEqual(
+      (await edits(owner, ["live-reply", "third-reply"])).edits,
+      [
+        {
+          messageId: "live-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 5, basedOnRevision: 4 }],
+        },
+        {
+          messageId: "third-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 6, basedOnRevision: 5 }],
+        },
+      ],
+      "in-place live block edits capture revisions through edited_at and stay disjoint from later Agent messages",
+    );
+    // Commit-time cursor anchor:
+    // 1) When an Agent edits a page while its cursor rests on an earlier Agent block (`anchored-reply`),
+    //    `page_revisions` captures `paragraphExcerpt` from that block and attributes the revision
+    //    strictly to `anchored-reply` (Exact-1, never leaking onto a newer `later-reply`).
+    const anchoredBody = "First summary line.\n\nSecond paragraph where cursor rested.\n\nTrailing CI line.";
+    await message("anchored-reply", 6, at(300), "agent", ids.instance, at(360), anchoredBody);
+    await message("later-reply", 7, at(330), "agent", ids.instance, at(420), "Later follow-up block.");
+    const cursorPos = anchoredBody.indexOf("Second paragraph") + 5;
+    await edit(6, "# Plan\n\nBudget 6.\n", { blockId: "anchored-reply", charOffset: cursorPos });
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 7, at(390)],
+    );
+    // 2) A cursor anchor pointing to a human message (`asked`) is ignored (never stored),
+    //    so the revision falls back cleanly to the Agent's time-window message (`later-reply`) without a foreign anchor.
+    await edit(7, "# Plan\n\nBudget 7.\n", { blockId: "asked", charOffset: 3 });
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 8, at(400)],
+    );
+    assert.deepEqual(
+      (await edits(owner, ["anchored-reply", "later-reply"])).edits,
+      [
+        {
+          messageId: "anchored-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 7, basedOnRevision: 6 }],
+          cursorAnchor: {
+            blockId: "anchored-reply",
+            charOffset: cursorPos,
+            paragraphExcerpt: "Second paragraph where cursor rested.",
+          },
+        },
+        {
+          messageId: "later-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 8, basedOnRevision: 7 }],
+        },
+      ],
+      "own-message cursor anchors bind revisions strictly to the anchored Agent block with paragraph excerpt, while human-block anchors fall back cleanly to time windows",
+    );
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits.map((item) => item.pageId), [page.pageId]);
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, accessMode: "restricted" });
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits, [], "a page the reader cannot open is not named");
@@ -1726,6 +1852,428 @@ integration("pages over 256 KiB persist and edit cleanly in legacy and blocks st
       "Large Blocks",
       "blocks",
     );
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pageRecentChanges returns paginated newest-first diff glimpses with recorded outcomes", async () => {
+  const { client, ids, pages, owner } = await pageTest("recent-changes-feed");
+  try {
+    const r = () => crypto.randomUUID();
+    const { page } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Design",
+      body: "# Design\n\n## Lists\n\nInitial list rule.\n\n## Mobile\n\nKeep clean.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, principal: owner, pageId: page.pageId, baseRevision: 1,
+      body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\n",
+    });
+    await pages.recordSummary({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, revision: 2,
+      summary: "Switched to Recent flat list.", result: { kind: "decided", text: "Default Memory to Recent" },
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, principal: owner, pageId: page.pageId, baseRevision: 2,
+      body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\nOpen Recent in vertical change feed.\n",
+    });
+
+    const first = await pages.pageRecentChanges({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, limit: 2,
+    });
+    assert.equal(first.headRevision, 3);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.nextBeforeRevision, 2);
+    assert.deepEqual(first.entries.map((entry) => entry.revision), [3, 2]);
+    assert.equal(first.entries[0].addedLines, 1);
+    assert.equal(first.entries[0].removedLines, 0);
+    assert.equal(first.entries[0].glimpses[0].blockId, "mobile");
+    assert.deepEqual(first.entries[1].result, { kind: "decided", text: "Default Memory to Recent" });
+    assert.equal(first.entries[1].glimpses[0].blockId, "lists");
+
+    const second = await pages.pageRecentChanges({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, limit: 2, before: first.nextBeforeRevision,
+    });
+    assert.equal(second.hasMore, false);
+    assert.equal(second.nextBeforeRevision, null);
+    assert.deepEqual(second.entries.map((entry) => entry.revision), [1]);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pages: bare-ID public_slug locking preserves CJK, cleared, and legacy NULL URLs across renames", async () => {
+  const { client, ids, pages, owner } = await pageTest("bare-slug-lock");
+  try {
+    const r = () => crypto.randomUUID();
+
+    // 1) CJK page first published locks `public_slug = ""`; renaming to English keeps bare `/p/<id>`.
+    const { page: zhPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "手册", body: "# 手册\n\n初始正文。\n",
+    });
+    const pubZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubZh.page.publicSlug, "");
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, baseRevision: 1,
+      body: "# Guide\n\nRenamed to English.\n",
+    });
+    const zhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubZh.page.publicId });
+    assert.equal(zhHead.canonicalSegment, pubZh.page.publicId);
+
+    // 2) Clearing a custom slug persists `""` so an English title does not re-derive a slug.
+    const { page: enPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Roadmap", body: "# Roadmap\n\nPlan.\n",
+    });
+    const pubEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubEn.page.publicSlug, "roadmap");
+    const cleared = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, publicSlug: null,
+    });
+    assert.equal(cleared.page.publicSlug, "");
+    const enHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubEn.page.publicId });
+    assert.equal(enHead.canonicalSegment, pubEn.page.publicId);
+
+    // 3) Legacy published CJK row (`public_slug IS NULL`) edited to English locks `""` and keeps bare ID.
+    const { page: legacyZh } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "旧手册", body: "# 旧手册\n\nLegacy.\n",
+    });
+    const pubLegacyZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyZh.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, baseRevision: 1,
+      body: "# Legacy Guide\n\nRenamed.\n",
+    });
+    const legacyZhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyZh.page.publicId });
+    assert.equal(legacyZhHead.canonicalSegment, pubLegacyZh.page.publicId);
+
+    // 4) Legacy published English row (`public_slug IS NULL`) edited to new title locks original derived slug.
+    const { page: legacyEn } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Alpha Spec", body: "# Alpha Spec\n\nV1.\n",
+    });
+    const pubLegacyEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyEn.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, baseRevision: 1,
+      body: "# Beta Spec\n\nV2.\n",
+    });
+    const legacyEnHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyEn.page.publicId });
+    assert.equal(legacyEnHead.canonicalSegment, `alpha-spec-${pubLegacyEn.page.publicId}`);
+
+    // 5) `addGuests` guarantees `publicId` is minted even on rows lacking one, and `pullRequestPage` exposes share metadata.
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, enPage.pageId]);
+    const guestAdded = await pages.addGuests({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, emails: ["guest@example.com"],
+    });
+    assert.ok(guestAdded.sharing.publicId && /^[a-z0-9]{12}$/u.test(guestAdded.sharing.publicId));
+    const prMeta = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId });
+    assert.equal(prMeta?.publicId, pubLegacyEn.page.publicId);
+    assert.equal(prMeta?.publicSlug, "alpha-spec");
+    assert.equal(prMeta?.published, true);
+
+    // 6) Restricting a parent hides effective publication on published children across read/tree/search/sharing/pullRequestPage
+    //    without erasing stored published_at or public_slug; lifting the restriction restores both.
+    const { page: parent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Parent Folder", body: "# Parent Folder\n\nRoot.\n",
+    });
+    const { page: child } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: parent.pageId,
+      title: "Orchid Budget", body: "# Orchid Budget\n\nUnique orchid token.\n",
+    });
+    const pubChild = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubChild.page.publicSlug, "orchid-budget");
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "restricted",
+    });
+    const childReadRestricted = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeRestricted = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchRestricted = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingRestricted = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrRestricted = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.equal(childReadRestricted.page.publishedAt, null);
+    assert.equal(childTreeRestricted?.publishedAt, null);
+    assert.equal(Boolean(childSearchRestricted?.published), false);
+    assert.equal(childSharingRestricted.published, false);
+    assert.equal(childPrRestricted?.published, false);
+    assert.equal(childSharingRestricted.publicSlug, "orchid-budget");
+    // Unrestrict parent -> original published state and slug immediately return.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "open",
+    });
+    const childReadOpen = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeOpen = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchOpen = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingOpen = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrOpen = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.notEqual(childReadOpen.page.publishedAt, null);
+    assert.notEqual(childTreeOpen?.publishedAt, null);
+    assert.equal(childSearchOpen?.published, true);
+    assert.equal(childSharingOpen.published, true);
+    assert.equal(childPrOpen?.published, true);
+    assert.equal(childSharingOpen.publicSlug, "orchid-budget");
+
+    // 7) Legacy pages without `public_id` receive short IDs on first `tree()` or `search()` before any `read()`.
+    const { page: legacyUnopened } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Unopened Legacy", body: "# Unopened Legacy\n\nUnique zenith keyword.\n",
+    });
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const searchBeforeRead = (await pages.search({
+      requestId: r(), spaceId: ids.space, principal: owner, query: "zenith keyword",
+    })).results.find((hit) => hit.pageId === legacyUnopened.pageId);
+    assert.ok(searchBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(searchBeforeRead.publicId));
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const treeBeforeRead = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === legacyUnopened.pageId);
+    assert.ok(treeBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(treeBeforeRead.publicId));
+
+    // 8) Guest opening a shared parent before any member reads/lists still receives short IDs for legacy children.
+    const { page: guestParent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Guest Parent", body: "# Guest Parent\n\nRoot.\n",
+    });
+    const { page: guestLegacyChild } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: guestParent.pageId,
+      title: "Guest Legacy Child", body: "# Guest Legacy Child\n\nDetails.\n",
+    });
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, guestLegacyChild.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, guestLegacyChild.pageId]);
+    await pages.addGuests({
+      requestId: r(), spaceId: ids.space, pageId: guestParent.pageId, principal: owner, emails: ["first-guest@example.com"],
+    });
+    const guestView = await pages.sharedReadByPublicId({
+      requestId: r(), publicId: guestParent.publicId, userId: "guest-user-1", email: "first-guest@example.com",
+    });
+    const childEntry = guestView.page.children.find((item) => item.pageId === guestLegacyChild.pageId);
+    assert.ok(childEntry?.publicId && /^[a-z0-9]{12}$/u.test(childEntry.publicId));
+
+    // 9) PR 3: Public version history is default OFF, requires explicit opt-in, updates strong ETag,
+    // strips private conversationIds, and resets to OFF on unpublish, parent restriction, or moving under a restricted parent.
+    const { page: histParent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "History Parent", body: "# History Parent\n\nRoot.\n",
+    });
+    const { page: histChild } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: histParent.pageId,
+      title: "History Child", body: "# History Child\n\nRevision 1 text.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 1,
+      body: "# History Child\n\nRevision 2 text.\n",
+    });
+    // Cannot opt into public history while unpublished.
+    await assert.rejects(
+      pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true }),
+      /Publish the page before making its version history public/,
+    );
+    const pubHistDefault = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: true,
+    })).page;
+    const expectHistory404 = async (publicId, revision = 1) => {
+      await assert.rejects(
+        pages.publicHistoryByPublicId({ requestId: r(), publicId }),
+        (err) => err?.status === 404,
+      );
+      await assert.rejects(
+        pages.publicRevisionByPublicId({ requestId: r(), publicId, revision }),
+        (err) => err?.status === 404,
+      );
+    };
+    assert.equal(pubHistDefault.publicHistoryEnabled, false);
+    const publicBeforeOptIn = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(publicBeforeOptIn.page.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
+    await assert.rejects(
+      pages.publicHistory({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId }),
+      (err) => err?.status === 404,
+    );
+
+    // Explicit opt-in enables public history and busts strong ETag consistently across GET and HEAD.
+    const pubHistOn = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true,
+    })).page;
+    assert.equal(pubHistOn.publicHistoryEnabled, true);
+    const publicAfterOptIn = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    const headAfterOptIn = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(publicAfterOptIn.page.publicHistoryEnabled, true);
+    assert.notEqual(publicAfterOptIn.etag, publicBeforeOptIn.etag);
+    assert.equal(publicAfterOptIn.etag, headAfterOptIn.etag);
+    const histFeed = await pages.publicHistoryByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(histFeed.revisions.length, 2);
+    assert.deepEqual(histFeed.revisions[0].conversationIds, []);
+    const rev1 = await pages.publicRevisionByPublicId({ requestId: r(), publicId: pubHistDefault.publicId, revision: 1 });
+    assert.match(rev1.body, /Revision 1 text/);
+
+    // Restricting ancestor resets child's public_history_enabled while preserving published_at & public_slug.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histParent.pageId, principal: owner, accessMode: "restricted",
+    });
+    await expectHistory404(pubHistDefault.publicId, 1);
+    // Edit a draft while hidden under the restricted parent.
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 2,
+      body: "# History Child\n\nSecret draft while restricted.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 3,
+      body: "# History Child\n\nClean public revision 4.\n",
+    });
+    // Lifting parent restriction restores live publication + slug, but history MUST stay OFF until re-confirmed.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histParent.pageId, principal: owner, accessMode: "open",
+    });
+    const reopened = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(reopened.page.publicHistoryEnabled, false);
+    assert.equal(reopened.page.publicSlug, "history-child");
+    assert.match(reopened.page.body, /Clean public revision 4/);
+    await expectHistory404(pubHistDefault.publicId, 3);
+
+    // Re-enabling history then unpublishing resets public_history_enabled to FALSE on re-publish.
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true });
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: false });
+    const republished = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: true,
+    })).page;
+    assert.equal(republished.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
+
+    // Moving a published page with public history under a restricted parent also resets its subtree.
+    const { page: restrictedFolder } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Restricted Folder", body: "# Restricted Folder\n",
+      accessMode: "restricted",
+    });
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true });
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, parentPageId: restrictedFolder.pageId,
+    });
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: restrictedFolder.pageId, principal: owner, accessMode: "open",
+    });
+    const afterMoveOpen = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(afterMoveOpen.page.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pages: delegated Hub Agent and system housekeeping principals preserve distinct author identity and suggest-only rules", async () => {
+  const { client, ids, pages, owner } = await pageTest("delegated-agent-identity");
+  try {
+    const r = () => crypto.randomUUID();
+    const organizer = {
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      harness: "codex",
+      ownerUserId: ids.owner,
+    };
+    const { page } = await pages.create({
+      requestId: r(),
+      spaceId: ids.space,
+      principal: organizer,
+      title: "Delegated Page",
+      body: "# Delegated Page\n\n## Status\n\nInitial\n",
+    });
+    const rev1 = (await pages.read({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner })).page;
+    assert.deepEqual(rev1.revisionInfo.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
+
+    // Direct edit on an open non-suggest-only page commits as the delegated agent with its harness.
+    const edited = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: organizer,
+      baseRevision: 1,
+      body: "# Delegated Page\n\n## Status\n\nUpdated by organizer\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(edited.revision.kind, "edit");
+    assert.deepEqual(edited.revision.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
+
+    // System housekeeping edit keeps member authority while recording a distinct system author id.
+    const retired = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: {
+        kind: "user",
+        id: ids.owner,
+        label: "Norn auto-retire",
+        system: true,
+        authorId: "system:norn-auto-retire",
+      },
+      baseRevision: 2,
+      body: "# Delegated Page\n\n## Status\n\nCleaned up\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(retired.revision.kind, "edit");
+    assert.deepEqual(retired.revision.authors, [{
+      kind: "user",
+      id: "system:norn-auto-retire",
+      label: "Norn auto-retire",
+      ownerUserId: ids.owner,
+      system: true,
+    }]);
+
+    // On a suggest-only page, the delegated agent edit becomes a suggestion instead of failing auth.
+    await pages.update({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: owner,
+      agentSuggestOnly: true,
+    });
+    const suggested = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: organizer,
+      baseRevision: 3,
+      body: "# Delegated Page\n\n## Status\n\nSuggested update\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(suggested.revision.kind, "suggestion");
+    assert.deepEqual(suggested.revision.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
   } finally {
     await cleanup(client, ids);
     await client.end();

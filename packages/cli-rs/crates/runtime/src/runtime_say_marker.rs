@@ -555,6 +555,10 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
             after: placement.after,
             under: placement.under,
             explicit_append: placement.explicit_append,
+            channel: placement.channel,
+            final_reply: placement.final_reply,
+            launch: placement.launch,
+            wait: placement.wait,
             ..SayAttrs::default()
         });
     }
@@ -649,13 +653,18 @@ fn next_word(rest: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], &rest[end..]))
 }
 
-/// Placement words that may sit on a control header (`after:#1`, `under:#2`,
-/// `append`) without making the control fail to parse.
+/// Placement and lifecycle flags that may sit on a control header (`after:#1`,
+/// `under:#2`, `append`, `channel:<id>`, `final`, `launch`, `wait`) without
+/// making the control fail to parse.
 #[derive(Debug, Default)]
 struct ControlPlacement {
     after: Option<String>,
     under: Option<String>,
     explicit_append: bool,
+    channel: Option<String>,
+    final_reply: bool,
+    launch: bool,
+    wait: bool,
 }
 
 impl ControlPlacement {
@@ -689,10 +698,22 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlac
             let (question, placement) = question_attrs(QuestionVerb::Choose, true, rest)?;
             return Some(Some((MarkedControl::Question(question), placement)));
         }
+        "comment" => {
+            let (ctrl, placement) = parse_comment_control(None, rest)?;
+            return Some(Some((ctrl, placement)));
+        }
+        _ if first.starts_with("comment:") => {
+            let target = first.strip_prefix("comment:")?;
+            let (ctrl, placement) = parse_comment_control(Some(target), rest)?;
+            return Some(Some((ctrl, placement)));
+        }
         "request" => parse_request_control(rest)?,
         "card" => parse_card_control(rest)?,
         "channel" => parse_channel_control(rest)?,
-        "page" => parse_page_control(rest)?,
+        "page" => {
+            let (ctrl, placement) = parse_page_control(rest)?;
+            return Some(Some((ctrl, placement)));
+        }
         "goal" => parse_goal_control(rest)?,
         "collaborators" => parse_collaborators_control(rest)?,
         _ if first.starts_with("delete:") => {
@@ -947,14 +968,39 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
     let (action, mut tail) = next_word(rest)?;
     match action {
         "subscribe" => {
-            let (url, channel) = parse_key_and_channel(
-                tail.split_ascii_whitespace(),
-                "url:",
-                |val| val.starts_with("https://"),
-            )?;
+            let mut url = None;
+            let mut channel = None;
+            let mut under = None;
+            let mut after = None;
+            for token in tail.split_ascii_whitespace() {
+                if let Some(val) = token.strip_prefix("url:") {
+                    if url.is_some() || !val.starts_with("https://") {
+                        return None;
+                    }
+                    url = Some(val.to_string());
+                } else if let Some(val) = token.strip_prefix("channel:") {
+                    if channel.is_some() || !is_identifier(val, MAX_CHANNEL_ID) {
+                        return None;
+                    }
+                    channel = Some(val.to_string());
+                } else if let Some(val) = token.strip_prefix("under:") {
+                    if under.is_some() || after.is_some() || !is_message_ref(val) {
+                        return None;
+                    }
+                    under = Some(val.to_string());
+                } else {
+                    let val = token.strip_prefix("after:")?;
+                    if after.is_some() || under.is_some() || !is_message_ref(val) {
+                        return None;
+                    }
+                    after = Some(val.to_string());
+                }
+            }
             Some(MarkedControl::ChannelSubscribe {
                 url: url?,
                 channel,
+                under,
+                after,
             })
         }
         "rename" => Some(MarkedControl::ChannelRename {
@@ -994,7 +1040,16 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
     }
 }
 
-fn parse_page_control(rest: &str) -> Option<MarkedControl> {
+fn is_crystallize_target(val: &str) -> bool {
+    let bare = val.strip_prefix('@').unwrap_or(val);
+    !bare.is_empty()
+        && bare.len() <= 120
+        && bare
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
+}
+
+fn parse_page_control(rest: &str) -> Option<(MarkedControl, ControlPlacement)> {
     let mut words = rest.split_ascii_whitespace();
     let action = words.next()?;
     if let Some(page_id) = action.strip_prefix("link:") {
@@ -1003,20 +1058,26 @@ fn parse_page_control(rest: &str) -> Option<MarkedControl> {
         }
         let (block_id, channel) =
             parse_key_and_channel(words, "block:", |val| !val.is_empty())?;
-        return Some(MarkedControl::PageLink {
-            page_id: page_id.to_string(),
-            block_id,
-            channel,
-        });
+        return Some((
+            MarkedControl::PageLink {
+                page_id: page_id.to_string(),
+                block_id,
+                channel,
+            },
+            ControlPlacement::default(),
+        ));
     }
     if let Some(page_id) = action.strip_prefix("unlink:") {
         if !is_identifier(page_id, MAX_CHANNEL_ID) {
             return None;
         }
-        return Some(MarkedControl::PageUnlink {
-            page_id: page_id.to_string(),
-            channel: parse_optional_channel(words)?,
-        });
+        return Some((
+            MarkedControl::PageUnlink {
+                page_id: page_id.to_string(),
+                channel: parse_optional_channel(words)?,
+            },
+            ControlPlacement::default(),
+        ));
     }
     if let Some(link_id) = action.strip_prefix("resolve:") {
         if !is_identifier(link_id, MAX_CHANNEL_ID) {
@@ -1030,28 +1091,390 @@ fn parse_page_control(rest: &str) -> Option<MarkedControl> {
                 return None;
             }
         }
-        return Some(MarkedControl::PageResolve {
-            link_id: link_id.to_string(),
-            reopen,
-        });
+        return Some((
+            MarkedControl::PageResolve {
+                link_id: link_id.to_string(),
+                reopen,
+            },
+            ControlPlacement::default(),
+        ));
+    }
+    if let Some(link_id) = action.strip_prefix("crystallize:") {
+        if !is_identifier(link_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        let mut to = None;
+        let mut launch = false;
+        let mut wait = false;
+        let mut final_reply = false;
+        for word in words {
+            if let Some(target) = word.strip_prefix("to:") {
+                if to.is_some()
+                    || !is_crystallize_target(target)
+                    || target
+                        .strip_prefix('@')
+                        .unwrap_or(target)
+                        .eq_ignore_ascii_case("self")
+                {
+                    return None;
+                }
+                to = Some(target.to_string());
+            } else if word == "launch" && !launch {
+                launch = true;
+            } else if word == "wait" && !wait {
+                wait = true;
+            } else if word == "final" && !final_reply {
+                final_reply = true;
+            } else {
+                return None;
+            }
+        }
+        let placement = ControlPlacement {
+            final_reply,
+            launch,
+            wait,
+            ..ControlPlacement::default()
+        };
+        return Some((
+            MarkedControl::PageCrystallize {
+                link_id: link_id.to_string(),
+                to,
+                launch,
+                wait,
+            },
+            placement,
+        ));
     }
     if let Some(page_id) = action.strip_prefix("rename:") {
         if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
             return None;
         }
-        return Some(MarkedControl::PageRename {
-            page_id: page_id.to_string(),
-        });
+        return Some((
+            MarkedControl::PageRename {
+                page_id: page_id.to_string(),
+            },
+            ControlPlacement::default(),
+        ));
     }
     if let Some(page_id) = action.strip_prefix("delete:") {
         if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
             return None;
         }
-        return Some(MarkedControl::PageDelete {
-            page_id: page_id.to_string(),
-        });
+        return Some((
+            MarkedControl::PageDelete {
+                page_id: page_id.to_string(),
+            },
+            ControlPlacement::default(),
+        ));
+    }
+    if let Some(page_id) = action.strip_prefix("comment:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        let tail = rest
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix(action)?
+            .trim_start_matches([' ', '\t']);
+        return Some((
+            parse_page_comment_create_control(page_id, tail)?,
+            ControlPlacement::default(),
+        ));
+    }
+    if let Some(page_id) = action.strip_prefix("comment-reply:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        let mut comment_id = None;
+        for word in words {
+            let id = word.strip_prefix("id:")?;
+            if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+                return None;
+            }
+            comment_id = Some(id.to_string());
+        }
+        return Some((
+            MarkedControl::PageCommentReply {
+                page_id: page_id.to_string(),
+                comment_id: comment_id?,
+            },
+            ControlPlacement::default(),
+        ));
+    }
+    if let Some(page_id) = action.strip_prefix("comment-resolve:") {
+        return parse_page_comment_id_control(page_id, words, false);
+    }
+    if let Some(page_id) = action.strip_prefix("comment-crystallize:") {
+        return parse_page_comment_id_control(page_id, words, true);
     }
     None
+}
+
+fn parse_page_comment_id_control<'a>(
+    page_id: &str,
+    words: impl Iterator<Item = &'a str>,
+    crystallize: bool,
+) -> Option<(MarkedControl, ControlPlacement)> {
+    if !is_identifier(page_id, MAX_CHANNEL_ID) {
+        return None;
+    }
+    let mut comment_id = None;
+    let mut flags = CommentHeaderFlags::default();
+    for word in words {
+        if let Some(id) = word.strip_prefix("id:") {
+            if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+                return None;
+            }
+            comment_id = Some(id.to_string());
+        } else if crystallize {
+            parse_comment_flag_word(word, &mut flags, true, false, true)?;
+        } else if word == "reopen" && !flags.reopen {
+            flags.reopen = true;
+        } else {
+            return None;
+        }
+    }
+    let comment_id = comment_id?;
+    if !crystallize {
+        return Some((
+            MarkedControl::PageCommentResolve {
+                page_id: page_id.to_string(),
+                comment_id,
+                reopen: flags.reopen,
+            },
+            ControlPlacement::default(),
+        ));
+    }
+    let placement = flags.to_placement();
+    Some((
+        MarkedControl::PageCommentCrystallize {
+            page_id: page_id.to_string(),
+            comment_id,
+            to: flags.to,
+            channel: flags.channel,
+            launch: flags.launch,
+            wait: flags.wait,
+        },
+        placement,
+    ))
+}
+
+#[derive(Default)]
+struct CommentHeaderFlags {
+    channel: Option<String>,
+    to: Option<String>,
+    launch: bool,
+    wait: bool,
+    reopen: bool,
+    final_reply: bool,
+}
+
+impl CommentHeaderFlags {
+    fn to_placement(&self) -> ControlPlacement {
+        ControlPlacement {
+            channel: self.channel.clone(),
+            final_reply: self.final_reply,
+            launch: self.launch,
+            wait: self.wait,
+            ..ControlPlacement::default()
+        }
+    }
+}
+
+fn parse_comment_flag_word(
+    word: &str,
+    flags: &mut CommentHeaderFlags,
+    allow_launch_wait: bool,
+    allow_reopen: bool,
+    allow_to: bool,
+) -> Option<()> {
+    if let Some(id) = word.strip_prefix("channel:") {
+        if flags.channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        flags.channel = Some(id.to_string());
+    } else if allow_to && let Some(target) = word.strip_prefix("to:") {
+        if flags.to.is_some() || !is_crystallize_target(target) {
+            return None;
+        }
+        flags.to = Some(target.to_string());
+    } else if allow_launch_wait && word == "launch" && !flags.launch {
+        flags.launch = true;
+    } else if allow_launch_wait && word == "wait" && !flags.wait {
+        flags.wait = true;
+    } else if allow_reopen && word == "reopen" && !flags.reopen {
+        flags.reopen = true;
+    } else if word == "final" && !flags.final_reply {
+        flags.final_reply = true;
+    } else {
+        return None;
+    }
+    Some(())
+}
+
+#[derive(Default)]
+struct QuoteContextAttrs {
+    quote: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    block_id: Option<String>,
+}
+
+fn try_parse_quote_context_attr<'a>(
+    remaining: &'a str,
+    attrs: &mut QuoteContextAttrs,
+    allow_block: bool,
+) -> Option<Option<&'a str>> {
+    let (slot, tail, trim_check) = if let Some(t) = remaining.strip_prefix("quote:") {
+        (&mut attrs.quote, t, true)
+    } else if let Some(t) = remaining.strip_prefix("before:") {
+        (&mut attrs.before, t, false)
+    } else if let Some(t) = remaining.strip_prefix("after:") {
+        (&mut attrs.after, t, false)
+    } else if allow_block && let Some(t) = remaining.strip_prefix("block:") {
+        (&mut attrs.block_id, t, false)
+    } else {
+        return Some(None);
+    };
+    if slot.is_some() {
+        return None;
+    }
+    let (val, next) = parse_attach_value(tail)?;
+    if (trim_check && val.trim().is_empty()) || (!trim_check && val.is_empty()) {
+        return None;
+    }
+    *slot = Some(val);
+    Some(Some(next))
+}
+
+fn parse_comment_control(
+    target_ref: Option<&str>,
+    rest: &str,
+) -> Option<(MarkedControl, ControlPlacement)> {
+    let mut remaining = rest.trim_start_matches([' ', '\t']);
+    if target_ref.is_none()
+        && let Some((word, after_word)) = next_word(remaining)
+    {
+        if let Some(comment_id) = word.strip_prefix("reply:") {
+            if !is_message_ref(comment_id) {
+                return None;
+            }
+            let mut flags = CommentHeaderFlags::default();
+            for tok in after_word.split_ascii_whitespace() {
+                parse_comment_flag_word(tok, &mut flags, true, false, false)?;
+            }
+            let placement = flags.to_placement();
+            return Some((
+                MarkedControl::CommentReply {
+                    comment_id: comment_id.to_string(),
+                    channel: flags.channel,
+                    launch: flags.launch,
+                    wait: flags.wait,
+                },
+                placement,
+            ));
+        }
+        if let Some(comment_id) = word.strip_prefix("resolve:") {
+            if !is_message_ref(comment_id) {
+                return None;
+            }
+            let mut flags = CommentHeaderFlags::default();
+            for tok in after_word.split_ascii_whitespace() {
+                parse_comment_flag_word(tok, &mut flags, false, true, false)?;
+            }
+            let placement = flags.to_placement();
+            return Some((
+                MarkedControl::CommentResolve {
+                    comment_id: comment_id.to_string(),
+                    reopen: flags.reopen,
+                    channel: flags.channel,
+                },
+                placement,
+            ));
+        }
+        if let Some(comment_id) = word.strip_prefix("crystallize:") {
+            if !is_message_ref(comment_id) {
+                return None;
+            }
+            let mut flags = CommentHeaderFlags::default();
+            for tok in after_word.split_ascii_whitespace() {
+                parse_comment_flag_word(tok, &mut flags, true, false, true)?;
+            }
+            let placement = flags.to_placement();
+            return Some((
+                MarkedControl::CommentCrystallize {
+                    comment_id: comment_id.to_string(),
+                    to: flags.to,
+                    channel: flags.channel,
+                    launch: flags.launch,
+                    wait: flags.wait,
+                },
+                placement,
+            ));
+        }
+    }
+
+    let target_message_id = match target_ref {
+        Some(target) => {
+            if !is_message_ref(target) {
+                return None;
+            }
+            Some(target.to_string())
+        }
+        None => None,
+    };
+    let mut qc = QuoteContextAttrs::default();
+    let mut flags = CommentHeaderFlags::default();
+    loop {
+        remaining = remaining.trim_start_matches([' ', '\t']);
+        if remaining.is_empty() {
+            break;
+        }
+        if let Some(next) = try_parse_quote_context_attr(remaining, &mut qc, false)? {
+            remaining = next;
+        } else {
+            let (word, next) = next_word(remaining)?;
+            parse_comment_flag_word(word, &mut flags, true, false, false)?;
+            remaining = next;
+        }
+    }
+    let quote = qc.quote?;
+    let placement = ControlPlacement {
+        channel: flags.channel.clone(),
+        final_reply: flags.final_reply,
+        launch: flags.launch,
+        wait: flags.wait,
+        ..ControlPlacement::default()
+    };
+    Some((
+        MarkedControl::CommentCreate {
+            target_message_id,
+            quote,
+            before: qc.before,
+            after: qc.after,
+            channel: flags.channel,
+            launch: flags.launch,
+            wait: flags.wait,
+        },
+        placement,
+    ))
+}
+
+fn parse_page_comment_create_control(page_id: &str, mut remaining: &str) -> Option<MarkedControl> {
+    let mut qc = QuoteContextAttrs::default();
+    loop {
+        remaining = remaining.trim_start_matches([' ', '\t']);
+        if remaining.is_empty() {
+            break;
+        }
+        remaining = try_parse_quote_context_attr(remaining, &mut qc, true)??;
+    }
+    Some(MarkedControl::PageCommentCreate {
+        page_id: page_id.to_string(),
+        quote: qc.quote?,
+        block_id: qc.block_id,
+        before: qc.before,
+        after: qc.after,
+    })
 }
 
 fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
@@ -1598,6 +2021,23 @@ mod tests {
                     control: Some(Box::new(MarkedControl::ChannelSubscribe {
                         url: "https://github.com/LambdaLabsHQ/xmatrix/pull/1".into(),
                         channel: None,
+                        under: None,
+                        after: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9 under:#12⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
+                        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
+                        channel: None,
+                        under: Some("#12".into()),
+                        after: None,
                     })),
                     ..SayAttrs::default()
                 }),
@@ -2268,6 +2708,7 @@ mod tests {
             ("confirm", "⟦doc confirm @Daniel⟧ok?⟦/doc⟧"),
             ("choose", "⟦doc choose @Daniel option:\"A\"⟧pick⟦/doc⟧"),
             ("choose-many", "⟦doc choose-many @Daniel option:\"A\"⟧pick⟦/doc⟧"),
+            ("comment", "⟦doc comment:#1 quote:\"hello\" final⟧note⟦/doc⟧"),
             ("move", "⟦doc move:#1 after:#2⟧⟦/doc⟧"),
             ("delete", "⟦doc delete:#1⟧⟦/doc⟧"),
             ("react", "⟦doc react:#1 emoji:👍⟧⟦/doc⟧"),
@@ -2295,6 +2736,201 @@ mod tests {
                 "channel-contract-marked.md must document allowed SSOT verb `{verb}`"
             );
         }
+    }
+
+    #[test]
+    fn parses_channel_and_page_inline_comment_controls() {
+        let events = parse(&[
+            "⟦doc comment:#12 quote:\"selected phrase\" before:\"pre \" after:\" post\" launch wait final⟧Tighten this wording.⟦/doc⟧",
+        ]);
+        assert!(matches!(
+            &events[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && attrs.launch
+                    && attrs.wait
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentCreate {
+                            target_message_id: Some(target),
+                            quote,
+                            before: Some(before),
+                            after: Some(after),
+                            launch: true,
+                            wait: true,
+                            ..
+                        }) if target == "#12"
+                            && quote == "selected phrase"
+                            && before == "pre "
+                            && after == " post"
+                    )
+        ));
+
+        let no_target = parse(&["⟦doc comment quote:\"unique text\" final⟧Check this.⟦/doc⟧"]);
+        assert!(matches!(
+            &no_target[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentCreate {
+                            target_message_id: None,
+                            quote,
+                            ..
+                        }) if quote == "unique text"
+                    )
+        ));
+
+        let reply = parse(&["⟦doc comment reply:#15 final⟧Updated prose.⟦/doc⟧"]);
+        assert!(matches!(
+            &reply[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentReply { comment_id, .. }) if comment_id == "#15"
+                    )
+        ));
+
+        let resolve = parse(&["⟦doc comment resolve:#15 reopen final⟧⟦/doc⟧"]);
+        assert!(matches!(
+            &resolve[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentResolve { comment_id, reopen: true, .. })
+                            if comment_id == "#15"
+                    )
+        ));
+
+        let page_add = parse(&[
+            "⟦doc page comment:page-1 quote:\"live doc\" block:intro⟧Keep this synced.⟦/doc⟧",
+        ]);
+        assert!(matches!(
+            &page_add[0],
+            ReplyOpened(attrs)
+                if matches!(
+                    attrs.control.as_deref(),
+                    Some(MarkedControl::PageCommentCreate {
+                        page_id,
+                        quote,
+                        block_id: Some(block),
+                        ..
+                    }) if page_id == "page-1" && quote == "live doc" && block == "intro"
+                )
+        ));
+
+        let page_reply = parse(&["⟦doc page comment-reply:page-1 id:cmt-1⟧Done.⟦/doc⟧"]);
+        assert!(matches!(
+            &page_reply[0],
+            ReplyOpened(attrs)
+                if matches!(
+                    attrs.control.as_deref(),
+                    Some(MarkedControl::PageCommentReply { page_id, comment_id })
+                        if page_id == "page-1" && comment_id == "cmt-1"
+                )
+        ));
+
+        let page_resolve =
+            parse(&["⟦doc page comment-resolve:page-1 id:cmt-1 reopen⟧⟦/doc⟧"]);
+        assert!(matches!(
+            &page_resolve[0],
+            ReplyOpened(attrs)
+                if matches!(
+                    attrs.control.as_deref(),
+                    Some(MarkedControl::PageCommentResolve {
+                        page_id,
+                        comment_id,
+                        reopen: true
+                    }) if page_id == "page-1" && comment_id == "cmt-1"
+                )
+        ));
+
+        // Fail-closed: comment without quote is invalid.
+        let missing_quote = parse(&["⟦doc comment:#1⟧No quote⟦/doc⟧"]);
+        assert!(missing_quote
+            .iter()
+            .any(|e| matches!(e, SayEvent::InvalidMarker { .. })));
+
+        // Crystallize controls on Flow comments, Page comments, and Page discussions.
+        let ch_cryst = parse(&[
+            "⟦doc comment crystallize:#15 to:@claude:1 wait final⟧Record final spec.⟦/doc⟧",
+        ]);
+        assert!(matches!(
+            &ch_cryst[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && attrs.wait
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentCrystallize {
+                            comment_id,
+                            to: Some(to),
+                            wait: true,
+                            launch: false,
+                            ..
+                        }) if comment_id == "#15" && to == "@claude:1"
+                    )
+        ));
+
+        let ch_self = parse(&["⟦doc comment crystallize:#15 to:self⟧⟦/doc⟧"]);
+        assert!(matches!(
+            &ch_self[0],
+            ReplyOpened(attrs)
+                if !attrs.final_reply
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::CommentCrystallize {
+                            comment_id,
+                            to: Some(to),
+                            ..
+                        }) if comment_id == "#15" && to == "self"
+                    )
+        ));
+
+        let page_cmt_cryst = parse(&[
+            "⟦doc page comment-crystallize:page-1 id:cmt-1 to:@auto channel:ch-2 launch final⟧⟦/doc⟧",
+        ]);
+        assert!(matches!(
+            &page_cmt_cryst[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && attrs.launch
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::PageCommentCrystallize {
+                            page_id,
+                            comment_id,
+                            to: Some(to),
+                            channel: Some(ch),
+                            launch: true,
+                            wait: false,
+                        }) if page_id == "page-1" && comment_id == "cmt-1" && to == "@auto" && ch == "ch-2"
+                    )
+        ));
+
+        let page_disc_cryst =
+            parse(&["⟦doc page crystallize:lnk-1 to:@codex:1 final⟧Wrap up.⟦/doc⟧"]);
+        assert!(matches!(
+            &page_disc_cryst[0],
+            ReplyOpened(attrs)
+                if attrs.final_reply
+                    && matches!(
+                        attrs.control.as_deref(),
+                        Some(MarkedControl::PageCrystallize {
+                            link_id,
+                            to: Some(to),
+                            ..
+                        }) if link_id == "lnk-1" && to == "@codex:1"
+                    )
+        ));
+
+        // Fail-closed: `page crystallize` rejects `to:self`.
+        let page_disc_self = parse(&["⟦doc page crystallize:lnk-1 to:self⟧⟦/doc⟧"]);
+        assert!(page_disc_self
+            .iter()
+            .any(|e| matches!(e, SayEvent::InvalidMarker { .. })));
     }
 
     fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {

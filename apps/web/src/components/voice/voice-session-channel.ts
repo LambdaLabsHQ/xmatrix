@@ -41,6 +41,7 @@ export interface VoiceTranscriptTurn {
 }
 
 export interface VoiceAgentReplyPayload {
+  signal: AbortSignal;
   channelId: string;
   channelName: string;
   messageId: string;
@@ -50,6 +51,7 @@ export interface VoiceAgentReplyPayload {
 }
 
 export interface VoiceAgentQuestionPayload {
+  signal: AbortSignal;
   channelId: string;
   channelName: string;
   messageId: string;
@@ -83,12 +85,14 @@ export interface VoiceSessionChannelBridgeConfig {
     channelId: string;
     body: string;
     launch: boolean;
-  }) => Promise<{ messageId?: string }>;
+  }) => Promise<{ messageId?: string; entityVersion?: number }>;
   patchMessage: (input: {
     channelId: string;
     messageId: string;
     body: string;
-  }) => Promise<void>;
+    baseBody?: string;
+    expectedEntityVersion?: number;
+  }) => Promise<{ entityVersion?: number } | void>;
   fetchHistory: (
     channelId: string,
     limit: number,
@@ -234,7 +238,7 @@ export function formatVoiceChannelTaskBody(input: {
     "",
     input.task.trim(),
     "",
-    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI, and publish your final answer as a dedicated new final block—not an in-place edit of an earlier progress block—concisely in the user's language.)",
+    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI, and publish your final answer as a dedicated new final block in the user's language. Lead with the outcome in one or two short, natural sentences. Keep detailed evidence in the Channel. Use your usual tools and approvals. If the user is wrapping up or asking to hang up this voice call, reply with just a very short goodbye plus [[end_call]] — e.g. \"拜拜！[[end_call]]\" or \"Bye! [[end_call]]\" — without narrating hanging up, so the client says goodbye once and ends the call right after.)",
   );
   return lines.join("\n");
 }
@@ -270,13 +274,17 @@ export class VoiceSessionChannelBridge {
   private ensureChannelPromise: Promise<VoiceSessionChannelInfo | null> | null = null;
   private readonly createRequestKey: string;
   private transcriptMessageId: string | null = null;
+  private transcriptEntityVersion: number | null = null;
+  private lastPostedTranscriptBody: string | null = null;
+  private transcriptSegmentStartIndex = 0;
+  private persistedTranscriptTurnCount = 0;
   private readonly transcriptTurns: VoiceTranscriptTurn[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
   private agentLaunched = false;
-  private awaitingReply = false;
+  private replyLifetime = new AbortController();
   private busySinceAt = 0;
-  private lastDispatchedTaskMessageId: string | null = null;
+  private pendingTaskId: string | null = null;
   private lastTaskKey = "";
   private lastTaskAt = 0;
 
@@ -287,7 +295,6 @@ export class VoiceSessionChannelBridge {
   private pollInFlight = false;
   private receiptCheckInFlight = false;
   private receiptCheckQueued = false;
-  private readonly abortController = new AbortController();
   private disposed = false;
 
   constructor(config: VoiceSessionChannelBridgeConfig) {
@@ -357,28 +364,83 @@ export class VoiceSessionChannelBridge {
     return this.ensureChannelPromise;
   }
 
+  private isTranscriptPatchConflict(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const candidate = error as { status?: unknown; code?: unknown };
+    return (
+      candidate.status === 409
+      || candidate.code === "message_version_conflict"
+      || candidate.code === "message_edit_conflict"
+    );
+  }
+
+  private async postFreshTranscriptBlock(
+    channelId: string,
+    body: string,
+    persistedTurnCount: number,
+  ): Promise<void> {
+    const posted = await this.config.postMessage({
+      channelId,
+      body,
+      launch: false,
+    });
+    if (posted.messageId) {
+      this.transcriptMessageId = posted.messageId;
+      this.transcriptEntityVersion =
+        typeof posted.entityVersion === "number" && posted.entityVersion >= 1
+          ? posted.entityVersion
+          : 1;
+      this.lastPostedTranscriptBody = body;
+      this.persistedTranscriptTurnCount = persistedTurnCount;
+      this.ownMessageIds.add(posted.messageId);
+    }
+  }
+
   private async flushTranscriptLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
     if (!this.isOpenChannelWriteAllowed()) return null;
     const channel = await this.ensureChannelLocked(seedText);
     if (!channel || this.disposed) return null;
-    const body = formatVoiceTranscriptBlock(this.transcriptTurns);
+    const turnCount = this.transcriptTurns.length;
+    const body = formatVoiceTranscriptBlock(
+      this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
+    );
     if (!this.transcriptMessageId) {
-      const posted = await this.config.postMessage({
-        channelId: channel.id,
-        body,
-        launch: false,
-      });
-      if (posted.messageId) {
-        this.transcriptMessageId = posted.messageId;
-        this.ownMessageIds.add(posted.messageId);
-      }
+      await this.postFreshTranscriptBlock(channel.id, body, turnCount);
       return channel;
     }
-    await this.config.patchMessage({
-      channelId: channel.id,
-      messageId: this.transcriptMessageId,
-      body,
-    });
+    try {
+      const patched = await this.config.patchMessage({
+        channelId: channel.id,
+        messageId: this.transcriptMessageId,
+        body,
+        ...(this.lastPostedTranscriptBody !== null ? { baseBody: this.lastPostedTranscriptBody } : {}),
+        ...(this.transcriptEntityVersion !== null ? { expectedEntityVersion: this.transcriptEntityVersion } : {}),
+      });
+      this.lastPostedTranscriptBody = body;
+      this.persistedTranscriptTurnCount = turnCount;
+      this.transcriptEntityVersion =
+        patched && typeof patched.entityVersion === "number" && patched.entityVersion >= 1
+          ? patched.entityVersion
+          : this.transcriptEntityVersion !== null
+            ? this.transcriptEntityVersion + 1
+            : null;
+    } catch (error) {
+      if (!this.isTranscriptPatchConflict(error)) throw error;
+      // Phase 3 Voice Seal: a human edited the living transcript block. Seal it untouched
+      // and open a fresh continuation block carrying EVERY turn not yet persisted to the server
+      // (including earlier turns whose PATCH failed transiently before this 409).
+      this.transcriptMessageId = null;
+      this.transcriptEntityVersion = null;
+      this.lastPostedTranscriptBody = null;
+      this.transcriptSegmentStartIndex = Math.min(
+        this.persistedTranscriptTurnCount,
+        Math.max(0, turnCount - 1),
+      );
+      const continuationBody = formatVoiceTranscriptBlock(
+        this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
+      );
+      await this.postFreshTranscriptBlock(channel.id, continuationBody, turnCount);
+    }
     return channel;
   }
 
@@ -396,6 +458,12 @@ export class VoiceSessionChannelBridge {
     return this.enqueueWrite(async () => {
       if (this.disposed || !this.isOpenChannelWriteAllowed()) return;
       this.transcriptTurns.push({ role, text });
+      // Buffer an opening assistant greeting until the human speaks or delegates a
+      // task so accidental clicks do not create empty open Voice Channels and the
+      // channel title seeds from the user's real topic.
+      if (role === "assistant" && !this.channel && !this.ensureChannelPromise) {
+        return;
+      }
       try {
         await this.flushTranscriptLocked(text);
       } catch {
@@ -435,11 +503,18 @@ export class VoiceSessionChannelBridge {
       return Promise.resolve({
         dispatched: false,
         channel: this.getChannel(),
-        summary: "That request was already handed to the backing Agent.",
+        summary: "",
       });
     }
     this.lastTaskKey = dedupeKey;
     this.lastTaskAt = now;
+    // A steer supersedes even a result already waiting for a pause in the call.
+    // Let the serialized Channel writes finish, but retire the old receipt immediately.
+    this.replyLifetime.abort();
+    this.replyLifetime = new AbortController();
+    const { signal } = this.replyLifetime;
+    this.pendingTaskId = null;
+    this.stopSafetyPoll();
 
     return this.enqueueWrite(async () => {
       if (this.disposed) {
@@ -502,18 +577,19 @@ export class VoiceSessionChannelBridge {
         });
         if (posted.messageId) {
           this.ownMessageIds.add(posted.messageId);
-          this.lastDispatchedTaskMessageId = posted.messageId;
         }
         this.agentLaunched = true;
-        this.awaitingReply = true;
-        this.busySinceAt = Date.now();
-        this.startSafetyPoll();
-        this.config.onStatusLabel?.(`Thinking: Voice Agent working in #${channel.name}…`);
+        if (!signal.aborted && posted.messageId) {
+          this.pendingTaskId = posted.messageId;
+          this.busySinceAt = Date.now();
+          this.startSafetyPoll();
+          this.config.onStatusLabel?.(`Thinking: Voice Agent working in #${channel.name}…`);
+        }
 
         return {
           dispatched: true,
           channel: { ...channel },
-          summary: `Handed off to the real xMatrix Agent in #${channel.name}. I will speak the result automatically as soon as it finishes.`,
+          summary: "Task submitted. Wait silently for the final result.",
         };
       } catch (error) {
         const reason = error instanceof Error && error.message ? error.message : "failed to send task";
@@ -555,7 +631,7 @@ export class VoiceSessionChannelBridge {
   }
 
   private async checkAuthoritativeFinalReply(): Promise<boolean> {
-    if (this.disposed || !this.channel || !this.lastDispatchedTaskMessageId) {
+    if (this.disposed || !this.channel || !this.pendingTaskId) {
       return false;
     }
     if (this.receiptCheckInFlight) {
@@ -564,20 +640,21 @@ export class VoiceSessionChannelBridge {
     }
     this.receiptCheckInFlight = true;
     const channelId = this.channel.id;
-    const taskMessageId = this.lastDispatchedTaskMessageId;
+    const taskMessageId = this.pendingTaskId;
+    const { signal } = this.replyLifetime;
     try {
       const finalMessageId = await this.config.fetchFinalReplyMessageId(
         channelId,
         taskMessageId,
-        this.abortController.signal,
+        signal,
       );
-      if (this.disposed || !finalMessageId || !this.channel || this.channel.id !== channelId) {
+      if (signal.aborted || !finalMessageId || this.pendingTaskId !== taskMessageId) {
         return false;
       }
       let message = this.observedAgentMessages.get(finalMessageId);
       if (!message) {
-        const history = await this.config.fetchHistory(channelId, 16, this.abortController.signal);
-        if (this.disposed) return false;
+        const history = await this.config.fetchHistory(channelId, 16, signal);
+        if (signal.aborted || this.pendingTaskId !== taskMessageId) return false;
         const found = history.find((entry) => entry.id === finalMessageId && !entry.isActivity);
         if (found && found.body.trim()) {
           message = { author: found.author || "Agent", body: found.body.trim() };
@@ -585,13 +662,15 @@ export class VoiceSessionChannelBridge {
         }
       }
       if (!message) return false;
+      this.pendingTaskId = null;
+      this.stopSafetyPoll();
       this.announceAgentReply(finalMessageId, message.author, message.body);
       return true;
     } catch {
       return false;
     } finally {
       this.receiptCheckInFlight = false;
-      if (this.receiptCheckQueued && !this.disposed && this.awaitingReply) {
+      if (this.receiptCheckQueued && !this.disposed && this.pendingTaskId) {
         this.receiptCheckQueued = false;
         void this.checkAuthoritativeFinalReply();
       } else {
@@ -615,12 +694,11 @@ export class VoiceSessionChannelBridge {
     if (message.isNornCard || message.id.startsWith("norn:")) {
       if (this.announcedSnapshots.get(message.id) === body) return;
       this.announcedSnapshots.set(message.id, body);
-      this.awaitingReply = false;
-      this.stopSafetyPoll();
       this.config.onStatusLabel?.(`Needs your input in #${this.channel.name}`);
       const spokenText = formatAgentReplyForSpeech(body, 600);
       if (spokenText) {
         this.config.onAgentQuestion({
+          signal: this.replyLifetime.signal,
           channelId: this.channel.id,
           channelName: this.channel.name,
           messageId: message.id,
@@ -639,7 +717,7 @@ export class VoiceSessionChannelBridge {
     });
     if (this.announcedSnapshots.get(message.id) === body) return;
 
-    if (this.awaitingReply) {
+    if (this.pendingTaskId) {
       this.config.onStatusLabel?.(summarizeProgressLine(body));
       void this.checkAuthoritativeFinalReply();
     }
@@ -649,13 +727,12 @@ export class VoiceSessionChannelBridge {
     if (this.disposed || !this.channel) return;
     if (this.announcedSnapshots.get(messageId) === body) return;
     this.announcedSnapshots.set(messageId, body);
-    this.awaitingReply = false;
-    this.stopSafetyPoll();
     this.config.onStatusLabel?.(`Replied in #${this.channel.name}`);
 
     const spokenText = formatAgentReplyForSpeech(body);
     if (!spokenText) return;
     this.config.onAgentReply({
+      signal: this.replyLifetime.signal,
       channelId: this.channel.id,
       channelName: this.channel.name,
       messageId,
@@ -680,25 +757,27 @@ export class VoiceSessionChannelBridge {
   }
 
   private async runSafetyPollTick(): Promise<void> {
-    if (this.disposed || !this.awaitingReply || !this.channel || this.pollInFlight) {
+    if (this.disposed || !this.pendingTaskId || !this.channel || this.pollInFlight) {
       return;
     }
     if (Date.now() - this.busySinceAt > this.maxBusyPollMs) {
-      this.awaitingReply = false;
+      this.pendingTaskId = null;
+      this.replyLifetime.abort();
       this.stopSafetyPoll();
       return;
     }
+    const { signal } = this.replyLifetime;
     this.pollInFlight = true;
     try {
       const resolvedByReceipt = await this.checkAuthoritativeFinalReply();
-      if (resolvedByReceipt || this.disposed) return;
+      if (resolvedByReceipt || signal.aborted || !this.pendingTaskId) return;
 
       const messages = await this.config.fetchHistory(
         this.channel.id,
         16,
-        this.abortController.signal,
+        signal,
       );
-      if (this.disposed) return;
+      if (signal.aborted || !this.pendingTaskId) return;
       for (const msg of messages) {
         const isOwn =
           this.ownMessageIds.has(msg.id) ||
@@ -712,10 +791,14 @@ export class VoiceSessionChannelBridge {
     }
   }
 
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.abortController.abort();
+    this.replyLifetime.abort();
     this.stopSafetyPoll();
   }
 }

@@ -188,9 +188,23 @@ export async function readMessageInvocationSelections(tx: DatabaseTransaction, i
     if (!Number.isSafeInteger(sourceSequence) || sourceSequence < 1) throw new Error("Invalid source sequence");
     const source = { spaceId: input.spaceId, body: input.body,
       bodyHash: String(row.body_hash), revision: Number(row.input_version) };
-    return { ...(envelope === undefined
+    let resolved = envelope === undefined
       ? deriveHarnessInvocationSelections(source, await createMentionTargets(tx, input.spaceId, input.body))
-      : parseAgentInvocationSelections(envelope, source)), sourceSequence,
+      : parseAgentInvocationSelections(envelope, source);
+    if (envelope !== undefined && input.deriveFromText) {
+      const derived = deriveHarnessInvocationSelections(source, await createMentionTargets(tx, input.spaceId, input.body));
+      const extra = derived.selections.filter(candidate =>
+        resolved.selections.every(existing => candidate.end <= existing.start || candidate.start >= existing.end));
+      if (extra.length) {
+        resolved = {
+          ...resolved,
+          selections: [...resolved.selections, ...extra]
+            .sort((left, right) => left.start - right.start)
+            .slice(0, 32),
+        };
+      }
+    }
+    return { ...resolved, sourceSequence,
       authorKind: row.author_kind === "agent" ? "agent" as const : "user" as const,
       launch: row.agent_invocation_targets_json?.launch === true };
   } catch {

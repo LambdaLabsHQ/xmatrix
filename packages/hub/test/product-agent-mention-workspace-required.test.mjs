@@ -207,7 +207,7 @@ test("page and message discussions use the first-message choice despite their pa
     };
     assert.deepEqual(await orchestrateProductNewConversationStart({ channelId: "discussion", messageId: "first",
       body, authorKind: "user", port }), { harness: "codex" });
-    assert.deepEqual(decisions.at(-1), { channelId: "discussion", messageId: "first", body, window: true });
+    assert.deepEqual(decisions.at(-1), { channelId: "discussion", messageId: "first", body, window: true, preferFastReply: true });
   }
   assert.equal(decisions.length, 2);
 
@@ -222,4 +222,36 @@ test("page and message discussions use the first-message choice despite their pa
   assert.deepEqual(await orchestrateProductNewConversationStart({ channelId: "discussion", messageId: "first",
     body: " \n ", authorKind: "user", port: { async getChannel() { return { metadata: { fromPageId: "page-1" } }; },
       async decideFirstMessageLaunch() { assert.fail("empty draft must not ask Jev"); } } }), {});
+});
+
+test("human-authored settled first messages share one speed-ranked path across new channels and Chrome selections", async () => {
+  const head = "> Is this a question?\n\n— [Article](https://example.test/article)\n\n";
+  const check = async (body, authorKind = "user", metadata = { autoName: true }) => {
+    let decision;
+    await orchestrateProductNewConversationStart({
+      channelId: "ch", messageId: "msg", body, authorKind,
+      port: {
+        async getChannel(id) { return { id, metadata }; },
+        async decideFirstMessageLaunch(input) { decision = input; return { claimed: false }; },
+      },
+    });
+    return decision?.preferFastReply;
+  };
+  for (const metadata of [
+    { autoName: true },
+    { autoName: true, createdBy: "web" },
+    { autoName: true, createdBy: "chrome-extension" },
+  ]) {
+    assert.equal(await check("我们那个秒开 AI 的频道在哪里", "user", metadata), true);
+    assert.equal(await check("帮我比较一下", "user", metadata), true);
+    assert.equal(await check("What does this mean?", "user", metadata), true);
+    assert.equal(await check(head + "帮我比较一下", "user", metadata), true);
+    assert.equal(await check(head + "这里指什么？", "user", metadata), true);
+    // Quote-only or single-character drafts never trigger launch evaluation.
+    for (const draft of [head, `${head}为`, "a", ""]) {
+      assert.equal(await check(draft, "user", metadata), undefined, draft);
+    }
+  }
+  assert.equal(await check("这里指什么？", "agent", { autoName: true }), undefined);
+  assert.equal(await check(head + "这里指什么？", "agent", { autoName: true, createdBy: "chrome-extension" }), undefined);
 });

@@ -831,3 +831,27 @@ test("findAnchorQuoteRange & selectedAnchorQuoteRange match lists, tables, block
   assert.ok(parsedLong?.quote.endsWith("…"));
   assert.deepEqual(findAnchorQuoteRange(longBody, parsedLong.quote, parsedLong.range), fullRange);
 });
+
+test("commentThreadVisibleWindow defaults to showing only the last 2 entries and expands cleanly", () => {
+  const { commentThreadVisibleWindow } = require("@xmatrix/core-mbt");
+  assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 0, expanded: false }), {
+    visibleStart: 0,
+    visibleCount: 0,
+    hiddenCount: 0,
+  });
+  assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 2, expanded: false }), {
+    visibleStart: 0,
+    visibleCount: 2,
+    hiddenCount: 0,
+  });
+  assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: false }), {
+    visibleStart: 4,
+    visibleCount: 2,
+    hiddenCount: 4,
+  });
+  assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: true }), {
+    visibleStart: 0,
+    visibleCount: 6,
+    hiddenCount: 0,
+  });
+});

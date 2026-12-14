@@ -180,6 +180,33 @@ test("a window's messages bring known conversations into the list without readin
   }
 });
 
+test("a burst moves each Flow once, keeps its newest activity and leaves unrelated pages intact", async () => {
+  await withClient(async (client) => {
+    const first = catalogRow("a", "2026-10-06T01:00:00Z");
+    const second = catalogRow("b", "2026-10-06T02:00:00Z");
+    const untouched = catalogPage([catalogRow("d", "2026-10-06T00:00:00Z")]);
+    await client.fetchQuery({
+      queryKey: FLAT_ALL,
+      structuralSharing: catalogRefresh.shareCatalogRows,
+      queryFn: async () => pageData([
+        catalogPage([first], { nextCursor: "cursor-1" }),
+        catalogPage([second, catalogRow("c", "2026-10-06T00:00:00Z")], { nextCursor: "cursor-2" }),
+        untouched,
+      ]),
+    });
+    const message = (channelId, hour) => ({ kind: "message", channelId, at: `2026-10-06T0${hour}:00:00Z` });
+    catalogRefresh.refreshSpaceCatalogForMessages(spaceArgs(client, {
+      details: [message("b", 3), message("a", 4), message("b", 5), message("a", 2)],
+      hasChannel: () => true,
+      resolveChannel: () => assert.fail("already loaded"),
+    }));
+    const { pages } = client.getQueryData(FLAT_ALL);
+    assert.deepEqual(pages.map(page => page.rows.map(row => row.channel.id)), [["b", "a"], ["c"], ["d"]]);
+    assert.deepEqual(pages[0].rows.map(row => row.ownActivityAt), ["2026-10-06T05:00:00Z", "2026-10-06T04:00:00Z"]);
+    assert.equal(pages[2], untouched);
+  });
+});
+
 test("a conversation the reader's list cannot hold is not put into it", async () => {
   const t = openMessageRefresh();
   try {
@@ -637,6 +664,29 @@ function loadPageFromCache() {
   ].join("\n\n");
   return evalTypeScriptModule(source, { bindings: {} }).pageFromCache;
 }
+
+test("startup sees loading, errors, empty vs non-empty readiness and ignores reordered or newly resolved positive row counts", () => {
+  const source = extractFunctionSource(pagingSource, "catalogStatusReader", { fileName: "use-channel-catalog-paging.ts" });
+  const { catalogStatusReader } = evalTypeScriptModule(source + "\nexports.catalogStatusReader = catalogStatusReader;", {
+    bindings: { CONVERSATION_QUERY: { view: "flat", filter: "all" } },
+  });
+  let page = { loaded: false, loading: true, error: null, rows: [] };
+  const read = catalogStatusReader({ page: () => page });
+  assert.deepEqual(read(), { loaded: false, loading: true, error: null, hasRows: false });
+  page = { ...page, loading: false, error: "unavailable" };
+  assert.equal(read().error, "unavailable");
+  page = { ...page, loaded: true, error: null };
+  assert.deepEqual(read(), { loaded: true, loading: false, error: null, hasRows: false });
+  page = { ...page, rows: [catalogRow("a", 1)] };
+  const ready = read();
+  assert.equal(ready.hasRows, true);
+  page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
+  assert.equal(read(), ready, "resolving additional background rows must not invalidate root shell readiness");
+  page = { ...page, rows: [...page.rows].reverse() };
+  assert.equal(read(), ready);
+  page = { ...page, loading: true };
+  assert.notEqual(read(), ready);
+});
 
 test("a page is loaded once the catalog has answered, even when it is empty", () => {
   const pageFromCache = loadPageFromCache();

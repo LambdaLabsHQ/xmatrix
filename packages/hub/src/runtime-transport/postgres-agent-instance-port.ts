@@ -6,10 +6,10 @@ import {
 } from "../channel-block-session-sync";
 import { containsRawSayMarker } from "../raw-say-marker";
 import {
-  bindBirthplaceInstanceOnConnect,
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
 } from "../channel-collaborators-reconcile";
+import { recordRepeatedAgentProblem } from "../agent-problem-notice";
 import { patchCommandResultControls } from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -36,11 +36,15 @@ import {
   type ActiveStalledTurnNotice,
 } from "./agent-stalled-turn-notice";
 import {
+  BLOCK_STREAM_BODY_MAX_BYTES,
   BLOCK_STREAM_V1_CAPABILITY,
   normalizeAgentInstanceDurablePresentation,
   type AgentInstanceDurablePresentation,
+  type BlockStreamMode,
+  type BlockStreamPlacement,
   type HumanChannelBlockStateMessage,
   type MessageSender,
+  utf8ByteLength,
   AGENT_SIGNED_OUT_LIFECYCLE_REASON,
   AGENT_TURN_FAILURE_LIFECYCLE_LAYER,
   AGENT_TURN_FAILURE_LIFECYCLE_REASON,
@@ -160,6 +164,32 @@ export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_act
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
   BLOCK_STREAM_V1_CAPABILITY] as const;
 
+/** How long the Hub retains a disconnected writer's resources. Expiry is silent for readers. */
+export const AGENT_DISCONNECT_STREAM_ABORT_GRACE_MS = 15_000;
+const MAX_TRACKED_BLOCK_STREAM_REVS = 512;
+
+interface TrackedAgentBlockStream {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly mode: BlockStreamMode;
+  readonly authorLabel: string;
+  readonly placement?: BlockStreamPlacement;
+  readonly from?: MessageSender;
+  readonly since?: number;
+  readonly baseBody?: string;
+  readonly principal: {
+    readonly kind: "agent";
+    readonly id: string;
+    readonly agentSpaceId?: string;
+    readonly label: string;
+    readonly actorSnapshot?: Record<string, unknown>;
+  };
+  streamedText: string;
+  lastSeq: number;
+  lastLiveRev: number;
+  mirrorComplete: boolean;
+}
+
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
 /** The Hub's notice that a card's question was withdrawn: a fact, not anyone's speech. */
@@ -201,7 +231,8 @@ export interface PostgresAgentInstancePortDependencies {
   runInBackground?(task: Promise<unknown>): void;
   /** Subscribe the conversation to a pull request its Run opened (conversation-activity.md §3.6). */
   pullRequestOpened?(input: { spaceId: string; channelId: string; ownerUserId: string; repository: string;
-    number: number; commandId: string; subscriberInstanceId?: string }): Promise<unknown>;
+    number: number; commandId: string; subscriberInstanceId?: string;
+    underMessageId?: string; afterMessageId?: string }): Promise<unknown>;
   turnRetry?(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"agent_turn_retry">): Promise<AuthorityOutput>;
   /** A turn its program refused as signed out: what its notice offers (signedOutTurn). */
   signedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<SignedOutRefusal | undefined>;
@@ -216,16 +247,9 @@ export interface PostgresAgentInstancePortDependencies {
   observeAgentLaunchStage?(stage: string, outcome: "ok" | "error", durationMs: number): void;
   /** Tell the Channel's people its summon chips changed (publishChannelInvocationsChanged). */
   invocationsChanged?(channelId: string): Promise<void>;
-  /** Materialize `:N` onto the connected Instance's birthplace declaration (`bindBirthplaceInstanceOnConnect`). */
-  bindBirthplaceInstance?(input: {
-    readonly channelId: string;
-    readonly instanceId: string;
-    readonly ordinal: number;
-    readonly actorUserId: string;
-    readonly agentName?: string;
-  }): Promise<unknown>;
   /** Where each connection's last written Instance record is kept for its live reports. */
   instanceRecords?: InstanceRecordCache;
+  recordRepeat?(notice: Parameters<typeof recordRepeatedAgentProblem>[1]): Promise<boolean>;
   /** Offer to retry a turn refused for a quota narrower than the account (offerUsageLimitRecovery). */
   offerUsageLimitRetry?(input: UsageLimitRecovery): Promise<void>;
   /** Declaratively hand off a usage-limited Instance to @auto via collaborator reconcile (zero chat commands). */
@@ -254,6 +278,8 @@ export interface PostgresAgentInstancePortDependencies {
   };
   /** Optional Hub version/channel identity returned on `agent_instance_connected`. */
   hubIdentity?: HubHandshakeIdentity;
+  /** Grace window before a transient Agent WS disconnect aborts open block streams (0 aborts immediately). */
+  disconnectStreamAbortGraceMs?: number;
 }
 
 export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
@@ -265,11 +291,13 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     runtimeSelf?: { cellName: () => string; fetch(request: Request): Promise<Response> };
     /** The Run and Instance facts the socket reads and changes; PostgreSQL by default. */
     runtime?: AgentInstanceRuntime;
+    /** Message authority commands; PostgreSQL by default. */
+    messages?: RuntimeMessages;
     instanceRecords?: InstanceRecordCache;
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
       authenticate: (token) => verifyAuthToken(token, input.env),
-      messages: runtimeMessages(
+      messages: input.messages ?? runtimeMessages(
         input.env,
         input.scheduleBackground,
         input.runtimeSelf,
@@ -308,6 +336,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         },
       },
       turnRetry: (session, message) => reportAgentTurnRetry(input.env, session, message),
+      recordRepeat: (notice) => recordRepeatedAgentProblem(input.env, notice),
       offerUsageLimitRetry: (recovery) => offerUsageLimitRecovery(input.env, recovery),
       handoffUsageLimitedInstance: async (handoff) => {
         await reconcileChannelCollaboratorAction({
@@ -367,7 +396,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         env: input.env, stage, outcome, durationMs,
       }),
       invocationsChanged: (channelId) => publishChannelInvocationsChanged(input.env, channelId),
-      bindBirthplaceInstance: (bound) => bindBirthplaceInstanceOnConnect({ env: input.env, ...bound }),
+      // Unidirectional document integrity: instance ordinals project from runtime
+      // invocation/presence state (`invocationsChanged`) without rewriting user bodies.
       ...(input.instanceRecords ? { instanceRecords: input.instanceRecords } : {}),
       blockStream: {
         open: (req) => openLiveChannelBlockStream(input.env, req),
@@ -421,8 +451,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   private readonly persistedPresentationDigests = new Map<string, string>();
   /** Active unrecovered stall notice per Instance so consecutive stalled turns edit one notice in place. */
   private readonly activeStallNotices = new Map<string, ActiveStalledTurnNotice>();
-  /** Sessions that have written an `inProgress: true` evaluation trace not yet finalized. */
-  private readonly sessionsWithOpenEvaluationTrace = new WeakSet<AgentInstanceRuntimeSession>();
 
   constructor(private readonly dependencies: PostgresAgentInstancePortDependencies) {
     requireMethods(dependencies.history, ["join", "leave", "replay", "history"], "AgentChannelHistoryPort");
@@ -550,9 +578,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         );
         const previousRuntimeState = session.presentation?.runtimeState;
         const nextRuntimeState = presentation?.runtimeState;
+        const wasResting = presenceRests(session.run.instanceStatus, previousRuntimeState);
         const resting = presenceRests(status, nextRuntimeState);
         await this.recordResting(session, resting, nextRuntimeState?.updatedAtMillis);
-        if (resting) {
+        if (resting && !wasResting) {
           await this.settleRunningEvaluationTraces(session);
         }
         if (
@@ -653,15 +682,24 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
 
   private machineReachable?: (session: Readonly<AgentInstanceRuntimeSession>) => boolean;
   private publishBlockState?: (frame: HumanChannelBlockStateMessage) => void;
-  /** Active open block streams per Instance (`instanceId -> Map<blockId, channelId>`) for disconnect cleanup. */
-  private readonly activeBlockStreams = new Map<string, Map<string, string>>();
+  private forgetBlockState?: (channelId: string, blockId: string) => void;
+  /** Active open block streams per Instance (`instanceId -> Map<blockId, TrackedAgentBlockStream>`) for reconnect/eviction self-healing and cleanup. */
+  private readonly activeBlockStreams = new Map<string, Map<string, TrackedAgentBlockStream>>();
+  /** Highest published `liveRev` per `blockId` so a reopened DO strictly dominates prior viewer state. */
+  private readonly lastBlockStreamLiveRev = new Map<string, number>();
+  /** Pending disconnect abort timers cancelled immediately when the same Instance reconnects or sends a stream frame. */
+  private readonly pendingDisconnectStreamAborts = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: () => void }>();
 
   observeMachineReachability(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     this.machineReachable = reachable;
   }
 
-  observeBlockStatePublisher(publish: (frame: HumanChannelBlockStateMessage) => void): void {
+  observeBlockStatePublisher(
+    publish: (frame: HumanChannelBlockStateMessage) => void,
+    forget: (channelId: string, blockId: string) => void,
+  ): void {
     this.publishBlockState = publish;
+    this.forgetBlockState = forget;
   }
 
   async reproject(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
@@ -675,7 +713,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // successor may register while its predecessor's offline CAS is in flight.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.activeStallNotices.delete(session.run.instanceId);
-    await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
+    await this.scheduleOrAbortBlockStreamsOnDisconnect(session.run.instanceId);
     await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     try {
@@ -719,6 +757,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // trip. The first presence update persists it instead, so forget what an
     // earlier connection of this Instance wrote: the connect reset the row.
     this.persistedPresentationDigests.delete(session.run.instanceId);
+    this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
     return this.dependencies.signals.connected?.(session, deliver);
   }
 
@@ -802,23 +841,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         const connectedChannelId = typeof value.channelId === "string" ? value.channelId : undefined;
         const pushed = connectedChannelId ? this.dependencies.invocationsChanged?.(connectedChannelId) : undefined;
         if (pushed) this.dependencies.runInBackground?.(pushed);
-        const rawChannelOrd = value.channelInstanceId === undefined || value.channelInstanceId === null
-          ? ""
-          : String(value.channelInstanceId).trim();
-        const boundOrdinal = /^[1-9]\d{0,8}$/u.test(rawChannelOrd) ? Number(rawChannelOrd) : undefined;
-        if (connectedChannelId && boundOrdinal !== undefined && this.dependencies.bindBirthplaceInstance) {
-          const agentName = typeof metadata.agentName === "string" && metadata.agentName.trim()
-            ? metadata.agentName.trim()
-            : undefined;
-          const bindTask = this.dependencies.bindBirthplaceInstance({
-            channelId: connectedChannelId,
-            instanceId: value.instanceId.trim(),
-            ordinal: boundOrdinal,
-            actorUserId: principal.ownerUserId,
-            ...(agentName ? { agentName } : {}),
-          }).catch(() => null);
-          this.dependencies.runInBackground?.(bindTask);
-        }
       } catch (error) {
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "error", performance.now() - connectStarted);
@@ -895,13 +917,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
    * about: shown as xMatrix under the owner, of its own kind so it is nobody's
    * speech, and keyed so a resent report posts nothing new.
    */
-  /** Best-effort settlement of `status = 'running'` evaluation traces opened by this session on idle/disconnect. */
+  /** Best-effort settlement of `status = 'running'` evaluation traces owned by this Instance on idle/disconnect (survives DO hibernation with zero in-memory WeakSet state). */
   private async settleRunningEvaluationTraces(
     session: Readonly<AgentInstanceRuntimeSession>,
   ): Promise<void> {
     const settle = this.dependencies.messages?.settleEvaluationTracesForInstance;
-    if (!settle || !this.sessionsWithOpenEvaluationTrace.has(session)) return;
-    this.sessionsWithOpenEvaluationTrace.delete(session);
+    if (!settle) return;
     try {
       await settle({
         commandId: runtimeCommandId("agent-eval-settle", `${session.run.instanceId}:${Date.now()}`),
@@ -910,7 +931,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         principal: { kind: "agent", id: session.principal.agentId },
       });
     } catch (error) {
-      this.sessionsWithOpenEvaluationTrace.add(session);
       console.warn("Running evaluation traces could not be settled", {
         instanceId: session.run.instanceId,
         channelId: session.run.channelId,
@@ -1141,6 +1161,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // Held before the notice commits: the notice wakes the Channel's resting
     // Instances, and those of this used-up registration must read it held.
     const limit = usageLimited ? await this.holdUsageLimitedInstance(session, message, command.messageId) : undefined;
+    // An account-level handoff is a control operation with its own identity.
+    if ((!usageLimited || limit?.usedUp === "scope" || limit?.usedUp === "unresolved") &&
+        await this.dependencies.recordRepeat?.({ ownerUserId: session.principal.ownerUserId, command: command.payload })) return;
     try {
       await this.dependencies.messages.append(command.payload, {
         actorUserId: session.principal.ownerUserId,
@@ -1377,11 +1400,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           ...(activity.inProgress ? { inProgress: true as const } : {}),
         },
       });
-      if (activity.inProgress) {
-        this.sessionsWithOpenEvaluationTrace.add(session);
-      } else {
-        this.sessionsWithOpenEvaluationTrace.delete(session);
-      }
       if (activity.steps.length > 0) {
         this.activeStallNotices.delete(session.run.instanceId);
       }
@@ -1413,7 +1431,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }
     }
     const runtimeState = session.presentation?.runtimeState;
-    const inferredAfterMessageId = activity.kind === "work"
+    const inferredAfterMessageId = (activity.kind === "work" || activity.kind === "pull_request")
       && explicitAfterMessageId === undefined
       && explicitUnderMessageId === undefined
       && (runtimeState?.activeChannelId === undefined || runtimeState.activeChannelId === message.channelId)
@@ -1458,10 +1476,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
     if (activity.kind === "pull_request" && this.dependencies.pullRequestOpened) {
       /* The entry is recorded either way; a subscription that cannot be made is logged, not refused. */
+      const prAnchorUnder = explicitUnderMessageId ?? effectiveAfterMessageId;
       const subscribed = this.dependencies.pullRequestOpened({ spaceId: session.principal.spaceId,
         channelId: message.channelId, ownerUserId: session.principal.ownerUserId,
         repository: activity.repository, number: activity.number, commandId: messageId,
         subscriberInstanceId: session.run.instanceId,
+        ...(prAnchorUnder ? { underMessageId: prAnchorUnder } : {}),
       }).catch((error: unknown) => {
         reportPullRequestSubscriptionFailure("subscribe", error);
       });
@@ -1543,33 +1563,95 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       : session.principal.agentName;
   }
 
-  private trackActiveBlockStream(instanceId: string, channelId: string, blockId: string): void {
+  private recordBlockStreamLiveRev(blockId: string, liveRev: number | undefined): void {
+    if (typeof liveRev !== "number" || !Number.isSafeInteger(liveRev) || liveRev < 1) return;
+    const prev = this.lastBlockStreamLiveRev.get(blockId) ?? 0;
+    if (liveRev <= prev) return;
+    if (!this.lastBlockStreamLiveRev.has(blockId) && this.lastBlockStreamLiveRev.size >= MAX_TRACKED_BLOCK_STREAM_REVS) {
+      const oldest = this.lastBlockStreamLiveRev.keys().next().value;
+      if (oldest !== undefined) this.lastBlockStreamLiveRev.delete(oldest);
+    }
+    this.lastBlockStreamLiveRev.set(blockId, liveRev);
+  }
+
+  private cancelPendingDisconnectStreamAbort(instanceId: string): void {
+    const pending = this.pendingDisconnectStreamAborts.get(instanceId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingDisconnectStreamAborts.delete(instanceId);
+    pending.resolve();
+  }
+
+  private async scheduleOrAbortBlockStreamsOnDisconnect(instanceId: string): Promise<void> {
+    if (!this.activeBlockStreams.has(instanceId) || !this.dependencies.blockStream) return;
+    const graceMs = this.dependencies.disconnectStreamAbortGraceMs ?? AGENT_DISCONNECT_STREAM_ABORT_GRACE_MS;
+    if (graceMs <= 0) {
+      this.cancelPendingDisconnectStreamAbort(instanceId);
+      await this.releaseActiveBlockStreams(instanceId, "disconnect");
+      return;
+    }
+    this.cancelPendingDisconnectStreamAbort(instanceId);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const entry = {
+      timer: undefined as unknown as ReturnType<typeof setTimeout>,
+      resolve: resolveDone,
+    };
+    entry.timer = setTimeout(() => {
+      if (this.pendingDisconnectStreamAborts.get(instanceId) !== entry) {
+        resolveDone();
+        return;
+      }
+      this.pendingDisconnectStreamAborts.delete(instanceId);
+      void this.releaseActiveBlockStreams(instanceId, "disconnect").finally(resolveDone);
+    }, graceMs);
+    if (typeof (entry.timer as { unref?: () => void }).unref === "function") {
+      (entry.timer as { unref: () => void }).unref();
+    }
+    this.pendingDisconnectStreamAborts.set(instanceId, entry);
+    this.dependencies.runInBackground?.(done);
+  }
+
+  private trackActiveBlockStream(instanceId: string, tracked: TrackedAgentBlockStream): void {
     let streams = this.activeBlockStreams.get(instanceId);
     if (!streams) {
       this.activeBlockStreams.set(instanceId, streams = new Map());
     }
-    streams.set(blockId, channelId);
+    streams.set(tracked.blockId, tracked);
+    this.recordBlockStreamLiveRev(tracked.blockId, tracked.lastLiveRev);
   }
 
   private untrackActiveBlockStream(instanceId: string, blockId: string): void {
     const streams = this.activeBlockStreams.get(instanceId);
     if (!streams) return;
     streams.delete(blockId);
-    if (streams.size === 0) this.activeBlockStreams.delete(instanceId);
+    if (streams.size === 0) {
+      this.activeBlockStreams.delete(instanceId);
+      this.cancelPendingDisconnectStreamAbort(instanceId);
+    }
   }
 
-  private async abortActiveBlockStreamsForInstance(instanceId: string): Promise<void> {
+  private async releaseActiveBlockStreams(instanceId: string, reason: "disconnect" | "unregister"): Promise<void> {
+    this.cancelPendingDisconnectStreamAbort(instanceId);
     const streams = this.activeBlockStreams.get(instanceId);
     if (!streams || !this.dependencies.blockStream) return;
     this.activeBlockStreams.delete(instanceId);
     await Promise.all(
-      [...streams.entries()].map(async ([blockId, channelId]) => {
+      [...streams.values()].map(async (tracked) => {
+        // Drop the old replay before yielding so a concurrent reopen keeps its new snapshot.
+        // The DO releases the writer in both cases. Only an explicit stop retracts content.
+        if (reason === "disconnect") this.forgetBlockState?.(tracked.channelId, tracked.blockId);
         const res = await this.dependencies.blockStream!.abort({
-          channelId,
-          blockId,
+          channelId: tracked.channelId,
+          blockId: tracked.blockId,
           ownerId: instanceId,
         }).catch(() => undefined);
-        if (res?.stateFrame) this.publishBlockState?.(res.stateFrame);
+        if (res?.stateFrame) {
+          this.recordBlockStreamLiveRev(tracked.blockId, res.stateFrame.liveRev);
+          if (reason === "unregister") this.publishBlockState?.(res.stateFrame);
+        }
       }),
     );
   }
@@ -1644,8 +1726,22 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     if (!this.dependencies.blockStream) {
       return this.blockStreamUnavailable("open", parsed.requestId, parsed.channelId, parsed.blockId);
     }
+    this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
     const sender = this.agentStreamSender(session);
     const authorLabel = this.agentStreamAuthorLabel(session);
+    const existing = this.activeBlockStreams.get(session.run.instanceId)?.get(parsed.blockId);
+    const since = parsed.mode === "create" ? (existing?.since ?? Date.now()) : undefined;
+    const minLiveRev = Math.max(
+      existing?.lastLiveRev ?? 0,
+      this.lastBlockStreamLiveRev.get(parsed.blockId) ?? 0,
+    );
+    const principal = {
+      kind: "agent" as const,
+      id: session.principal.agentId,
+      agentSpaceId: session.principal.spaceId,
+      label: authorLabel,
+      actorSnapshot: sender as unknown as Record<string, unknown>,
+    };
     const res = await this.dependencies.blockStream.open({
       channelId: parsed.channelId,
       blockId: parsed.blockId,
@@ -1655,17 +1751,26 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...(parsed.initialText !== undefined ? { initialText: parsed.initialText } : {}),
       ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
       ...(parsed.placement ? { placement: parsed.placement } : {}),
-      ...(parsed.mode === "create" ? { from: sender, since: Date.now() } : {}),
-      principal: {
-        kind: "agent",
-        id: session.principal.agentId,
-        agentSpaceId: session.principal.spaceId,
-        label: authorLabel,
-        actorSnapshot: sender as unknown as Record<string, unknown>,
-      },
+      ...(parsed.mode === "create" ? { from: sender, since } : {}),
+      ...(minLiveRev > 0 ? { minLiveRev } : {}),
+      principal,
     });
     if (res.ok) {
-      this.trackActiveBlockStream(session.run.instanceId, parsed.channelId, parsed.blockId);
+      const initialText = parsed.initialText ?? "";
+      this.trackActiveBlockStream(session.run.instanceId, {
+        channelId: parsed.channelId,
+        blockId: parsed.blockId,
+        mode: parsed.mode,
+        authorLabel,
+        ...(parsed.placement ? { placement: parsed.placement } : {}),
+        ...(parsed.mode === "create" ? { from: sender, since } : {}),
+        ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
+        principal,
+        streamedText: initialText,
+        lastSeq: 0,
+        lastLiveRev: res.stateFrame?.liveRev ?? (minLiveRev + 1),
+        mirrorComplete: utf8ByteLength(initialText) <= BLOCK_STREAM_BODY_MAX_BYTES,
+      });
       if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
     }
     if (!parsed.requestId && res.ok) return undefined;
@@ -1686,6 +1791,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   ): Promise<AgentInstanceServerMessage | undefined> {
     const parsed = parseAgentBlockStreamDelta(message);
     if (!parsed || !this.dependencies.blockStream) return undefined;
+    this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
+    const tracked = this.activeBlockStreams.get(session.run.instanceId)?.get(parsed.blockId);
     const res = await this.dependencies.blockStream.delta({
       channelId: parsed.channelId,
       blockId: parsed.blockId,
@@ -1694,7 +1801,63 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       append: parsed.append,
     });
     if (res.ok && !res.duplicate && res.stateFrame) {
+      if (tracked && parsed.seq > tracked.lastSeq) {
+        tracked.lastSeq = parsed.seq;
+        if (tracked.mirrorComplete) {
+          const nextText = `${tracked.streamedText}${parsed.append}`;
+          if (utf8ByteLength(nextText) <= BLOCK_STREAM_BODY_MAX_BYTES) {
+            tracked.streamedText = nextText;
+          } else {
+            tracked.mirrorComplete = false;
+          }
+        }
+        tracked.lastLiveRev = Math.max(tracked.lastLiveRev, res.stateFrame.liveRev);
+      }
+      this.recordBlockStreamLiveRev(parsed.blockId, res.stateFrame.liveRev);
       this.publishBlockState?.(res.stateFrame);
+      return undefined;
+    }
+    // Self-heal when the block DO evicted or hibernated mid-stream: reopen it from
+    // the cell's mirrored prefix + this delta with a strictly dominating `minLiveRev`
+    // so viewers keep streaming seamlessly without freezing until HTTP fallback.
+    if (
+      !res.ok
+      && res.code === "block_stream_not_open"
+      && tracked
+      && tracked.channelId === parsed.channelId
+      && tracked.mirrorComplete
+      && parsed.seq === tracked.lastSeq + 1
+    ) {
+      const nextText = `${tracked.streamedText}${parsed.append}`;
+      if (utf8ByteLength(nextText) <= BLOCK_STREAM_BODY_MAX_BYTES) {
+        const minLiveRev = Math.max(
+          tracked.lastLiveRev,
+          this.lastBlockStreamLiveRev.get(parsed.blockId) ?? 0,
+        );
+        const reopened = await this.dependencies.blockStream.open({
+          channelId: tracked.channelId,
+          blockId: tracked.blockId,
+          ownerId: session.run.instanceId,
+          authorLabel: tracked.authorLabel,
+          mode: tracked.mode,
+          initialText: nextText,
+          initialSeq: parsed.seq,
+          ...(tracked.baseBody !== undefined ? { baseBody: tracked.baseBody } : {}),
+          ...(tracked.placement ? { placement: tracked.placement } : {}),
+          ...(tracked.from ? { from: tracked.from } : {}),
+          ...(tracked.since !== undefined ? { since: tracked.since } : {}),
+          ...(minLiveRev > 0 ? { minLiveRev } : {}),
+          principal: tracked.principal,
+        });
+        if (reopened.ok) {
+          tracked.streamedText = nextText;
+          tracked.lastSeq = parsed.seq;
+          const nextRev = reopened.stateFrame?.liveRev ?? (minLiveRev + 1);
+          tracked.lastLiveRev = Math.max(tracked.lastLiveRev, nextRev);
+          this.recordBlockStreamLiveRev(parsed.blockId, nextRev);
+          if (reopened.stateFrame) this.publishBlockState?.(reopened.stateFrame);
+        }
+      }
     }
     return undefined;
   }
@@ -1776,7 +1939,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...(parsed.notifyAgents === true ? { notifyAgents: true } : {}),
       principal,
     };
-    const res = await this.dependencies.blockStream.close({
+    this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
+    const trackedBeforeClose = this.activeBlockStreams.get(session.run.instanceId)?.get(parsed.blockId);
+    const closePayload = {
       channelId: parsed.channelId,
       blockId: parsed.blockId,
       ownerId: session.run.instanceId,
@@ -1787,9 +1952,50 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       fallbackSender: sender as unknown as Record<string, unknown>,
       createCommand,
       editCommand,
-    });
-    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
-    if (res.ok) this.activeStallNotices.delete(session.run.instanceId);
+    };
+    let res = await this.dependencies.blockStream.close(closePayload);
+    if (
+      !res.ok
+      && res.code === "block_stream_not_open"
+      && trackedBeforeClose
+      && trackedBeforeClose.channelId === parsed.channelId
+    ) {
+      const recoveryBody = parsed.finalBody ?? (trackedBeforeClose.mirrorComplete ? trackedBeforeClose.streamedText : undefined);
+      if (recoveryBody !== undefined && utf8ByteLength(recoveryBody) <= BLOCK_STREAM_BODY_MAX_BYTES) {
+        const minLiveRev = Math.max(
+          trackedBeforeClose.lastLiveRev,
+          this.lastBlockStreamLiveRev.get(parsed.blockId) ?? 0,
+        );
+        const reopened = await this.dependencies.blockStream.open({
+          channelId: trackedBeforeClose.channelId,
+          blockId: trackedBeforeClose.blockId,
+          ownerId: session.run.instanceId,
+          authorLabel: trackedBeforeClose.authorLabel,
+          mode: trackedBeforeClose.mode,
+          initialText: recoveryBody,
+          ...(trackedBeforeClose.baseBody !== undefined ? { baseBody: trackedBeforeClose.baseBody } : {}),
+          ...(trackedBeforeClose.placement ? { placement: trackedBeforeClose.placement } : {}),
+          ...(trackedBeforeClose.from ? { from: trackedBeforeClose.from } : {}),
+          ...(trackedBeforeClose.since !== undefined ? { since: trackedBeforeClose.since } : {}),
+          ...(minLiveRev > 0 ? { minLiveRev } : {}),
+          principal: trackedBeforeClose.principal,
+        });
+        if (reopened.ok) {
+          res = await this.dependencies.blockStream.close(closePayload);
+        }
+      }
+    }
+    // A rejected replay has not ended the original stream. It still owns the
+    // writer slot and remains eligible for disconnect cleanup or a full retry.
+    if (res.code !== "block_stream_prefix_mismatch") {
+      this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    }
+    if (res.ok) {
+      this.activeStallNotices.delete(session.run.instanceId);
+      this.lastBlockStreamLiveRev.delete(parsed.blockId);
+    } else if (res.stateFrame) {
+      this.recordBlockStreamLiveRev(parsed.blockId, res.stateFrame.liveRev);
+    }
     if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
     return this.blockStreamResultMessage({
       requestId: parsed.requestId,
@@ -1818,7 +2024,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       blockId: parsed.blockId,
       ownerId: session.run.instanceId,
     });
-    if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    if (res.stateFrame) {
+      this.recordBlockStreamLiveRev(parsed.blockId, res.stateFrame.liveRev);
+      this.publishBlockState?.(res.stateFrame);
+    }
     if (!parsed.requestId) return undefined;
     return this.blockStreamResultMessage({
       requestId: parsed.requestId,
@@ -1965,6 +2174,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // the live binding here: a kept one fails every peer's next live signal.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.activeStallNotices.delete(session.run.instanceId);
+    await this.releaseActiveBlockStreams(session.run.instanceId, "unregister");
     await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     return { type: "unregistered", requestId };

@@ -9,6 +9,7 @@ import {
   MENTION_INVOCATION_CLASS,
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
+  MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFace, summonView, type HandoffSide,
@@ -16,11 +17,12 @@ import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFa
 
 /** One Agent of a handoff, drawn as the mention chip it is, in its own tone.
  *  Fills sit in the label, before the status, the same place a summon puts them. */
-function HandoffEnd({ name, ordinal, labelContent, auto, side, filled, fillKey }: {
+function HandoffEnd({ name, ordinal, labelContent, face, auto, side, filled, fillKey }: {
   name: string; ordinal?: number; labelContent?: ReactNode; face: FaceOf; auto?: boolean; side: HandoffSide;
   filled?: readonly JevFilledTag[]; fillKey?: string;
 }) {
   return <span className={MENTION_INVOCATION_CLASS} data-tone={side.tone}>
+    <MentionChipAvatar of={face} />
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{auto ? "auto" : name}{ordinal !== undefined && <>:{ordinal}</>}</>}
       {filled && <JevFilledTagSpans tags={filled} fillKey={fillKey} />}
     </span>

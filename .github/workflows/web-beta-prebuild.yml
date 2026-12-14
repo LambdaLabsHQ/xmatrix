@@ -122,6 +122,7 @@ jobs:
         run: node scripts/deploy-config.mjs env production web-beta >> "$GITHUB_ENV"
 
       - name: Restore production Next.js build cache
+        id: next-cache
         if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v6
         with:
@@ -138,12 +139,37 @@ jobs:
       - name: Build production beta Web bundle
         if: steps.existing.outputs.hit != 'true'
         env:
-          XMATRIX_NEXT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/.cache/xmatrix/next-cache/prod', env.HOME) || '' }}
           XMATRIX_NEXT_BUILD_SKIP_CHECKS: ${{ steps.web-check-ledger.outputs.hit == 'true' && '1' || '' }}
-        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+          XMATRIX_NEXT_CACHE_REPORT_PATH: ${{ runner.temp }}/xmatrix-next-cache-report.json
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            export XMATRIX_NEXT_CACHE_DIR="$HOME/.cache/xmatrix/next-cache/prod"
+          fi
+          node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+
+      - name: Evaluate production Next.js build cache save
+        id: next-cache-save
+        if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted' && steps.next-cache.outputs.cache-hit != 'true'
+        env:
+          MATCHED_KEY: ${{ steps.next-cache.outputs.cache-matched-key }}
+          LOCKFILE_PREFIX: next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-
+          XMATRIX_NEXT_CACHE_REPORT_PATH: ${{ runner.temp }}/xmatrix-next-cache-report.json
+        run: |
+          node scripts/next-build-cache.mjs check-save \
+            --cache-dir "$HOME/.cache/xmatrix/next-cache/prod" \
+            --is-main true \
+            --cache-hit false \
+            --matched-key "$MATCHED_KEY" \
+            --lockfile-prefix "$LOCKFILE_PREFIX" \
+            --github-output
 
       - name: Save production Next.js build cache
-        if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        if: >-
+          steps.existing.outputs.hit != 'true' &&
+          runner.environment == 'github-hosted' &&
+          steps.next-cache.outputs.cache-hit != 'true' &&
+          (steps.next-cache-save.outputs.should_save == 'true' || !startsWith(steps.next-cache.outputs.cache-matched-key, format('next-cache-prod-beta-{0}-', hashFiles('pnpm-lock.yaml'))))
         uses: actions/cache/save@v6
         continue-on-error: true
         with:

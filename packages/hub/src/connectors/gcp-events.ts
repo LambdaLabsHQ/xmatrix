@@ -28,6 +28,8 @@ export const receiveGcpDelivery = createSignedJsonReceiver({
   const resource = record(incident.resource);
   return { ok: true, events: [connectorEvent({
     eventId: `gcp:${project}:${id}:${state}`,
+    factKey: `incident:${project}:${id}`,
+    factRank: resolved ? 20 : 10,
     sourceRef: `gcp:${project}`, feature: resolved ? "resolved" : "fired",
     summary: `${resolved ? "Resolved" : "Fired"}: ${title}`, provider: "Google Cloud",
     title: `${resolved ? "✅ Resolved" : "🔴 Fired"} · ${title}`,

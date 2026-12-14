@@ -9,8 +9,8 @@ import {
   channel_edit_media_surface_state,
   channel_edit_row_chrome_delta,
   channel_edit_row_slot_visible,
-  channel_edit_seed_from_display,
-  channel_edit_surface_mode,
+  channel_edit_seed_plan,
+  channel_edit_stream_surface_mode,
   channel_edit_tail_height_delta,
   channel_edit_tail_slot_open,
   css_cascade_priority,
@@ -24,12 +24,56 @@ import {
 
 const BOOLS = [false, true];
 
-test("exhaustive surface handoff matrix: zero collapsed loading state", () => {
+test("exhaustive stream-aware surface & seed plan matrices: streaming blocks stay Read and persisted overlays stay clean", () => {
   for (const editRequested of BOOLS) {
-    for (const editorChunkReady of BOOLS) {
-      const mode = channel_edit_surface_mode(editRequested, editorChunkReady);
-      assert.ok(mode === 0 || mode === 1);
-      assert.equal(mode, editRequested && editorChunkReady ? 1 : 0);
+    for (const chunkReady of BOOLS) {
+      for (const isWritingNew of BOOLS) {
+        for (const isStreamActive of BOOLS) {
+          for (const isSmoothDraining of BOOLS) {
+            for (const wasEditing of BOOLS) {
+              const mode = channel_edit_stream_surface_mode(
+                editRequested,
+                chunkReady,
+                isWritingNew,
+                isStreamActive,
+                isSmoothDraining,
+                wasEditing,
+              );
+              const blockedByStream = isWritingNew || ((isStreamActive || isSmoothDraining) && !wasEditing);
+              assert.equal(mode, editRequested && chunkReady && !blockedByStream ? 1 : 0);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const isWritingNew of BOOLS) {
+    for (const isStreamActive of BOOLS) {
+      for (const isSmoothDraining of BOOLS) {
+        for (const hasPersistedOverlay of BOOLS) {
+          for (const hasRemoteDraft of BOOLS) {
+            for (const differs of BOOLS) {
+              const plan = channel_edit_seed_plan(
+                isWritingNew,
+                isStreamActive,
+                isSmoothDraining,
+                hasPersistedOverlay,
+                hasRemoteDraft,
+                differs,
+              );
+              const expected = isWritingNew || isStreamActive || isSmoothDraining
+                ? 0
+                : hasPersistedOverlay && differs
+                  ? 2
+                  : hasRemoteDraft && differs
+                    ? 3
+                    : 1;
+              assert.equal(plan, expected);
+            }
+          }
+        }
+      }
     }
   }
 });
@@ -102,11 +146,6 @@ test("exhaustive focus scroll, image layout, inline code refs, mentions, display
       for (const inside of BOOLS) {
         assert.equal(channel_edit_inline_code_ref_promoted(isLone, isReq, inside), isLone && !isReq && !inside);
       }
-    }
-  }
-  for (const hasLive of BOOLS) {
-    for (const differs of BOOLS) {
-      assert.equal(channel_edit_seed_from_display(hasLive, differs), hasLive && differs);
     }
   }
   // CSS Cascade Level 5 ordering checks

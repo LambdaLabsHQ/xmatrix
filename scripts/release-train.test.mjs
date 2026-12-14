@@ -282,17 +282,26 @@ test("the rest of a request whose Hub is in flight stays open under the same id"
   assert.deepEqual(result.eligible.map((intent) => intent.ref), ["refs/release-intents/5/web+cli"]);
 });
 
-test("a train that ships the Hub ships fast server components ahead of slow clients", () => {
+test("a train with fast server surfaces ships hub and web ahead of slow clients", () => {
   const intent = (id, ...scope) => ({ id, scope, sha: MAIN, ref: intentRef(id, scope) });
   const mixed = shipHubAlone([intent("10", "hub", "web", "cli"), intent("20", "cli", "desktop"), intent("30", "hub")]);
   assert.deepEqual(mixed.eligible.map(({ id, scope, rest }) => [id, scope, rest]),
     [["10", ["hub", "web"], ["cli"]], ["30", ["hub"], undefined]], "slow clients stay open for the next train while hub and web ride together");
   assert.equal(mixed.waiting, true);
+  const webAndClients = shipHubAlone([intent("20", "cli", "desktop"), intent("40", "web")]);
+  assert.deepEqual(webAndClients.eligible.map(({ id, scope, rest }) => [id, scope, rest]),
+    [["40", ["web"], undefined]], "web-only beta ships ahead of slow client builds without waiting on hub");
+  assert.equal(webAndClients.waiting, true);
+  const webAndIos = shipHubAlone([intent("50", "ios"), intent("60", "web", "ios")]);
+  assert.deepEqual(webAndIos.eligible.map(({ id, scope, rest }) => [id, scope, rest]),
+    [["60", ["web"], ["ios"]]], "web splits cleanly ahead of ios simulator/TestFlight trains");
+  assert.equal(webAndIos.waiting, true);
   for (const unchanged of [
     [intent("30", "hub")],
+    [intent("40", "web")],
     [intent("10", "hub", "web")],
     [intent("30", "hub"), intent("40", "web")],
-    [intent("20", "cli", "desktop"), intent("40", "web")],
+    [intent("20", "cli", "desktop"), intent("50", "ios")],
     [],
   ]) {
     assert.deepEqual(shipHubAlone(unchanged), { eligible: unchanged, waiting: false });
@@ -422,19 +431,19 @@ async function eachInRepository(t, cases, body) {
   }
 }
 
-test("a train planned while a client release runs ships the service and leaves client intents open", async (t) => {
+test("a train planned while a client release runs ships the non-overlapping intent and leaves the blocked client open", async (t) => {
   const cases = [
-    { name: "client release active", status: "in_progress", ships: "web", open: true },
-    { name: "client release finished", status: "completed", ships: "web,cli", open: false },
+    { name: "client release active", status: "in_progress", ships: "android", open: true },
+    { name: "client release finished", status: "completed", ships: "cli,android", open: false },
     // A list that still shows a finished release running would leave the CLI
     // intent open with nothing left to wake the train.
-    { name: "a stale list shows it running", status: "in_progress", current: "completed", ships: "web,cli", open: false },
+    { name: "a stale list shows it running", status: "in_progress", current: "completed", ships: "cli,android", open: false },
   ];
   await eachInRepository(t, cases, (scenario, repo) => {
-    const source = repo.commitMain("service and client changes");
+    const source = repo.commitMain("client changes");
     repo.release(source, "1.0.1-beta.1", { scope: "cli", source, channel: "beta" });
     repo.push();
-    repo.pushRefs(`${source}:${intentRef("50", ["web"])}`, `${source}:${intentRef("60", ["cli"])}`);
+    repo.pushRefs(`${source}:${intentRef("50", ["android"])}`, `${source}:${intentRef("60", ["cli"])}`);
     // The only GitHub reads are the list of Production Release runs, one on
     // the client tag, still running or finished, and that run read again.
     const result = repo.plan(source, `
@@ -447,26 +456,40 @@ test("a train planned while a client release runs ships the service and leaves c
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.match(result.stdout, new RegExp(`^scope=${scenario.ships}$`, "mu"));
     const refs = repo.remoteIntents();
-    assert.ok(refs.includes("refs/release-inflight/xmatrix-v1.0.1-beta.2/50/web"), refs);
+    assert.ok(refs.includes("refs/release-inflight/xmatrix-v1.0.1-beta.2/50/android"), refs);
     assert.equal(refs.includes(intentRef("60", ["cli"])), scenario.open, refs);
     assert.equal(refs.includes("refs/release-inflight/xmatrix-v1.0.1-beta.2/60/cli"), !scenario.open, refs);
   });
 });
 
-test("a planned train ships Hub and Web together, keeps slow clients open and wakes the train for them", async (t) => {
-  await eachInRepository(t, [{ name: "a Hub, Web and CLI request beside a CLI one" }], (_scenario, repo) => {
+test("a planned train ships fast server surfaces ahead of slow clients and wakes the train for them", async (t) => {
+  const cases = [
+    {
+      name: "Hub, Web and CLI beside CLI",
+      intents: [["50", ["hub", "web", "cli"]], ["60", ["cli"]]],
+      expectedScope: "hub,web",
+      expectedRefs: (tag) => [intentRef("50", ["cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub+web`],
+    },
+    {
+      name: "Web beside iOS without Hub",
+      intents: [["50", ["web"]], ["60", ["ios"]]],
+      expectedScope: "web",
+      expectedRefs: (tag) => [intentRef("60", ["ios"]), `refs/release-inflight/${tag}/50/web`],
+    },
+  ];
+  await eachInRepository(t, cases, (scenario, repo) => {
     const source = repo.commitMain("service and client changes");
     repo.push();
-    repo.pushRefs(`${source}:${intentRef("50", ["hub", "web", "cli"])}`, `${source}:${intentRef("60", ["cli"])}`);
+    repo.pushRefs(...scenario.intents.map(([id, scope]) => `${source}:${intentRef(id, scope)}`));
     const result = repo.plan(source, `
       globalThis.fetch = async () => new Response(JSON.stringify({ workflow_runs: [] }));
     `);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /^scope=hub,web$/mu);
+    assert.match(result.stdout, new RegExp(`^scope=${scenario.expectedScope}$`, "mu"));
     assert.match(result.stdout, /^betas_waiting=true$/mu);
     const tag = /^tag=(.+)$/mu.exec(result.stdout)[1];
     const refs = repo.remoteIntents().trim().split("\n").map((line) => line.split("\t")[1]).toSorted();
-    assert.deepEqual(refs, [intentRef("50", ["cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub+web`].toSorted());
+    assert.deepEqual(refs, scenario.expectedRefs(tag).toSorted());
   });
 });
 

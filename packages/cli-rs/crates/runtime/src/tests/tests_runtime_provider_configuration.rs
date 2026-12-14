@@ -544,14 +544,18 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         crate::runtime_trusted_role_prompt::grok_acp_reporting_note("channel-1", true);
     assert!(marked_grok_note.contains("Grok note:"));
     assert!(marked_grok_note.contains("⟦doc edit:self⟧"));
+    assert!(marked_grok_note.contains("⟦doc patch:self⟧"));
     assert!(marked_grok_note.contains("⟦doc edit:self final⟧"));
-    assert!(marked_grok_note.contains("first 1–2 inspection steps"));
+    assert!(marked_grok_note.contains("for the reader"));
+    assert!(marked_grok_note.contains("unfinished mid-thought"));
+    assert!(marked_grok_note.contains("advance it on turn 1"));
+    assert!(!marked_grok_note.contains("problem diagnosis"));
+    assert!(!marked_grok_note.contains("first 1–2 inspection steps"));
     assert!(!marked_grok_note.contains("⟦say"));
     assert!(!marked_grok_note.contains("xmatrix send"));
     assert!(antigravity_rules.contains("Antigravity note:"));
     assert!(!antigravity_rules.contains("Grok note:"));
-    assert!(antigravity_rules.contains("skip only empty acknowledgments"));
-    assert!(antigravity_rules.contains("first 1–2 inspection steps"));
+    assert!(antigravity_rules.contains("do not hold everything until the end"));
     assert!(antigravity_rules.contains("xmatrix channel edit-message channel-1"));
     assert!(antigravity_rules.contains("--final-for"));
     let marked_antigravity_note =
@@ -559,7 +563,13 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(marked_antigravity_note.contains("⟦doc edit:self⟧"));
     assert!(marked_antigravity_note.contains("⟦doc patch:self⟧"));
     assert!(marked_antigravity_note.contains("⟦doc edit:self final⟧"));
-    assert!(marked_antigravity_note.contains("first 1–2 inspection steps"));
+    assert!(marked_antigravity_note.contains("text-only response without tool calls ends the turn"));
+    assert!(marked_antigravity_note.contains("for the reader"));
+    assert!(marked_antigravity_note.contains("still typing"));
+    assert!(marked_antigravity_note.contains("do not ask clarifying questions"));
+    assert!(marked_antigravity_note.contains("very first response"));
+    assert!(!marked_antigravity_note.contains("problem diagnosis"));
+    assert!(!marked_antigravity_note.contains("first 1–2 inspection steps"));
     assert!(!marked_antigravity_note.contains("⟦say"));
     assert!(!marked_antigravity_note.contains("xmatrix send"));
     assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));
@@ -589,10 +599,11 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         "Antigravity and Grok keep mid-turn steer support without Cursor child-process tracking"
     );
     assert!(
-        shared_contract.contains("Skip empty acknowledgments")
-            && shared_contract.contains("first 1–2 inspection steps")
-            && !shared_contract.contains("in your first step"),
-        "shared Channel contract should skip empty ack blocks while requiring proactive live status after initial inspection"
+        shared_contract.contains("empty acknowledgments")
+            && shared_contract.contains("live document for its reader")
+            && !shared_contract.contains("in your first step")
+            && !shared_contract.contains("first 1–2 inspection steps"),
+        "shared Channel contract should keep a reader-first live-doc model without prescriptive step choreography"
     );
     assert!(
         shared_contract.contains("duplicate summary"),
@@ -643,7 +654,9 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(native_rules.contains("registered instructions"));
     assert!(params.get("prompt").is_none());
     assert!(params.get("message").is_none());
-    // Antigravity CLI appends them to its own system prompt on both new and load.
+    // Antigravity CLI persists systemPrompt.append from session/new and stacks
+    // a duplicate copy if session/load sends it again; fallback session/new
+    // still attaches _meta.
     let antigravity = acp_session_new_params(
         "/workspace",
         Some(&antigravity_rules),
@@ -660,7 +673,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         Some(AcpTrustedRules::AntigravitySystemPrompt),
     );
     assert_eq!(antigravity_load["sessionId"], "sess-1");
-    assert_eq!(antigravity_load["_meta"], antigravity["_meta"]);
+    assert!(
+        antigravity_load.get("_meta").is_none(),
+        "Antigravity session/load must omit _meta so persisted systemPrompt.append is not stacked; fallback session/new still attaches it"
+    );
     let grok_load = acp_session_load_params(
         "sess-1",
         "/workspace",

@@ -54,7 +54,7 @@ for (const scenario of cases) {
       [`macOS ZIP, Intel${suffix}`]: `/api/desktop/releases/${channel}/latest-x64.zip`,
       [`Desktop release notes${suffix}`]: `/releases?component=desktop&channel=${channel}`,
       [`Android release notes${suffix}`]: `/releases?component=android&channel=${channel}`,
-      [`Web Open${suffix}`]: channel === "stable" ? "/app" : "https://beta.xmatrix.sh/app",
+      [`Web Open${suffix}`]: channel === "stable" ? "/app" : "https://beta.xmatrix.page/app",
     });
     const expectBuilds = async (channel: "stable" | "dev", suffix: string) => {
       for (const [name, href] of Object.entries(builds(channel, suffix))) {
@@ -72,7 +72,7 @@ for (const scenario of cases) {
     await expectBuilds("dev", " preview");
     await expect(page.getByRole("link", { name: "Android Google Play", exact: true })).toHaveCount(0);
     // The main download is the same channel as the list.
-    const preview = (href: string) => href === "/app" ? "https://beta.xmatrix.sh/app"
+    const preview = (href: string) => href === "/app" ? "https://beta.xmatrix.page/app"
       : href === googlePlay ? "/api/android/releases/dev/latest.apk"
       : href.replace("/stable/", "/dev/");
     await expect(recommendation.getByRole("link").first()).toHaveAttribute("href", preview(scenario.href));

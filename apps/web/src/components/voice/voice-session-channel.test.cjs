@@ -160,6 +160,8 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.match(openTaskBody, /^@codex machine:devbox-01/u);
   assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
   assert.match(openTaskBody, /dedicated new final block/u);
+  assert.match(openTaskBody, /\[\[end_call\]\]/u);
+  assert.match(openTaskBody, /without narrating hanging up/u);
 
   const restrictedTaskBody = formatVoiceChannelTaskBody({
     summon: null,
@@ -299,4 +301,149 @@ test("shared fail-closed open audience predicates exclude closed channels, restr
   assert.equal(isOpenVoicePage({ accessMode: "open" }), true);
   assert.equal(isOpenVoicePage({ accessMode: "restricted" }), false);
   assert.equal(isOpenVoicePage({}), false);
+});
+
+function createVersionedTranscriptHarness() {
+  let nextPatchError = null;
+  const harness = createBridgeHarness({
+    postMessage: async (input) => {
+      const messageId = `msg-${harness.posted.length + 1}`;
+      harness.posted.push({ ...input, messageId });
+      return { messageId, entityVersion: 1 };
+    },
+    patchMessage: async (input) => {
+      harness.patched.push(input);
+      if (nextPatchError) {
+        const err = nextPatchError;
+        nextPatchError = null;
+        throw err;
+      }
+      return { entityVersion: (input.expectedEntityVersion ?? 1) + 1 };
+    },
+  });
+  return {
+    ...harness,
+    failNextPatchWith(error) {
+      nextPatchError = error;
+    },
+  };
+}
+
+test("Voice transcript PATCH passes baseBody + expectedEntityVersion and seals on 409 conflict into a fresh continuation block", async () => {
+  const { bridge, posted, patched, failNextPatchWith } = createVersionedTranscriptHarness();
+
+  try {
+    await bridge.recordTranscript("user", "First spoken line");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].messageId, "msg-1");
+    assert.match(posted[0].body, /First spoken line/u);
+
+    await bridge.recordTranscript("assistant", "First reply");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, "msg-1");
+    assert.equal(patched[0].expectedEntityVersion, 1);
+    assert.equal(patched[0].baseBody, posted[0].body);
+
+    // Human edits msg-1 in the live Flow -> next PATCH gets 409 conflict.
+    const conflict = Object.assign(new Error("Message was edited by another participant"), {
+      status: 409,
+      code: "message_version_conflict",
+    });
+    failNextPatchWith(conflict);
+    await bridge.recordTranscript("user", "Second spoken line after human edit");
+    assert.equal(patched.length, 2);
+    assert.equal(patched[1].expectedEntityVersion, 2);
+    assert.equal(posted.length, 2, "409 conflict must seal msg-1 and post a fresh continuation block");
+    assert.equal(posted[1].messageId, "msg-2");
+    assert.match(posted[1].body, /Second spoken line after human edit/u);
+    assert.doesNotMatch(posted[1].body, /First spoken line/u, "continuation block must not duplicate sealed turns");
+
+    // Subsequent turns continue patching the new msg-2 cleanly with its own version counter.
+    await bridge.recordTranscript("assistant", "Second reply");
+    assert.equal(patched.length, 3);
+    assert.equal(patched[2].messageId, "msg-2");
+    assert.equal(patched[2].expectedEntityVersion, 1);
+    assert.match(patched[2].body, /Second spoken line after human edit/u);
+    assert.match(patched[2].body, /Second reply/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("Voice seal after a transient 503 preserves ALL unpersisted earlier turns in the continuation block", async () => {
+  const { bridge, posted, patched, failNextPatchWith } = createVersionedTranscriptHarness();
+
+  try {
+    // Turn 1 persisted into msg-1.
+    await bridge.recordTranscript("user", "Turn 1 persisted");
+    assert.equal(posted.length, 1);
+
+    // Turn 2 PATCH hits transient 503 -> NOT persisted on server.
+    failNextPatchWith(Object.assign(new Error("Service Unavailable"), { status: 503 }));
+    await bridge.recordTranscript("assistant", "Turn 2 failed transiently");
+    assert.equal(patched.length, 1);
+    assert.equal(posted.length, 1);
+
+    // Turn 3 PATCH hits 409 because a human edited msg-1 -> must seal msg-1 and include BOTH Turn 2 & Turn 3!
+    failNextPatchWith(Object.assign(new Error("Version conflict"), { status: 409, code: "message_version_conflict" }));
+    await bridge.recordTranscript("user", "Turn 3 triggers seal");
+
+    assert.equal(posted.length, 2, "must seal msg-1 and open continuation msg-2");
+    assert.doesNotMatch(posted[1].body, /Turn 1 persisted/u, "already-persisted Turn 1 must not be duplicated");
+    assert.match(posted[1].body, /Turn 2 failed transiently/u, "unpersisted Turn 2 from prior 503 must be preserved");
+    assert.match(posted[1].body, /Turn 3 must be included in continuation block|Turn 3 triggers seal/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("buffers an opening assistant greeting without creating an open Voice Channel until the user speaks", async () => {
+  const { bridge, createdCalls, posted, patched } = createBridgeHarness();
+
+  try {
+    await bridge.recordTranscript("assistant", "嗨 Daniel，已经接通了，想先聊点什么？");
+    assert.equal(createdCalls.length, 0, "opening greeting alone must not create an empty open Voice Channel");
+    assert.equal(posted.length, 0);
+    assert.equal(patched.length, 0);
+
+    await bridge.recordTranscript("user", "帮我看看今天有哪些未完成的任务");
+    assert.equal(createdCalls.length, 1, "first spoken user turn lazily creates the open Voice Channel");
+    assert.equal(createdCalls[0].body, "帮我看看今天有哪些未完成的任务");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].launch, false);
+    assert.match(posted[0].body, /- \*\*Voice\*\*: 嗨 Daniel，已经接通了，想先聊点什么？/u);
+    assert.match(posted[0].body, /- \*\*You\*\*: 帮我看看今天有哪些未完成的任务/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("superseding a task while its final is loading cannot announce it or stop the new task's receipt check", async () => {
+  const oldHistory = Promise.withResolvers();
+  const loading = Promise.withResolvers();
+  const { bridge, replies } = createBridgeHarness({
+    fetchFinalReplyMessageId: async (_, source) => source === "msg-2" ? "old" : "current",
+    fetchHistory: () => {
+      loading.resolve();
+      return oldHistory.promise;
+    },
+  });
+  try {
+    await bridge.delegateTask("先查发布情况");
+    bridge.handleLiveEvent(instanceStateEvent("idle"));
+    await loading.promise;
+    await bridge.delegateTask("改查语音问题");
+    bridge.handleLiveEvent(channelMessageEvent({ id: "current", kind: "agent", body: "语音结论" }));
+    oldHistory.resolve([{ id: "old", kind: "agent", body: "旧发布结果" }]);
+    await new Promise(setImmediate);
+    assert.deepEqual(replies.map((r) => r.messageId), ["current"]);
+    bridge.handleLiveEvent(channelMessageEvent({ id: "current", kind: "agent", body: "更正一个错字" }, "edited"));
+    bridge.handleLiveEvent(instanceStateEvent("idle"));
+    await new Promise(setImmediate);
+    assert.equal(replies.length, 1);
+    await bridge.delegateTask("再查一项");
+    assert.equal(replies[0].signal.aborted, true, "cancel speech still waiting for a quiet gap");
+  } finally {
+    bridge.dispose();
+  }
 });

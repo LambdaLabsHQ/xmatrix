@@ -9,14 +9,16 @@ import { parse as parseYaml } from "yaml";
 import {
   buildServerBetaReceipt,
   createSiblingReleaseCommit,
+  inlineWebBuildEnv,
   orchestrateServerBetaDeploy,
   parseServerBetaScope,
   renderServerBetaConfigs,
   requiredLedgerJobsForScope,
+  resolveInlineWebSkipChecks,
   serverBetaTagMessage,
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
-import { loadProfile, resolveProfile } from "./deploy-config.mjs";
+import { loadProfile, profileEnvironment, resolveProfile } from "./deploy-config.mjs";
 import { releaseCommitProblemAt } from "./release-commit.mjs";
 import { listReleaseTags } from "./release-version-order.mjs";
 import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
@@ -174,6 +176,22 @@ test("renderServerBetaConfigs resolves async production profile and stamps beta 
   assert.equal(webJson.vars.XMATRIX_WEB_BUILD_ID, SHA);
   assert.equal(webJson.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.434");
   assert.equal(webJson.vars.XMATRIX_RELEASE_VERSION, "4.16.1-beta.434");
+
+  const inlineEnv = inlineWebBuildEnv({
+    profile,
+    env: { ...env, SENTRY_DSN_WEB: "https://dsn.example/1", SENTRY_AUTH_TOKEN: "tok" },
+    skipWebChecks: true,
+  });
+  const canonical = profileEnvironment(profile, "web-beta");
+  for (const [key, value] of Object.entries(canonical)) {
+    assert.equal(inlineEnv[key], value, `inline Web build must match web-beta-prebuild SSOT for ${key}`);
+  }
+  assert.equal(inlineEnv.NEXT_PUBLIC_SITE_URL, "https://beta.xmatrix.page");
+  assert.equal(inlineEnv.NEXT_PUBLIC_SHARE_SITE_URL, "https://xmatrix.page");
+  assert.equal(inlineEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.xmatrix.page");
+  assert.equal(inlineEnv.NEXT_PUBLIC_SENTRY_DSN, "https://dsn.example/1");
+  assert.equal(inlineEnv.XMATRIX_WEB_SOURCE_MAPS, "1");
+  assert.equal(inlineEnv.XMATRIX_NEXT_BUILD_SKIP_CHECKS, "1");
 });
 
 test("createSiblingReleaseCommit keeps beta tags off main's merged history and passes release-commit check", () => {
@@ -200,6 +218,37 @@ test("createSiblingReleaseCommit keeps beta tags off main's merged history and p
   }
 });
 
+test("resolveInlineWebSkipChecks enables skipping Next lint/tsc only when web-check or web ledger proof exists", () => {
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map([[`refs/ci-ledger/web-check/${TREE}`, SHA]]),
+    }),
+    true,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map([[`refs/ci-ledger/web/${TREE}`, SHA]]),
+    }),
+    true,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map(),
+    }),
+    false,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => { throw new Error("network"); },
+    }),
+    false,
+  );
+});
+
 test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {
   const betaRaw = readFileSync(new URL("../.github/workflows/deploy-server-beta.yml", import.meta.url), "utf8");
   const serverRaw = readFileSync(new URL("../.github/workflows/server-release.yml", import.meta.url), "utf8");
@@ -211,4 +260,11 @@ test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) a
   const betaStepEnv = server.jobs["server-beta"].steps.find((s) => s.run?.includes("scripts/server-beta-deploy.mjs"))?.env;
   assert.ok(hubDeployEnv && betaStepEnv, "both Hub deploy steps must declare explicit secret maps");
   assert.deepEqual(Object.keys(betaStepEnv).sort(), Object.keys(hubDeployEnv).sort());
+
+  const precheckStep = server.jobs["server-beta"].steps.find((s) => s.id === "web-prebuild");
+  const cacheRestoreStep = server.jobs["server-beta"].steps.find((s) => s.uses === "actions/cache/restore@v6");
+  assert.ok(precheckStep, "server-beta must precheck R2 Web handoff before restoring Next cache");
+  assert.ok(cacheRestoreStep, "server-beta must restore production Next cache on R2 prebuild miss");
+  assert.match(cacheRestoreStep.if ?? "", /steps\.web-prebuild\.outputs\.hit != 'true'/u);
+  assert.equal(cacheRestoreStep.with?.path, "~/.cache/xmatrix/next-cache/prod");
 });

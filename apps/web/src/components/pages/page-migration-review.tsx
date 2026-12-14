@@ -9,6 +9,7 @@ import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import { FileText, Lock } from "lucide-react";
 import { SkeletonBar } from "@/components/dashboard/content-skeleton";
 import { Button } from "@/components/ui/button";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { GlassSelect } from "@/components/ui/glass-select";
 import { noticeClass } from "@/components/ui/status-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -18,11 +19,16 @@ import { ErrorNotice } from "@/components/ui/error-notice";
 const migrationKey = (spaceId: string) => ["xmatrix", "page-migration", spaceId];
 
 export function usePageMigration(spaceId: string, token: string, enabled = true) {
+  const paneActive = useAnimationActivity();
   return useQuery<PageMigration>({
     queryKey: migrationKey(spaceId),
-    enabled,
+    enabled: enabled && paneActive,
     // Until something is drafted, an Agent may be writing the draft right now.
-    refetchInterval: (query) => query.state.data?.state === "none" ? 15_000 : false,
+    refetchInterval: (query) => {
+      if (!paneActive || (typeof document !== "undefined" && document.hidden)) return false;
+      return query.state.data?.state === "none" ? 15_000 : false;
+    },
+    refetchIntervalInBackground: false,
     queryFn: ({ signal }) => xmatrixApiRequest<PageMigration>({
       url: WEB_PROXY_ROUTES.space_page_migration(spaceId), token, signal }),
   });

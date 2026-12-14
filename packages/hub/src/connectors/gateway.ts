@@ -103,25 +103,31 @@ function matchPattern(
   for (let i = 0; i < patternParts.length; i += 1) {
     const pat = patternParts[i]!;
     const act = actualParts[i]!;
-    const placeholder = /^\{([A-Za-z0-9_]+)\}$/u.exec(pat);
+    const placeholder = /^\{([A-Za-z0-9_]+)\}(:[A-Za-z][A-Za-z0-9_]*)?$/u.exec(pat);
     if (!placeholder) {
       if (pat !== act) return undefined;
       resolved.push(pat);
       continue;
     }
     const name = placeholder[1]!;
+    const verbSuffix = placeholder[2] ?? "";
     let rawVal: string;
     try {
-      rawVal = act === pat && suppliedPathParams && suppliedPathParams[name] !== undefined
-        ? String(suppliedPathParams[name])
-        : decodeURIComponent(act);
+      if (act === pat && suppliedPathParams && suppliedPathParams[name] !== undefined) {
+        rawVal = String(suppliedPathParams[name]);
+      } else if (verbSuffix) {
+        if (!act.endsWith(verbSuffix)) return undefined;
+        rawVal = decodeURIComponent(act.slice(0, -verbSuffix.length));
+      } else {
+        rawVal = decodeURIComponent(act);
+      }
     } catch {
       return undefined;
     }
     const validator = route.params?.[name] ?? DEFAULT_SEGMENT;
     if (!rawVal || rawVal === "." || rawVal === ".." || !validator.test(rawVal)) return undefined;
     params[name] = rawVal;
-    resolved.push(encodeURIComponent(rawVal));
+    resolved.push(`${encodeURIComponent(rawVal)}${verbSuffix}`);
   }
   return { path: `/${resolved.join("/")}${route.pattern.endsWith("/") ? "/" : ""}`, params };
 }

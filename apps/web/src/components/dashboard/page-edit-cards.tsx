@@ -22,13 +22,15 @@ import {
   MemoryDiffStats,
 } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
-import { usePageReferenceScope } from "./page-reference-chip";
+import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
-/** Where a page opened from a message's edit card: the message to go back to and optional focus snippets. */
+/** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
 export interface PageEditOpening {
   readonly from?: { readonly channelId: string; readonly messageId: string };
   readonly focusTexts?: readonly string[];
+  /** When opened from `Memory -> Recent`, land in the vertical recent-changes feed instead of the top of the full document. */
+  readonly initialMode?: "changes" | "page";
 }
 
 const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
@@ -36,8 +38,8 @@ const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
 const PREVIEW = 2;
 
 /**
- * What the Agent messages on screen changed on pages, by message. Each is read once for the messages shown: a
- * message is sent after the edits it follows, so a new message is a new question and nothing needs to poll.
+ * What the Agent messages on screen changed on pages, by message. Re-reads automatically when new Agent
+ * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
   messageIds: readonly string[]): ReadonlyMap<string, readonly PageMessageEdit[]> {
@@ -143,7 +145,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const latestRevision = useMemo(() => (revisions.length ? Math.max(...revisions) : 0), [revisions]);
   const read = useQueries({
     queries: revisions.map((revision) => ({
-      // Shared with the conversation's page cards: cache the complete document, and derive its body below.
+      // Caches the complete `PageDocument` for edit cards and Frame-0 page opening; kept distinct from
+      // `"page-document-revision-body"` which caches markdown `string` bodies only.
       queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-document-revision",
         [spaceId, edit.pageId, revision]),
       enabled: revision > 0, staleTime: Infinity, retry: false,
@@ -243,7 +246,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
         <MemoryActivityBadge activity="updated" testId="page-edit-memory-badge" />
-        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{edit.title}</span>
+        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{sanitizePageChipTitle(edit.title)}</span>
         {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />

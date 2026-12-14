@@ -103,7 +103,7 @@ async function installNativeBridge(page: Page, client: "android" | "ios") {
     const disabledUpdateStatus = () => ({
       state: "disabled" as const,
       enabled: false,
-      currentVersion: "0.16.160",
+      currentVersion: "5.0.2",
       updatedAt: new Date().toISOString(),
     });
     (window as typeof window & { xmatrixDesktop?: unknown }).xmatrixDesktop = {
@@ -112,7 +112,7 @@ async function installNativeBridge(page: Page, client: "android" | "ios") {
       getContext: async () => ({
         client,
         platform: client,
-        version: "0.16.160",
+        version: "5.0.2",
         isPackaged: true,
         startUrl: "https://xmatrix.sh/app",
       }),
@@ -1229,7 +1229,7 @@ test("Agents lists registrations by runtime and opens one over the list on a pho
   await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/agents$/);
 
   const row = (name: string) => page.locator(`[data-testid="agent-row"][aria-label*="${name}"]`);
-  const detail = page.locator(".app-tool-detail");
+  const detail = page.locator('.app-tool-detail:not([aria-label="More"])');
   const back = () => detail.getByRole("button", { name: "Agents" }).tap();
   /* An avatar cell carries its full accessible state and draws a strained quota bar under its face. */
   await expect(row("mobile-actions-agent")).toBeVisible();

@@ -42,10 +42,11 @@ export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 // Authority's product history contract caps a page at 50. Asking for 100 only
 // inflated client expectations and follow-up work; it never returned more.
 // Keep the first authority read small enough to render inside one 100 ms
-// interaction budget. Older messages remain available through pagination.
+// interaction budget. Older spatial regions load asynchronously as lean
+// adjacent shards carrying their own final-state dependencies.
 export const INITIAL_HISTORY_LIMIT = 10;
 
-export const OLDER_HISTORY_LIMIT = 50;
+export const OLDER_HISTORY_LIMIT = 20;
 
 // How long opening a channel keeps owning the scroll position. A cold open
 // paints in stages (tail cache, then the authority window, then late row
@@ -95,8 +96,6 @@ export function channelRowIndentPx(depth: number): number {
   return CHANNEL_ROW_INDENT_BASE_PX + depth * CHANNEL_ROW_INDENT_STEP_PX;
 }
 
-export const MAX_IMAGE_ATTACHMENT_BYTES = 1_000_000;
-
 export const MAX_ATTACHMENT_BYTES = RELAY_V2_BLOB_MAX_BYTES;
 
 export const MAX_COMPRESSED_IMAGE_DIMENSION = 1600;
@@ -121,8 +120,6 @@ export const CHANNEL_HISTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const AGENT_BUSY_TRACE_STALE_MS = 5 * 60 * 1000;
 
 export const DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY = "xmatrix:desktop-sidebar-width";
-
-export const DESKTOP_CHANNEL_DETAILS_OPEN_STORAGE_KEY = "xmatrix:desktop-channel-details-open";
 
 /**
  * A desktop row is not just a name: it carries agent presence chips, an unread

@@ -8,14 +8,14 @@ import { integration, isolatedPostgres } from '../../db/test/postgres-database.f
 
 const REDIRECT = 'https://chat.example.test/connector/callback';
 
-async function fixture() {
+async function fixture(authOrigin) {
   const f = await isolatedPostgres('mcp_oauth', { shard: true });
   const env = { AUTH_AUTHORITY: 'postgres', RELAY_POSTGRES: { connectionString: f.url.toString() },
     RELAY_POSTGRES_SHARD_ID: 'shard-0', BETTER_AUTH_SECRET: 'isolated-fixture-signing-secret-not-production',
-    APP_URL: 'https://app.mcp.test', HUB_URL: 'https://hub.mcp.test' };
+    AUTH_URL: authOrigin, APP_URL: 'https://app.mcp.test', HUB_URL: 'https://hub.mcp.test' };
   const auth = createAuth(env);
   const ip = `2001:db8:${f.suffix.slice(0, 4)}:${f.suffix.slice(4, 8)}::1`;
-  const call = (path, { method = 'GET', body, form, session } = {}) => auth.handler(new Request(`${env.HUB_URL}/api/auth${path}`, {
+  const call = (path, { method = 'GET', body, form, session } = {}) => auth.handler(new Request(`${env.AUTH_URL ?? env.HUB_URL}/api/auth${path}`, {
     method, headers: { accept: 'application/json', 'cf-connecting-ip': ip, origin: env.APP_URL,
       ...(session ? { authorization: `Bearer ${session}` } : {}),
       ...(body ? { 'content-type': 'application/json' } : form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
@@ -69,6 +69,16 @@ async function connect(f, { scope = 'openid offline_access xmatrix:read', resour
 }
 
 describe('mcp oauth postgres', { concurrency: 4 }, () => {
+integration('browser sign-in on a separate origin issues a session for the Hub alone', async () => {
+  const f = await fixture('https://auth.example.test'); try {
+    const response = await f.call('/token', { session: f.session });
+    assert.equal(response.status, 200);
+    const { token } = await response.json();
+    assert.equal((await verifyAuthToken(token, f.env)).id, 'member');
+    await assert.rejects(verifyMcpAccessToken(token, f.env, mcpResource(f.env)), InvalidAuthTokenError);
+  } finally { await f.close(); }
+});
+
 integration('an outside app reaches the MCP endpoint, and only it, with the access the member allowed', async () => {
   const f = await fixture(); try {
     const { clientId, access_token: accessToken, refresh_token: refreshToken } = await connect(f);

@@ -1207,7 +1207,7 @@ export function AppsView({
 
   async function configureConnector(
     connector: AppConnectorManifest,
-    options?: { mode?: "add" | "manage" | "install" | "account"; installationId?: string; xAccountId?: string }
+    options?: { mode?: "add" | "manage" | "install" | "account"; installationId?: string }
   ) {
     if (!token || !currentSpace) return;
     const existingConnection = connectionsByProvider.get(connector.id);
@@ -1267,8 +1267,7 @@ export function AppsView({
           url: WEB_PROXY_ROUTES.space_app_connection_oauth_start(currentSpace.id, connector.id),
           method: "POST",
           // A shell that takes the grant back says so; the browser then returns to it instead of finishing itself.
-          body: { ...(connector.id === "x" && options?.xAccountId ? { accountId: options.xAccountId } : {}),
-            ...(connector.id === "googleplay" && new URLSearchParams(window.location.search).get("playStorageScope") === "1"
+          body: { ...(connector.id === "googleplay" && new URLSearchParams(window.location.search).get("playStorageScope") === "1"
               ? { storageScope: true } : {}),
             ...(getDesktopBridge()?.connectReturn ? { returnTo: "desktop" } : {}),
             // The Hub returns a connect started on the beta Web there; it ignores any other origin.

@@ -4,10 +4,10 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
-  accountId, aliasPicture, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
+  accountId, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
   emptyDraft, emptyDraftBook, encodeDraftBook, insertMention,
   mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
-  persistDraftBook, readChannel, reconcileRecalled, resolvePictureRef, selectReference, splitDraftForSend,
+  persistDraftBook, readChannel, reconcileRecalled, splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
 
 /**
@@ -30,7 +30,8 @@ test("Lens laws, isolation against nested-mutating transforms, and cross-channel
   const chA = channelKey("ch-a");
   const chB = channelKey("ch-b");
   let book = overChannel(emptyDraftBook(accountId("u-1")), chA, (d) =>
-    patchDraft(aliasPicture(editText(d, "alpha"), "p1", "att-1"), {
+    patchDraft(editText(d, "alpha"), {
+      pictureAliases: { p1: "att-1" },
       attachments: [{ id: "att-1", name: "orig.png" }],
       replyTarget: { messageId: "m-a", body: "original reply" },
     }),
@@ -69,7 +70,11 @@ test("Codec round-trip, 20-draft retention, oversized skip, account isolation, a
     );
   }
   book = overChannel(book, channelKey("c-ref"), (d) =>
-    selectReference(d, "check #general", { start: 6, end: 14, text: "#general", reference: "channel:c-1" }),
+    patchDraft(editText(d, "check #general"), {
+      invocationDraft: selectComposerReference(undefined, "check #general", {
+        start: 6, end: 14, text: "#general", reference: "channel:c-1",
+      }),
+    }),
   );
   book = overChannel(book, channelKey("c-huge"), (d) => editText(d, "x".repeat(70_000)));
   const encoded = encodeDraftBook(book);
@@ -109,7 +114,11 @@ test("Send conservation, recall iff-clearing, mention/handoff preservation, bind
   assert.equal(reconcileRecalled(draft, "m-1").writeTargetMode, null);
 
   // Reference bindings stay exact or drop cleanly after edits and insertions.
-  const base = selectReference(emptyDraft(), "look at #docs", { start: 8, end: 13, text: "#docs", reference: "channel:docs" });
+  const base = patchDraft(editText(emptyDraft(), "look at #docs"), {
+    invocationDraft: selectComposerReference(undefined, "look at #docs", {
+      start: 8, end: 13, text: "#docs", reference: "channel:docs",
+    }),
+  });
   for (const out of [
     insertMention(base, "claude"),
   ]) {
@@ -120,10 +129,4 @@ test("Send conservation, recall iff-clearing, mention/handoff preservation, bind
     const updated = updateComposerInvocationDraft(picked, mutated);
     for (const b of updated.bindings) assert.equal(updated.body.slice(b.start, b.end), b.text);
   }
-
-  // Picture alias resolution handles chains and cycles safely.
-  const chained = aliasPicture(aliasPicture(editText(emptyDraft(), "img"), "p1", "u1"), "u1", "o1");
-  assert.equal(resolvePictureRef(chained, "p1"), "o1");
-  const cyclic = aliasPicture(aliasPicture(emptyDraft(), "a", "b"), "b", "a");
-  assert.equal(typeof resolvePictureRef(cyclic, "a"), "string");
 });

@@ -95,7 +95,11 @@ test("video uploads skip main-thread mobile transcoding, release video decoders 
   assert.match(nodeViews, /releaseMediaElement\(this\.mediaEl\)/u, "LiveBlockImageNodeView must release video decoders on reset/destroy");
 
   const rowFrames = read("components/dashboard/row-frames.ts");
-  assert.match(rowFrames, /max-md:backdrop-blur-none/u, "message meta pills must disable backdrop-blur on mobile");
+  assert.doesNotMatch(
+    rowFrames,
+    /\bbackdrop-blur-(?!none)/u,
+    "message meta pills must not allocate backdrop-blur compositor layers on desktop or mobile",
+  );
 });
 
 test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur override, universal inert restyle, and hidden mobile details rail", () => {
@@ -110,7 +114,7 @@ test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur 
 
   const shellView = read("components/dashboard/workspace-shell-view.tsx");
   assert.doesNotMatch(shellView, /\[&\[inert\]_\*\]/u, "mobile dock panes must not apply universal [inert] * restyle selectors");
-  assert.match(shellView, /\(\(canDockDesktopDetails && desktopDetailsOpen\) \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
+  assert.match(shellView, /\(canDockDesktopDetails \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
   assert.doesNotMatch(shellView, /<LiquidGlassFilter/u, "WorkspaceShellView must not mount a duplicate <LiquidGlassFilter /> (already in site-document.tsx)");
   assert.doesNotMatch(read("components/dashboard/workspace-channel-sidebar.tsx"), /<LiquidGlassFilter/u, "StartupShell must not mount a duplicate <LiquidGlassFilter />");
 });
@@ -132,4 +136,59 @@ test("iOS WKWebView thermal boundaries eliminate backdrop blur, idle 120Hz anima
   assert.doesNotMatch(read("components/dashboard/bring-agents-in.tsx"), /useNow\(1_000\);/u, "BringAgentsIn must gate its 1s timer on active setup intent");
 
   assert.match(read("components/dashboard/workspace-shell-view.tsx"), /statusLive:\s*statusLive\s*&&\s*allowNativeStatusPulse/u, "WorkspaceShellView must suppress native UITabBar 30Hz status pulse animation on iOS via Z3-proved thermal policy");
+});
+
+test("iOS thermal/bandwidth boundaries eliminate hidden-pane HTTP storms, unviewed connector prefetches, 120Hz stream flushes, and redundant radio pings", () => {
+  const humanRelay = read("components/dashboard/human-relay.ts");
+  assert.match(humanRelay, /refetchType:\s*onFleetView\s*\?\s*"active"\s*:\s*"none"/u, "registration_quota must not trigger active HTTP refetches outside Fleet views");
+  assert.match(humanRelay, /refetchType:\s*onPagesView\s*\?\s*"active"\s*:\s*"none"/u, "page-tree-agents invalidation must not trigger active HTTP refetches outside Pages view");
+  assert.match(humanRelay, /selected\s*&&\s*tokenRef\.current\s*&&\s*hasMissingPrivateConnectorResults/u, "channel_message_received must only prefetch private connector results for the selected channel");
+
+  const pageTree = read("components/pages/page-tree-panel.tsx");
+  assert.match(pageTree, /usePageAgents\(spaceId,\s*token,\s*\{\s*live:\s*paneActive,\s*enabled:\s*paneActive\s*\}\)/u, "PageTreePanel must gate usePageAgents on paneActive");
+
+  const fleetView = read("components/dashboard/fleet-view.tsx");
+  assert.match(fleetView, /useInstalledHarnesses\(spaceId,\s*token,\s*currentUserId,\s*paneActive\)/u, "FleetView must gate useInstalledHarnesses on paneActive");
+  assert.match(fleetView, /useAgentRegistrationCatalog\(spaceId\s*\?\?\s*"",\s*token\s*\?\?\s*"",\s*ready\s*&&\s*paneActive/u, "FleetView must gate useAgentRegistrationCatalog on paneActive");
+
+  const instanceLive = read("components/dashboard/instance-live-store.ts");
+  assert.match(instanceLive, /streamCoalesceMs\s*>\s*16/u, "scheduleAnimationFlush must coalesce iOS streaming flushes instead of waking 120Hz rAF");
+
+  const channelLive = read("components/dashboard/use-channel-live.ts");
+  assert.match(channelLive, /xmatrix:native-suspend/u, "useChannelLiveWatch must pause channel live watch on xmatrix:native-suspend");
+
+  const hubDigest = fs.readFileSync(path.join(webSrc, "../../../packages/hub/src/runtime-transport/human-presence-digest.ts"), "utf8");
+  assert.match(hubDigest, /discard\(socket:\s*WebSocket\)/u, "Hub presence digest must discard pending unfocused timers when mobile focuses a channel");
+
+  const hubPort = fs.readFileSync(path.join(webSrc, "../../../packages/hub/src/runtime-transport/human-port.ts"), "utf8");
+  assert.match(hubPort, /iosHubMobileFanoutPolicy\(/u, "Hub must enforce the Z3-proved iosHubMobileFanoutPolicy for mobile sockets");
+  assert.match(hubPort, /if \(!fanout\.deliverUnfocusedPresence\) continue;/u, "Hub must drop unfocused presence/activity for focused mobile sockets");
+  assert.match(hubPort, /if \(!fanout\.deliverMessageUpdate\) continue;/u, "Hub must drop unfocused edit-only Markdown bodies for mobile sockets");
+
+  assert.match(humanRelay, /patchRegistrationCatalogQuota\(/u, "human-relay must patch agent-registration-catalog in place from WS registration_quota frames (0 HTTP GET)");
+});
+
+test("zero-seesaw loading & mobile thermal guardrails: edge fast-paths, conditional WS focus, IDB revision short-circuit, and tiered warmup", () => {
+  const worker = fs.readFileSync(path.join(webSrc, "../worker.mjs"), "utf8");
+  assert.match(worker, /tryProxyEdgeHubRequest\(/u, "worker.mjs must run zero-OpenNext /_hub/api/* passthrough before handler.fetch");
+  assert.match(worker, /tryServeFastNativeSession\(/u, "worker.mjs must answer unexpired native-session cookies at the edge with 0 Hub RTT");
+
+  const warmup = read("components/dashboard/use-channel-history-warmup.ts");
+  assert.match(warmup, /resolveChannelWarmupBudget\(/u, "useChannelHistoryWarmup must apply the thermal-aware tiered warmup budget");
+  assert.doesNotMatch(warmup, /prefetchChannelPrivateConnectorResults/u, "useChannelHistoryWarmup must not fan out per-channel private connector POSTs for unviewed channels");
+
+  const shellState = read("components/dashboard/use-workspace-shell-state.ts");
+  assert.match(shellState, /leavingFocusedChannel\s*&&\s*relayPushConnectedRef\.current\s*&&\s*isMobileThermalShell\(\)/u, "leavingFocusedChannel reconcileInstances must stay scoped to mobile shells (0 redundant desktop POST /channels/resolve)");
+
+  const pageTree = read("components/pages/page-tree-panel.tsx");
+  assert.match(pageTree, /readCachedPageDocument\(userId,\s*spaceId,\s*pageId,\s*knownHeadRevision\)/u, "pageDocumentQuery must short-circuit IDB hits matching knownHeadRevision with 0 HTTP requests");
+  assert.match(pageTree, /isUnderThermalPressure\(\)/u, "PageTreePanel background prefetch must pause under iOS thermal pressure / Low Power Mode");
+
+  const pageCache = read("lib/pages/page-presentation-cache.ts");
+  assert.doesNotMatch(pageCache, /finally\s*\{\s*store\.close\(\)/u, "page-presentation-cache must reuse a singleton per-user IDB store instead of opening/closing per read");
+
+  const focusSend = read("components/dashboard/send-human-channel-focus.ts");
+  assert.match(focusSend, /resolveCachedFocusHistoryWatermark\(/u, "sendHumanChannelFocus must attach knownContentRevision/knownHeadSequence when a verified window is cached");
+  const humanRelay = read("components/dashboard/human-relay.ts");
+  assert.match(humanRelay, /message\.unchanged === true && historyBook\.has\(message\.channelId\)/u, "human-relay must apply unchanged/delta channel_history frames without re-rendering untouched windows");
 });

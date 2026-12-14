@@ -200,7 +200,7 @@ jobs:
   ios:
     needs: plan
     if: contains(format(',{0},', needs.plan.outputs.scope), ',ios,')
-    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || 'macos-26' }}
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || (github.run_attempt > 1 && 'macos-26' || 'xcode-27') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -384,22 +384,80 @@ jobs:
             if (process.env.RELEASE_IOS_RELEASE_TYPE && process.env.RELEASE_IOS_RELEASE_TYPE !== "AFTER_APPROVAL") {
               lines.push(`ios_release_type: ${process.env.RELEASE_IOS_RELEASE_TYPE}`);
             }
-            const annotation = await github.rest.git.createTag({
-              ...context.repo,
-              tag: process.env.VERSION_TAG,
-              message: lines.join("\n"),
-              object: process.env.DEPLOY_SHA,
-              type: "commit",
-            });
-            await github.rest.git.createRef({
-              ...context.repo,
-              ref: `refs/tags/${process.env.VERSION_TAG}`,
-              sha: annotation.data.sha,
-            });
-            await github.rest.actions.createWorkflowDispatch({
+            // A rerun (or github-script's own retry after a transient) must not
+            // fail on the tag its first attempt already froze, and production
+            // releases must never be dispatched twice. Reuse an existing tag
+            // only when it records this exact source, scope and deploy commit;
+            // never overwrite a different immutable tag.
+            let existing = null;
+            try {
+              existing = (await github.rest.git.getRef({
+                ...context.repo,
+                ref: `tags/${process.env.VERSION_TAG}`,
+              })).data;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (existing) {
+              const { data: tagged } = await github.rest.git.getTag({
+                ...context.repo,
+                tag_sha: existing.object.sha,
+              });
+              const recordedSource = /^source: (\S+)$/mu.exec(tagged.message)?.[1];
+              const recordedScope = /^scope: (\S+)$/mu.exec(tagged.message)?.[1];
+              if (existing.object.type !== "tag"
+                  || tagged.object.type !== "commit"
+                  || tagged.object.sha !== process.env.DEPLOY_SHA
+                  || recordedSource !== process.env.SOURCE_SHA
+                  || recordedScope !== process.env.RELEASE_SCOPE) {
+                core.setFailed(`${process.env.VERSION_TAG} already exists and does not record this `
+                  + `${process.env.RELEASE_SCOPE} release of ${process.env.SOURCE_SHA}`);
+                return;
+              }
+              core.notice(`${process.env.VERSION_TAG} already records this release; reusing it`);
+            } else {
+              const annotation = await github.rest.git.createTag({
+                ...context.repo,
+                tag: process.env.VERSION_TAG,
+                message: lines.join("\n"),
+                object: process.env.DEPLOY_SHA,
+                type: "commit",
+              });
+              try {
+                await github.rest.git.createRef({
+                  ...context.repo,
+                  ref: `refs/tags/${process.env.VERSION_TAG}`,
+                  sha: annotation.data.sha,
+                });
+              } catch (error) {
+                // A concurrent attempt may have created the identical tag
+                // between our read and write.
+                if (error.status !== 422) throw error;
+                const { data: raced } = await github.rest.git.getRef({
+                  ...context.repo,
+                  ref: `tags/${process.env.VERSION_TAG}`,
+                });
+                if (raced.object.sha !== annotation.data.sha) throw error;
+              }
+            }
+            const released = (await github.rest.actions.listWorkflowRuns({
               ...context.repo,
               workflow_id: "production-release.yml",
-              ref: process.env.VERSION_TAG,
-              inputs: { request_run_id: String(context.runId), release_scope: process.env.RELEASE_SCOPE },
-            });
-            core.notice(`Dispatched ${process.env.RELEASE_CHANNEL} ${process.env.RELEASE_SCOPE} Production Release from ${process.env.VERSION_TAG}`);
+              event: "workflow_dispatch",
+              per_page: 20,
+            })).data.workflow_runs.filter((run) => run.head_branch === process.env.VERSION_TAG);
+            const active = released.find((run) => run.status !== "completed");
+            const succeeded = released.find((run) => run.conclusion === "success");
+            if (active) {
+              core.notice(`${process.env.VERSION_TAG} Production Release is ${active.status}; not dispatching another`);
+            } else if (succeeded) {
+              core.notice(`${process.env.VERSION_TAG} Production Release already succeeded; not dispatching another`);
+            } else {
+              await github.rest.actions.createWorkflowDispatch({
+                ...context.repo,
+                workflow_id: "production-release.yml",
+                ref: process.env.VERSION_TAG,
+                inputs: { request_run_id: String(context.runId), release_scope: process.env.RELEASE_SCOPE },
+              });
+              core.notice(`Dispatched ${process.env.RELEASE_CHANNEL} ${process.env.RELEASE_SCOPE} Production Release from ${process.env.VERSION_TAG}`);
+            }

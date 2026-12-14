@@ -1,13 +1,34 @@
-import { isPlainRecord } from "@xmatrix/protocol";
+import { isPlainRecord, type PageEditCursorAnchor } from "@xmatrix/protocol";
 import type { Context } from "hono";
 import type { AgentRunPrincipal } from "../auth";
+import { relayRuntimeCellNamed } from "../relay-authority-locator";
 import type { Env } from "../types";
 import { boundedText } from "./live-output-watches";
+import { relayRuntimeOwnerCellName } from "./runtime-cell-locator";
 import { deliverToAudience, runtimeJsonRequest } from "./runtime-principal-delivery";
 
 /** Internal RelayRuntime route carrying system-level Agent read/write attention signals. */
 export const RELAY_RUNTIME_AGENT_ATTENTION_PATH = "/internal/product/agent-attention";
 export const RUNTIME_AGENT_ATTENTION_URL = `https://relay-runtime${RELAY_RUNTIME_AGENT_ATTENTION_PATH}`;
+
+/** Internal RelayRuntime route querying an Agent Instance's last attended Channel cursor anchor. */
+export const RELAY_RUNTIME_AGENT_CHANNEL_ANCHOR_PATH = "/internal/product/agent-channel-anchor";
+export const RUNTIME_AGENT_CHANNEL_ANCHOR_URL = `https://relay-runtime${RELAY_RUNTIME_AGENT_CHANNEL_ANCHOR_PATH}`;
+
+export interface AgentChannelAnchorQuery {
+  readonly instanceId: string;
+  readonly channelId?: string;
+}
+
+/** Validates an internal query for an Agent Instance's last Channel cursor anchor. */
+export function parseAgentChannelAnchorQuery(value: unknown): AgentChannelAnchorQuery | undefined {
+  if (!isPlainRecord(value) || !boundedText(value.instanceId, 200)) return undefined;
+  if (value.channelId !== undefined && !boundedText(value.channelId, 180)) return undefined;
+  return {
+    instanceId: value.instanceId,
+    ...(typeof value.channelId === "string" ? { channelId: value.channelId } : {}),
+  };
+}
 
 export type AgentAttentionContainerKind = "channel" | "page";
 export type AgentAttentionVerb = "reading" | "editing" | "writing";
@@ -104,6 +125,48 @@ export function notifyAgentBlockAttention(
   }
 }
 
+/**
+ * Best-effort read of an Agent Instance's current Channel cursor anchor (`blockId` + `charOffset`)
+ * from its owner's RelayRuntime cell right before committing a Page edit. Never throws or blocks
+ * Page edits if the cell is unreachable or has no anchor for `channelId`.
+ */
+export async function readAgentChannelAnchor(
+  env: Env,
+  input: { readonly ownerUserId: string; readonly instanceId: string; readonly channelId: string },
+): Promise<PageEditCursorAnchor | undefined> {
+  if (!env.RELAY_RUNTIME || !input.ownerUserId.trim() || !input.instanceId.trim() || !input.channelId.trim()) {
+    return undefined;
+  }
+  try {
+    const cellName = relayRuntimeOwnerCellName(input.ownerUserId);
+    if (!cellName) return undefined;
+    const response = await relayRuntimeCellNamed(env, cellName).fetch(
+      runtimeJsonRequest(RUNTIME_AGENT_CHANNEL_ANCHOR_URL, {
+        instanceId: input.instanceId,
+        channelId: input.channelId,
+      }),
+    );
+    if (!response.ok) return undefined;
+    const body = await response.json().catch(() => null);
+    if (!isPlainRecord(body) || !isPlainRecord(body.anchor)) return undefined;
+    const raw = body.anchor;
+    if (!boundedText(raw.blockId, 300)) return undefined;
+    const charOffset =
+      typeof raw.charOffset === "number"
+      && Number.isSafeInteger(raw.charOffset)
+      && raw.charOffset >= 0
+      && raw.charOffset <= 10_000_000
+        ? raw.charOffset
+        : undefined;
+    return {
+      blockId: raw.blockId,
+      ...(charOffset !== undefined ? { charOffset } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Extracts Cloudflare Worker `waitUntil` safely when available (tests often omit `executionCtx`). */
 function backgroundScheduler(c: Context<{ Bindings: Env }>): ((task: Promise<unknown>) => void) | undefined {
   try {
@@ -164,6 +227,13 @@ export function recordChannelBlockAttention(
   channelId: string,
   blockId: string,
   verb: AgentAttentionVerb,
+  options?: { readonly charOffset?: number; readonly charEnd?: number },
 ): void {
-  scheduleAgentRunAttention(c, run, { channelId, blockId, verb });
+  scheduleAgentRunAttention(c, run, {
+    channelId,
+    blockId,
+    verb,
+    ...(options?.charOffset !== undefined ? { charOffset: options.charOffset } : {}),
+    ...(options?.charEnd !== undefined ? { charEnd: options.charEnd } : {}),
+  });
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentFaceUrl, faceInitials, faceKey, faceOfSender, staticFace, XMATRIX_FACE_URL } from "../dist/index.js";
+import { agentFaceUrl, faceInitials, faceKey, faceOfPageAuthor, faceOfSender, staticFace, XMATRIX_FACE_URL } from "../dist/index.js";
 
 test("an Agent's face is its harness's mark, whatever alias the harness was written with", () => {
   const claude = agentFaceUrl("claude");
@@ -50,4 +50,34 @@ test("a message's sender is a person by account, an Agent by its registered harn
     { kind: "external", name: "Ann" }, "a sender that names no account is no one's face, not a copied picture");
   assert.deepEqual(faceOfSender({ ...base, kind: "user", label: "xMatrix", avatarUrl: XMATRIX_FACE_URL }),
     { kind: "system", name: "xMatrix" }, "a notice written under its owner's authority is xMatrix's");
+});
+
+test("a page author's face uses explicit harness for delegated Agents and xMatrix mark for system edits, never the owner's avatar", () => {
+  const organizerFace = faceOfPageAuthor({
+    kind: "agent",
+    id: "memory-organizer:codex",
+    label: "Memory Organizer (codex)",
+    harness: "codex",
+  });
+  assert.deepEqual(organizerFace, {
+    kind: "agent",
+    name: "Memory Organizer (codex)",
+    harness: "codex",
+    id: "memory-organizer:codex",
+  });
+  assert.equal(staticFace(organizerFace)?.imageUrl, agentFaceUrl("codex"));
+
+  const systemFace = faceOfPageAuthor({
+    kind: "user",
+    id: "system:norn-auto-retire",
+    label: "Norn auto-retire",
+    system: true,
+  });
+  assert.deepEqual(systemFace, { kind: "system", name: "Norn auto-retire" });
+  assert.equal(staticFace(systemFace)?.imageUrl, XMATRIX_FACE_URL);
+
+  assert.deepEqual(faceOfPageAuthor({ kind: "agent", id: "chan:1", label: "claude:1" }),
+    { kind: "agent", name: "claude:1", id: "chan:1" });
+  assert.deepEqual(faceOfPageAuthor({ kind: "user", id: "u1", label: "Daniel" }),
+    { kind: "user", id: "u1", name: "Daniel" });
 });

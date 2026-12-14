@@ -18,6 +18,29 @@ const DIFF_ACTIONS = ["noop", "evict_prev", "evict_and_focus", "focus_next"] as 
 
 export const attentionVerbCode = (verb: string): number => VERB_CODES[verb] ?? 7;
 
+export function attentionResolvePhaseSince(i: {
+  readonly hasPrev: boolean;
+  readonly sameContainer: boolean;
+  readonly prevVerb: string;
+  readonly nextVerb: string;
+  readonly sameObject: boolean;
+  readonly prevSince: number;
+  readonly explicitSince?: number;
+  readonly at: number;
+}): number {
+  return num(mbt.attention_resolve_phase_since(
+    i.explicitSince !== undefined,
+    i64(i.explicitSince ?? 0),
+    i.hasPrev,
+    i.sameContainer,
+    attentionVerbCode(i.prevVerb),
+    attentionVerbCode(i.nextVerb),
+    i.sameObject,
+    i64(i.prevSince),
+    i64(Math.max(0, Math.trunc(i.at))),
+  ));
+}
+
 export function attentionDecideFocus(i: {
   readonly hasPrev: boolean;
   readonly sameContainer: boolean;
@@ -25,6 +48,7 @@ export function attentionDecideFocus(i: {
   readonly prevVerb: string;
   readonly prevSince: number;
   readonly nextVerb: string;
+  readonly sameObject: boolean;
   readonly softRead: boolean;
   readonly hasResolvedBlock: boolean;
   readonly explicitSince?: number;
@@ -32,8 +56,8 @@ export function attentionDecideFocus(i: {
 }): { readonly action: (typeof FOCUS_ACTIONS)[number]; readonly since: number; readonly keepWaitingOn: boolean } {
   const raw = mbt.attention_decide_focus(
     i.hasPrev, i.sameContainer, i.sameBlock, attentionVerbCode(i.prevVerb), i64(i.prevSince),
-    attentionVerbCode(i.nextVerb), i.softRead, i.hasResolvedBlock,
-    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), i64(i.at),
+    attentionVerbCode(i.nextVerb), i.sameObject, i.softRead, i.hasResolvedBlock,
+    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), i64(Math.max(0, Math.trunc(i.at))),
   ) as { action: number; since: bigint; keep_waiting_on: boolean };
   return { action: FOCUS_ACTIONS[raw.action] ?? "clear", since: num(raw.since), keepWaitingOn: raw.keep_waiting_on };
 }
@@ -42,12 +66,14 @@ export const attentionDecideRest = (i: {
   readonly hasPrev: boolean;
   readonly hasInputContainer: boolean;
   readonly sameContainer: boolean;
+  readonly allowCrossContainerReturn?: boolean;
   readonly hasResolvedActor: boolean;
   readonly hasResolvedContainer: boolean;
   readonly hasResolvedBlock: boolean;
 }): (typeof REST_ACTIONS)[number] =>
   REST_ACTIONS[mbt.attention_decide_rest(
-    i.hasPrev, i.hasInputContainer, i.sameContainer, i.hasResolvedActor, i.hasResolvedContainer, i.hasResolvedBlock,
+    i.hasPrev, i.hasInputContainer, i.sameContainer, Boolean(i.allowCrossContainerReturn),
+    i.hasResolvedActor, i.hasResolvedContainer, i.hasResolvedBlock,
   )] ?? "clear";
 
 export const attentionLeaveKeepsPrev = (hasPrev: boolean, hasTargetContainer: boolean, sameContainer: boolean): boolean =>
@@ -61,6 +87,40 @@ export const attentionShouldKeepChannelPresence = (verb: string, isAgent: boolea
 
 export const attentionIsPresenceAlive = (isUser: boolean, now: number, since: number, ttlMs: number): boolean =>
   mbt.attention_is_presence_alive(isUser, i64(now), i64(since), i64(ttlMs));
+
+const CHAR_SPAN_MODES = ["clear", "use_input", "preserve_prev"] as const;
+export type AttentionCharSpanMode = (typeof CHAR_SPAN_MODES)[number];
+
+export const attentionResolveCharSpanMode = (i: {
+  readonly hasInputOffset: boolean;
+  readonly sameResolvedBlock: boolean;
+  readonly nextVerb: string;
+}): AttentionCharSpanMode =>
+  CHAR_SPAN_MODES[mbt.attention_resolve_char_span_mode(
+    i.hasInputOffset,
+    i.sameResolvedBlock,
+    attentionVerbCode(i.nextVerb),
+  )] ?? "clear";
+
+const LIVE_FRAME_TARGET_MODES = ["use_explicit", "keep_attention_anchor", "infer_anchor_or_fallback"] as const;
+export type AttentionLiveFrameTargetMode = (typeof LIVE_FRAME_TARGET_MODES)[number];
+
+export const attentionLiveFrameTargetMode = (i: {
+  readonly hasStructuralTarget: boolean;
+  readonly hasWorkingPresenceBlock: boolean;
+  readonly hasAttentionAnchor: boolean;
+  readonly wpMatchesWorkBlock: boolean;
+  readonly wpMatchesActiveTrigger: boolean;
+  readonly isWritingFrame: boolean;
+}): AttentionLiveFrameTargetMode =>
+  LIVE_FRAME_TARGET_MODES[mbt.attention_live_frame_target_mode(
+    i.hasStructuralTarget,
+    i.hasWorkingPresenceBlock,
+    i.hasAttentionAnchor,
+    i.wpMatchesWorkBlock,
+    i.wpMatchesActiveTrigger,
+    i.isWritingFrame,
+  )] ?? "infer_anchor_or_fallback";
 
 // --- 2. Quota cache invalidation & handoff precheck algebra ---
 
@@ -304,6 +364,54 @@ export function cursorInkSpanBounds(curLen: number, prefix: number, suffix: numb
 export const cursorClampAnchorX = (desired: number, width: number, availWidth: number): number =>
   mbt.cursor_clamp_anchor_x(Number.isFinite(desired) ? int(desired) : 0, nat(width), nat(availWidth));
 
+const AGENT_CURSOR_PLACEMENT_SLOTS = [
+  "none",
+  "live_memory",
+  "comment_thread",
+  "host_block",
+  "unloaded_older_offscreen",
+  "fallback_last_host",
+  "tail_slot",
+] as const;
+export type AgentCursorPlacementSlot = (typeof AGENT_CURSOR_PLACEMENT_SLOTS)[number];
+
+export const cursorAgentPlacementSlot = (i: {
+  readonly isOnline: boolean;
+  readonly isActive: boolean;
+  readonly hasTargetPage: boolean;
+  readonly hasCommentHost: boolean;
+  readonly hasResolvedHostBlock: boolean;
+  readonly isUnloadedOlderBlock: boolean;
+  readonly hasLastHostBlock: boolean;
+}): AgentCursorPlacementSlot =>
+  AGENT_CURSOR_PLACEMENT_SLOTS[mbt.cursor_agent_placement_slot(
+    i.isOnline,
+    i.isActive,
+    i.hasTargetPage,
+    i.hasCommentHost,
+    i.hasResolvedHostBlock,
+    i.isUnloadedOlderBlock,
+    i.hasLastHostBlock,
+  )] ?? "none";
+
+const CURSOR_FALLBACK_BLOCK_CHOICES = ["none", "last_authored", "active_message", "last_host"] as const;
+export type CursorFallbackBlockChoice = (typeof CURSOR_FALLBACK_BLOCK_CHOICES)[number];
+
+export const cursorFallbackBlockChoice = (i: {
+  readonly hasLastAuthored: boolean;
+  readonly lastAuthoredIdx: number;
+  readonly hasActiveMsg: boolean;
+  readonly activeMsgIdx: number;
+  readonly hasLastHost: boolean;
+}): CursorFallbackBlockChoice =>
+  CURSOR_FALLBACK_BLOCK_CHOICES[mbt.cursor_fallback_block_choice(
+    i.hasLastAuthored,
+    nat(i.lastAuthoredIdx),
+    i.hasActiveMsg,
+    nat(i.activeMsgIdx),
+    i.hasLastHost,
+  )] ?? "none";
+
 // --- 9. Agent routing quota headroom & clock skew ---
 
 export function routingClampObservedMs(observed: number, now: number, maxSkewMs: number): number | undefined {
@@ -419,34 +527,28 @@ export const prSlipTailVisibleRowCount = (
 
 // --- 12. Timeline scroll anchor & deviation stability algebra ---
 
-const SCROLL_COMPENSATE_ACTIONS = ["noop", "capture_current", "cancel_echo", "apply_correction", "update_baseline"] as const;
-const SCROLL_EVENT_ACTIONS = ["noop", "capture_current", "cancel_echo", "settle_held"] as const;
+const SCROLL_COMPENSATE_ACTIONS = ["noop", "capture_current", "apply_layout", "update_baseline"] as const;
+const SCROLL_EVENT_ACTIONS = ["noop", "capture_current", "apply_layout", "settle_held"] as const;
 
 export const scrollPlanReadingCompensate = (input: {
   readonly layoutDelta: number;
   readonly scrollDelta: number;
-  readonly viewportDrift: number;
-  readonly isUserScrolling: boolean;
-  readonly noWriteDuringScroll: boolean;
-  readonly pendingEcho: number;
+  readonly blockWriteDuringScroll: boolean;
+  readonly pendingPrepend: boolean;
 }): {
   readonly action: (typeof SCROLL_COMPENSATE_ACTIONS)[number];
   readonly correction: number;
-  readonly recordEcho: boolean;
   readonly captureAfter: boolean;
 } => {
   const raw = mbt.scroll_plan_reading_compensate_x10(
     Math.round(input.layoutDelta * 10),
     Math.round(input.scrollDelta * 10),
-    Math.round(input.viewportDrift * 10),
-    input.isUserScrolling,
-    input.noWriteDuringScroll,
-    Math.round(input.pendingEcho * 10),
-  ) as { action: number; correction_x10: number; record_echo: boolean; capture_after: boolean };
+    input.blockWriteDuringScroll,
+    input.pendingPrepend,
+  ) as { action: number; correction_x10: number; capture_after: boolean };
   return {
     action: SCROLL_COMPENSATE_ACTIONS[raw.action] ?? "noop",
     correction: raw.correction_x10 / 10,
-    recordEcho: raw.record_echo,
     captureAfter: raw.capture_after,
   };
 };
@@ -454,8 +556,8 @@ export const scrollPlanReadingCompensate = (input: {
 export const scrollPlanReadingScrollEvent = (input: {
   readonly layoutDelta: number;
   readonly scrollDelta: number;
-  readonly isUserScrolling: boolean;
-  readonly pendingEcho: number;
+  readonly blockWriteDuringScroll: boolean;
+  readonly pendingPrepend: boolean;
 }): {
   readonly action: (typeof SCROLL_EVENT_ACTIONS)[number];
   readonly correction: number;
@@ -463,8 +565,8 @@ export const scrollPlanReadingScrollEvent = (input: {
   const raw = mbt.scroll_plan_reading_scroll_event_x10(
     Math.round(input.layoutDelta * 10),
     Math.round(input.scrollDelta * 10),
-    input.isUserScrolling,
-    Math.round(input.pendingEcho * 10),
+    input.blockWriteDuringScroll,
+    input.pendingPrepend,
   ) as { action: number; correction_x10: number };
   return {
     action: SCROLL_EVENT_ACTIONS[raw.action] ?? "noop",
@@ -578,15 +680,6 @@ export const blockSessionExternalEditPlan = (i: {
     i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming,
   )] ?? "ignore_inactive";
 
-export const blockSessionDisconnectAction = (i: {
-  readonly remainingClients: number;
-  readonly dirty: boolean;
-  readonly tombstoned: boolean;
-}): (typeof DISCONNECT_ACTIONS)[number] =>
-  DISCONNECT_ACTIONS[mbt.block_session_disconnect_action(
-    nat(i.remainingClients), i.dirty, i.tombstoned,
-  )] ?? "persist_and_hibernate";
-
 export const blockSessionWriteRoute = (i: {
   readonly hasLiveEditors: boolean;
   readonly skipYjsSync: boolean;
@@ -609,6 +702,82 @@ export const blockSessionPgMergeMode = (
   sameLastWriter: boolean,
 ): (typeof PG_MERGE_MODES)[number] =>
   PG_MERGE_MODES[mbt.block_session_pg_merge_mode(baseEqCurrent, incomingEqCurrent, sameLastWriter)] ?? "direct_incoming";
+
+const BLOCK_SESSION_ALARM_ACTIONS = [
+  "keep_active_no_flush",
+  "flush_dirty_keep_active",
+  "flush_dirty_and_hibernate",
+  "flush_unnotified_keep_active",
+  "flush_unnotified_and_hibernate",
+  "hibernate_clean",
+] as const;
+const BLOCK_SESSION_IDLE_SETTLE_ACTIONS = [
+  "schedule_dirty_alarm",
+  "schedule_unnotified_alarm",
+  "clear_alarm_keep_active",
+  "clear_alarm_and_hibernate",
+] as const;
+const BLOCK_SESSION_DORMANT_RELOAD_ACTIONS = [
+  "use_persisted_only",
+  "apply_newer_head_preserve_epoch",
+  "load_fresh_from_pg",
+] as const;
+
+export const blockSessionDisconnectPlan = (i: {
+  readonly remainingClients: number;
+  readonly dirty: boolean;
+  readonly tombstoned: boolean;
+  readonly hasActiveAgentStream: boolean;
+}): (typeof DISCONNECT_ACTIONS)[number] =>
+  DISCONNECT_ACTIONS[mbt.block_session_disconnect_plan(
+    nat(i.remainingClients), i.dirty, i.tombstoned, i.hasActiveAgentStream,
+  )] ?? "keep_active";
+
+export const blockSessionAlarmAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly deferEmpty: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hasIncompleteDecl: boolean;
+}): (typeof BLOCK_SESSION_ALARM_ACTIONS)[number] =>
+  BLOCK_SESSION_ALARM_ACTIONS[mbt.block_session_alarm_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.deferEmpty,
+    i.hasUnnotifiedCommit,
+    i.hasIncompleteDecl,
+  )] ?? "keep_active_no_flush";
+
+export const blockSessionIdleSettleAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hibernateIfIdle: boolean;
+}): (typeof BLOCK_SESSION_IDLE_SETTLE_ACTIONS)[number] =>
+  BLOCK_SESSION_IDLE_SETTLE_ACTIONS[mbt.block_session_idle_settle_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.hasUnnotifiedCommit,
+    i.hibernateIfIdle,
+  )] ?? "clear_alarm_keep_active";
+
+export const blockSessionExternalUnnotifiedAfter = (
+  priorUnnotified: boolean,
+  incomingNotifiesAgents: boolean,
+): boolean => mbt.block_session_external_unnotified_after(priorUnnotified, incomingNotifiesAgents);
+
+export const blockSessionDormantReloadAction = (i: {
+  readonly hasPersisted: boolean;
+  readonly isStaleVersion: boolean;
+  readonly isCleanBodyDrift: boolean;
+}): (typeof BLOCK_SESSION_DORMANT_RELOAD_ACTIONS)[number] =>
+  BLOCK_SESSION_DORMANT_RELOAD_ACTIONS[mbt.block_session_dormant_reload_action(
+    i.hasPersisted, i.isStaleVersion, i.isCleanBodyDrift,
+  )] ?? "use_persisted_only";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 
@@ -800,6 +969,87 @@ export const readingSelectionPhase = (
   elapsedMs: number, durationMs: number, fadeMs: number, reducedMotion: boolean,
 ): (typeof READING_PHASES)[number] =>
   READING_PHASES[mbt.reading_selection_phase(i64(elapsedMs), i64(Math.max(0, durationMs)), i64(Math.max(0, fadeMs)), reducedMotion)] ?? "expired";
+
+export function flowBlockSelectionSpliceBounds(input: {
+  readonly bodyLen: number;
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  readonly replacementLen?: number;
+}): {
+  readonly valid: boolean;
+  readonly start: number;
+  readonly end: number;
+  readonly nextLen: number;
+  readonly caretOffset: number;
+} {
+  const raw = mbt.flow_block_selection_splice_bounds(
+    Math.min(1073741824, nat(input.bodyLen)),
+    int(input.rawStart),
+    int(input.rawEnd),
+    Math.min(1048576, nat(input.replacementLen ?? 0)),
+  ) as {
+    valid: boolean;
+    start: number;
+    end: number;
+    next_len: number;
+    caret_offset: number;
+  };
+  return {
+    valid: raw.valid,
+    start: raw.start,
+    end: raw.end,
+    nextLen: raw.next_len,
+    caretOffset: raw.caret_offset,
+  };
+}
+
+export function flowCrossBlockDeletePlan(input: {
+  readonly firstLen: number;
+  readonly rawFirstStart: number;
+  readonly lastLen: number;
+  readonly rawLastEnd: number;
+  readonly hasMiddleEditable: boolean;
+  readonly hasMiddleBarrier: boolean;
+  readonly replacementLen?: number;
+}): {
+  readonly valid: boolean;
+  readonly firstStart: number;
+  readonly lastEnd: number;
+  readonly shouldMerge: boolean;
+  readonly keepFirst: boolean;
+  readonly keepLast: boolean;
+  readonly caretInFirst: boolean;
+  readonly caretOffset: number;
+} {
+  const raw = mbt.flow_cross_block_delete_plan(
+    Math.min(536870912, nat(input.firstLen)),
+    int(input.rawFirstStart),
+    Math.min(536870912, nat(input.lastLen)),
+    int(input.rawLastEnd),
+    input.hasMiddleEditable,
+    input.hasMiddleBarrier,
+    Math.min(1048576, nat(input.replacementLen ?? 0)),
+  ) as {
+    valid: boolean;
+    first_start: number;
+    last_end: number;
+    should_merge: boolean;
+    keep_first: boolean;
+    keep_last: boolean;
+    caret_in_first: boolean;
+    caret_offset: number;
+  };
+  return {
+    valid: raw.valid,
+    firstStart: raw.first_start,
+    lastEnd: raw.last_end,
+    shouldMerge: raw.should_merge,
+    keepFirst: raw.keep_first,
+    keepLast: raw.keep_last,
+    caretInFirst: raw.caret_in_first,
+    caretOffset: raw.caret_offset,
+  };
+}
 
 // --- 24. Single-mount in-place live block lifecycle algebra ---
 
@@ -1037,57 +1287,6 @@ export function collaboratorBirthplaceEditDispatch(i: {
     reconcileAction: BIRTHPLACE_EDIT_ACTIONS[raw.reconcile_action] ?? "noop",
     allowNewLaunch: raw.allow_new_launch,
   };
-}
-
-const BIRTHPLACE_STOP_OUTCOMES = [
-  "keep_unchanged",
-  "edit_remove_declaration",
-  "edit_strip_empty_fence",
-] as const;
-export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
-
-/**
- * Z3-proved surgical stop outcome classifier for a birthplace block:
- * removing a collaborator NEVER deletes the host document block — it only
- * removes the target declaration span (or empty ` ```collaborators ` fence) in place.
- */
-export function collaboratorBirthplaceStopOutcome(i: {
-  readonly targetFound: boolean;
-  readonly isCollaboratorFence: boolean;
-  readonly hasRemainingDeclarations: boolean;
-}): BirthplaceStopOutcome {
-  const code = mbt.collaborator_birthplace_stop_outcome(
-    i.targetFound,
-    i.isCollaboratorFence,
-    i.hasRemainingDeclarations,
-  ) as number;
-  return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
-}
-
-const BIRTHPLACE_TARGET_MATCHES = [
-  "none",
-  "bound_ordinal",
-  "unbound_selection",
-  "unbound_unique_agent",
-] as const;
-export type BirthplaceTargetMatch = (typeof BIRTHPLACE_TARGET_MATCHES)[number];
-
-/**
- * Z3-proved anchor precedence inside a birthplace block:
- * an exact bound `:N` ordinal ALWAYS wins over positional `selectionIndex`
- * or unique unbound agent fallback.
- */
-export function collaboratorBirthplaceTargetMatch(i: {
-  readonly hasExactOrdinal: boolean;
-  readonly hasUnboundSelection: boolean;
-  readonly hasUniqueUnboundAgent: boolean;
-}): BirthplaceTargetMatch {
-  const code = mbt.collaborator_birthplace_target_match(
-    i.hasExactOrdinal,
-    i.hasUnboundSelection,
-    i.hasUniqueUnboundAgent,
-  ) as number;
-  return BIRTHPLACE_TARGET_MATCHES[code] ?? "none";
 }
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
@@ -1624,24 +1823,6 @@ export const hasTrailingHandoffIncomplete = (text: string): boolean =>
 export const findTrailingConditionSummonField = (text: string): string | null =>
   text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
 
-export function parseStoppedCollaboratorComment(line: string): {
-  readonly indent: string;
-  readonly body: string;
-} | null {
-  if (!line || !line.includes("#")) return null;
-  const raw = mbt.parse_stopped_collaborator_comment(toUtf16Codes(line)) as {
-    matched: boolean;
-    indent_end: number;
-    body_start: number;
-    body_end: number;
-  };
-  if (!raw.matched) return null;
-  return {
-    indent: line.slice(0, raw.indent_end),
-    body: line.slice(raw.body_start, raw.body_end),
-  };
-}
-
 // --- 31. Wide-table horizontal scrollport, short-cell width & local cursor clip/layout ---
 
 const LOCAL_CURSOR_PLACEMENTS = ["inline", "above", "below"] as const;
@@ -1773,11 +1954,24 @@ const CHANNEL_EDIT_ROW_SLOT_KINDS = {
 
 export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
 
-export const channelEditSurfaceMode = (
-  editRequested: boolean,
-  editorChunkReady: boolean,
-): "read" | "edit" =>
-  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
+export const channelEditStreamSurfaceMode = (input: {
+  readonly editRequested: boolean;
+  readonly editorChunkReady: boolean;
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly wasAlreadyEditing: boolean;
+}): "read" | "edit" =>
+  mbt.channel_edit_stream_surface_mode(
+    input.editRequested,
+    input.editorChunkReady,
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.wasAlreadyEditing,
+  ) === 1
+    ? "edit"
+    : "read";
 
 export const channelEditRowSlotVisible = (
   slotKind: ChannelEditRowSlotKind,
@@ -1861,11 +2055,48 @@ export const channelEditInlineCodeRefPromoted = (
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
 
-export const channelEditSeedFromDisplay = (
-  hasLiveDisplayOverride: boolean,
-  displayDiffersFromCommitted: boolean,
-): boolean =>
-  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
+export const channelEditCodeBlockCollapsed = (input: {
+  readonly lineCount: number;
+  readonly threshold: number;
+  readonly hasTrace: boolean;
+  readonly userExpanded: boolean;
+  readonly caretInside: boolean;
+}): boolean =>
+  mbt.channel_edit_code_block_collapsed(
+    Math.max(0, Math.floor(input.lineCount)),
+    Math.max(1, Math.floor(input.threshold)),
+    input.hasTrace,
+    input.userExpanded,
+    input.caretInside,
+  );
+
+export type ChannelEditSeedPlan =
+  | "block_entry_streaming"
+  | "seed_from_committed"
+  | "seed_from_persisted_overlay"
+  | "seed_from_remote_draft";
+
+export const channelEditSeedPlan = (input: {
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly hasPersistedOverlay: boolean;
+  readonly hasRemoteDraft: boolean;
+  readonly seedDiffersFromHistory: boolean;
+}): ChannelEditSeedPlan => {
+  const code = mbt.channel_edit_seed_plan(
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.hasPersistedOverlay,
+    input.hasRemoteDraft,
+    input.seedDiffersFromHistory,
+  );
+  if (code === 0) return "block_entry_streaming";
+  if (code === 2) return "seed_from_persisted_overlay";
+  if (code === 3) return "seed_from_remote_draft";
+  return "seed_from_committed";
+};
 
 export function replaceMarkdownBracketTargets(
   text: string,
@@ -3033,11 +3264,19 @@ export function channelAboutNameDecision(i: {
   readonly autoNameSettled: boolean;
   readonly forceName: boolean;
   readonly throughSequence: number;
-}): { readonly generateName: boolean; readonly settleAfterWrite: boolean } {
+}): {
+  readonly generateName: boolean;
+  readonly preserveExistingName: boolean;
+  readonly settleAfterWrite: boolean;
+} {
   const raw = mbt.channel_about_name_decision(
     i.autoName, i.autoNameSettled, i.forceName, clampAboutNat(i.throughSequence),
-  ) as { generate_name: boolean; settle_after_write: boolean };
-  return { generateName: raw.generate_name, settleAfterWrite: raw.settle_after_write };
+  ) as { generate_name: boolean; preserve_existing_name: boolean; settle_after_write: boolean };
+  return {
+    generateName: raw.generate_name,
+    preserveExistingName: raw.preserve_existing_name,
+    settleAfterWrite: raw.settle_after_write,
+  };
 }
 
 export function channelAboutWatermarkStaleness(i: {
@@ -3188,6 +3427,101 @@ export function commentVisualLineCompare(i: {
     edgeTolerance,
   );
   return raw > 0 ? 1 : raw < 0 ? -1 : 0;
+}
+
+export interface CommentThreadVisibleWindow {
+  readonly visibleStart: number;
+  readonly visibleCount: number;
+  readonly hiddenCount: number;
+}
+
+export function commentThreadVisibleWindow(i: {
+  readonly totalEntries: number;
+  readonly maxCollapsed?: number;
+  readonly expanded: boolean;
+}): CommentThreadVisibleWindow {
+  const total = Number.isFinite(i.totalEntries)
+    ? Math.min(100_000, Math.max(0, Math.trunc(i.totalEntries)))
+    : 0;
+  const maxCollapsed = Number.isFinite(i.maxCollapsed ?? 2)
+    ? Math.min(100, Math.max(1, Math.trunc(i.maxCollapsed ?? 2)))
+    : 2;
+  const raw = mbt.comment_thread_visible_window(total, maxCollapsed, Boolean(i.expanded)) as {
+    visible_start: number;
+    visible_count: number;
+    hidden_count: number;
+  };
+  return {
+    visibleStart: raw.visible_start,
+    visibleCount: raw.visible_count,
+    hiddenCount: raw.hidden_count,
+  };
+}
+
+export type CommentCrystallizeMode = "auto_delegate" | "explicit_target" | "self_crystallize";
+export type CommentCrystallizeRejectCode =
+  | "ok"
+  | "already_resolving"
+  | "already_resolved"
+  | "self_mode_requires_agent"
+  | "missing_target_channel";
+
+const COMMENT_CRYSTALLIZE_MODES: readonly CommentCrystallizeMode[] = [
+  "auto_delegate",
+  "explicit_target",
+  "self_crystallize",
+];
+const COMMENT_CRYSTALLIZE_REJECTS: readonly CommentCrystallizeRejectCode[] = [
+  "ok",
+  "already_resolving",
+  "already_resolved",
+  "self_mode_requires_agent",
+  "missing_target_channel",
+];
+const COMMENT_CRYSTALLIZE_STATUSES = ["open", "resolving", "resolved"] as const;
+
+export interface CommentCrystallizeDecision {
+  readonly allowed: boolean;
+  readonly rejectCode: CommentCrystallizeRejectCode;
+  readonly nextStatus: (typeof COMMENT_CRYSTALLIZE_STATUSES)[number];
+  readonly postsTriggerMessage: boolean;
+  readonly needsLaunch: boolean;
+  readonly selectsPeerResolver: boolean;
+}
+
+export function commentCrystallizeTransition(i: {
+  readonly currentStatus: "open" | "resolving" | "resolved";
+  readonly callerIsAgent: boolean;
+  readonly mode: CommentCrystallizeMode;
+  readonly hasPeerResolver: boolean;
+  readonly targetIsAutoOrUnaddressed: boolean;
+  readonly hasTargetChannel: boolean;
+}): CommentCrystallizeDecision {
+  const statusCode = i.currentStatus === "resolving" ? 1 : i.currentStatus === "resolved" ? 2 : 0;
+  const modeCode = Math.max(0, COMMENT_CRYSTALLIZE_MODES.indexOf(i.mode));
+  const raw = mbt.comment_crystallize_transition(
+    statusCode,
+    Boolean(i.callerIsAgent),
+    modeCode,
+    Boolean(i.hasPeerResolver),
+    Boolean(i.targetIsAutoOrUnaddressed),
+    Boolean(i.hasTargetChannel),
+  ) as {
+    allowed: boolean;
+    reject_code: number;
+    next_status: number;
+    posts_trigger_message: boolean;
+    needs_launch: boolean;
+    selects_peer_resolver: boolean;
+  };
+  return {
+    allowed: Boolean(raw.allowed),
+    rejectCode: COMMENT_CRYSTALLIZE_REJECTS[raw.reject_code] ?? "already_resolving",
+    nextStatus: COMMENT_CRYSTALLIZE_STATUSES[raw.next_status] ?? i.currentStatus,
+    postsTriggerMessage: Boolean(raw.posts_trigger_message),
+    needsLaunch: Boolean(raw.needs_launch),
+    selectsPeerResolver: Boolean(raw.selects_peer_resolver),
+  };
 }
 
 // --- Unified Block Stream Monotonic Semilattice (`block_stream_v1`) ---
@@ -3409,31 +3743,48 @@ export type MemoryOrganizerRunEligibility =
   | "skip_already_current"
   | "defer_in_flight"
   | "defer_active_churn"
+  | "defer_cooldown"
   | "run_organizer";
 const MEMORY_ORGANIZER_RUN_ELIGIBILITIES: readonly MemoryOrganizerRunEligibility[] = [
   "skip_already_current",
   "defer_in_flight",
   "defer_active_churn",
+  "defer_cooldown",
   "run_organizer",
 ];
 
-export type MemoryOrganizerActionKind = "skip" | "update_section" | "create_page";
+export type MemoryOrganizerActionKind = "skip" | "update_page" | "create_page" | "apply_sections";
 const MEMORY_ORGANIZER_ACTION_CODES: Record<MemoryOrganizerActionKind, number> = {
   skip: 0,
-  update_section: 1,
+  update_page: 1,
   create_page: 2,
+  apply_sections: 3,
 };
 
 export type MemoryOrganizerActionGate =
   | "noop_skip"
   | "reject_invalid"
-  | "apply_update_section"
-  | "apply_create_page";
+  | "reconcile_page"
+  | "apply_create_page"
+  | "apply_reconcile_sections";
 const MEMORY_ORGANIZER_ACTION_GATES: readonly MemoryOrganizerActionGate[] = [
   "noop_skip",
   "reject_invalid",
-  "apply_update_section",
+  "reconcile_page",
   "apply_create_page",
+  "apply_reconcile_sections",
+];
+
+export type MemoryOrganizerCreateGuard =
+  | "block_invalid_parent"
+  | "block_root_drift"
+  | "block_duplicate_page"
+  | "allow_create";
+const MEMORY_ORGANIZER_CREATE_GUARDS: readonly MemoryOrganizerCreateGuard[] = [
+  "block_invalid_parent",
+  "block_root_drift",
+  "block_duplicate_page",
+  "allow_create",
 ];
 
 export function memoryOrganizerWriteGuard(i: {
@@ -3457,16 +3808,24 @@ export function memoryOrganizerRunEligibility(i: {
   readonly hasNewMessages: boolean;
   readonly quietElapsedMs: number;
   readonly quietThresholdMs: number;
+  readonly cooldownElapsedMs: number;
+  readonly cooldownMs: number;
   readonly hasInFlight: boolean;
+  readonly hasActiveAgent: boolean;
   readonly watermarkCurrent: boolean;
 }): MemoryOrganizerRunEligibility {
   const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.quietElapsedMs)));
   const threshold = Math.max(0, Math.min(86_400_000, Math.trunc(i.quietThresholdMs)));
+  const cooldownElapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.cooldownElapsedMs)));
+  const cooldown = Math.max(0, Math.min(86_400_000, Math.trunc(i.cooldownMs)));
   const code = mbt.memory_organizer_run_eligibility(
     i.hasNewMessages,
     i64(elapsed),
     i64(threshold),
+    i64(cooldownElapsed),
+    i64(cooldown),
     i.hasInFlight,
+    i.hasActiveAgent,
     i.watermarkCurrent,
   );
   return MEMORY_ORGANIZER_RUN_ELIGIBILITIES[code] ?? "skip_already_current";
@@ -3475,18 +3834,33 @@ export function memoryOrganizerRunEligibility(i: {
 export function memoryOrganizerActionGate(i: {
   readonly action: MemoryOrganizerActionKind;
   readonly hasTargetPage: boolean;
-  readonly hasSectionId: boolean;
+  readonly hasSectionUpdates: boolean;
   readonly hasTitle: boolean;
   readonly hasNonEmptyBody: boolean;
 }): MemoryOrganizerActionGate {
   const code = mbt.memory_organizer_action_gate(
     MEMORY_ORGANIZER_ACTION_CODES[i.action],
     i.hasTargetPage,
-    i.hasSectionId,
+    i.hasSectionUpdates,
     i.hasTitle,
     i.hasNonEmptyBody,
   );
   return MEMORY_ORGANIZER_ACTION_GATES[code] ?? "reject_invalid";
+}
+
+export function memoryOrganizerCreateGuard(i: {
+  readonly hasParentId: boolean;
+  readonly parentValidAndCompatible: boolean;
+  readonly spaceHasHierarchy: boolean;
+  readonly hasDuplicatePage: boolean;
+}): MemoryOrganizerCreateGuard {
+  const code = mbt.memory_organizer_create_guard(
+    i.hasParentId,
+    i.parentValidAndCompatible,
+    i.spaceHasHierarchy,
+    i.hasDuplicatePage,
+  );
+  return MEMORY_ORGANIZER_CREATE_GUARDS[code] ?? "block_invalid_parent";
 }
 
 // --- Space Memory Dream scheduling & proposal apply guardrails ---
@@ -3592,6 +3966,68 @@ export function memoryDreamProposalGuard(i: {
   return MEMORY_DREAM_PROPOSAL_GUARDS[code] ?? "block_unauthorized";
 }
 
+// --- Memory anti-bloat hard gates ---
+
+export type MemoryNornAutoRetireDecision = "keep" | "defer_human" | "auto_retire";
+
+const MEMORY_NORN_AUTO_RETIRE_DECISIONS: readonly MemoryNornAutoRetireDecision[] = [
+  "keep",
+  "defer_human",
+  "auto_retire",
+];
+
+export function memoryNornAutoRetireDecision(i: {
+  readonly isPageProgram: boolean;
+  readonly stateCompleted: boolean;
+  readonly hasStopOrError: boolean;
+  readonly sourceMatches: boolean;
+  readonly isGovernance: boolean;
+  readonly agentSuggestOnly: boolean;
+  readonly elapsedMs: number;
+  readonly graceMs: number;
+}): MemoryNornAutoRetireDecision {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.elapsedMs)));
+  const grace = Math.max(0, Math.min(604_800_000, Math.trunc(i.graceMs)));
+  const code = mbt.memory_norn_auto_retire_decision(
+    i.isPageProgram,
+    i.stateCompleted,
+    i.hasStopOrError,
+    i.sourceMatches,
+    i.isGovernance,
+    i.agentSuggestOnly,
+    i64(elapsed),
+    i64(grace),
+  );
+  return MEMORY_NORN_AUTO_RETIRE_DECISIONS[code] ?? "keep";
+}
+
+export type MemoryPageWriteBudgetDecision = "allow" | "allow_with_warning" | "block_growth";
+
+const MEMORY_PAGE_WRITE_BUDGET_DECISIONS: readonly MemoryPageWriteBudgetDecision[] = [
+  "allow",
+  "allow_with_warning",
+  "block_growth",
+];
+
+export function memoryPageWriteBudgetDecision(i: {
+  readonly principalIsAgent: boolean;
+  readonly pageNetGrew: boolean;
+  readonly pageAfterOverHard: boolean;
+  readonly pageGrowthSignificant: boolean;
+  readonly sectionHardGrowth: boolean;
+  readonly softWarn: boolean;
+}): MemoryPageWriteBudgetDecision {
+  const code = mbt.memory_page_write_budget_decision(
+    i.principalIsAgent,
+    i.pageNetGrew,
+    i.pageAfterOverHard,
+    i.pageGrowthSignificant,
+    i.sectionHardGrowth,
+    i.softWarn,
+  );
+  return MEMORY_PAGE_WRITE_BUDGET_DECISIONS[code] ?? "allow";
+}
+
 // --- Mobile Tab Dock Mutual-Exclusion Algebra ---
 
 export type MobileDockShellKind = "browser" | "ios" | "desktop_or_android";
@@ -3692,6 +4128,9 @@ export interface IosThermalRuntimePlan {
   readonly allowHttpHistoryPoll: boolean;
   readonly allowComposerHintRotation: boolean;
   readonly streamCoalesceMs: number;
+  readonly wsPacketCoalesceMs: number;
+  readonly hubPresenceDigestMs: number;
+  readonly allowBackgroundPrefetch: boolean;
   readonly allowBackdropBlur: boolean;
   readonly allowDecorativeIdleAnimation: boolean;
 }
@@ -3713,6 +4152,9 @@ export function iosThermalRuntimePolicy(i: {
     allow_http_history_poll: boolean;
     allow_composer_hint_rotation: boolean;
     stream_coalesce_ms: number;
+    ws_packet_coalesce_ms: number;
+    hub_presence_digest_ms: number;
+    allow_background_prefetch: boolean;
     allow_backdrop_blur: boolean;
     allow_decorative_idle_animation: boolean;
   };
@@ -3721,7 +4163,648 @@ export function iosThermalRuntimePolicy(i: {
     allowHttpHistoryPoll: raw.allow_http_history_poll,
     allowComposerHintRotation: raw.allow_composer_hint_rotation,
     streamCoalesceMs: raw.stream_coalesce_ms,
+    wsPacketCoalesceMs: raw.ws_packet_coalesce_ms,
+    hubPresenceDigestMs: raw.hub_presence_digest_ms,
+    allowBackgroundPrefetch: raw.allow_background_prefetch,
     allowBackdropBlur: raw.allow_backdrop_blur,
     allowDecorativeIdleAnimation: raw.allow_decorative_idle_animation,
+  };
+}
+
+export interface HubMobileFanoutPlan {
+  readonly deliverUnfocusedPresence: boolean;
+  readonly deliverMessageUpdate: boolean;
+  readonly deliverObservableEvent: boolean;
+  readonly digestIntervalMs: number;
+}
+
+export function iosHubMobileFanoutPolicy(i: {
+  readonly isMobile: boolean;
+  readonly hasFocusedChannel: boolean;
+  readonly sameChannel: boolean;
+  readonly isEditOnlyUpdate: boolean;
+  readonly isUserAttentionEvent: boolean;
+}): HubMobileFanoutPlan {
+  const raw = mbt.ios_hub_mobile_fanout_policy(
+    i.isMobile,
+    i.hasFocusedChannel,
+    i.sameChannel,
+    i.isEditOnlyUpdate,
+    i.isUserAttentionEvent,
+  ) as {
+    deliver_unfocused_presence: boolean;
+    deliver_message_update: boolean;
+    deliver_observable_event: boolean;
+    digest_interval_ms: number;
+  };
+  return {
+    deliverUnfocusedPresence: raw.deliver_unfocused_presence,
+    deliverMessageUpdate: raw.deliver_message_update,
+    deliverObservableEvent: raw.deliver_observable_event,
+    digestIntervalMs: raw.digest_interval_ms,
+  };
+}
+
+// --- Unidirectional IFC-DSL Kernel & Pure Reducers ---
+
+export interface IfcDocState {
+  readonly authoredBodyHash: bigint;
+  readonly pendingOpCount: number;
+  readonly activeTicketId: bigint;
+  readonly committedBodyHash: bigint;
+  readonly committedVersion: bigint;
+  readonly settledOpCount: number;
+  readonly previewBodyHash: bigint;
+  readonly warmupVersion: bigint;
+  readonly ackedHintSeq: bigint;
+  readonly runtimeChipTag: number;
+  readonly lowBranchFlag: boolean;
+  readonly imeCandidateHash: bigint;
+}
+
+export interface IfcStepOutcome {
+  readonly next: IfcDocState;
+  readonly writePlanKind: "no_write" | "atomic_commit_plan";
+  readonly planBodyHash: bigint;
+  readonly planVersion: bigint;
+  readonly planSettledCount: number;
+}
+
+function toMbtIfcState(s: IfcDocState) {
+  return {
+    authored_body_hash: bi64(s.authoredBodyHash),
+    pending_op_count: nat(s.pendingOpCount),
+    active_ticket_id: bi64(s.activeTicketId),
+    committed_body_hash: bi64(s.committedBodyHash),
+    committed_version: bi64(s.committedVersion),
+    settled_op_count: nat(s.settledOpCount),
+    preview_body_hash: bi64(s.previewBodyHash),
+    warmup_version: bi64(s.warmupVersion),
+    acked_hint_seq: bi64(s.ackedHintSeq),
+    runtime_chip_tag: int(s.runtimeChipTag),
+    low_branch_flag: s.lowBranchFlag,
+    ime_candidate_hash: bi64(s.imeCandidateHash),
+  };
+}
+
+function fromMbtIfcOutcome(raw: {
+  next: {
+    authored_body_hash: bigint;
+    pending_op_count: number;
+    active_ticket_id: bigint;
+    committed_body_hash: bigint;
+    committed_version: bigint;
+    settled_op_count: number;
+    preview_body_hash: bigint;
+    warmup_version: bigint;
+    acked_hint_seq: bigint;
+    runtime_chip_tag: number;
+    low_branch_flag: boolean;
+    ime_candidate_hash: bigint;
+  };
+  write_plan_kind: number;
+  plan_body_hash: bigint;
+  plan_version: bigint;
+  plan_settled_count: number;
+}): IfcStepOutcome {
+  return {
+    next: {
+      authoredBodyHash: raw.next.authored_body_hash,
+      pendingOpCount: raw.next.pending_op_count,
+      activeTicketId: raw.next.active_ticket_id,
+      committedBodyHash: raw.next.committed_body_hash,
+      committedVersion: raw.next.committed_version,
+      settledOpCount: raw.next.settled_op_count,
+      previewBodyHash: raw.next.preview_body_hash,
+      warmupVersion: raw.next.warmup_version,
+      ackedHintSeq: raw.next.acked_hint_seq,
+      runtimeChipTag: raw.next.runtime_chip_tag,
+      lowBranchFlag: raw.next.low_branch_flag,
+      imeCandidateHash: raw.next.ime_candidate_hash,
+    },
+    writePlanKind: raw.write_plan_kind === 1 ? "atomic_commit_plan" : "no_write",
+    planBodyHash: raw.plan_body_hash,
+    planVersion: raw.plan_version,
+    planSettledCount: raw.plan_settled_count,
+  };
+}
+
+export const ifcDslApplyAuthoredOp = (
+  state: IfcDocState,
+  opBodyHash: bigint,
+  opCommitNow: boolean,
+): IfcStepOutcome =>
+  fromMbtIfcOutcome(
+    mbt.ifc_dsl_apply_authored_op(toMbtIfcState(state), bi64(opBodyHash), opCommitNow) as Parameters<typeof fromMbtIfcOutcome>[0],
+  );
+
+export const ifcDslApplyVerifiedCheckpoint = (
+  state: IfcDocState,
+  checkpointBodyHash: bigint,
+  checkpointVersion: bigint,
+  checkpointSettledCount: number,
+): IfcStepOutcome =>
+  fromMbtIfcOutcome(
+    mbt.ifc_dsl_apply_verified_checkpoint(
+      toMbtIfcState(state),
+      bi64(checkpointBodyHash),
+      bi64(checkpointVersion),
+      nat(checkpointSettledCount),
+    ) as Parameters<typeof fromMbtIfcOutcome>[0],
+  );
+
+export const ifcDslIngestHistoryWarmup = (
+  state: IfcDocState,
+  pageBodyHash: bigint,
+  pageVersion: bigint,
+): IfcStepOutcome =>
+  fromMbtIfcOutcome(
+    mbt.ifc_dsl_ingest_history_warmup(toMbtIfcState(state), bi64(pageBodyHash), bi64(pageVersion)) as Parameters<typeof fromMbtIfcOutcome>[0],
+  );
+
+export const ifcDslIngestPersistenceAck = (
+  state: IfcDocState,
+  ackSeq: bigint,
+): IfcStepOutcome =>
+  fromMbtIfcOutcome(
+    mbt.ifc_dsl_ingest_persistence_ack(toMbtIfcState(state), bi64(ackSeq)) as Parameters<typeof fromMbtIfcOutcome>[0],
+  );
+
+export const ifcDslIngestRuntimeProjection = (
+  state: IfcDocState,
+  chipTag: number,
+  branchFlag: boolean,
+  candidateHash: bigint,
+): IfcStepOutcome =>
+  fromMbtIfcOutcome(
+    mbt.ifc_dsl_ingest_runtime_projection(
+      toMbtIfcState(state),
+      int(chipTag),
+      branchFlag,
+      bi64(candidateHash),
+    ) as Parameters<typeof fromMbtIfcOutcome>[0],
+  );
+
+export type IfcOpDisposition =
+  | "unsettled"
+  | "applied"
+  | "rebased_and_applied"
+  | "discarded_by_user"
+  | "rejected_needs_rebase";
+
+const OP_DISPOSITION_TO_CODE: Record<IfcOpDisposition, number> = {
+  unsettled: 0,
+  applied: 1,
+  rebased_and_applied: 2,
+  discarded_by_user: 3,
+  rejected_needs_rebase: 4,
+};
+
+export const ifcOpFifoCanCommit = (
+  hasPrev: boolean,
+  prevDisposition: IfcOpDisposition,
+): boolean => mbt.ifc_op_fifo_can_commit(hasPrev, OP_DISPOSITION_TO_CODE[prevDisposition]);
+
+const OP_REPLAY_ACTIONS = ["idempotent_ack_skip", "drop_discarded", "keep_pending"] as const;
+
+export const ifcOpLedgerReplayDecision = (i: {
+  readonly opDisposition: IfcOpDisposition;
+  readonly higherSeqSettled: boolean;
+  readonly undoOccurredLater: boolean;
+}): (typeof OP_REPLAY_ACTIONS)[number] =>
+  OP_REPLAY_ACTIONS[
+    mbt.ifc_op_ledger_replay_decision(
+      OP_DISPOSITION_TO_CODE[i.opDisposition],
+      i.higherSeqSettled,
+      i.undoOccurredLater,
+    )
+  ] ?? "keep_pending";
+
+export const ifcRebaseInsertPos = (
+  localPos: number,
+  remotePos: number,
+  remoteLen: number,
+): number => mbt.ifc_rebase_insert_pos(nat(localPos), nat(remotePos), nat(remoteLen));
+
+const ANCHOR_DECISIONS = ["apply_at_anchor", "wait_causal_gap", "orphaned_pending"] as const;
+
+export const ifcResolveAnchorDecision = (i: {
+  readonly predecessorDiscarded: boolean;
+  readonly anchorItemLive: boolean;
+  readonly hasCausalDiff: boolean;
+  readonly contextUniqueAndMatched: boolean;
+  readonly targetSpanOverlapped: boolean;
+}): (typeof ANCHOR_DECISIONS)[number] =>
+  ANCHOR_DECISIONS[
+    mbt.ifc_resolve_anchor_decision(
+      i.predecessorDiscarded,
+      i.anchorItemLive,
+      i.hasCausalDiff,
+      i.contextUniqueAndMatched,
+      i.targetSpanOverlapped,
+    )
+  ] ?? "orphaned_pending";
+
+const LIVE_ANCHOR_REBASE_MODES = ["insert_at_mapped_caret", "replace_intact_selection"] as const;
+
+export const ifcLiveAnchorRebaseMode = (i: {
+  readonly isSelection: boolean;
+  readonly anchorIntact: boolean;
+  readonly textUnchanged: boolean;
+}): (typeof LIVE_ANCHOR_REBASE_MODES)[number] =>
+  LIVE_ANCHOR_REBASE_MODES[
+    mbt.ifc_live_anchor_rebase_mode(
+      i.isSelection,
+      i.anchorIntact,
+      i.textUnchanged,
+    )
+  ] ?? "insert_at_mapped_caret";
+
+const LIVE_TOKEN_PIN_VERDICTS = [
+  "allow_pinned_replace",
+  "reject_deleted_item",
+  "reject_collapsed_or_invalid_span",
+  "reject_item_identity_mismatch",
+  "reject_trigger_text_mismatch",
+] as const;
+
+export const ifcValidateLiveTokenPin = (i: {
+  readonly itemDeleted: boolean;
+  readonly startPos: number;
+  readonly endPos: number;
+  readonly firstItemMatches: boolean;
+  readonly triggerTextMatches: boolean;
+}): (typeof LIVE_TOKEN_PIN_VERDICTS)[number] =>
+  LIVE_TOKEN_PIN_VERDICTS[
+    mbt.ifc_validate_live_token_pin(
+      i.itemDeleted,
+      nat(i.startPos),
+      nat(i.endPos),
+      i.firstItemMatches,
+      i.triggerTextMatches,
+    )
+  ] ?? "reject_deleted_item";
+
+export type IfcImePhase = "idle" | "composing" | "uncertain_candidate";
+export type IfcImeEventKind =
+  | "composition_start"
+  | "composition_update"
+  | "composition_end"
+  | "composition_cancel"
+  | "independent_trusted_confirm"
+  | "blur";
+
+const IME_PHASE_TO_CODE: Record<IfcImePhase, number> = {
+  idle: 0,
+  composing: 1,
+  uncertain_candidate: 2,
+};
+const IME_CODE_TO_PHASE: readonly IfcImePhase[] = ["idle", "composing", "uncertain_candidate"];
+const IME_EVENT_TO_CODE: Record<IfcImeEventKind, number> = {
+  composition_start: 0,
+  composition_update: 1,
+  composition_end: 2,
+  composition_cancel: 3,
+  independent_trusted_confirm: 4,
+  blur: 5,
+};
+
+export interface IfcImeState {
+  readonly phase: IfcImePhase;
+  readonly sessionId: number;
+  readonly sessionCommitted: boolean;
+  readonly hasCandidate: boolean;
+}
+
+export interface IfcImeReduceResult {
+  readonly next: IfcImeState;
+  readonly emitWrite: boolean;
+}
+
+export function ifcImeReduce(
+  prev: IfcImeState,
+  event: {
+    readonly kind: IfcImeEventKind;
+    readonly isTrusted: boolean;
+    readonly isComposing: boolean;
+    readonly hasData: boolean;
+    readonly hasUserFocusGesture: boolean;
+  },
+): IfcImeReduceResult {
+  const raw = mbt.ifc_ime_reduce(
+    IME_PHASE_TO_CODE[prev.phase],
+    nat(prev.sessionId),
+    prev.sessionCommitted,
+    prev.hasCandidate,
+    IME_EVENT_TO_CODE[event.kind],
+    event.isTrusted,
+    event.isComposing,
+    event.hasData,
+    event.hasUserFocusGesture,
+  ) as {
+    next_phase: number;
+    next_session_id: number;
+    next_session_committed: boolean;
+    next_has_candidate: boolean;
+    emit_write: boolean;
+  };
+  return {
+    next: {
+      phase: IME_CODE_TO_PHASE[raw.next_phase] ?? "idle",
+      sessionId: raw.next_session_id,
+      sessionCommitted: raw.next_session_committed,
+      hasCandidate: raw.next_has_candidate,
+    },
+    emitWrite: raw.emit_write,
+  };
+}
+
+export const ifcHistoryRowMergeDecision = (i: {
+  readonly heldRecalled: boolean;
+  readonly incomingRecalled: boolean;
+  readonly heldVersion: number;
+  readonly incomingVersion: number;
+  readonly heldEditedAt: number;
+  readonly incomingEditedAt: number;
+}): "keep_held" | "take_incoming" =>
+  mbt.ifc_history_row_merge_decision(
+    i.heldRecalled,
+    i.incomingRecalled,
+    i64(Math.max(0, i.heldVersion)),
+    i64(Math.max(0, i.incomingVersion)),
+    i64(Math.max(0, i.heldEditedAt)),
+    i64(Math.max(0, i.incomingEditedAt)),
+  ) === 1
+    ? "take_incoming"
+    : "keep_held";
+
+export const ifcStreamPersistedMergeDecision = (i: {
+  readonly hasLocal: boolean;
+  readonly localEntity: number;
+  readonly localLive: number;
+  readonly hasExplicitEntity: boolean;
+  readonly incomingEntity: number;
+  readonly isTombstone: boolean;
+}): "ignore_stale" | "apply_persisted" =>
+  mbt.ifc_stream_persisted_merge_decision(
+    i.hasLocal,
+    i64(Math.max(0, i.localEntity)),
+    i64(Math.max(0, i.localLive)),
+    i.hasExplicitEntity,
+    i64(Math.max(0, i.incomingEntity)),
+    i.isTombstone,
+  ) === 1
+    ? "apply_persisted"
+    : "ignore_stale";
+
+// --- Desktop auto-updater lifecycle algebra ---
+
+const DESKTOP_UPDATER_INIT_PHASES = ["uninit", "initializing", "ready", "disabled"] as const;
+const DESKTOP_UPDATER_INIT_PHASE_CODES: Record<(typeof DESKTOP_UPDATER_INIT_PHASES)[number], number> = {
+  uninit: 0,
+  initializing: 1,
+  ready: 2,
+  disabled: 3,
+};
+const DESKTOP_UPDATER_INIT_EVENT_CODES = {
+  begin_init: 0,
+  init_succeeded: 1,
+  init_failed: 2,
+  init_aborted_quitting: 3,
+} as const;
+const DESKTOP_UPDATER_STATUSES = [
+  "idle",
+  "checking",
+  "available",
+  "downloading",
+  "downloaded",
+  "installing",
+  "not-available",
+  "error",
+  "disabled",
+] as const;
+const DESKTOP_UPDATER_STATUS_CODES: Record<(typeof DESKTOP_UPDATER_STATUSES)[number], number> = {
+  idle: 0,
+  checking: 1,
+  available: 2,
+  downloading: 3,
+  downloaded: 4,
+  installing: 5,
+  "not-available": 6,
+  error: 7,
+  disabled: 8,
+};
+const DESKTOP_UPDATER_CHECK_DECISIONS = [
+  "proceed",
+  "disabled",
+  "already_downloaded",
+  "already_downloading",
+  "already_available",
+  "already_checking",
+] as const;
+const DESKTOP_UPDATER_EVENT_CODES = {
+  update_available: 0,
+  update_not_available: 1,
+  update_downloaded: 2,
+  update_error: 3,
+  install_requested: 4,
+} as const;
+
+export function desktopUpdaterInitStep(i: {
+  readonly initPhase: (typeof DESKTOP_UPDATER_INIT_PHASES)[number];
+  readonly event: keyof typeof DESKTOP_UPDATER_INIT_EVENT_CODES;
+  readonly checksEnabled: boolean;
+  readonly isQuitting: boolean;
+  readonly currentStatus: (typeof DESKTOP_UPDATER_STATUSES)[number];
+}): {
+  readonly nextInitPhase: (typeof DESKTOP_UPDATER_INIT_PHASES)[number];
+  readonly shouldRunSetup: boolean;
+  readonly waitInFlight: boolean;
+  readonly nextStatus: (typeof DESKTOP_UPDATER_STATUSES)[number];
+  readonly statusChanged: boolean;
+} {
+  const raw = mbt.desktop_updater_init_step(
+    DESKTOP_UPDATER_INIT_PHASE_CODES[i.initPhase],
+    DESKTOP_UPDATER_INIT_EVENT_CODES[i.event],
+    i.checksEnabled,
+    i.isQuitting,
+    DESKTOP_UPDATER_STATUS_CODES[i.currentStatus],
+  ) as {
+    next_init_phase: number;
+    should_run_setup: boolean;
+    wait_in_flight: boolean;
+    next_status: number;
+    status_changed: boolean;
+  };
+  return {
+    nextInitPhase: DESKTOP_UPDATER_INIT_PHASES[raw.next_init_phase] ?? "uninit",
+    shouldRunSetup: raw.should_run_setup,
+    waitInFlight: raw.wait_in_flight,
+    nextStatus: DESKTOP_UPDATER_STATUSES[raw.next_status] ?? i.currentStatus,
+    statusChanged: raw.status_changed,
+  };
+}
+
+export function desktopUpdaterCheckAdmission(i: {
+  readonly checksEnabled: boolean;
+  readonly currentStatus: (typeof DESKTOP_UPDATER_STATUSES)[number];
+  readonly checkingInFlight: boolean;
+  readonly manualCheck: boolean;
+}): {
+  readonly decision: (typeof DESKTOP_UPDATER_CHECK_DECISIONS)[number];
+  readonly showManualNotice: boolean;
+  readonly nextChecking: boolean;
+} {
+  const raw = mbt.desktop_updater_check_admission(
+    i.checksEnabled,
+    DESKTOP_UPDATER_STATUS_CODES[i.currentStatus],
+    i.checkingInFlight,
+    i.manualCheck,
+  ) as {
+    decision: number;
+    show_manual_notice: boolean;
+    next_checking: boolean;
+  };
+  return {
+    decision: DESKTOP_UPDATER_CHECK_DECISIONS[raw.decision] ?? "disabled",
+    showManualNotice: raw.show_manual_notice,
+    nextChecking: raw.next_checking,
+  };
+}
+
+export function desktopUpdaterEventStep(i: {
+  readonly event: keyof typeof DESKTOP_UPDATER_EVENT_CODES;
+  readonly manualCheck: boolean;
+  readonly manualDownload: boolean;
+  readonly currentStatus: (typeof DESKTOP_UPDATER_STATUSES)[number];
+}): {
+  readonly nextStatus: (typeof DESKTOP_UPDATER_STATUSES)[number];
+  readonly nextManualCheck: boolean;
+  readonly nextManualDownload: boolean;
+  readonly showRecoveryDialog: boolean;
+  readonly notifyUser: boolean;
+} {
+  const raw = mbt.desktop_updater_event_step(
+    DESKTOP_UPDATER_EVENT_CODES[i.event],
+    i.manualCheck,
+    i.manualDownload,
+    DESKTOP_UPDATER_STATUS_CODES[i.currentStatus],
+  ) as {
+    next_status: number;
+    next_manual_check: boolean;
+    next_manual_download: boolean;
+    show_recovery_dialog: boolean;
+    notify_user: boolean;
+  };
+  return {
+    nextStatus: DESKTOP_UPDATER_STATUSES[raw.next_status] ?? i.currentStatus,
+    nextManualCheck: raw.next_manual_check,
+    nextManualDownload: raw.next_manual_download,
+    showRecoveryDialog: raw.show_recovery_dialog,
+    notifyUser: raw.notify_user,
+  };
+}
+
+// --- Spatial-Region Final-State Rendering & Frame-0 Anchor Conservation ---
+
+export interface TopSpacerAnchorPlan {
+  readonly topSpacerAfterPx: number;
+  readonly scrollTopAfterPx: number;
+  readonly anchorViewportYBeforePx: number;
+  readonly anchorViewportYAfterPx: number;
+  readonly spacerRetained: boolean;
+}
+
+export function timelineTopSpacerAnchorStep(i: {
+  readonly viewportHeightPx: number;
+  readonly contentHeightBeforePx: number;
+  readonly topSpacerBeforePx: number;
+  readonly scrollTopBeforePx: number;
+  readonly anchorDocTopBeforePx: number;
+  readonly prependedHeightPx: number;
+  readonly hasOlderAfter: boolean;
+  readonly alreadyRevealed: boolean;
+  readonly userDrivingScroll: boolean;
+}): TopSpacerAnchorPlan {
+  const viewportX10 = Math.max(10, Math.round(i.viewportHeightPx * 10));
+  const contentBeforeX10 = Math.max(0, Math.round(i.contentHeightBeforePx * 10));
+  const topSpacerBeforeX10 = Math.max(0, Math.round(i.topSpacerBeforePx * 10));
+  const scrollTopBeforeX10 = Math.max(0, Math.round(i.scrollTopBeforePx * 10));
+  const anchorDocTopBeforeX10 = Math.max(0, Math.round(i.anchorDocTopBeforePx * 10));
+  const prependedX10 = Math.max(0, Math.round(i.prependedHeightPx * 10));
+  const raw = mbt.timeline_top_spacer_anchor_step_x10(
+    viewportX10,
+    contentBeforeX10,
+    topSpacerBeforeX10,
+    scrollTopBeforeX10,
+    anchorDocTopBeforeX10,
+    prependedX10,
+    i.hasOlderAfter,
+    i.alreadyRevealed,
+    i.userDrivingScroll,
+  ) as {
+    top_spacer_after_x10: number;
+    scroll_top_after_x10: number;
+    anchor_viewport_y_before_x10: number;
+    anchor_viewport_y_after_x10: number;
+    spacer_retained: boolean;
+  };
+  return {
+    topSpacerAfterPx: raw.top_spacer_after_x10 / 10,
+    scrollTopAfterPx: raw.scroll_top_after_x10 / 10,
+    anchorViewportYBeforePx: raw.anchor_viewport_y_before_x10 / 10,
+    anchorViewportYAfterPx: raw.anchor_viewport_y_after_x10 / 10,
+    spacerRetained: raw.spacer_retained,
+  };
+}
+
+export type BlockRevealAction = "hold_for_deps" | "reveal_final" | "reveal_failed" | "keep_frozen";
+
+const BLOCK_REVEAL_ACTIONS: readonly BlockRevealAction[] = [
+  "hold_for_deps",
+  "reveal_final",
+  "reveal_failed",
+  "keep_frozen",
+];
+
+export interface BlockRevealDecision {
+  readonly action: BlockRevealAction;
+  readonly allowLayoutMutation: boolean;
+  readonly isRealBlockWrite: boolean;
+  readonly nextRevealed: boolean;
+}
+
+export function channelBlockRevealPolicy(i: {
+  readonly alreadyRevealed: boolean;
+  readonly layoutDepsReady: boolean;
+  readonly depFailedOrTimedOut: boolean;
+  readonly isCollapsedDetail: boolean;
+  readonly revealedBlockVersion: number;
+  readonly incomingBlockVersion: number;
+  readonly revealedStreamProgress: number;
+  readonly incomingStreamProgress: number;
+  readonly isManualRetry: boolean;
+}): BlockRevealDecision {
+  const raw = mbt.channel_block_reveal_policy(
+    i.alreadyRevealed,
+    i.layoutDepsReady,
+    i.depFailedOrTimedOut,
+    i.isCollapsedDetail,
+    Math.max(0, Math.trunc(i.revealedBlockVersion)),
+    Math.max(0, Math.trunc(i.incomingBlockVersion)),
+    Math.max(0, Math.trunc(i.revealedStreamProgress)),
+    Math.max(0, Math.trunc(i.incomingStreamProgress)),
+    i.isManualRetry,
+  ) as {
+    action: number;
+    allow_layout_mutation: boolean;
+    is_real_block_write: boolean;
+    next_revealed: boolean;
+  };
+  return {
+    action: BLOCK_REVEAL_ACTIONS[raw.action] ?? "keep_frozen",
+    allowLayoutMutation: raw.allow_layout_mutation,
+    isRealBlockWrite: raw.is_real_block_write,
+    nextRevealed: raw.next_revealed,
   };
 }

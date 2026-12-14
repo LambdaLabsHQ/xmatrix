@@ -371,3 +371,27 @@ test("renderAgentTurnMessage and parseAgentChannelLiveDelivery carry open questi
   );
   assert.doesNotMatch(agentRendered, /Open question card/u, "only human replies trigger open-question settlement hint");
 });
+
+test("reuse harness summons (@antigravity?, @claude reuse:idle/any) stay context on broadcast while preserving explicit @agent:N and @all", () => {
+  const antigravity = { agentName: "antigravity", channelInstanceId: "1" };
+  const codex = { agentName: "codex", channelInstanceId: "2" };
+  for (const body of [
+    "@antigravity? inspect this trace",
+    "@antigravity reuse:idle inspect this trace",
+    "@antigravity reuse:any steer this task",
+    "@auto? inspect this trace",
+  ]) {
+    const message = framed({ body });
+    assert.equal(channelMessageDeliveryIntent(message), "context", body);
+    assert.equal(agentChannelMessageDeliveryIntent(message, antigravity), "context", body);
+    assert.equal(agentChannelMessageDeliveryIntent(message, codex), "context", body);
+    assert.equal(agentChannelMessageRequestsInterrupt(message, antigravity), false, body);
+  }
+  const mixedExplicit = framed({ body: "@antigravity? and @codex:2 compare results" });
+  assert.equal(agentChannelMessageDeliveryIntent(mixedExplicit, codex), "work");
+  assert.equal(agentChannelMessageDeliveryIntent(mixedExplicit, antigravity), "context");
+
+  const mixedBroadcast = framed({ body: "@antigravity? @all sync up" });
+  assert.equal(agentChannelMessageDeliveryIntent(mixedBroadcast, antigravity), "work");
+  assert.equal(agentChannelMessageDeliveryIntent(mixedBroadcast, codex), "work");
+});

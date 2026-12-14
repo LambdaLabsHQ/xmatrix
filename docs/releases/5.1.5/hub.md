@@ -1,0 +1,2 @@
+- **Dual-origin Hub support (`hub.xmatrix.page`).** Pre-mounts `hub.xmatrix.page` with `hub.legacyOrigins` compatibility across auth, OAuth, MCP, and connector webhooks while keeping `xmatrix-hub.xmatrix.sh` active during client rollout.
+- **Client compatibility floor & platform automation.** Raises the minimum app client version to `5.0.2` (returning upgrade guidance for older `.sh`-only clients), enriches TestFlight crash/feedback webhooks and Norn App Store Connect events, and enables autonomous Memory Dream consolidation by default.

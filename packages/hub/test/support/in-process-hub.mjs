@@ -6,7 +6,7 @@ import { mockUserIds, registerWorkerMockUsers } from "../e2e-utils.mjs";
 const IN_PROCESS_CLIENT_COMPATIBILITY_HEADERS = Object.freeze({
   "cf-connecting-ip": "127.0.0.1",
   "x-xmatrix-client-component": "app",
-  "x-xmatrix-client-version": "0.16.698",
+  "x-xmatrix-client-version": "5.0.2",
   "x-xmatrix-client-protocol": "2",
 });
 

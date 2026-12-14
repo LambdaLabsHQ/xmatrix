@@ -4,11 +4,13 @@ import {
   channelDocClampCharSpan,
   channelEditMediaSurfaceState,
   channelEditRowSlotVisible,
-  channelEditSeedFromDisplay,
-  channelEditSurfaceMode,
+  channelEditSeedPlan,
+  channelEditStreamSurfaceMode,
 } from "@xmatrix/core-mbt";
 import {
+  createContext,
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -21,6 +23,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import {
   browserPageOf,
@@ -35,9 +38,9 @@ import {
   messageExternalAppSource,
   nonOperationalMentionRanges,
   onboardingStageOf,
-  parseAgentControlInvocations,
   parseConnectorInvocation,
   parseConnectorReceipt,
+  parseSupersededBlock,
   playableMediaKind,
   quotaRetryOfferId,
   requestReferenceSpans,
@@ -68,16 +71,19 @@ import {
   Paperclip,
   RefreshCw,
 } from "lucide-react";
+import { directMediaLink } from "./attachment-media-type";
+import { hasAttributedQuoteForHref } from "@/components/document/attributed-quote-model";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
 import { useMountScope,useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { isSupportableFailureNotice,supportHandoffCardOf,useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
-import { AttachmentLightbox,ImageGalleryLightbox,LIGHTBOX_BUTTON_CLASS,type GalleryImage } from "./attachment-lightbox";
+import { AttachmentLightbox,ImageGalleryLightbox,isLightboxCopyImageShortcut,LIGHTBOX_BUTTON_CLASS,type GalleryImage } from "./attachment-lightbox";
 import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME,BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -97,8 +103,11 @@ import {
 DocumentComposeContext,GoalCommandReceiptBar
 } from "./document-block-controls";
 import {
-hasNonEmptyDocumentSelection,
-isInlineEditBypassTarget,
+  armPointerDownEditIntent,
+  captureReadCaretAnchor,
+  resolveClickEditCaretTarget,
+  hasNonEmptyDocumentSelection,
+  isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
 import { useBlockEditPrewarmHandlers } from "./use-channel-block-yjs-pool";
 import {
@@ -129,8 +138,9 @@ resolveMessageAttachmentPresentation,
 import { MediaDownloadProgress,MediaPlayer,MessageVideoAttachment } from "./media-player";
 import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import {
-MentionReadMessageScopeProvider,type MentionReadMessageScope
+buildMentionReadMessageScope,MentionReadMessageScopeProvider,type MentionReadMessageScope
 } from "./mention-read-chip";
+import { removeDeclarationFromMarkdown } from "./live-block-invocation-spans";
 import {
 resolvedMessageAttachmentMedia
 } from "./message-attachment-media-store";
@@ -142,6 +152,19 @@ shouldEagerlyResolveMessageAttachment,
 } from "./message-attachment-media-loader";
 import { BlockContextMenu,type BlockContextMenuPoint } from "./block-context-menu";
 import { FlowGitHubFileContext } from "./flow-github-file-embed";
+import {
+  FlowInlineEmbedsProvider,
+  FlowUnplacedEmbeddedCards,
+  useFlowInlineEmbedPortals,
+  type FlowEditInlineEmbedsConfig,
+  type FlowInlineEmbedsContextValue,
+} from "./flow-inline-embeds";
+import { planMessageParagraphEmbeds, type MessageInlineEmbedItems } from "./flow-inline-embeds-model";
+import {
+  createDocumentBlockFoldStore,
+  DocumentBlockFoldProvider,
+  type DocumentBlockFoldStore,
+} from "@/components/document/block-fold-store";
 import { carriesNornBlock, ExecutableBlockSurface, useChannelMessagePrograms } from "./message-program-flow";
 import {
 AttachmentMediaUnavailable,
@@ -164,12 +187,12 @@ import { QuestionnaireMessage,questionnaireMetadata } from "./questionnaire-card
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import {
-  resolveBlockStreamView,
+  resolveBlockStreamProjection,
   resolveLocalBlockCommitBody,
 } from "./channel-block-stream-store";
 import { ChannelBlockStreamContext, useBlockLocalCommit, useBlockStreamEntry } from "./use-channel-live";
 import {
-type InlineRowCursorDescriptor
+type BlockCursorAssignment, type InlineRowCursorDescriptor
 } from "./channel-attention-projection";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
@@ -183,6 +206,8 @@ import {
 collaborativeInkRange,resolveWorkingCursorColor
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
+import { SupersededBlockFold } from "./superseded-block-fold";
+import { evaluateSwipeCommentGesture } from "./swipe-comment-gesture";
 import {
 extractReadingFocusRange,REDUCTION_ANCHOR_COLOR,
 type CollaborativeSelectionRange
@@ -228,10 +253,12 @@ attachmentCopyLabel,messageCopyText
 } from "./timeline-view-model";
 import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf } from "./turn-failure";
 import { StalledTurnNotice } from "./stalled-turn-notice";
+import { ProblemHistory } from "./problem-history";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
-COUNT_CHIP_MATERIAL_CLASS
+  COUNT_CHIP_MATERIAL_CLASS,
+  PLAIN_TEXT_MESSAGE_LENGTH,
 } from "./workspace-shell-constants";
 import { isLongMessageBody } from "./workspace-shell-formatters";
 import {
@@ -309,6 +336,334 @@ export const LiveBlockEditorWithCompose = function LiveBlockEditorWithCompose(
   );
 };
 
+// Each provider belongs to a single timeline item. Its value is the existing
+// memoized assignment, so moving an Agent between blocks updates the two
+// prose surfaces without invalidating either row's identity, actions or media.
+export const RowCursorContext = createContext<BlockCursorAssignment | undefined>(undefined);
+
+function attachedFor(assignment: BlockCursorAssignment | undefined) {
+  return assignment
+    ? collectBlockAttachedCursors(assignment.primaryWorkingCursor, assignment.extraActiveCursors, assignment.parkedCursors)
+    : [];
+}
+
+function RowLiveBlockEditorWithCursors(
+  props: Omit<ComponentProps<typeof LiveBlockEditorWithCompose>, "collaborativeCursor" | "externalCursors"> & {
+    readonly cursorInput: RowProseInput;
+  },
+) {
+  const { cursorInput, ...editorProps } = props;
+  const assignment = use(RowCursorContext);
+  const baseline = useRef<{ active: boolean; body: string } | null>(null);
+  const resolved = useMemo(
+    () => resolveRowCollaborativeCursor(cursorInput, assignment, baseline.current, true),
+    [cursorInput, assignment],
+  );
+  useLayoutEffect(() => {
+    baseline.current = resolved.baseline;
+  }, [resolved]);
+  return <LiveBlockEditorWithCompose {...editorProps} collaborativeCursor={resolved.collaborativeCursor} />;
+}
+
+type RowProseInput = {
+  message: TimelineItem;
+  displayBody: string;
+  writing: boolean;
+  recalled: boolean;
+  editing: boolean;
+  hasCardBody: boolean;
+  remoteEditDraft?: ComponentProps<typeof MessageRow>["remoteEditDraft"];
+  stableReadingFocus?: ReadingFocusDescriptor;
+  readingFocusSpan?: { start: number; end: number };
+  onCursorFlagClick?: ComponentProps<typeof MessageRow>["onCursorFlagClick"];
+  streamActive: boolean;
+  advancing: boolean;
+  content: Parameters<typeof prepareRichMessageContent>[0];
+};
+
+type PreparedProse = ReturnType<typeof prepareRichMessageContent>;
+
+function RowProse({ input, prepared, children }: {
+  input: RowProseInput;
+  prepared?: PreparedProse;
+  children: (body: PreparedProse) => ReactNode;
+}) {
+  const local = usePreparedRowProse(prepared ? undefined : input);
+  return children(prepared ?? local!);
+}
+
+function usePreparedRowProse(input: RowProseInput | undefined) {
+  const assignment = input ? use(RowCursorContext) : undefined;
+  const baseline = useRef<{ active: boolean; body: string } | null>(null);
+  const result = useMemo(() => {
+    if (!input) return undefined;
+    return prepareRowProse(input, assignment, baseline.current);
+  }, [input, assignment]);
+  // The next edit needs the last committed idle text, never a speculative
+  // render. Recording it does not change what is on screen.
+  useLayoutEffect(() => {
+    baseline.current = result?.baseline ?? null;
+  }, [result]);
+  return result?.body;
+}
+
+function resolveRowCollaborativeCursor(
+  input: RowProseInput,
+  assignment: BlockCursorAssignment | undefined,
+  previous: { active: boolean; body: string } | null,
+  includeInEditingSurface = false,
+): {
+  readonly baseline: { active: boolean; body: string };
+  readonly collaborativeCursor: RichMessageCollaborativeCursor | undefined;
+} {
+  const { message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick, streamActive, advancing } = input;
+  const suppressedByEditing = editing && !includeInEditingSurface;
+  const workingCursor = assignment?.primaryWorkingCursor;
+  const extraActiveCursors = assignment?.extraActiveCursors;
+  const parkedCursors = assignment?.parkedCursors;
+  function resolveActiveCursor(): {
+    readonly actorId: string;
+    readonly color: string;
+    readonly actorKind: "agent" | "user";
+    readonly label: string;
+    readonly statusText?: string;
+    readonly liveInstanceId?: string;
+    readonly face?: FaceOf;
+    readonly caretOffset?: number;
+    readonly selectionStart?: number;
+    readonly selectionEnd?: number;
+  } | undefined {
+    if (recalled || suppressedByEditing || hasCardBody) return undefined;
+    if (remoteEditDraft) {
+      const d = remoteEditDraft.draft;
+      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
+      return {
+        actorId: d.actor.id,
+        color: remoteEditDraft.color,
+        actorKind: "user",
+        label: remoteEditDraft.label,
+        statusText: "正在改",
+        face: remoteEditDraft.face,
+        caretOffset: d.caretOffset,
+        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
+      };
+    }
+    if (workingCursor?.showCaret) {
+      const clampedChar = typeof workingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
+        : undefined;
+      return {
+        actorId: workingCursor.actorId,
+        color: workingCursor.color,
+        actorKind: workingCursor.actorKind,
+        label: workingCursor.label,
+        statusText: workingCursor.verbText,
+        liveInstanceId: workingCursor.liveInstanceId,
+        face: workingCursor.face,
+        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
+        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
+          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
+          : {}),
+      };
+    }
+    if (writing && message.senderKind !== "agent") {
+      const actorId = message.senderId ?? message.author;
+      return {
+        actorId,
+        color: resolveWorkingCursorColor({
+          kind: "user",
+          id: actorId,
+          name: message.author,
+        }),
+        actorKind: "user",
+        label: message.author,
+        statusText: "正在写",
+        face: message.face,
+      };
+    }
+    return undefined;
+  }
+  const activeInlineCursor = resolveActiveCursor();
+  const idleBody = writing ? "" : displayBody;
+  const baseline = activeInlineCursor
+    ? { active: true, body: writing && !previous?.active ? "" : previous?.body ?? idleBody }
+    : { active: false, body: idleBody };
+  const activeEditRange = activeInlineCursor && !writing
+    ? collaborativeInkRange(baseline.body, displayBody)
+    : undefined;
+
+  function resolveCollaborativeCursor(): RichMessageCollaborativeCursor | undefined {
+    if (recalled || suppressedByEditing || hasCardBody) return undefined;
+    const cursorBlockId = message.messageId ?? message.id;
+    const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
+      if (typeof cursor.charOffset !== "number") return {};
+      const clamped = channelDocClampCharSpan(
+        displayBody.length,
+        cursor.charOffset,
+        cursor.charEnd ?? cursor.charOffset,
+      );
+      return { editStartOffset: clamped.start, editEndOffset: clamped.end };
+    };
+    const selectionOffsetsOf = (cursor: InlineRowCursorDescriptor) =>
+      typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number"
+        ? { selectionStart: cursor.selectionStart, selectionEnd: cursor.selectionEnd }
+        : {};
+    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      statusText: cursor.verbText,
+      face: cursor.face,
+      liveInstanceId: cursor.liveInstanceId,
+      live: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
+      onFlagClick: onCursorFlagClick
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
+        : undefined,
+    });
+    const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
+      face: cursor.face,
+      live: false,
+      parked: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
+      onFlagClick: onCursorFlagClick
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
+        : undefined,
+    });
+    const passiveWorkingCursor =
+      workingCursor && !workingCursor.showCaret
+        ? workingCursor
+        : undefined;
+    const collectExtras = (primaryKey: string, includePassive: boolean) => {
+      const seenKeys = new Set<string>([primaryKey]);
+      const extras = [];
+      for (const item of extraActiveCursors ?? []) {
+        const key = `${item.actorKind}:${item.actorId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
+      }
+      if (includePassive && passiveWorkingCursor) {
+        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          extras.push(toParkedNode(passiveWorkingCursor));
+        }
+      }
+      for (const item of parkedCursors ?? []) {
+        const key = `${item.actorKind}:${item.actorId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        extras.push(toParkedNode(item));
+      }
+      return extras;
+    };
+    if (activeInlineCursor) {
+      const primaryKey = `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`;
+      const extras = collectExtras(primaryKey, true);
+      return {
+        actorKey: primaryKey,
+        blockId: cursorBlockId,
+        streaming: writing || streamActive || advancing,
+        color: activeInlineCursor.color,
+        actorKind: activeInlineCursor.actorKind,
+        label: activeInlineCursor.label,
+        statusText: activeInlineCursor.statusText,
+        face: activeInlineCursor.face,
+        liveInstanceId: activeInlineCursor.liveInstanceId,
+        live: true,
+        typing: advancing,
+        ...(typeof activeInlineCursor.caretOffset === "number"
+          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
+          : activeEditRange && activeEditRange.end < displayBody.length
+            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
+            : {}),
+        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
+          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
+          : {}),
+        ...(writing ? { statusAriaLabel: "Writing" } : {}),
+        onFlagClick: onCursorFlagClick
+          ? (event) =>
+              onCursorFlagClick(
+                {
+                  actorKind: activeInlineCursor.actorKind,
+                  actorId: activeInlineCursor.actorId,
+                  label: activeInlineCursor.label,
+                  statusText: activeInlineCursor.statusText,
+                  face: activeInlineCursor.face,
+                  color: activeInlineCursor.color,
+                },
+                event,
+              )
+          : undefined,
+        ...(extras.length > 0 ? { extraCursors: extras } : {}),
+      };
+    }
+    if (passiveWorkingCursor) {
+      const extras = collectExtras(
+        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
+        false,
+      );
+      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(
+            displayBody.length,
+            passiveWorkingCursor.charOffset,
+            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
+          )
+        : undefined;
+      const readingAnchor = explicitCharAnchor
+        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
+        : stableReadingFocus
+          && readingFocusSpan
+          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
+          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
+          : {};
+      return {
+        ...toParkedNode(passiveWorkingCursor),
+        ...readingAnchor,
+        ...(extras.length > 0 ? { extraCursors: extras } : {}),
+      };
+    }
+    if (parkedCursors && parkedCursors.length > 0) {
+      const [first, ...rest] = parkedCursors;
+      const firstNode = toParkedNode(first!);
+      return {
+        ...firstNode,
+        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  return {
+    baseline,
+    collaborativeCursor: resolveCollaborativeCursor(),
+  };
+}
+
+function prepareRowProse(
+  input: RowProseInput,
+  assignment: BlockCursorAssignment | undefined,
+  previous: { active: boolean; body: string } | null,
+) {
+  const { baseline, collaborativeCursor } = resolveRowCollaborativeCursor(input, assignment, previous, false);
+  return {
+    baseline,
+    body: prepareRichMessageContent({ ...input.content, collaborativeCursor }),
+  };
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -340,21 +695,21 @@ export const MessageRow = memo(function MessageRow({
   onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
-  workingCursor,
-  extraActiveCursors,
   collaborativeSelections,
   coEditEditorColor,
   coEditBaselineCache,
+  onQuickCommentBlock,
   openReductionAnchors,
   renderInlineCommentSlot,
   onStartInlineComment,
   readingFocus,
-  parkedCursors,
   onCursorFlagClick,
   onJumpToMessage,
   onHandleApprovalInSidePanel,
   turnContinued = false,
+  stalledNoticeState,
   prReviewStates,
+  renderConnectorGroup,
   liveEditActive = false,
   liveEditCaret,
   liveEditInitialBody,
@@ -365,6 +720,7 @@ export const MessageRow = memo(function MessageRow({
   onRequestLiveEdit,
   onPrewarmLiveEdit,
   onCancelLiveEdit,
+  onLiveFocusChange,
   onMergeBlockWithPrevious,
   onMergeBlockWithNext,
   onSelectAllFlowDocument,
@@ -417,16 +773,14 @@ export const MessageRow = memo(function MessageRow({
   onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
-  workingCursor?: InlineRowCursorDescriptor;
-  extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
+  onQuickCommentBlock?: (message: TimelineItem) => void;
   openReductionAnchors?: readonly ReductionAnchorReference[];
   renderInlineCommentSlot?: InlineCommentSlotRenderFn;
   onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
-  parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -434,7 +788,13 @@ export const MessageRow = memo(function MessageRow({
   onJumpToMessage?: (messageId: string, sequence?: number) => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
+  stalledNoticeState?: {
+    readonly settled: boolean;
+    readonly canStop: boolean;
+    readonly resolvedAddress?: string;
+  };
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
+  renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
@@ -455,10 +815,11 @@ export const MessageRow = memo(function MessageRow({
   ) => void;
   onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
-  onMergeBlockWithPrevious?: (currentBody: string) => boolean;
-  onMergeBlockWithNext?: (currentBody: string) => boolean;
+  onLiveFocusChange?: (blockId: string, focused: boolean) => void;
+  onMergeBlockWithPrevious?: (message: TimelineItem, currentBody: string) => boolean;
+  onMergeBlockWithNext?: (message: TimelineItem, currentBody: string) => boolean;
   onSelectAllFlowDocument?: () => boolean;
-  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
+  onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
@@ -524,26 +885,29 @@ export const MessageRow = memo(function MessageRow({
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
   // Unified `block_stream_v1` monotonic lattice + channel-scoped local commit overlay.
-  const blockStreamEntry = useBlockStreamEntry(!liveEditActive ? message.messageId : undefined);
+  // Always subscribed unconditionally: local click/edit UI state MUST NEVER sever or
+  // blank the unidirectional stream projection (`DO -> ChannelBlockStreamStore -> Row`).
+  const blockStreamEntry = useBlockStreamEntry(message.messageId);
   const blockLocalCommit = useBlockLocalCommit(message.messageId);
-  const blockStreamView = resolveBlockStreamView(blockStreamEntry, message.entityVersion);
-  const blockStreamHandoffBody = !blockStreamView
-    && blockStreamEntry?.status === "persisted"
-    && blockStreamEntry.body.length > 0
-    && message.body.length === 0
-    ? blockStreamEntry.body
-    : undefined;
+  const blockStreamProjection = resolveBlockStreamProjection(blockStreamEntry, message);
+  const blockStreamView = blockStreamProjection.view;
+  const persistedStreamOverlayBody = blockStreamProjection.persistedOverlayBody;
   const optimisticCrdtBody = resolveLocalBlockCommitBody(blockLocalCommit, message);
   const rawMessageBody = blockStreamView?.text
-    ?? blockStreamHandoffBody
+    ?? persistedStreamOverlayBody
     ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
     ?? optimisticCrdtBody
     ?? message.body;
   const unifiedStream = useSmoothStreamState(
-    !liveEditActive ? rawMessageBody : undefined,
+    rawMessageBody,
     Boolean(blockStreamView?.streaming),
   );
+  const isActivelyStreaming = writing || blockStreamProjection.streaming || unifiedStream.advancing;
   const messageBody = unifiedStream.text ?? rawMessageBody;
+  const committedDisplayBody = normalizeMessageBodyForDisplay(
+    persistedStreamOverlayBody ?? optimisticCrdtBody ?? message.body,
+    message.senderKind,
+  );
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -552,8 +916,6 @@ export const MessageRow = memo(function MessageRow({
   );
   const nonOperationalRanges = useMemo(() => (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []), [displayBody]);
   const connectorInvocation = useMemo(() => (contextOnly || message.editedAt ? undefined : parseConnectorInvocation(displayBody)),
-    [contextOnly, message.editedAt, displayBody]);
-  const controlInvocations = useMemo(() => (contextOnly || message.editedAt ? [] : parseAgentControlInvocations(displayBody)),
     [contextOnly, message.editedAt, displayBody]);
 
   const nornDelivery = useMemo(() => {
@@ -565,42 +927,40 @@ export const MessageRow = memo(function MessageRow({
       target: invocationTargets?.find(target => target.sourceMention === address) };
   }, [answerFrom, contextOnly, displayBody, invocationTargets, message.editedAt, message.messageId]);
 
-  const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => ({
+  const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => buildMentionReadMessageScope({
+    contextOnly,
+    displayBody,
+    rawBody: message.body,
+    nonOperationalRanges,
+    messageId: message.messageId,
+    own: message.own,
+    sentAt: message.sentAt,
+    editedAt: message.editedAt,
+    sequence: message.sequence,
+    mentionReadStatuses: message.mentionReadStatuses,
+    commandNotices: message.commandNotices,
+    interruptedInstances: message.interruptedInstances,
+    reusedInstances: message.reusedInstances,
     nornDelivery,
-    launches: contextOnly ? [] : agentLaunches,
-    ...(contextOnly || message.editedAt ? {} : { stops: agentStops, stopReceiptsLoaded }),
-    rejections: contextOnly ? [] : invocationRejections,
-    ...(controlInvocations.length ? { controls: controlInvocations } : {}),
-    ...(!contextOnly && message.commandNotices ? { notices: message.commandNotices } : {}),
-    ...(!contextOnly && !message.editedAt && message.interruptedInstances?.length ? { interrupts: message.interruptedInstances } : {}),
-    continuations: contextOnly || message.editedAt ? [] : continuationInvocations,
-    executions: contextOnly ? [] : messageTargetEvidence?.executions,
-    sourceBody: displayBody, nonOperationalRanges, launchStatusUnavailable, onRetryLaunch: onRetryAgentLaunch,
-    ...(!contextOnly && message.own && message.messageId && onLaunchAnyway
-      ? { onLaunchAnyway: (m: string) => onLaunchAnyway(message.messageId!, message.body, m) } : {}),
-    ...(!contextOnly && message.own && onRunCommand ? { onRunCommand } : {}),
-    ...(!contextOnly && !message.editedAt ? { sentAt: message.sentAt } : {}),
-    ...(message.sequence ? { sequence: message.sequence } : {}),
-    ...(message.mentionReadStatuses?.length ? { statuses: message.mentionReadStatuses } : {}),
+    launches: agentLaunches,
+    stops: agentStops,
+    stopReceiptsLoaded,
+    rejections: invocationRejections,
+    continuations: continuationInvocations,
+    executions: messageTargetEvidence?.executions,
+    launchStatusUnavailable,
+    onRetryLaunch: onRetryAgentLaunch,
+    onLaunchAnyway,
+    onRunCommand,
   }), [
     message.mentionReadStatuses, message.sequence, agentLaunches, agentStops, stopReceiptsLoaded, invocationRejections,
-    controlInvocations, message.commandNotices, message.interruptedInstances, continuationInvocations, messageTargetEvidence,
+    message.commandNotices, message.interruptedInstances, message.reusedInstances, continuationInvocations, messageTargetEvidence,
     launchStatusUnavailable, onRetryAgentLaunch, onLaunchAnyway, onRunCommand, contextOnly, displayBody, nonOperationalRanges, nornDelivery,
     message.editedAt, message.own, message.messageId, message.body, message.sentAt,
   ]);
 
   const privateEventOwner = message.senderKind === "app" && message.provenance !== "system_fact"
     && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string";
-  const eventCard = useMemo(() => {
-    if (message.senderKind !== "app" || message.provenance === "system_fact" || privateEventOwner) return undefined;
-    const stored = eventCardOf(message.metadata);
-    if (stored) return stored;
-    if (message.senderId === "app:stripe") {
-      const legacy = legacyStripeEventFacts(message.body);
-      return legacy ? stripeEventWords(legacy).card : undefined;
-    }
-    return legacyConnectorEventCard(message.senderId, message.body);
-  }, [message.senderKind, message.provenance, privateEventOwner, message.senderId, message.metadata, message.body]);
   const githubFact = useMemo(() => {
     const fact = timelineItemGitHubFact(message);
     return fact?.event === "reviewed" || fact?.event === "commented" ? fact : undefined;
@@ -609,6 +969,26 @@ export const MessageRow = memo(function MessageRow({
     const activity = message.recalledAt ? undefined : timelineItemActivity(message);
     return activity?.kind === "work" ? activity : undefined;
   }, [message]);
+  const eventCard = useMemo(() => {
+    if (
+      message.senderKind !== "app"
+      || message.provenance === "system_fact"
+      || privateEventOwner
+      || message.githubSlip
+      || githubFact
+      || workActivity
+    ) return undefined;
+    const stored = eventCardOf(message.metadata);
+    if (stored) return stored;
+    if (message.senderId === "app:stripe") {
+      const legacy = legacyStripeEventFacts(message.body);
+      if (legacy) return stripeEventWords(legacy).card;
+    }
+    return legacyConnectorEventCard(message.senderId, message.body);
+  }, [
+    message.senderKind, message.provenance, privateEventOwner, message.githubSlip,
+    githubFact, workActivity, message.senderId, message.metadata, message.body,
+  ]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
     : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),
@@ -621,7 +1001,8 @@ export const MessageRow = memo(function MessageRow({
   const offlineNotice = signedOutNotice ? null : machineOfflineNoticeOf(hubMetadata);
   const turnFailure = signedOutNotice ? null : turnFailureEvidenceOf(message.metadata);
   const stalledTurn = signedOutNotice || turnFailure ? null : stalledTurnNoticeInfoOf(message.metadata);
-  const quotaRetryId = quotaRetryOfferId(message.metadata);
+  const quotaRetryId = (message.problem?.latest ?? message).problemUpdate?.retryId
+    ?? quotaRetryOfferId(message.problem?.retry?.metadata) ?? quotaRetryOfferId(message.metadata);
   const launchRejection = signedOutNotice || offlineNotice || turnFailure || quotaRetryId
     ? null : launchRejectionNoticeOf(hubMetadata, displayBody);
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
@@ -702,9 +1083,7 @@ export const MessageRow = memo(function MessageRow({
     if (!openAttachment) return;
     s.listen(document, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && openAttachment.kind !== "image") { setOpenAttachment(null); return; }
-      if (openAttachment.kind === "image" && (event.key === "c" || event.key === "C")
-        && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-        if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (openAttachment.kind === "image" && isLightboxCopyImageShortcut(event)) {
         event.preventDefault();
         void stableCopyAttachment(openAttachment);
       }
@@ -814,21 +1193,39 @@ export const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const requestEdit = () => {
+  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
     if (!message.messageId) return;
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
-    const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
-      editSeedBody !== message.body,
-    );
-    onRequestLiveEdit?.(
-      message.messageId,
-      { kind: "end" },
-      seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? message.body : undefined,
-    );
+    // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
+    // refuses active streams unconditionally and preserves persisted DO overlays
+    // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
+    const authoritativeSeedRaw =
+      persistedStreamOverlayBody
+      ?? (remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+      ?? optimisticCrdtBody
+      ?? message.body;
+    const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
+    const seedPlan = channelEditSeedPlan({
+      isWritingNew: writing,
+      isStreamActive: blockStreamProjection.streaming,
+      isSmoothDraining: unifiedStream.advancing,
+      hasPersistedOverlay: persistedStreamOverlayBody !== undefined,
+      hasRemoteDraft: Boolean(remoteEditDraft),
+      seedDiffersFromHistory: editSeedBody !== message.body,
+    });
+    if (seedPlan === "block_entry_streaming") return;
+    if (seedPlan === "seed_from_persisted_overlay") {
+      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, editSeedBody);
+      return;
+    }
+    if (seedPlan === "seed_from_remote_draft") {
+      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, message.body);
+      return;
+    }
+    onRequestLiveEdit?.(message.messageId, caret);
+  };
+
+  const requestEdit = () => {
+    openLiveEditAt({ kind: "end" });
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
@@ -852,7 +1249,7 @@ export const MessageRow = memo(function MessageRow({
   function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return;
-    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [contenteditable='true']")) return;
+    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     event.preventDefault();
     const fromKeyboard = event.clientX === 0 && event.clientY === 0;
@@ -1002,10 +1399,6 @@ export const MessageRow = memo(function MessageRow({
   const subtleSupportOffer = canReportFailure && channel ? (
     <SupportHandoffOffer channelId={channel.id} subtle onHandleInSidePanel={handleThisCardInSidePanel} />
   ) : undefined;
-  const attachedCursors = useMemo(
-    () => (recalled ? [] : collectBlockAttachedCursors(workingCursor, extraActiveCursors, parkedCursors)),
-    [recalled, workingCursor, extraActiveCursors, parkedCursors],
-  );
   const handleAttachedCursorClick = useCallback(
     (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => {
       onCursorFlagClick?.(toCursorFlagActor(cursor), event);
@@ -1013,6 +1406,37 @@ export const MessageRow = memo(function MessageRow({
     [onCursorFlagClick],
   );
   const cursorBlockId = message.messageId ?? message.id;
+  const renderRecovery = (entry: TimelineItem, body: string, retryId?: string): ReactNode => {
+    const metadata = entry.provenance === "system_fact" ? entry.metadata : undefined;
+    const signedOut = harnessSignedOutNoticeOf(metadata);
+    const offline = machineOfflineNoticeOf(metadata);
+    const rejection = launchRejectionNoticeOf(metadata, body);
+    if (retryId && channel) {
+      return <QuotaRetryNotice key={retryId} id={retryId} channelId={channel.id} body={body} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={entry.id === message.problem?.latest.id || entry === message ? subtleSupportOffer : undefined} />;
+    } else if (signedOut) {
+      return (
+        <HarnessSignedOutNotice signedOut={signedOut.signedOut} requestedBy={signedOut.requestedBy}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={onHandleApprovalInSidePanel ? () => onHandleApprovalInSidePanel(entry.messageId) : undefined}
+          onSignedIn={signedOut.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOut.summon!.sourceMessageId, signedOut.summon!.sourceMention))}
+          notice={<RichMessageContent body={body} onOpenInternalAppLink={onOpenInternalAppLink} />} />
+      );
+    } else if (offline) {
+      return (
+        <MachineOfflineNotice offline={offline.offline} sourceMention={offline.summon?.sourceMention}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+          onResend={offline.summon && onResendRefusedSummon && ownsRefusedSummon?.(offline.summon.sourceMessageId)
+            ? () => onResendRefusedSummon(offline.summon!.sourceMessageId, offline.summon!.sourceMention) : undefined} />
+      );
+    } else if (rejection) {
+      return (
+        <LaunchRejectionNotice code={rejection.code} hubBody={rejection.hubBody}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+          onResend={rejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(rejection.summon.sourceMessageId)
+            ? () => onResendRefusedSummon(rejection.summon!.sourceMessageId, rejection.summon!.sourceMention) : undefined} />
+      );
+    }
+    return null;
+  };
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
   if (onboardingStage) {
@@ -1025,7 +1449,7 @@ export const MessageRow = memo(function MessageRow({
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (nornRequest && channel) {
-    const activeCardCursors: NornCardLiveCursor[] = attachedCursors.map((cursor) => ({
+    const activeCardCursors: NornCardLiveCursor[] = (recalled ? [] : attachedFor(use(RowCursorContext))).map((cursor) => ({
       actorKind: cursor.actorKind,
       actorId: cursor.actorId,
       color: cursor.color,
@@ -1033,7 +1457,6 @@ export const MessageRow = memo(function MessageRow({
       verbText: cursor.verbText,
       face: cursor.face,
       liveInstanceId: cursor.liveInstanceId,
-      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: cursor.showCaret,
       onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
     }));
@@ -1056,7 +1479,6 @@ export const MessageRow = memo(function MessageRow({
                 showCaret: cursor.live,
                 face: cursor.face,
                 liveInstanceId: cursor.liveInstanceId,
-                persistedWorkStartedAt: cursor.persistedWorkStartedAt,
               }))}
               onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
             />
@@ -1090,30 +1512,9 @@ export const MessageRow = memo(function MessageRow({
         </div>
       </details>
     );
-  } else if (quotaRetryId && channel) {
-    supportOfferInCard = true;
-    baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={subtleSupportOffer} />;
-  } else if (signedOutNotice) {
-    baseCardBody = (
-      <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-        onSignedIn={signedOutNotice.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOutNotice.summon!.sourceMessageId, signedOutNotice.summon!.sourceMention))}
-        notice={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
-    );
-  } else if (offlineNotice) {
-    baseCardBody = (
-      <MachineOfflineNotice offline={offlineNotice.offline} sourceMention={offlineNotice.summon?.sourceMention}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-        onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
-          ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
-    );
-  } else if (launchRejection) {
-    baseCardBody = (
-      <LaunchRejectionNotice code={launchRejection.code} hubBody={launchRejection.hubBody}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-        onResend={launchRejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(launchRejection.summon.sourceMessageId)
-          ? () => onResendRefusedSummon(launchRejection.summon!.sourceMessageId, launchRejection.summon!.sourceMention) : undefined} />
-    );
+  } else if ((quotaRetryId && channel) || signedOutNotice || offlineNotice || launchRejection) {
+    supportOfferInCard = Boolean(quotaRetryId && channel);
+    baseCardBody = renderRecovery(message.problem?.latest ?? message, displayBody, quotaRetryId);
   } else if (turnFailure) {
     supportOfferInCard = true;
     const upstreamFailure = isUpstreamTurnProblem(turnFailure);
@@ -1128,10 +1529,14 @@ export const MessageRow = memo(function MessageRow({
       <StalledTurnNotice
         info={stalledTurn}
         body={displayBody}
+        foldedNotices={message.foldedStalledNotices}
+        settled={stalledNoticeState?.settled ?? turnContinued}
+        canStop={stalledNoticeState?.canStop ?? false}
+        resolvedAddress={stalledNoticeState?.resolvedAddress}
         spaceId={channel?.spaceId ?? null}
         token={token}
         userId={viewerUserId}
-        actions={supportOffer}
+        footerAction={subtleSupportOffer}
       />
     );
   } else if (eventCard) {
@@ -1170,6 +1575,11 @@ export const MessageRow = memo(function MessageRow({
     baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
   }
 
+  if (baseCardBody && message.problem && message.problem.count > 1) {
+    baseCardBody = <ProblemHistory item={message} renderAction={renderRecovery} standalone={Boolean(signedOutNotice)}
+      spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}>{baseCardBody}</ProblemHistory>;
+  }
+
   const cardBody = supportOffer && !supportOfferInCard ? (
     <div className="app-paper-card space-y-2">
       {baseCardBody ?? <RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />}
@@ -1177,11 +1587,16 @@ export const MessageRow = memo(function MessageRow({
     </div>
   ) : baseCardBody;
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
+  // Only cards draw cursors outside of the prose/live-editor surface.
+  const attachedAssignment = !recalled && hasCardBody && !(nornRequest && channel)
+    ? use(RowCursorContext) : undefined;
+  const attachedCursors = useMemo(() => attachedFor(attachedAssignment), [attachedAssignment]);
   const canCoEditBlock = Boolean(
     isJoined
     && !inPageMargin
     && !recalled
     && !isOutboundPending
+    && !isActivelyStreaming
     && !hasCardBody
     && !workActivity
     && !message.isEvent
@@ -1192,13 +1607,40 @@ export const MessageRow = memo(function MessageRow({
     && message.senderKind !== "app"
     && message.messageId,
   );
+  const parsedReductionRequest = useMemo(
+    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
+    [displayBody, hasCardBody, recalled],
+  );
+  const parsedSupersededBlock = useMemo(
+    () => (!recalled && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
+    [displayBody, hasCardBody, parsedReductionRequest, recalled],
+  );
+  // A comment added while editing must not unmount the editor under the user.
+  const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
+  const isAlwaysLiveSurface = Boolean(
+    canCoEditBlock
+    && !contextOnly
+    && !parsedReductionRequest
+    && !parsedSupersededBlock
+    // Keep reader-only affordances until explicit edit. The persistent
+    // editor does not render passage splits, reference previews or media controls.
+    && displayBody.length <= PLAIN_TEXT_MESSAGE_LENGTH
+    && !(startsWithComments && openReductionAnchors?.length)
+    && !(displayBody.includes("\n\n") && existingInstanceMentionScanner().test(displayBody))
+    && !continuationInvocations?.length
+    && !(displayBody.startsWith("https://") && directMediaLink(displayBody))
+    && !(displayBody.includes("channel:") || (displayBody.includes("page:") && !memoryEmbeds?.length && !pageEdits?.length && !linkedMemory))
+    && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
+    && !carriesNornBlock(displayBody),
+  );
   const editorChunkReady = useLiveBlockEditorReady();
-  // Once a block is already open in edit mode, never forcibly unmount the editor
-  // because an Agent attached liveWork/activity or an outbound pending flag flickered.
-  // Never unmount Read mode into a collapsed loading stub while the editor chunk loads
-  // (proved in `channel_edit_surface_mode`).
+  const wasEditingRef = useRef(false);
+  // Single-state live surface: every co-editable prose block stays mounted as a
+  // live ProseMirror surface (no Read vs Edit mode toggle). Actively streaming
+  // blocks stay on the streaming surface until settled, then transition cleanly
+  // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    liveEditActive
+    (isAlwaysLiveSurface || liveEditActive)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -1206,16 +1648,30 @@ export const MessageRow = memo(function MessageRow({
     && !message.isEvent
     && message.messageId,
   );
+  const editing = channelEditStreamSurfaceMode({
+    editRequested,
+    editorChunkReady,
+    isWritingNew: writing,
+    isStreamActive: blockStreamProjection.streaming,
+    isSmoothDraining: unifiedStream.advancing,
+    wasAlreadyEditing: wasEditingRef.current,
+  }) === "edit";
   useEffect(() => {
-    if (editRequested && !editorChunkReady) {
+    if (editRequested && !editorChunkReady && (!isActivelyStreaming || wasEditingRef.current)) {
       void preloadLiveBlockEditor();
     }
-  }, [editRequested, editorChunkReady]);
-  const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
+  }, [editRequested, editorChunkReady, isActivelyStreaming]);
+  wasEditingRef.current = editing;
+  useEffect(() => {
+    if (liveEditActive && !editing && isActivelyStreaming && message.messageId) {
+      onCancelLiveEdit?.(message.messageId);
+    }
+  }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
   const canEditMessage = canCoEditBlock;
   const canRecallMessage = Boolean(
     !recalled
     && !isOutboundPending
+    && !isActivelyStreaming
     && message.messageId
     && (message.own || canCoEditBlock),
   );
@@ -1232,6 +1688,25 @@ export const MessageRow = memo(function MessageRow({
     if (editing || !tableScrollOffsetsRef.current?.length) return;
     restoreTableScrollOffsets(viewBodyRef.current, tableScrollOffsetsRef.current);
   }, [editing, displayBody]);
+
+  const flowEditIntentKey = message.messageId ? `flow:${message.messageId}` : "";
+
+  const handleProsePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    if (
+      isInlineEditBypassTarget(event.target)
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
+    ) {
+      return;
+    }
+    const anchor = captureReadCaretAnchor(event.currentTarget, displayBody, event.clientX, event.clientY);
+    armPointerDownEditIntent({
+      targetKey: flowEditIntentKey,
+      anchor,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }, event.currentTarget.ownerDocument);
+  };
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
@@ -1255,22 +1730,18 @@ export const MessageRow = memo(function MessageRow({
       isInlineEditBypassTarget(event.target)
       || hasNonEmptyDocumentSelection()
       || Boolean(openReductionAnchors?.some((anchor) => anchor.commentMessageId === "__draft__"))
-      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
     ) return;
+    const resolution = resolveClickEditCaretTarget(
+      flowEditIntentKey,
+      event.currentTarget,
+      displayBody,
+      event.clientX,
+      event.clientY,
+    );
+    if (resolution.action === "abort") return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
-    const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
-      editSeedBody !== message.body,
-    );
-    onRequestLiveEdit?.(
-      message.messageId,
-      { kind: "coords", left: event.clientX, top: event.clientY },
-      seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? message.body : undefined,
-    );
+    openLiveEditAt(resolution.caret);
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -1283,98 +1754,7 @@ export const MessageRow = memo(function MessageRow({
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} onOpenInternalAppLink={onOpenInternalAppLink}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
   ) : undefined, [connectorResults, onOpenInternalAppLink, channel, token]);
-  const activeInlineCursor = useMemo<{
-    readonly actorId: string;
-    readonly color: string;
-    readonly actorKind: "agent" | "user";
-    readonly label: string;
-    readonly statusText?: string;
-    readonly liveInstanceId?: string;
-    readonly persistedWorkStartedAt?: string;
-    readonly face?: FaceOf;
-    readonly caretOffset?: number;
-    readonly selectionStart?: number;
-    readonly selectionEnd?: number;
-  } | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
-    if (remoteEditDraft) {
-      const d = remoteEditDraft.draft;
-      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
-      return {
-        actorId: d.actor.id,
-        color: remoteEditDraft.color,
-        actorKind: "user",
-        label: remoteEditDraft.label,
-        statusText: "正在改",
-        face: remoteEditDraft.face,
-        caretOffset: d.caretOffset,
-        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
-      };
-    }
-    if (workingCursor?.showCaret) {
-      const clampedChar = typeof workingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
-        : undefined;
-      return {
-        actorId: workingCursor.actorId,
-        color: workingCursor.color,
-        actorKind: workingCursor.actorKind,
-        label: workingCursor.label,
-        statusText: workingCursor.verbText,
-        liveInstanceId: workingCursor.liveInstanceId,
-        persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
-        face: workingCursor.face,
-        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
-        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
-          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
-          : {}),
-      };
-    }
-    if (writing && message.senderKind !== "agent") {
-      const actorId = message.senderId ?? message.author;
-      return {
-        actorId,
-        color: resolveWorkingCursorColor({
-          kind: "user",
-          id: actorId,
-          name: message.author,
-        }),
-        actorKind: "user",
-        label: message.author,
-        statusText: "正在写",
-        face: message.face,
-      };
-    }
-    return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
-
-  const [inlineEditBaseline, setInlineEditBaseline] = useState<{
-    readonly active: boolean;
-    readonly baseline: string | undefined;
-    readonly lastIdle: string;
-  }>(() => ({
-    active: Boolean(activeInlineCursor),
-    baseline: activeInlineCursor ? (writing ? "" : displayBody) : undefined,
-    lastIdle: writing ? "" : displayBody,
-  }));
-  const effectiveInlineBaseline = activeInlineCursor
-    ? (inlineEditBaseline.active ? inlineEditBaseline.baseline : (writing ? "" : inlineEditBaseline.lastIdle))
-    : undefined;
-  useLayoutEffect(() => {
-    setInlineEditBaseline((prev) => {
-      if (activeInlineCursor) {
-        if (prev.active) return prev;
-        return { active: true, baseline: writing ? "" : prev.lastIdle, lastIdle: prev.lastIdle };
-      }
-      if (!prev.active && prev.baseline === undefined && prev.lastIdle === displayBody) return prev;
-      return { active: false, baseline: undefined, lastIdle: displayBody };
-    });
-  }, [activeInlineCursor, displayBody, writing]);
-
-  const activeEditRange = activeInlineCursor && !writing
-    ? collaborativeInkRange(effectiveInlineBaseline, displayBody)
-    : undefined;
-  const stableReadingFocus = recalled || editing || hasCardBody || writing ? undefined : readingFocus;
+  const stableReadingFocus = recalled || (editing && !isAlwaysLiveSurface) || hasCardBody || writing ? undefined : readingFocus;
   const readingFocusSpan = useMemo(() => {
     if (!stableReadingFocus) return undefined;
     const explicit = typeof stableReadingFocus.selectionStart === "number"
@@ -1389,7 +1769,7 @@ export const MessageRow = memo(function MessageRow({
   const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
   const coEditTraceEnabled = Boolean(
     !recalled
-    && !editing
+    && (!editing || isAlwaysLiveSurface)
     && !hasCardBody
     && !writing
     && coEditEditorColor
@@ -1423,10 +1803,6 @@ export const MessageRow = memo(function MessageRow({
       kind: "coedit" as const,
     }));
   }, [coEditBaselineBody, coEditEditorColor, coEditTraceEnabled, displayBody, message.editedBy]);
-  const parsedReductionRequest = useMemo(
-    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
-    [displayBody, hasCardBody, recalled],
-  );
   const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
     if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
       return {
@@ -1469,168 +1845,50 @@ export const MessageRow = memo(function MessageRow({
     bodyKey: displayBody,
     renderSlot: renderInlineCommentSlot,
   });
-  const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+  const liveCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
-    if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
     if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
     if (activeReadingSelection) out.push(activeReadingSelection);
     if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
     return out.length > 0 ? out : undefined;
-  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
+  }, [activeReadingSelection, coEditSelections, collaborativeSelections]);
+  const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!anchorSelections?.length) return liveCollaborativeSelections;
+    return liveCollaborativeSelections ? [...anchorSelections, ...liveCollaborativeSelections] : anchorSelections;
+  }, [anchorSelections, liveCollaborativeSelections]);
 
-  const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
-    const cursorBlockId = message.messageId ?? message.id;
-    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      statusText: cursor.verbText,
-      face: cursor.face,
-      liveInstanceId: cursor.liveInstanceId,
-      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
-      live: true,
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
-      face: cursor.face,
-      live: false,
-      parked: true,
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const passiveWorkingCursor =
-      workingCursor && !workingCursor.showCaret
-        ? workingCursor
-        : undefined;
-    const collectExtras = (primaryKey: string, includePassive: boolean) => {
-      const seenKeys = new Set<string>([primaryKey]);
-      const extras = [];
-      for (const item of extraActiveCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
-      }
-      if (includePassive && passiveWorkingCursor) {
-        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          extras.push(toParkedNode(passiveWorkingCursor));
-        }
-      }
-      for (const item of parkedCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(toParkedNode(item));
-      }
-      return extras;
-    };
-    if (activeInlineCursor) {
-      const primaryKey = `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`;
-      const extras = collectExtras(primaryKey, true);
-      return {
-        actorKey: primaryKey,
-        blockId: cursorBlockId,
-        streaming: writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing,
-        color: activeInlineCursor.color,
-        actorKind: activeInlineCursor.actorKind,
-        label: activeInlineCursor.label,
-        statusText: activeInlineCursor.statusText,
-        face: activeInlineCursor.face,
-        liveInstanceId: activeInlineCursor.liveInstanceId,
-        persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
-        live: true,
-        typing: unifiedStream.advancing,
-        ...(typeof activeInlineCursor.caretOffset === "number"
-          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
-          : activeEditRange && activeEditRange.end < displayBody.length
-            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
-            : {}),
-        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
-          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
-          : {}),
-        ...(writing ? { statusAriaLabel: "Writing" } : {}),
-        onFlagClick: onCursorFlagClick
-          ? (event) =>
-              onCursorFlagClick(
-                {
-                  actorKind: activeInlineCursor.actorKind,
-                  actorId: activeInlineCursor.actorId,
-                  label: activeInlineCursor.label,
-                  statusText: activeInlineCursor.statusText,
-                  face: activeInlineCursor.face,
-                  color: activeInlineCursor.color,
-                },
-                event,
-              )
-          : undefined,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (passiveWorkingCursor) {
-      const extras = collectExtras(
-        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
-        false,
-      );
-      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(
-            displayBody.length,
-            passiveWorkingCursor.charOffset,
-            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
-          )
-        : undefined;
-      const readingAnchor = explicitCharAnchor
-        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
-        : stableReadingFocus
-          && readingFocusSpan
-          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
-          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
-          : {};
-      return {
-        ...toParkedNode(passiveWorkingCursor),
-        ...readingAnchor,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (parkedCursors && parkedCursors.length > 0) {
-      const [first, ...rest] = parkedCursors;
-      const firstNode = toParkedNode(first!);
-      return {
-        ...firstNode,
-        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
-      };
-    }
-    return undefined;
-  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
-  const isActivelyStreaming = writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing;
-  const richMessage = useMemo(
-    () => prepareRichMessageContent({
-      body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
-      collapsed: false,
+  const richMessageBody = hasCardBody
+    ? ""
+    : parsedReductionRequest
+      ? parsedReductionRequest.content
+      : parsedSupersededBlock
+        ? parsedSupersededBlock.originalBody
+        : displayBody;
+  const prose = useMemo<RowProseInput>(() => ({
+    message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick,
+    streamActive: Boolean(blockStreamView?.streaming), advancing: unifiedStream.advancing,
+    content: {
+      body: richMessageBody,
       streaming: isActivelyStreaming,
+      streamFadeDurationMs: unifiedStream.fadeDurationMs,
+      streamFadeFloorOffset: unifiedStream.fadeFloorOffset,
       onOpenInternalAppLink,
       connector: connectorInvocation,
       connectorChip,
-      ...(collaborativeCursor ? { collaborativeCursor } : {}),
-      ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
-      ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
-    }),
-    [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
-  );
+      collaborativeSelections: mergedCollaborativeSelections,
+      visualLineBreaks: readInlineComments.visualLineBreaks,
+    },
+  }), [
+    message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick, blockStreamView?.streaming, unifiedStream.advancing,
+    richMessageBody, isActivelyStreaming, unifiedStream.fadeDurationMs, unifiedStream.fadeFloorOffset,
+    onOpenInternalAppLink, connectorInvocation, connectorChip, mergedCollaborativeSelections, readInlineComments.visualLineBreaks,
+  ]);
+  // A row with media also needs the exact set of inline pictures to lay out
+  // remaining attachments. Prepare that body once, sharing the result below.
+  const mediaProse = usePreparedRowProse(message.attachments?.length ? prose : undefined);
   const renderAttachmentRef = useRef(renderAttachment);
   renderAttachmentRef.current = renderAttachment;
   const drawPicture = useCallback((place: number) => {
@@ -1654,31 +1912,143 @@ export const MessageRow = memo(function MessageRow({
     spaceId: programSpaceId ?? undefined, programId: message.messageId, token, userId: viewerUserId,
     enabled: Boolean(editing && programSpaceId && message.messageId),
   });
+  const requestEditRef = useRef<() => void>(() => {});
+  requestEditRef.current = requestEdit;
+  const readScopeWithDeclarationActions = useMemo<MentionReadMessageScope>(() => {
+    if (!canCoEditBlock || editing || recalled || contextOnly || !message.messageId) {
+      return mentionReadMessageScope;
+    }
+    return {
+      ...mentionReadMessageScope,
+      onEditDeclaration: () => {
+        requestEditRef.current();
+      },
+      onRemoveDeclaration: (declarationText: string) => {
+        const current = optimisticCrdtBody ?? displayBody;
+        const nextBody = removeDeclarationFromMarkdown(current, declarationText);
+        if (nextBody === current) return;
+        const trimmed = nextBody.trim();
+        const hasAttachments = Boolean(message.attachments?.length);
+        if (!trimmed && !hasAttachments) {
+          if (canRecallMessage) {
+            onRecall(message);
+          }
+          return;
+        }
+        void onEdit(message, trimmed || nextBody);
+      },
+    };
+  }, [
+    canCoEditBlock,
+    canRecallMessage,
+    contextOnly,
+    displayBody,
+    editing,
+    mentionReadMessageScope,
+    message,
+    onEdit,
+    onRecall,
+    optimisticCrdtBody,
+    recalled,
+  ]);
+  const blockFoldStoreRef = useRef<DocumentBlockFoldStore | null>(null);
+  if (!blockFoldStoreRef.current) {
+    blockFoldStoreRef.current = createDocumentBlockFoldStore();
+  }
+  const blockFoldStore = blockFoldStoreRef.current;
+
+  const inlineEmbedItems = useMemo<MessageInlineEmbedItems>(
+    () => ({
+      memoryEmbeds,
+      pageEdits,
+      ownedGitHubSlips: message.ownedGitHubSlips,
+      ownedConnectorGroups: message.ownedConnectorGroups,
+    }),
+    [memoryEmbeds, message.ownedConnectorGroups, message.ownedGitHubSlips, pageEdits],
+  );
+  // Computed identically across BOTH Read and Edit modes (no `!editing` branch) so inline
+  // Memory windows, PageEdit cards, GitHub slips, and Connector groups never teleport to
+  // the footer or unmount when clicking into a paragraph to edit.
+  const inlineEmbedLayout = useMemo(
+    () => (
+      !recalled && !hasCardBody && channel && message.messageId
+        ? planMessageParagraphEmbeds({
+            body: richMessageBody,
+            ...inlineEmbedItems,
+          })
+        : null
+    ),
+    [
+      channel,
+      hasCardBody,
+      inlineEmbedItems,
+      message.messageId,
+      recalled,
+      richMessageBody,
+    ],
+  );
+  const inlineEmbedsBaseContext = useMemo<Omit<FlowInlineEmbedsContextValue, "getSlotHost"> | undefined>(
+    () => (
+      inlineEmbedLayout && inlineEmbedLayout.orderedSlots.length > 0 && channel && message.messageId
+        ? {
+            channelId: channel.id,
+            messageId: message.messageId,
+            layout: inlineEmbedLayout,
+            items: inlineEmbedItems,
+            prReviewStates,
+            renderConnectorGroup,
+          }
+        : undefined
+    ),
+    [channel, inlineEmbedItems, inlineEmbedLayout, message.messageId, prReviewStates, renderConnectorGroup],
+  );
+  const inlineEmbedPortals = useFlowInlineEmbedPortals(inlineEmbedsBaseContext);
+  const inlineEmbedsContextValue = useMemo<FlowInlineEmbedsContextValue | undefined>(
+    () => (
+      inlineEmbedsBaseContext
+        ? { ...inlineEmbedsBaseContext, getSlotHost: inlineEmbedPortals.getSlotHost }
+        : undefined
+    ),
+    [inlineEmbedPortals.getSlotHost, inlineEmbedsBaseContext],
+  );
+  const editInlineEmbedsConfig = useMemo<FlowEditInlineEmbedsConfig | undefined>(
+    () => (
+      inlineEmbedsBaseContext
+        ? { items: inlineEmbedItems, getSlotHost: inlineEmbedPortals.getSlotHost }
+        : undefined
+    ),
+    [inlineEmbedItems, inlineEmbedPortals.getSlotHost, inlineEmbedsBaseContext],
+  );
+  const footerPageEdits = inlineEmbedLayout ? inlineEmbedLayout.unplacedPageEdits : pageEdits;
+  const footerMemoryEmbeds = inlineEmbedLayout ? inlineEmbedLayout.unplacedMemoryEmbeds : memoryEmbeds;
+  const footerGitHubSlips = inlineEmbedLayout ? inlineEmbedLayout.unplacedGitHubSlips : message.ownedGitHubSlips;
+  const footerConnectorGroups = inlineEmbedLayout ? inlineEmbedLayout.unplacedConnectorGroups : message.ownedConnectorGroups;
   const renderedProseContent = (
-    <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
+    <MentionReadMessageScopeProvider scope={readScopeWithDeclarationActions}>
       <div
         ref={readCommentBodyRef}
         {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
       >
+        <DocumentBlockFoldProvider value={blockFoldStore}>
         <FlowGitHubFileContext.Provider value={readGitHubFile}>
+        <FlowInlineEmbedsProvider value={inlineEmbedsContextValue}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
-            <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
-              ownedNornCards={message.ownedNornCards}
-              allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
-              messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
-              nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
-              renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
-              {richMessage.content}
-            </ExecutableBlockSurface>
-            {channel && token && !contextOnly && !recalled && message.messageId && message.sequence &&
-              connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0) ? (
-              <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-                userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-            ) : null}
+            <RowProse input={prose} prepared={mediaProse}>{(richMessage) => (
+              <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
+                ownedNornCards={message.ownedNornCards}
+                allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
+                messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
+                nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
+                renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
+                {richMessage.content}
+              </ExecutableBlockSurface>
+            )}</RowProse>
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        </FlowInlineEmbedsProvider>
         </FlowGitHubFileContext.Provider>
+        </DocumentBlockFoldProvider>
         {readInlineComments.portals}
       </div>
     </MentionReadMessageScopeProvider>
@@ -1687,10 +2057,51 @@ export const MessageRow = memo(function MessageRow({
   const presentedBody = cardBody ?? (
     orphanCommentId && renderInlineCommentSlot
       ? (renderInlineCommentSlot([orphanCommentId]) ?? renderedProseContent)
-      : renderedProseContent
+      : parsedSupersededBlock
+        ? <SupersededBlockFold parsed={parsedSupersededBlock}>{renderedProseContent}</SupersededBlockFold>
+        : renderedProseContent
   );
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
+  const canSwipeComment = Boolean(
+    onQuickCommentBlock && !editing && !recalled && !hasCardBody && !parsedReductionRequest && !parsedSupersededBlock && message.messageId,
+  );
+  const handleProseTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!canSwipeComment || event.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0]!;
+    swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }, [canSwipeComment]);
+  const handleProseTouchMove = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!swipeStartRef.current || event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    const dx = touch.clientX - swipeStartRef.current.x;
+    const dy = touch.clientY - swipeStartRef.current.y;
+    const result = evaluateSwipeCommentGesture(dx, dy);
+    if (!result.active) {
+      if (Math.abs(dy) > 14) swipeStartRef.current = null;
+      setSwipeState((prev) => (prev ? null : prev));
+      return;
+    }
+    setSwipeState({ offsetPx: result.offsetPx, triggered: result.triggered });
+  }, []);
+  const handleProseTouchEnd = useCallback(() => {
+    const shouldTrigger = Boolean(swipeState?.triggered);
+    swipeStartRef.current = null;
+    setSwipeState(null);
+    if (shouldTrigger && onQuickCommentBlock) {
+      onQuickCommentBlock(message);
+    }
+  }, [message, onQuickCommentBlock, swipeState?.triggered]);
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
-  const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
+  const showBrowserPageFooter = Boolean(
+    !recalled
+    && browserPage
+    && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
+  );
+  const underWords = (message.attachments ?? []).filter((_a, i) => !mediaProse?.picturedPlaces.has(i + 1));
   const gutterAuthors = useMemo(() => blockAuthorsOfItems([message]), [message]);
   const gutterMeta = useMemo(
     () => (message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined),
@@ -1807,7 +2218,7 @@ export const MessageRow = memo(function MessageRow({
       data-continuation={message.continuation ? "true" : undefined}
       data-has-card-body={hasCardBody ? "true" : undefined}
       className={cn(
-        compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
+        compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
@@ -1821,7 +2232,7 @@ export const MessageRow = memo(function MessageRow({
           onCopy={() => void copyMessage()}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
-          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
+          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined}
           proofLabel={proofSummary?.compactLabel}
           proofOpen={proofOpen}
@@ -1830,7 +2241,7 @@ export const MessageRow = memo(function MessageRow({
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-5")}>
             {blockMeta}
           </div>
         )}
@@ -1849,16 +2260,40 @@ export const MessageRow = memo(function MessageRow({
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
-          <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
-            <LiveBlockEditorWithCompose
-              key={`${message.messageId}:${liveEditSeed}`}
+          <div
+            className="relative"
+            data-coeditable-block={canCoEditBlock ? "true" : undefined}
+            {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}
+          >
+            <RowLiveBlockEditorWithCursors
+              key={isAlwaysLiveSurface ? message.messageId : `${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
+              persistent={isAlwaysLiveSurface}
+              autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? displayBody}
+              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody)}
               initialBaselineBody={liveEditBaselineBody}
-              initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
+              initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
+              focusRequest={
+                isAlwaysLiveSurface && liveEditActive && liveEditSeed > 0
+                  ? {
+                      seed: liveEditSeed,
+                      caret: liveEditCaret,
+                      ...(liveEditInitialBody !== undefined ? { bodyOverride: liveEditInitialBody } : {}),
+                      ...(liveEditBaselineBody !== undefined ? { baselineBody: liveEditBaselineBody } : {}),
+                    }
+                  : null
+              }
+              onFocusChange={
+                onLiveFocusChange && message.messageId
+                  ? (focused) => onLiveFocusChange(message.messageId!, focused)
+                  : undefined
+              }
+              onOpenInternalAppLink={onOpenInternalAppLink}
+              cursorInput={prose}
+              collaborativeSelections={liveCollaborativeSelections}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
               commentAnchors={openReductionAnchors}
               renderCommentSlot={renderInlineCommentSlot}
@@ -1875,21 +2310,28 @@ export const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
+                    ...(typeof blockStreamProjection.authoritativeEntityVersion === "number"
+                      ? { expectedEntityVersion: blockStreamProjection.authoritativeEntityVersion }
+                      : {}),
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
-                    ),
+                    ).then(() => undefined),
                   }
                 : undefined}
               readGitHubFile={readGitHubFile}
+              inlineEmbeds={editInlineEmbedsConfig}
+              blockFoldStore={blockFoldStore}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
-                const hasEditSelections = Boolean(meta.selections?.length);
+                const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
-                let pending: void | Promise<void> = undefined;
+                let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
+                const shouldCloseEditor =
+                  !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
                     blockStreamStore?.recordLocalCommit({
@@ -1900,9 +2342,10 @@ export const MessageRow = memo(function MessageRow({
                   }
                 } else if (
                   (trimmed || hasEditAttachments) && (
-                    trimmed !== (optimisticCrdtBody ?? displayBody)
+                    trimmed !== (optimisticCrdtBody ?? committedDisplayBody)
+                    || meta.notifyAgents === true
                     || hasEditAttachments
-                    || hasEditSelections
+                    || hasRecoveryOpIds
                   )
                 ) {
                   const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
@@ -1919,11 +2362,12 @@ export const MessageRow = memo(function MessageRow({
                   const editResult = onEdit(message, effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
+                    ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
-                    ...(hasEditSelections ? { selections: meta.selections } : {}),
+                    ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
-                  if (editResult && typeof (editResult as Promise<void>).then === "function") {
-                    pending = (editResult as Promise<void>).catch((err) => {
+                  if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {
+                    pending = (editResult as Promise<LiveBlockOpeningReceipt | void>).catch((err) => {
                       if (commitToken && message.messageId) {
                         blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
                       }
@@ -1933,7 +2377,7 @@ export const MessageRow = memo(function MessageRow({
                     pending = editResult;
                   }
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
+                if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;
@@ -1943,32 +2387,30 @@ export const MessageRow = memo(function MessageRow({
                 onRecall(message, meta);
               } : undefined}
               onCancel={cancelEdit}
-              onMergeWithPrevious={onMergeBlockWithPrevious}
-              onMergeWithNext={onMergeBlockWithNext}
+              onMergeWithPrevious={onMergeBlockWithPrevious
+                ? (currentBody) => onMergeBlockWithPrevious(message, currentBody)
+                : undefined}
+              onMergeWithNext={onMergeBlockWithNext
+                ? (currentBody) => onMergeBlockWithNext(message, currentBody)
+                : undefined}
               onSelectAllDocument={onSelectAllFlowDocument}
               onNavigateAdjacent={onNavigateAdjacentBlock
-                ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
+                ? (direction, goalX) => onNavigateAdjacentBlock(message, direction, goalX)
                 : undefined}
             />
-            {channelEditRowSlotVisible(
-              "attached_cursors",
-              editing,
-              hasCardBody,
-              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent" || !cursor.showCaret),
-            ) && (
-              <BlockAttachedCursors
-                blockId={cursorBlockId}
-                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent" || !cursor.showCaret)}
-                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-              />
-            )}
           </div>
         ) : (
           <div
             ref={viewBodyRef}
             {...prewarmHandlers}
+            onPointerDown={handleProsePointerDown}
             onClick={handleProseClick}
+            onTouchStart={canSwipeComment ? handleProseTouchStart : undefined}
+            onTouchMove={canSwipeComment ? handleProseTouchMove : undefined}
+            onTouchEnd={canSwipeComment ? handleProseTouchEnd : undefined}
+            onTouchCancel={canSwipeComment ? () => { swipeStartRef.current = null; setSwipeState(null); } : undefined}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
+            style={swipeState ? { transform: `translateX(${swipeState.offsetPx}px)`, transition: "none" } : undefined}
             className={cn(
               "relative",
               canCoEditBlock && "[@media(hover:hover)]:cursor-text",
@@ -1976,6 +2418,19 @@ export const MessageRow = memo(function MessageRow({
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
+            {swipeState && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute -left-8 top-1 inline-flex size-6 items-center justify-center rounded-full border text-xs transition-colors",
+                  swipeState.triggered
+                    ? "border-[var(--m-ink-attention,var(--accent))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_16%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+                    : "border-border bg-background/90 text-muted-foreground",
+                )}
+              >
+                <MessageSquare className="size-3.5" />
+              </span>
+            )}
             {presentedBody}
             {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
               <div
@@ -1985,31 +2440,6 @@ export const MessageRow = memo(function MessageRow({
               >
                 {renderInlineCommentSlot(unmatchedAnchorIds)}
               </div>
-            )}
-            {channelEditRowSlotVisible(
-              "attached_cursors",
-              editing,
-              hasCardBody,
-              !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
-            ) && (
-              <BlockAttachedCursors
-                blockId={cursorBlockId}
-                cursors={attachedCursors}
-                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-              />
-            )}
-            {channelEditRowSlotVisible(
-              "goal_receipt",
-              editing,
-              hasCardBody,
-              Boolean(!recalled && !isOutboundPending && goalCommand),
-            ) && goalCommand && (
-              <GoalCommandReceiptBar
-                statement={goalCommand}
-                launches={agentLaunches}
-                rejections={invocationRejections}
-                executions={messageTargetEvidence?.executions}
-              />
             )}
             {!recalled && receiptCollapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">
@@ -2022,8 +2452,47 @@ export const MessageRow = memo(function MessageRow({
             )}
           </div>
         )}
-        {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
+        {inlineEmbedPortals.portals}
+        {!hasCardBody && channel && token && !contextOnly && !recalled && message.messageId && message.sequence &&
+          connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0) ? (
+          <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+            userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
+        ) : null}
+        {channelEditRowSlotVisible(
+          "attached_cursors",
+          editing,
+          hasCardBody,
+          !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
+        ) && (
+          <BlockAttachedCursors
+            blockId={cursorBlockId}
+            cursors={attachedCursors}
+            onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+          />
+        )}
+        {channelEditRowSlotVisible(
+          "goal_receipt",
+          editing,
+          hasCardBody,
+          Boolean(!recalled && !isOutboundPending && goalCommand),
+        ) && goalCommand && (
+          <GoalCommandReceiptBar
+            statement={goalCommand}
+            launches={agentLaunches}
+            rejections={invocationRejections}
+            executions={messageTargetEvidence?.executions}
+          />
+        )}
+        {footerPageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={footerPageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {footerMemoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={footerMemoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
+        {!recalled && (footerGitHubSlips?.length || footerConnectorGroups?.length) ? (
+          <FlowUnplacedEmbeddedCards
+            githubSlips={footerGitHubSlips}
+            connectorGroups={footerConnectorGroups}
+            prReviewStates={prReviewStates}
+            renderConnectorGroup={renderConnectorGroup}
+          />
+        ) : null}
         {linkedMemory && !recalled && channel ? <FlowLinkedMemoryStrip bundle={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
@@ -2041,7 +2510,7 @@ export const MessageRow = memo(function MessageRow({
             {underWords.map(renderAttachment)}
           </div>
         )}
-        {!recalled && browserPage && (
+        {showBrowserPageFooter && browserPage && (
           <a href={browserPage.href} target="_blank" rel="noreferrer" title={browserPage.href}
             onClick={(e) => openWebPageLink(e, browserPage.href)}
             className="message-browser-page mt-1 flex w-fit max-w-full items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">

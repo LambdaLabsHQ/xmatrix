@@ -276,6 +276,14 @@ through the AdSense Management API v2 and has no writes or inbound events. The
 contract, including what the API cannot read, is in
 [the AdSense connector document](../connectors/google-adsense.md).
 
+Google AdMob is a separate `googleadmob` connection on the same company Google
+client, holding only `https://www.googleapis.com/auth/admob.readonly`. It reads
+publisher accounts, apps, ad units, mediation setup, and network or mediation
+reports through the AdMob API v1 / v1beta (including a read-only REST REPL
+gateway) and has no writes or inbound events. The contract, including what the
+API does not open publicly, is in
+[the AdMob connector document](../connectors/google-admob.md).
+
 Bing Webmaster Tools (`bingwebmaster`) signs in with the company OAuth client
 (`CONNECTOR_BINGWEBMASTER_CLIENT_ID` / `_SECRET`, registered under Bing Webmaster
 Tools → Settings → API access → OAuth Client; scope `webmaster.manage`), so any

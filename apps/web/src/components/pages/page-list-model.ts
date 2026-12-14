@@ -1,0 +1,196 @@
+import type { PageAuthor, PageSummary, PageTreeActivity } from "@xmatrix/protocol";
+import { formatRelativeAge } from "../dashboard/time-display";
+
+export type MemoryListMode = "recent" | "tree";
+
+export const DEFAULT_MEMORY_LIST_MODE: MemoryListMode = "recent";
+export const MEMORY_LIST_MODE_STORAGE_KEY = "xmatrix:memory-list-mode";
+
+export interface MemoryListActivities {
+  readonly discussions: ReadonlyMap<string, PageTreeActivity["discussions"]>;
+}
+
+export type PageRowMetaDescriptor =
+  | { readonly kind: "discussion"; readonly author: string; readonly preview: string }
+  | { readonly kind: "summary"; readonly text: string; readonly author: string | null }
+  | { readonly kind: "edited"; readonly text: string }
+  | { readonly kind: "parent"; readonly text: string };
+
+export function readMemoryListMode(storage?: Pick<Storage, "getItem"> | null): MemoryListMode {
+  try {
+    const store = storage === undefined ? (typeof window !== "undefined" ? window.localStorage : null) : storage;
+    const raw = store?.getItem(MEMORY_LIST_MODE_STORAGE_KEY);
+    if (raw === "tree" || raw === "recent") return raw;
+  } catch {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+  return DEFAULT_MEMORY_LIST_MODE;
+}
+
+export function writeMemoryListMode(mode: MemoryListMode, storage?: Pick<Storage, "setItem"> | null): void {
+  try {
+    const store = storage === undefined ? (typeof window !== "undefined" ? window.localStorage : null) : storage;
+    store?.setItem(MEMORY_LIST_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage write errors.
+  }
+}
+
+export function pageContentEditedAt(page: Pick<PageSummary, "updatedAt" | "lastEditedAt">): string {
+  return page.lastEditedAt || page.updatedAt;
+}
+
+export function pageActivityAt(
+  page: Pick<PageSummary, "updatedAt" | "lastEditedAt">,
+  discussions?: PageTreeActivity["discussions"],
+): string {
+  const editedAt = pageContentEditedAt(page);
+  const editedMs = Date.parse(editedAt);
+  const discussionAt = discussions?.latest?.sentAt ?? null;
+  const discussionMs = discussionAt ? Date.parse(discussionAt) : Number.NaN;
+  if (Number.isFinite(discussionMs) && (!Number.isFinite(editedMs) || discussionMs > editedMs)) {
+    return discussionAt!;
+  }
+  return editedAt;
+}
+
+export function orderRecentPages(
+  pages: readonly PageSummary[],
+  activity?: MemoryListActivities,
+): PageSummary[] {
+  if (pages.length <= 1) return [...pages];
+  return pages
+    .map((page, index) => {
+      const discussions = activity?.discussions.get(page.pageId);
+      const activityMs = Date.parse(pageActivityAt(page, discussions));
+      return {
+        page,
+        index,
+        activityMs: Number.isFinite(activityMs) ? activityMs : 0,
+      };
+    })
+    .sort((a, b) => {
+      if (b.activityMs !== a.activityMs) return b.activityMs - a.activityMs;
+      if (b.page.headRevision !== a.page.headRevision) return b.page.headRevision - a.page.headRevision;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.page);
+}
+
+export function pageParentTitleMap(pages: readonly Pick<PageSummary, "pageId" | "parentPageId" | "title">[]): Map<string, string | null> {
+  const byId = new Map(pages.map((page) => [page.pageId, page]));
+  const result = new Map<string, string | null>();
+  for (const page of pages) {
+    const parent = page.parentPageId ? byId.get(page.parentPageId) : undefined;
+    result.set(page.pageId, parent ? parent.title : null);
+  }
+  return result;
+}
+
+export function pageBreadcrumbPath(
+  pages: readonly Pick<PageSummary, "pageId" | "parentPageId" | "title">[],
+  pageId: string,
+): string {
+  const byId = new Map(pages.map((page) => [page.pageId, page]));
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let current = byId.get(pageId);
+  while (current && !seen.has(current.pageId)) {
+    seen.add(current.pageId);
+    chain.unshift(current.title);
+    current = current.parentPageId ? byId.get(current.parentPageId) : undefined;
+  }
+  return chain.join(" › ");
+}
+
+export function duplicatePageTitleSet(pages: readonly Pick<PageSummary, "title">[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const page of pages) {
+    const key = page.title.trim().toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const duplicates = new Set<string>();
+  for (const [key, count] of counts) {
+    if (count > 1) duplicates.add(key);
+  }
+  return duplicates;
+}
+
+export function formatPageAuthors(authors: readonly PageAuthor[] | undefined): string | null {
+  if (!authors || authors.length === 0) return null;
+  const unique = [...new Set(authors.map((author) => author.label.trim()).filter(Boolean))];
+  if (unique.length === 0) return null;
+  return unique.length > 2 ? `${unique.slice(0, 2).join(", ")} +${unique.length - 2}` : unique.join(", ");
+}
+
+function pickBestPageNote(
+  page: Pick<PageSummary, "headRevision" | "summary" | "latestResult">,
+): { text: string; isCurrent: boolean } | null {
+  const summaryText = page.summary?.text?.trim() ?? "";
+  const summaryRev = summaryText ? (page.summary?.revision ?? 0) : 0;
+  const resultText = page.latestResult?.text?.trim() ?? "";
+  const resultRev = resultText ? (page.latestResult?.revision ?? 0) : 0;
+
+  if (summaryText && (summaryRev === page.headRevision || summaryRev >= resultRev)) {
+    return { text: summaryText, isCurrent: summaryRev === page.headRevision };
+  }
+  if (resultText) {
+    return { text: resultText, isCurrent: resultRev === page.headRevision };
+  }
+  return null;
+}
+
+export function describePageRowMeta(
+  page: Pick<PageSummary, "updatedAt" | "lastEditedAt" | "lastEditedBy" | "summary" | "latestResult" | "headRevision" | "readRevision">,
+  discussions?: PageTreeActivity["discussions"],
+  options?: { parentTitle?: string | null; now?: number },
+): PageRowMetaDescriptor {
+  const now = options?.now ?? Date.now();
+  const contentEditedAt = pageContentEditedAt(page);
+  const contentEditedMs = Date.parse(contentEditedAt);
+  const note = pickBestPageNote(page);
+
+  const latestDiscussion = discussions?.latest ?? null;
+  if (latestDiscussion) {
+    const discussionMs = Date.parse(latestDiscussion.sentAt);
+    const hasUnreadReplies = (discussions?.unread ?? 0) > 0;
+    const discussionIsFresh = Number.isFinite(discussionMs)
+      && (!Number.isFinite(contentEditedMs) || discussionMs >= contentEditedMs);
+    if (hasUnreadReplies || discussionIsFresh || !note) {
+      return {
+        kind: "discussion",
+        author: latestDiscussion.from.label,
+        preview: latestDiscussion.bodyPreview,
+      };
+    }
+  }
+
+  if (note) {
+    return {
+      kind: "summary",
+      text: note.text,
+      author: note.isCurrent ? formatPageAuthors(page.lastEditedBy) : null,
+    };
+  }
+
+  const age = formatRelativeAge(contentEditedAt, now);
+  if (options?.parentTitle) {
+    return {
+      kind: "parent",
+      text: age ? `${options.parentTitle} · Edited ${age}` : options.parentTitle,
+    };
+  }
+
+  const editors = formatPageAuthors(page.lastEditedBy);
+  if (editors) {
+    return {
+      kind: "edited",
+      text: `${editors} edited${age ? ` ${age}` : ""}`,
+    };
+  }
+
+  return {
+    kind: "edited",
+    text: age ? `Edited ${age}` : "",
+  };
+}

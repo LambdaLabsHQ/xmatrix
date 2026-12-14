@@ -9,10 +9,10 @@ Production Release runs the `Desktop Release` workflow for the channel the relea
 The app update feed is configured as:
 
 ```text
-https://xmatrix.sh/api/desktop/releases/stable
+https://xmatrix.page/api/desktop/releases/stable
 ```
 
-The web app serves those files from the sealed release the stable channel names, so a partial upload cannot take over the update feed. `https://xmatrix.sh/api/desktop/releases/dev/<asset>` serves the release waiting on dev. Public download aliases include `latest-arm64.dmg`, `latest-arm64.zip`, and `latest-x64.exe`.
+The web app serves those files from the sealed release the stable channel names, so a partial upload cannot take over the update feed. `https://xmatrix.page/api/desktop/releases/dev/<asset>` serves the release waiting on dev. Public download aliases include `latest-arm64.dmg`, `latest-arm64.zip`, and `latest-x64.exe`.
 
 ## Signing
 

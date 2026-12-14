@@ -1,0 +1,3 @@
+- xMatrix uses `brew upgrade` for Agents it recognizes as Homebrew installations. This avoids file conflicts when updating those Agents.
+- Older OpenCode versions can update even if they do not yet support the `--major` option.
+- A multiline sign-in prompt from one Agent no longer causes the other Agents on that machine to disappear from the list.

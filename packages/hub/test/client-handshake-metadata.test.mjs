@@ -100,7 +100,7 @@ test("HumanRuntimeTransport normalizes coarse platform, drops raw device fingerp
       client: "web",
       label: "web",
       platform: "MacIntel",
-      version: "4.16.1-beta.339",
+      version: "5.1.4-beta.1",
       protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
       capabilities: [HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN],
     },
@@ -130,7 +130,7 @@ test("HumanRuntimeTransport normalizes coarse platform, drops raw device fingerp
     device: {
       client: "web",
       platform: "Mozilla/5.0 (CustomHardware-Serial-9999)",
-      version: "4.16.1",
+      version: "5.0.2",
       protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
     },
   }));

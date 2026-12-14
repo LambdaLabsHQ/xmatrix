@@ -35,10 +35,14 @@ export function parseAppCompatibilityCookie(value: string | undefined): ClientCo
   }
 }
 
+const PUBLIC_HISTORY_PROXY_ROUTE_RE =
+  /^\/api\/public\/(?:(?:pages|channels)\/[^/]+|spaces\/[^/]+\/(?:pages|channels)\/[^/]+)\/(?:history|revisions\/[^/]+)$/u;
+
 export function appCompatibilityRequiredForProxyRoute(route: string): boolean {
   const pathname = new URL(route, "https://xmatrix.invalid").pathname;
   if (pathname.startsWith("/api/auth/")) return false;
   if (pathname.startsWith("/api/space-invites/")) return false;
   if (pathname === RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH) return false;
+  if (PUBLIC_HISTORY_PROXY_ROUTE_RE.test(pathname)) return false;
   return true;
 }

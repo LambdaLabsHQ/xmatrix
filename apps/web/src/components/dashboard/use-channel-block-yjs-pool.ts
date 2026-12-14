@@ -9,6 +9,7 @@ import { ChannelBlockStreamContext } from "./use-channel-live";
 const HOVER_PREWARM_DEBOUNCE_MS = 120;
 
 export interface UseChannelBlockYjsPoolInput {
+  readonly spaceId?: string | null;
   readonly channelId: string | null | undefined;
   readonly token: string | null | undefined;
   readonly viewerUserId: string | null | undefined;
@@ -29,6 +30,8 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const blockStreamStoreRef = useRef(blockStreamStore);
   blockStreamStoreRef.current = blockStreamStore;
+  const latestRef = useRef(input);
+  latestRef.current = input;
   const [pool] = useState(
     () =>
       new ChannelBlockYjsPool({
@@ -43,8 +46,6 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
         },
       }),
   );
-  const latestRef = useRef(input);
-  latestRef.current = input;
 
   useEffect(() => {
     pool.setScope(input.channelId ?? null, input.token ?? null);
@@ -57,6 +58,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   const prewarmBlockRef = useRef((blockId: string) => {
     const cur = latestRef.current;
     if (!cur.channelId || !cur.token || !blockId) return;
+    if (blockStreamStoreRef.current?.isStreaming(blockId)) return;
     void preloadLiveBlockEditor();
     pool.prewarm({
       channelId: cur.channelId,

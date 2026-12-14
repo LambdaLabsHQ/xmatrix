@@ -1,6 +1,6 @@
-import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth";
 import { decodeJwt } from "jose";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { bearer, emailOTP, jwt } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 
@@ -29,7 +29,7 @@ import { recordSignupDiagnosticsRegime, requestDiagnosticsRegime, requestFromPer
 import { mcpOAuthPlugins } from "./mcp-oauth";
 import { oauthStateDiagnostic } from "./oauth-state-diagnostic";
 import { TWO_FACTOR_REQUIRED, twoFactorPlugins } from "./two-factor";
-import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 
 /** The iOS app's bundle id, the audience of the identity tokens its Sign in with Apple returns. */
@@ -251,7 +251,7 @@ function createAuthWithDatabase(
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
     database,
-    trustedOrigins: Array.from(new Set([...appOrigins(env), browserAuthBaseUrl(env), hubAuthBaseUrl(env)])),
+    trustedOrigins: Array.from(new Set([...appOrigins(env), browserAuthBaseUrl(env), ...hubAuthOrigins(env)])),
     socialProviders,
     ...(stateDiagnostic ? { logger: stateDiagnostic.logger } : {}),
     // A missing/consumed state cannot supply the flow's errorCallbackURL.
@@ -351,6 +351,7 @@ function createAuthWithDatabase(
       },
     },
     plugins: [
+      appleIdTokenOnlyPlugin(env),
       ...(stateDiagnostic ? [stateDiagnostic.plugin] : []),
       emailOTP({
         async sendVerificationOTP({ email, otp }) {
@@ -382,6 +383,41 @@ function createAuthWithDatabase(
   });
 }
 
+/**
+ * Sign in with Apple on this Hub accepts only native iOS identity tokens; there
+ * is no web redirect flow or client secret. Reject redirect starts and callback
+ * hits before Better Auth writes OAuth state or calls `apple.createAuthorizationURL`.
+ */
+function appleIdTokenOnlyPlugin(env: Env): BetterAuthPlugin {
+  return {
+    id: "xmatrix-apple-id-token-only",
+    hooks: {
+      before: [
+        {
+          matcher: (ctx) => ctx.path === "/sign-in/social" || ctx.path === "/link-social",
+          handler: createAuthMiddleware(async (ctx) => {
+            const body = ctx.body && typeof ctx.body === "object"
+              ? ctx.body as { provider?: unknown; idToken?: unknown }
+              : undefined;
+            if (body?.provider === "apple" && !body.idToken) {
+              throw new APIError("BAD_REQUEST", {
+                code: "APPLE_REDIRECT_NOT_SUPPORTED",
+                message: "Sign in with Apple requires an identity token from the iOS app.",
+              });
+            }
+          }),
+        },
+        {
+          matcher: (ctx) => ctx.path === "/callback/:id" && ctx.params?.id === "apple",
+          handler: createAuthMiddleware(async (ctx) => {
+            throw ctx.redirect(`${appOrigin(env)}/login?error=oauth_provider_not_found`);
+          }),
+        },
+      ],
+    },
+  };
+}
+
 function postgresJwtPlugin(env: Env, postgres: boolean): ReturnType<typeof jwt> {
   const plugin = jwt({
     jwks: {
@@ -390,6 +426,8 @@ function postgresJwtPlugin(env: Env, postgres: boolean): ReturnType<typeof jwt> 
     },
     jwt: {
       issuer: hubAuthBaseUrl(env),
+      // Better Auth defaults to the browser origin when AUTH_URL is separate.
+      audience: hubAuthBaseUrl(env),
       // Keep this aligned with the CLI refresh cadence. The migration adapter
       // must preserve the D1 authority's token lifetime exactly.
       expirationTime: "1 hour",

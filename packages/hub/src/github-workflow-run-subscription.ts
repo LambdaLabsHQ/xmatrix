@@ -14,7 +14,8 @@ import {
   workflowRunGroupBlockMetadata,
 } from "./github-fact-block-state";
 import {
-  record, text, withGitHubSubscriptionSubscribers, type GitHubRepositoryFeature,
+  githubSubscriptionPlacementFields, record, text, withGitHubSubscriptionAnchor, withGitHubSubscriptionSubscribers,
+  type GitHubRepositoryFeature,
 } from "./github-subscription-domain";
 import type { Env } from "./types";
 
@@ -81,6 +82,7 @@ export function githubWebhookWorkflowRunContext(input: {
   verdict: string;
   run: GitHubWorkflowRunRef;
   commitSha?: string;
+  startedAt?: string;
 } | undefined {
   if (input.event !== "workflow_run") return undefined;
   const run = record(input.payload.workflow_run);
@@ -112,6 +114,7 @@ export function githubWebhookWorkflowRunContext(input: {
     event: text(run.event),
     pullRequestNumbers,
   });
+  const startedAt = text(run.run_started_at) || text(run.created_at) || undefined;
   return {
     runId,
     attempt: githubWebhookWorkflowRunAttempt(input.payload),
@@ -122,6 +125,7 @@ export function githubWebhookWorkflowRunContext(input: {
     verdict: workflowRunVerdictWord(conclusion),
     run: runRef,
     ...(commitSha ? { commitSha } : {}),
+    ...(startedAt ? { startedAt } : {}),
   };
 }
 
@@ -171,9 +175,12 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
   commandId: string;
   url: unknown;
   subscriberInstanceId?: string;
+  underMessageId?: string;
+  afterMessageId?: string;
 }, dependencies: Partial<WorkflowRunSubscriptionDependencies> = {}): Promise<{
   repository: string; runId: number; subscription: "subscribed" | "completed" | "unreachable";
   conclusion?: string; name?: string; url?: string;
+  blockMessageId?: string; underMessageId?: string; afterMessageId?: string;
 }> {
   const { owner, repo, runId } = parseGitHubWorkflowRunUrl(input.url);
   const repository = `${owner}/${repo}`;
@@ -193,7 +200,10 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
   if (run.status === "completed") {
     return { repository, runId, subscription: "completed", conclusion: run.conclusion || "completed", ...named };
   }
-  const features = withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]);
+  const features = withGitHubSubscriptionAnchor(
+    withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]),
+    { underMessageId: input.underMessageId, afterMessageId: input.afterMessageId },
+  );
   await (dependencies.command ?? appCommand)(env, "put-relation", {
     commandId: `product:github-workflow-run:${input.commandId}`.slice(0, 200),
     connectionId: connection.id, channelId: input.channelId, sourceKind: "workflow_run",
@@ -201,20 +211,21 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
     features,
     principal: { kind: "user", id: input.ownerUserId },
   });
+  const commitSha = commitGroupShaForWorkflowRun({
+    headSha: run.headSha,
+    headBranch: run.headBranch,
+    displayTitle: run.name,
+    event: run.event,
+    pullRequestNumbers: run.pullRequestNumbers,
+  });
+  const blockMessageId = workflowRunBlockMessageId({ repository, runId, channelId: input.channelId, commitSha });
   if (dependencies.upsertFact || (env as { RELAY_POSTGRES?: unknown }).RELAY_POSTGRES) {
-    const commitSha = commitGroupShaForWorkflowRun({
-      headSha: run.headSha,
-      headBranch: run.headBranch,
-      displayTitle: run.name,
-      event: run.event,
-      pullRequestNumbers: run.pullRequestNumbers,
-    });
-    const messageId = workflowRunBlockMessageId({ repository, runId, channelId: input.channelId, commitSha });
     await (dependencies.upsertFact ?? upsertChannelGitHubFact)(env, {
       commandId: `product:github-workflow-run-init:${input.commandId}:${input.channelId}`.slice(0, 200),
       channelId: input.channelId,
-      messageId,
+      messageId: blockMessageId,
       principal: { kind: "user", id: input.ownerUserId },
+      ...githubSubscriptionPlacementFields(input),
       merge: (existing) => {
         const merged = mergeGitHubWorkflowRunGroupFact(existing, {
           repository,
@@ -225,6 +236,7 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
             ...(run.runNumber > 0 ? { number: run.runNumber } : {}),
             url: run.url || `https://github.com/${repository}/actions/runs/${runId}`,
             status: "running",
+            ...(run.startedAt ? { startedAt: run.startedAt } : {}),
           },
         });
         return {
@@ -241,5 +253,12 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
       });
     });
   }
-  return { repository, runId, subscription: "subscribed", ...named };
+  return {
+    repository,
+    runId,
+    subscription: "subscribed",
+    blockMessageId,
+    ...githubSubscriptionPlacementFields(input),
+    ...named,
+  };
 }

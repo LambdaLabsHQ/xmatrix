@@ -21,7 +21,7 @@ function hydratedHumanSocket(userId, focusedChannelId = "ch-non-home") {
     lastSeenAt: nowIso,
     focusedChannelId,
     deviceClient: "web",
-    clientVersion: "2.0.0",
+    clientVersion: "5.0.2",
     clientProtocolVersion: 2,
   };
   return new AttachedSocket({

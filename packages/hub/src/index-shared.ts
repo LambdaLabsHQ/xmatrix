@@ -18,7 +18,7 @@ import {
 import type {
   ChannelAppMention,
 } from "@xmatrix/protocol";
-import { appOrigins, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigins, browserAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
 import {
@@ -103,13 +103,15 @@ export type SpaceInviteEmailPayload = {
   messageCount?: number;
   historyMode?: "free" | "all";
 };
-export function hubOrigin(request: Request): string {
+export function hubOrigin(request: Request, env?: Pick<Env, "HUB_URL">): string {
+  const configured = trimEnd(env?.HUB_URL?.trim() ?? "", "/");
+  if (configured) return configured;
   const url = new URL(request.url);
   return `${url.protocol}//${url.host}`;
 }
 /** Connector URLs retain the request origin fallback for deployments without an explicit Hub URL. */
 export function connectorHubOrigin(env: Pick<Env, "HUB_URL">, request: Request): string {
-  return trimEnd(env.HUB_URL?.trim() ?? "", "/") || new URL(request.url).origin;
+  return hubOrigin(request, env);
 }
 export function normalizeOrigin(value: string): string | null {
   try {
@@ -130,7 +132,7 @@ export function authCorsOrigin(request: Request, env: Env): string | null {
   }
 
   const allowedOrigins = new Set(
-    [...appOrigins(env), browserAuthBaseUrl(env), hubAuthBaseUrl(env)]
+    [...appOrigins(env), browserAuthBaseUrl(env), ...hubAuthOrigins(env)]
       .map((value) => normalizeOrigin(value))
       .filter((value): value is string => Boolean(value))
   );
@@ -438,24 +440,25 @@ const AGENT_RUN_EXACT_ROUTES: readonly AgentRunRouteRule[] = [
 const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
   [["GET"], /^\/api\/channels\/[^/]+\/(?:metadata-history|memory|page-space|pages|history|launch-context|github-file|document(?:\/(?:comments|history|revisions\/[^/]+))?)$/u],
   [["GET"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:decision-evidence|moves)$/u],
-  [["GET"], /^\/api\/spaces\/[^/]+\/pages(?:\/[^/]+(?:\/history|\/awareness|\/changes|\/programs|\/comments|\/github-file|\/media\/[^/]+)?)?$/u],
+  [["GET"], /^\/api\/spaces\/[^/]+\/pages(?:\/[^/]+(?:\/history|\/recent-changes|\/awareness|\/changes|\/programs|\/comments|\/github-file|\/media\/[^/]+)?)?$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/containers\/[^/]+\/(?:blocks(?:\/(?:search|[^/]+))?|block-events)$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/(?:page-migration|launch-targets|agent-registrations)$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/cross-space-read-grants\/[^/]+$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+(?:\/(?:messages|diagnostics|logs))?$/u],
   [["GET"], /^\/api\/machine-daemons\/harness-actions\/[^/]+$/u],
-  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs|collaborators\/reconcile|document\/(?:patch|cursor|comments(?:\/[^/]+)?))$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs|collaborators\/reconcile|inline-comments(?:\/[^/]+\/(?:replies|crystallize))?|document\/(?:patch|cursor|comments(?:\/[^/]+)?))$/u],
   [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:reactions|move(?:\/revert)?)$/u],
   [["POST"], /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u],
-  [["POST"], /^\/api\/spaces\/[^/]+\/(?:pages|page-migration\/apply|agent-registrations\/(?:commands|query|profiles))$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/(?:pages|page-migration\/apply|page-links\/[^/]+\/crystallize|agent-registrations\/(?:commands|query|profiles))$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/containers\/[^/]+\/blocks\/(?:place|[^/]+\/move)$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/blocks\/[^/]+\/transfer-home$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/channels\/[^/]+\/agent-instances\/[^/]+\/interrupt$/u],
-  [["POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:live|revisions\/[^/]+\/promote|purge|comments(?:\/[^/]+\/replies)?)$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:live|revisions\/[^/]+\/promote|purge|comments(?:\/[^/]+\/(?:replies|crystallize))?)$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+\/replies$/u],
   [["POST"], /^\/api\/automations\/[^/]+\/(?:pause|resume)$/u],
   [["PUT"], /^\/api\/spaces\/[^/]+\/(?:pages\/[^/]+\/(?:publication|summary)|page-links\/[^/]+\/resolution|page-migration\/draft)$/u],
   [["PATCH"], /^\/api\/channels\/[^/]+$/u],
+  [["PATCH"], /^\/api\/channels\/[^/]+\/inline-comments\/[^/]+$/u],
   [["PATCH"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/comments\/[^/]+$/u],
   [["DELETE"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims\/[^/]+$/u],
   [["GET", "POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims$/u],

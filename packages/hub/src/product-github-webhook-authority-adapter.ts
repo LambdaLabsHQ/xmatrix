@@ -1,6 +1,7 @@
-import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
+import { EVENT_CARD_METADATA_KEY, genericConnectorEventCard, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, legacyConnectorEventCard, plainRecord } from "@xmatrix/protocol";
 import { githubCommitCheckVerdict, githubRepositoryDelegated, type GitHubCommitCheckVerdict } from "./app-connectors";
 import { upsertChannelGitHubFact } from "./channel-messages";
+import { connectorFactMessageId } from "./connectors/event-ingress";
 import { ServiceUnavailable } from "./error-contract";
 import { resolveGitHubSubscriptionRoutes } from "./github-subscription-route-directory";
 import {
@@ -22,6 +23,7 @@ import {
   githubPullRequestEventMessage,
   githubPullRequestPendingReviewUpdate,
   githubPullRequestRunningCiSha,
+  githubPullRequestRunningCiStartedAt,
   githubSettledCheckSuiteSha,
   githubWebhookIssueNumbers,
   reportPullRequestSubscriptionFailure,
@@ -46,13 +48,16 @@ import {
 import {
   githubDeliveryExcepted,
   githubFeatureForWebhookEvent,
+  githubSubscriptionAnchor,
   githubSubscriptionExceptions,
   githubSubscriptionSubscribers,
   githubRepositoryIsPublic,
+  githubRepositoryWebhookEvent,
   githubWebhookRepositoryIdentity,
-  githubWebhookMessageBody,
   text,
+  withGitHubSubscriptionAnchor,
   withGitHubSubscriptionSubscribers,
+  type GitHubSubscriptionPlacement,
 } from "./github-subscription-domain";
 
 function record(value: unknown): Record<string, unknown> {
@@ -163,6 +168,14 @@ export async function githubSpaceRepositoryDelegated(env: Env, input: { spaceId:
     await githubRepositoryDelegated(env, connection, input.installationId, input.owner, input.repo, input.readScope);
 }
 
+async function isInvalidReplyTargetResponse(response: Response): Promise<boolean> {
+  if (response.ok || response.status !== 400) return false;
+  const payload = typeof response.clone === "function"
+    ? await response.clone().json().catch(() => undefined) as { code?: unknown } | undefined
+    : undefined;
+  return payload?.code === "invalid_reply_target";
+}
+
 async function appendGitHubMessageAndWake(input: {
   env: Env;
   append: ProductGitHubWebhookDependencies["append"];
@@ -172,18 +185,37 @@ async function appendGitHubMessageAndWake(input: {
   commandId: string;
   body: string;
   principal: { kind: "user"; id: string };
+  upsertFact?: boolean;
   residual?: Record<string, unknown>;
 }): Promise<number> {
-  const response = await input.append(input.env, input.channelId, {
+  let response = await input.append(input.env, input.channelId, {
     commandId: input.commandId,
     messageId: input.messageId,
     channelId: input.channelId,
     body: input.body,
     principal: input.principal,
     appAuthorId: "github",
+    ...(input.upsertFact ? { upsertFact: true } : {}),
     ...(input.residual ? { residual: input.residual } : {}),
   });
+  if (input.residual?.replyToMessageId && await isInvalidReplyTargetResponse(response)) {
+    const { replyToMessageId: _dropped, ...restResidual } = input.residual;
+    response = await input.append(input.env, input.channelId, {
+      commandId: `${input.commandId}:no-reply`.slice(0, 200),
+      messageId: input.messageId,
+      channelId: input.channelId,
+      body: input.body,
+      principal: input.principal,
+      appAuthorId: "github",
+      ...(input.upsertFact ? { upsertFact: true } : {}),
+      ...(Object.keys(restResidual).length > 0 ? { residual: restResidual } : {}),
+    });
+  }
   if (!response.ok) return 0;
+  const payload = typeof response.clone === "function"
+    ? await response.clone().json().catch(() => undefined) as { mode?: unknown } | undefined
+    : undefined;
+  if (payload?.mode === "unchanged") return 1;
   await input.wake(input.env, {
     commandId: `resting-wake:${input.messageId}`.slice(0, 200),
     channelId: input.channelId,
@@ -219,19 +251,41 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
   let alertMessageId: string | undefined;
   if (input.outcome.shouldAlertFailure && input.outcome.failureAlertBody) {
     alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
-    await input.append(input.env, input.channelId, {
-      commandId: `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200),
+    const alertCard = legacyConnectorEventCard("app:github", input.outcome.failureAlertBody)
+      ?? genericConnectorEventCard({
+        providerId: "github",
+        providerLabel: "GitHub",
+        feature: "failed",
+        title: input.outcome.failureAlertBody.split("\n", 1)[0] ?? "GitHub check failed",
+      });
+    const alertCommandId = `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
+    const alertAppMetadata = { [EVENT_CARD_METADATA_KEY]: { ...alertCard, tone: "bad" } };
+    const alertBase = {
       messageId: alertMessageId,
       channelId: input.channelId,
       body: input.outcome.failureAlertBody,
       principal: input.principal,
       appAuthorId: "github",
-      residual: { replyToMessageId: input.blockMessageId },
       // Deliver failure alert as work ONLY to subscribing live Instances (peers
       // receive context); legacy pre-rollout relations with no recorded
       // subscribers omit this field to preserve wake-all compatibility.
       ...(input.subscribers.length > 0 ? { wakeSubscriberInstanceIds: input.subscribers } : {}),
+    };
+    const alertResponse = await input.append(input.env, input.channelId, {
+      ...alertBase,
+      commandId: alertCommandId,
+      residual: {
+        replyToMessageId: input.blockMessageId,
+        appMetadata: alertAppMetadata,
+      },
     });
+    if (await isInvalidReplyTargetResponse(alertResponse)) {
+      await input.append(input.env, input.channelId, {
+        ...alertBase,
+        commandId: `${alertCommandId}:no-reply`.slice(0, 200),
+        residual: { appMetadata: alertAppMetadata },
+      });
+    }
   }
   await wakeRestingSubscribers({
     env: input.env,
@@ -254,6 +308,7 @@ function upsertPullRequestStatusBlock(input: {
   messageId: string;
   principal: { kind: "user"; id: string };
   subscriberInstanceIds?: string[];
+  placement?: GitHubSubscriptionPlacement;
   update: Parameters<typeof mergeGitHubPullRequestStatusFact>[1];
   allowTerminal?: boolean;
 }) {
@@ -263,6 +318,8 @@ function upsertPullRequestStatusBlock(input: {
     messageId: input.messageId,
     principal: input.principal,
     ...(input.subscriberInstanceIds ? { subscriberInstanceIds: input.subscriberInstanceIds } : {}),
+    ...(input.placement?.underMessageId ? { underMessageId: input.placement.underMessageId } : {}),
+    ...(input.placement?.afterMessageId ? { afterMessageId: input.placement.afterMessageId } : {}),
     merge: (existing) => {
       const merged = mergeGitHubPullRequestStatusFact(existing, input.update);
       return {
@@ -327,10 +384,11 @@ export async function dispatchProductGitHubWebhook(input: {
   }
   const routes = [];
   for (const route of resolved) if (await delegated.get(route.spaceId)) routes.push(route);
-  const repositoryBody = githubWebhookMessageBody(input.event, input.payload, repository);
+  const repositoryEvent = githubRepositoryWebhookEvent(input.event, input.payload, repository);
   /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
   const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
+  const runningCiStartedAt = githubPullRequestRunningCiStartedAt(input.event, input.payload);
   const pendingReviewUpdate = githubPullRequestPendingReviewUpdate(input.event, input.payload);
   const verdicts = new Map<number, Promise<GitHubCommitCheckVerdict | undefined>>();
   const closed = githubPullRequestClosed(input.event, input.payload);
@@ -347,6 +405,7 @@ export async function dispatchProductGitHubWebhook(input: {
           if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
             userId: route.authorityRootUserId })) return 0;
           const subscribers = githubSubscriptionSubscribers(route.features);
+          const anchorPlacement = githubSubscriptionAnchor(route.features);
           const overrideBlockMessageId = githubSubscriptionBlockMessageId(route.features);
           const blockMessageId = workflowRunBlockMessageId({
             repository: repositoryName,
@@ -362,6 +421,7 @@ export async function dispatchProductGitHubWebhook(input: {
             url: string;
             status: "running" | "passed" | "failed" | "cancelled";
             verdict?: string;
+            startedAt?: string;
           } | undefined;
           if (ctx.cancelled) {
             const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
@@ -379,9 +439,13 @@ export async function dispatchProductGitHubWebhook(input: {
                 url: successor.url || `https://github.com/${repositoryName}/actions/runs/${successor.id}`,
                 status: successorCompleted ? workflowRunConclusionStatus(successor.conclusion) : "running",
                 ...(successorVerdict ? { verdict: successorVerdict } : {}),
+                ...(successor.startedAt ? { startedAt: successor.startedAt } : {}),
               };
               if (!successorCompleted) {
-                const carriedFeatures = withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers);
+                const carriedFeatures = withGitHubSubscriptionAnchor(
+                  withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers),
+                  anchorPlacement,
+                );
                 const blockTag = !ctx.commitSha ? githubSubscriptionBlockToken(blockMessageId) : undefined;
                 await command(input.env, "put-relation", {
                   commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
@@ -399,6 +463,8 @@ export async function dispatchProductGitHubWebhook(input: {
             messageId: blockMessageId,
             principal,
             subscriberInstanceIds: subscribers,
+            ...(anchorPlacement?.underMessageId ? { underMessageId: anchorPlacement.underMessageId } : {}),
+            ...(anchorPlacement?.afterMessageId ? { afterMessageId: anchorPlacement.afterMessageId } : {}),
             merge: (existing) => {
               const merged = mergeGitHubWorkflowRunGroupFact(existing, {
                 repository: repositoryName,
@@ -411,6 +477,7 @@ export async function dispatchProductGitHubWebhook(input: {
                   url: ctx.run.url,
                   status: ctx.completed ? workflowRunConclusionStatus(ctx.conclusion) : "running",
                   ...(ctx.completed ? { verdict: ctx.verdict } : {}),
+                  ...(ctx.startedAt ? { startedAt: ctx.startedAt } : {}),
                 },
                 ...(successorEntry ? { successor: successorEntry } : {}),
               });
@@ -470,10 +537,32 @@ export async function dispatchProductGitHubWebhook(input: {
         });
 
       if (route.sourceKind === "repository") {
-        if (!repositoryBody) return 0;
+        if (!repositoryEvent) return 0;
         if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
           userId: route.authorityRootUserId })) return 0;
-        return appendDelivery(repositoryBody);
+        const appMetadata: Record<string, unknown> = {
+          [EVENT_CARD_METADATA_KEY]: repositoryEvent.card,
+          ...(repositoryEvent.factKey ? {
+            xmatrixFactKey: repositoryEvent.factKey,
+            xmatrixFactEventId: `github:${input.delivery}`,
+            ...(repositoryEvent.factRank !== undefined ? { xmatrixFactRank: repositoryEvent.factRank } : {}),
+          } : {}),
+        };
+        if (repositoryEvent.factKey) {
+          return appendGitHubMessageAndWake({
+            env: input.env,
+            append,
+            wake,
+            channelId: route.channelId,
+            messageId: connectorFactMessageId("github", repositoryEvent.factKey, route.channelId),
+            commandId: `product:github-webhook:${input.delivery}:${route.channelId}`.slice(0, 200),
+            body: repositoryEvent.body,
+            principal,
+            upsertFact: true,
+            residual: { appMetadata },
+          });
+        }
+        return appendDelivery(repositoryEvent.body, { appMetadata });
       }
 
       // PR subscription (`route.sourceKind === "issue"`, `number !== undefined`)
@@ -489,6 +578,7 @@ export async function dispatchProductGitHubWebhook(input: {
       const prUrl = text(subject.html_url) || `${repository.url}/pull/${number!}`;
       const blockMessageId = pullRequestStatusBlockKey(repositoryName, number!, route.channelId);
       const subscribers = githubSubscriptionSubscribers(route.features);
+      const prAnchorPlacement = githubSubscriptionAnchor(route.features);
       const prBase = { repository: repositoryName, number: number!, url: prUrl, ...(prTitle ? { title: prTitle } : {}) };
       const upsertPr = (
         commandId: string,
@@ -501,6 +591,7 @@ export async function dispatchProductGitHubWebhook(input: {
         channelId: route.channelId,
         messageId: blockMessageId,
         principal,
+        ...(prAnchorPlacement ? { placement: prAnchorPlacement } : {}),
         update,
         ...options,
       });
@@ -534,7 +625,12 @@ export async function dispatchProductGitHubWebhook(input: {
         if (runningCiSha) {
           await upsertPr(
             `product:github-pr:ci-run:${runningCiSha.slice(0, 7)}:${number!}:${input.delivery}:${route.channelId}`,
-            { ...prBase, kind: "ci_running", sha: runningCiSha },
+            {
+              ...prBase,
+              kind: "ci_running",
+              sha: runningCiSha,
+              ...(runningCiStartedAt ? { startedAt: runningCiStartedAt } : {}),
+            },
             { allowTerminal: false },
           );
           return 1;

@@ -137,8 +137,21 @@ const en = {
     stepsLabel: "What you can do",
     steps: [
       "Wait a little longer if it is running a slow step.",
-      "Stop it from the Collaborators panel or by removing its declaration, or ask another agent to take over.",
+      "Stop it directly here or from the Collaborators panel, or ask another agent to take over.",
     ],
+    stop: "Stop",
+    stopping: "Stopping…",
+    trace: "Trace",
+    repeatCount: (count: number) => `×${count}`,
+    settledSummary: (agent: string | undefined, minutes: number | undefined, count: number) => {
+      const who = agent ?? "Agent";
+      const parts = [minutes !== undefined ? `${who} stalled (${minutes}m)` : `${who} stalled`];
+      if (count > 1) parts.push(`×${count}`);
+      parts.push("ended");
+      return parts.join(" · ");
+    },
+    endedLabel: "No longer running stalled",
+    earlierNotices: (count: number) => `${count} recorded stall notices`,
   },
   /* A refused reborn or handoff (mention-invocation-chip.tsx MentionRefusedLifecycleChip);
      its words come from the protocol catalog (problem-catalog.ts), keyed by code. */
@@ -266,8 +279,21 @@ const zh: ProblemCopy = {
     stepsLabel: "接下来可以",
     steps: [
       "如果正在执行耗时步骤，可以再稍等一会儿。",
-      "在右侧协作者面板停止它（或移除它的声明），或换其他 Agent 接手。",
+      "直接在这里或右侧协作者面板停止它，或换其他 Agent 接手。",
     ],
+    stop: "停止",
+    stopping: "正在停止…",
+    trace: "过程",
+    repeatCount: (count) => `${count} 次`,
+    settledSummary: (agent, minutes, count) => {
+      const who = agent ?? "该 Agent";
+      const parts = [minutes !== undefined ? `${who} 曾停滞 ${minutes} 分钟` : `${who} 曾停滞`];
+      if (count > 1) parts.push(`${count} 次`);
+      parts.push("已结束");
+      return parts.join(" · ");
+    },
+    endedLabel: "当前已不在停滞态",
+    earlierNotices: (count) => `共记录 ${count} 条停滞提示`,
   },
   lifecycle: {
     stepsLabel: "接下来可以",

@@ -13,32 +13,47 @@ test("the app admission cookie round-trips only a currently compatible app", asy
   const compatibility = await loadModule();
   const identity = {
     component: "app",
-    version: "0.16.160",
+    version: "5.0.2",
     protocolVersion: 2,
     platform: "macos",
   };
   const cookie = compatibility.serializeAppCompatibilityCookie(identity);
   assert.deepEqual(compatibility.parseAppCompatibilityCookie(cookie), identity);
   assert.equal(
-    compatibility.parseAppCompatibilityCookie("app|0.16.159|2|macos"),
+    compatibility.parseAppCompatibilityCookie("app|5.0.1|2|macos"),
     undefined,
   );
   assert.equal(
-    compatibility.parseAppCompatibilityCookie("cli|0.16.160|2|macos"),
+    compatibility.parseAppCompatibilityCookie("cli|5.0.2|2|macos"),
     undefined,
   );
 });
 
-test("only update and authentication proxy routes bypass app admission", async () => {
+test("only update, authentication, and public history proxy routes bypass app admission", async () => {
   const compatibility = await loadModule();
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/channels"), true);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/relay-v2/runtime/session"), true);
+  assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/public/pages/abcd1234efgh"), true);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/auth/me"), false);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/space-invites/token"), false);
+  for (const kind of ["pages", "channels"]) {
+    for (const ref of [`${kind}/abcd1234efgh`, `spaces/sp1/${kind}/doc1`]) {
+      assert.equal(compatibility.appCompatibilityRequiredForProxyRoute(`/api/public/${ref}/history`), false);
+      assert.equal(compatibility.appCompatibilityRequiredForProxyRoute(`/api/public/${ref}/revisions/1`), false);
+    }
+  }
 });
 
-test("the Web proxy uses the browser-visible Hub origin, never a private worker override", async () => {
+test("the Web proxy uses the profile upstream even when clients use an accelerated alias", async () => {
   const xmatrix = await loadHubUrlModule();
+  assert.equal(
+    xmatrix.getXMatrixHubUrl({
+      NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL: "https://primary.example/",
+      NEXT_PUBLIC_XMATRIX_HUB_URL: "https://accelerated.example/",
+      XMATRIX_HUB_URL: "https://stale-hub.example/",
+    }),
+    "https://primary.example",
+  );
   assert.equal(
     xmatrix.getXMatrixHubUrl({
       NEXT_PUBLIC_XMATRIX_HUB_URL: "https://current-hub.example/",

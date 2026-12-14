@@ -40,6 +40,7 @@ import {
   type CursorAppearanceResolver,
   type CursorPresence,
 } from "@/components/document/document-editor-plugins";
+import { pageMermaidCodeBlockView } from "@/components/dashboard/live-block-node-views";
 import { programChips, type AnswerPageProgramCard } from "./page-program-chips";
 import { PageSessionChanges, type PageChangeItems, type PageChangeWriter } from "./page-session-changes";
 import { type PageReferenceTargets } from "./page-reference-chips";
@@ -47,8 +48,10 @@ import { githubFileEmbeds, type ReadGitHubFile } from "./page-github-file-embeds
 import { imageView, pageMediaPaste, type LocalMedia, type PageMediaSource, type UploadPageMedia } from "./page-media";
 import { syntaxPlugin } from "./page-editor-syntax";
 import { pageTriggers } from "./page-triggers";
-import { NEW_PAGE_TITLE } from "./page-creation";
 import { collectEditorHeadings, positionPageFocusElement, resolvePageFocusElement } from "./page-focus-target";
+
+/** What an unnamed document shows above its text until a heading names it. */
+const NEW_PAGE_TITLE = "Untitled";
 
 export {
   addColumnAfter,
@@ -153,8 +156,13 @@ function editorKeymap(): Plugin {
   }));
 }
 
+interface PlaceholderPluginState {
+  readonly titleLine: boolean;
+  readonly decorations: DecorationSet | null;
+}
+
 /** Whether a document is still its first line, written into or not: no name and nothing else yet. */
-const titleLineKey = new PluginKey<boolean>("page-title-line");
+const titleLineKey = new PluginKey<PlaceholderPluginState>("page-title-line");
 
 /** A remote edit (another writer, or the document arriving), as y-prosemirror marks it. */
 function remote(tr: Transaction): boolean {
@@ -164,13 +172,54 @@ function remote(tr: Transaction): boolean {
 /** The first line written into an empty page becomes its opening heading, the page's name. */
 function nameFirstLine(state: EditorState): Transaction | null {
   const first = state.doc.firstChild!;
-  if (!titleLineKey.getState(state) || state.doc.childCount !== 1 || first.type !== nodes.paragraph || !first.content.size) {
+  if (
+    !titleLineKey.getState(state)?.titleLine
+    || state.doc.childCount !== 1
+    || first.type !== nodes.paragraph
+    || !first.content.size
+    || !first.textContent.trim()
+  ) {
     return null;
   }
   return state.tr.setNodeMarkup(0, nodes.heading, { level: 1 });
 }
 
 const PAGE_PLACEHOLDER = "Write the current state of this area…";
+
+function buildPlaceholderDecorations(
+  doc: DocNode,
+  titleLine: boolean,
+  asked: string | undefined,
+): DecorationSet | null {
+  if (asked !== undefined && emptyPage(doc)) {
+    return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
+      class: "page-placeholder", "data-testid": "page-title", "data-placeholder": asked,
+    })]);
+  }
+  if (titleLine && doc.childCount === 1 && doc.firstChild!.type === nodes.paragraph) {
+    // Legacy empty paragraph fallback (new pages start directly as <h1> in PageLiveSession).
+    return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
+      nodeName: "h1", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE,
+      class: doc.firstChild!.content.size ? "" : "page-placeholder",
+    })]);
+  }
+  const title = titleHeading(doc);
+  if (!title) {
+    // A document without one has no name: "Untitled" above its text, named by clicking it.
+    return DecorationSet.create(doc, [Decoration.widget(0, untitled, { side: -1, key: "untitled", stopEvent: () => true })]);
+  }
+  // A name typed and taken back again — or a freshly opened page — reads "Untitled" on the same <h1>.
+  if (!title.node.content.size) {
+    return DecorationSet.create(doc, [Decoration.node(title.pos, title.pos + title.node.nodeSize,
+      { class: "page-placeholder", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE })]);
+  }
+  // A named page with nothing under its name yet shows what to write in the line below.
+  const named = doc.childCount === 2 && doc.firstChild!.type === nodes.heading;
+  if (!named || doc.lastChild!.type !== nodes.paragraph || doc.lastChild!.content.size) return null;
+  const from = doc.content.size - doc.lastChild!.nodeSize;
+  return DecorationSet.create(doc, [Decoration.node(from, doc.content.size,
+    { class: "page-placeholder", "data-placeholder": asked ?? PAGE_PLACEHOLDER })]);
+}
 
 /**
  * As in Notion, an empty page opens on its title: its first line is drawn as the page's heading, with
@@ -179,14 +228,24 @@ const PAGE_PLACEHOLDER = "Write the current state of this area…";
  * name shows what to write. `hint` replaces both while it is set: a page being co-written asks for its first line.
  */
 function placeholder(hint: () => string | undefined): Plugin {
-  return new Plugin<boolean>({
+  return new Plugin<PlaceholderPluginState>({
     key: titleLineKey,
     state: {
-      init: (_config, state) => emptyPage(state.doc),
-      apply(tr, titleLine, _old, state) {
-        if (emptyPage(state.doc)) return true;
-        const only = state.doc.childCount === 1 && state.doc.firstChild!.type === nodes.paragraph;
-        return titleLine && only && !(tr.docChanged && remote(tr));
+      init: (_config, state) => {
+        const titleLine = emptyPage(state.doc);
+        return { titleLine, decorations: buildPlaceholderDecorations(state.doc, titleLine, hint()) };
+      },
+      apply(tr, prev, _old, state) {
+        const hintChanged = tr.getMeta("placeholder") !== undefined;
+        if (!tr.docChanged && !hintChanged) return prev;
+        let titleLine: boolean;
+        if (emptyPage(state.doc)) {
+          titleLine = true;
+        } else {
+          const only = state.doc.childCount === 1 && state.doc.firstChild!.type === nodes.paragraph;
+          titleLine = prev.titleLine && only && !(tr.docChanged && remote(tr));
+        }
+        return { titleLine, decorations: buildPlaceholderDecorations(state.doc, titleLine, hint()) };
       },
     },
     // Typed letters name the page at once; an IME's text once it is composed (composing in a line redrawn breaks it).
@@ -197,36 +256,7 @@ function placeholder(hint: () => string | undefined): Plugin {
     },
     props: {
       decorations(state) {
-        const doc = state.doc;
-        const asked = hint();
-        if (asked !== undefined && emptyPage(doc)) {
-          return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
-            class: "page-placeholder", "data-testid": "page-title", "data-placeholder": asked,
-          })]);
-        }
-        if (titleLineKey.getState(state) && doc.childCount === 1 && doc.firstChild!.type === nodes.paragraph) {
-          // Legacy empty paragraph fallback (new pages start directly as <h1> in PageLiveSession).
-          return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
-            nodeName: "h1", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE,
-            class: doc.firstChild!.content.size ? "" : "page-placeholder",
-          })]);
-        }
-        const title = titleHeading(doc);
-        if (!title) {
-          // A document without one has no name: "Untitled" above its text, named by clicking it.
-          return DecorationSet.create(doc, [Decoration.widget(0, untitled, { side: -1, key: "untitled", stopEvent: () => true })]);
-        }
-        // A name typed and taken back again — or a freshly opened page — reads "Untitled" on the same <h1>.
-        if (!title.node.content.size) {
-          return DecorationSet.create(doc, [Decoration.node(title.pos, title.pos + title.node.nodeSize,
-            { class: "page-placeholder", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE })]);
-        }
-        // A named page with nothing under its name yet shows what to write in the line below.
-        const named = doc.childCount === 2 && doc.firstChild!.type === nodes.heading;
-        if (!named || doc.lastChild!.type !== nodes.paragraph || doc.lastChild!.content.size) return null;
-        const from = doc.content.size - doc.lastChild!.nodeSize;
-        return DecorationSet.create(doc, [Decoration.node(from, doc.content.size,
-          { class: "page-placeholder", "data-placeholder": asked ?? PAGE_PLACEHOLDER })]);
+        return titleLineKey.getState(state)?.decorations ?? null;
       },
     },
   });
@@ -617,6 +647,7 @@ export function editorPlugins(input: {
 export function nodeViews(media: () => PageMediaSource | undefined) {
   return createSharedDocumentNodeViews({
     image: imageView(media),
+    code_block: pageMermaidCodeBlockView(),
   });
 }
 

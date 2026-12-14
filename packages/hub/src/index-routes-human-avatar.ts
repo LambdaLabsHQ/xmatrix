@@ -12,7 +12,7 @@ import {
 import type { Context } from "hono";
 import type { Env } from "./types";
 import { accountIdentityRevoked } from "./account-identity-status";
-import { requireAuth, readBoundedRequestBody } from "./index-shared";
+import { hubOrigin, requireAuth, readBoundedRequestBody } from "./index-shared";
 import { requireHumanAuth, requestErrorStatus } from "./index-shared";
 import {
   humanProfileFromStored,
@@ -128,7 +128,7 @@ export function registerIndexRoutesHumanAvatar(app: Hono<{ Bindings: Env }>): vo
           await bucket.put(key, bytes as unknown as ArrayBuffer, { httpMetadata: { contentType: mimeType, cacheControl: IMMUTABLE_CACHE_CONTROL } });
           if (await accountIdentityRevoked(c.env,authUser.id)) return c.json({code:"profile_not_found",message:"Profile not found"},404);
           const objectPath = `${authUser.id}/${contentHash}.${key.split(".").pop()}`;
-          return await commitAvatarPointer(c,authUser.id,`${new URL(c.req.url).origin}${HUB_ROUTES.human_avatar(objectPath)}`);
+          return await commitAvatarPointer(c,authUser.id,`${hubOrigin(c.req.raw, c.env)}${HUB_ROUTES.human_avatar(objectPath)}`);
         } finally {
           // Compensate an upload already in flight when account deletion commits.
           // The deletion maintenance pass also sweeps this exact owner's prefix.

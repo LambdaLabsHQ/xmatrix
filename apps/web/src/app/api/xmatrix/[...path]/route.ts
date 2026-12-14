@@ -76,6 +76,13 @@ const PRODUCT_MEDIA_HEADERS = [
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ] as const;
 
+const PUBLIC_HISTORY_GET: Partial<Record<Method, MethodConfig>> = {
+  GET: {
+    skipAuthorization: true,
+    responseHeaders: ["content-type", "content-length", "cache-control", "x-robots-tag"],
+  },
+};
+
 const PRODUCT_MEDIA_STREAM_HEADERS = PRODUCT_MEDIA_HEADERS;
 
 const ROUTES: readonly RouteSpec[] = [
@@ -161,6 +168,18 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/suggest-only", { PUT: true }, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/suggest-only`],
   ["channels/:channelId/guests", P, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/guests`],
   ["channels/:channelId/guests/:email", D, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/guests/${encodeURIComponent(p.email)}`],
+  ["channels/:publicId/reader", G, (p) => HUB_ROUTES.channel_short_reader(p.publicId)],
+  ["pages/:publicId/reader", G, (p) => HUB_ROUTES.page_short_reader(p.publicId)],
+  ["pages/:publicId/reader/media/:file", { GET: { streamResponse: true, requestHeaders: ["range", "if-none-match"] } }, (p) => HUB_ROUTES.page_short_reader_media(p.publicId, p.file)],
+  ["public/pages/:publicId/history", PUBLIC_HISTORY_GET, (p, url) => withSearchParams(`/api/public/pages/${encodeURIComponent(p.publicId)}/history`, url.searchParams)],
+  ["public/pages/:publicId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/pages/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/spaces/:spaceId/pages/:pageId/history", PUBLIC_HISTORY_GET, (p, url) => withSearchParams(`/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/history`, url.searchParams)],
+  ["public/spaces/:spaceId/pages/:pageId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/channels/:publicId/history", PUBLIC_HISTORY_GET, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/history`],
+  ["public/channels/:publicId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/spaces/:spaceId/channels/:channelId/history", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/history`],
+  ["public/spaces/:spaceId/channels/:channelId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["share/resolve/:kind/:publicId", G, (p) => HUB_ROUTES.share_resolve(p.kind === "channel" ? "channel" : "page", p.publicId)],
   ["spaces/:spaceId/channels/:channelId/reader", G, (p) => `/api/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/reader`],
   ["channels/:channelId/document/history", G, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/document/history`],
   ["channels/:channelId/document/revisions/:revision", G, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/document/revisions/${encodeURIComponent(p.revision)}`],
@@ -189,9 +208,11 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/messages/:messageId/launch-choice", P, (p) => HUB_ROUTES.channel_message_launch_choice(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/reactions", P, (p) => HUB_ROUTES.channel_message_reactions(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/revisions", G, picked((p) => HUB_ROUTES.channel_message_revisions(p.channelId, p.messageId), ["limit"])],
+  ["channels/:channelId/messages/:messageId/settled-ops", G, picked((p) => HUB_ROUTES.channel_message_settled_ops(p.channelId, p.messageId), ["opIds"])],
   ["channels/:channelId/messages/:messageId/undo", P, (p) => HUB_ROUTES.channel_message_undo(p.channelId, p.messageId)],
   ["channels/:channelId/blocks/:blockId/yjs", P, (p) => HUB_ROUTES.channel_block_yjs(p.channelId, p.blockId)],
   ["channels/:channelId/collaborators/reconcile", P, (p) => HUB_ROUTES.channel_collaborators_reconcile(p.channelId)],
+  ["channels/:channelId/document/comments/:commentId", P, (p) => HUB_ROUTES.channel_document_comment(p.channelId, p.commentId)],
   ["channels/:channelId/norn-requests/:requestRef/answer", P, (p) => HUB_ROUTES.channel_norn_request_answer(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/delegate", P, (p) => HUB_ROUTES.channel_norn_request_delegate(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/reclaim", P, (p) => HUB_ROUTES.channel_norn_request_reclaim(p.channelId, p.requestRef)],
@@ -307,7 +328,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["spaces/:spaceId/app-connections/teams/link", GPD, (p) => HUB_ROUTES.space_app_connection_teams_link(p.spaceId)],
   ["spaces/:spaceId/app-connections/telegram/link", GPD, (p) => HUB_ROUTES.space_app_connection_telegram_link(p.spaceId)],
   ["spaces/:spaceId/app-connections/wecom/install", GPPu, (p) => HUB_ROUTES.space_app_connection_wecom_install(p.spaceId)],
-  ["spaces/:spaceId/app-connections/x/accounts", G, (p) => HUB_ROUTES.space_app_connection_x_accounts(p.spaceId)],
+  ["spaces/:spaceId/app-connections/x/accounts", GP, (p) => HUB_ROUTES.space_app_connection_x_accounts(p.spaceId)],
   ["spaces/:spaceId/app-connections/x/accounts/:accountId", DBoolBody, (p) => HUB_ROUTES.space_app_connection_x_account(p.spaceId, p.accountId)],
   ["spaces/:spaceId/app-connections/:providerId", PaD, (p) => HUB_ROUTES.space_app_connection(p.spaceId, p.providerId)],
   ["spaces/:spaceId/app-connections/:providerId/check", PNoBody, (p) => HUB_ROUTES.space_app_connection_check(p.spaceId, p.providerId)],

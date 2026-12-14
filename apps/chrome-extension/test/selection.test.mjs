@@ -17,6 +17,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
   let createdFrame = null;
   let selection = { text: "", rect: null, isCollapsed: true };
 
+  const runtimeSent = [];
   const addListener = (map) => (type, handler) => {
     const list = map.get(type) ?? [];
     list.push(handler);
@@ -35,6 +36,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
   const sandbox = {
     innerWidth: width,
     innerHeight: height,
+    scrollY: 0,
     location: { href: "https://example.test/article" },
     setTimeout: (fn) => { fn(); return 0; },
     clearTimeout: () => {},
@@ -49,6 +51,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
       runtime: {
         getURL: (relative) => `https://ext-id.invalid/${relative}`,
         sendMessage: async (msg) => {
+          runtimeSent.push(msg);
           if (msg?.type === "askPageState" && initialPageState) return { ok: true, value: initialPageState };
           if (msg?.type === "askPrepare" && prepareState) {
             const value = typeof prepareState === "function" ? prepareState(msg) : prepareState;
@@ -81,6 +84,12 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
       },
       querySelectorAll: () => [],
       createElement(tag) {
+        if (tag === "div") {
+          return {
+            innerHTML: "",
+            appendChild() {},
+          };
+        }
         assert.equal(tag, "iframe");
         const contentWindow = {
           postMessage(data, targetOrigin) {
@@ -93,6 +102,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
           allow: "",
           style: {},
           contentWindow,
+          focus() {},
           blur() {},
           remove() { createdFrame = null; },
         };
@@ -156,8 +166,9 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
       sendFromFrame({ type: "size", ...size });
     },
     sendFromFrame,
-    scroll() {
-      dispatch(documentListeners, "scroll", {});
+    scroll(deltaY = 40) {
+      sandbox.scrollY += deltaY;
+      dispatch(documentListeners, "scroll", { target: sandbox.document });
     },
     clickOutside({ keepSelection = false } = {}) {
       dispatch(documentListeners, "mousedown", { target: {} });
@@ -175,6 +186,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
     frame: () => createdFrame,
     lastPosted: () => postedToFrame.at(-1)?.data,
     posted: () => postedToFrame.map((entry) => entry.data),
+    runtimeMessages: () => runtimeSent.slice(),
   };
 }
 
@@ -318,15 +330,25 @@ test("shows the right-edge dock tab when the side panel closes on a page with an
   assert.equal(harness.frame().style.right, "0px");
   assert.equal(harness.frame().style.visibility, "visible");
 
-  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App, and ignores text selections (no quote pill).
+  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App.
   harness.sendExtensionMessage({ type: "panel-state", open: true, hasThread: true });
   assert.equal(harness.frame().style.visibility, "hidden");
   harness.sendExtensionMessage({ type: "panel-release" });
   assert.equal(harness.lastPosted().xmatrixAsk, "release");
 
+  // While side panel is open, selecting text opens the minimal 1-line floating ask bar with `panelOpen: true`,
+  // and dismissing it hides cleanly without flashing the right-edge dock tab.
   await harness.select("quoted passage", { top: 200, bottom: 224, left: 160, width: 180, height: 24 });
-  assert.equal(harness.lastPosted().xmatrixAsk, "release");
+  const panelPrepared = harness.lastPosted();
+  assert.equal(panelPrepared.xmatrixAsk, "prepared");
+  assert.equal(panelPrepared.mode, "ask");
+  assert.equal(panelPrepared.panelOpen, true);
+  harness.reportSize({ width: 520, height: 100, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  assert.equal(harness.frame().style.visibility, "visible");
+
+  harness.pressEscape();
   assert.equal(harness.frame().style.visibility, "hidden");
+  assert.notEqual(harness.lastPosted().xmatrixAsk, "dock");
 });
 
 test("mounts directly into right-edge dock when page already has a thread and panel is closed", async () => {
@@ -342,7 +364,7 @@ test("mounts directly into right-edge dock when page already has a thread and pa
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 });
 
-test("selecting text on a page that already has a conversation opens the full inline thread card, not a bare ask box", async () => {
+test("selecting text on a page that already has a conversation opens the live thread card directly without leaking quote text in postMessage", async () => {
   let pageHasThread = true;
   const harness = mountSelectionScript({
     width: 1280,
@@ -355,37 +377,48 @@ test("selecting text on a page that already has a conversation opens the full in
   harness.ready();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 
-  // Highlighting a single short sentence in the upper half opens the full conversation card below it.
+  // Highlighting a passage on a bound-Flow page opens `thread` directly in Peek state,
+  // sending only `seq` over postMessage (passage text/HTML stay strictly on trusted chrome.runtime IPC).
   await harness.select("another passage on same page", { top: 220, bottom: 244, left: 160, width: 220, height: 24 });
   const preparedThread = harness.lastPosted();
   assert.equal(preparedThread.xmatrixAsk, "prepared");
   assert.equal(preparedThread.mode, "thread");
+  assert.equal(preparedThread.hasThread, true);
+  assert.equal(preparedThread.panelOpen, false);
   assert.equal(preparedThread.placement, "below");
+  assert.equal(typeof preparedThread.seq, "number");
+  assert.equal("text" in preparedThread, false);
+  assert.equal("stageQuote" in preparedThread, false);
 
-  // Escape returns to right-edge dock.
+  // Escape in Peek returns to right-edge dock and clears stored passage via seq-checked askClearPassage.
   harness.pressEscape();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
+  assert.ok(harness.runtimeMessages().some((m) => m.type === "askClearPassage" && m.seq === preparedThread.seq));
 
-  // Highlighting a single sentence near the bottom of the viewport flips the full thread card cleanly above it.
+  // Highlighting near the bottom of the viewport flips the card cleanly above the selection.
   await harness.select("bottom sentence on same page", { top: 620, bottom: 644, left: 160, width: 200, height: 24 });
   const preparedAbove = harness.lastPosted();
   assert.equal(preparedAbove.xmatrixAsk, "prepared");
   assert.equal(preparedAbove.mode, "thread");
+  assert.equal(preparedAbove.hasThread, true);
   assert.equal(preparedAbove.placement, "above");
-  harness.reportSize({ width: 528, height: 488, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  harness.reportSize({ width: 528, height: 320, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
   assert.equal(
     parseFloat(harness.frame().style.top) + parseFloat(harness.frame().style.height) - 36,
     612,
-    "thread card bottom stays 8px above the bottom selection without covering it",
+    "inline card bottom stays 8px above the bottom selection without covering it",
   );
-  harness.pressEscape();
+  // Plain click outside in unengaged Peek state dismisses back to dock.
+  harness.clickOutside();
+  assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 
-  // On an SPA route change to a page without a thread, askPrepare reconciles back to a fresh ask capsule.
+  // On an SPA route change to a page without a thread, askPrepare reconciles hasThread back to false -> ask mode.
   pageHasThread = false;
   await harness.select("brand new page passage", { top: 180, bottom: 204, left: 160, width: 200, height: 24 });
   const preparedAsk = harness.lastPosted();
   assert.equal(preparedAsk.xmatrixAsk, "prepared");
   assert.equal(preparedAsk.mode, "ask");
+  assert.equal(preparedAsk.hasThread, false);
 });
 
 async function mountThreadedSelection({ ready = true } = {}) {
@@ -401,27 +434,41 @@ async function mountThreadedSelection({ ready = true } = {}) {
   return harness;
 }
 
-test("mouse drag or Shift+Arrow keyboard selection updates an open inline thread without flashing dock", async () => {
+test("re-selecting while an inline thread is open stages the new quote in place without jumping or flashing dock, and engaged pins against outside clicks", async () => {
   const harness = await mountThreadedSelection();
 
   await harness.select("first highlighted sentence", { top: 180, bottom: 204, left: 160, width: 200, height: 24 });
-  harness.reportSize({ width: 528, height: 488, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  assert.equal(harness.lastPosted().mode, "thread");
+  harness.reportSize({ width: 528, height: 320, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  const initialTop = harness.frame().style.top;
+  const initialLeft = harness.frame().style.left;
   const beforeCount = harness.posted().length;
 
-  // Dragging a new selection while the thread card is open transitions directly to the new selection without docking.
-  await harness.dragSelect("second highlighted sentence", { top: 300, bottom: 324, left: 160, width: 220, height: 24 });
+  // Dragging a new selection while the thread card is open (even unengaged Peek!) sends stage-quote
+  // in place without docking or moving the card anchor.
+  await harness.dragSelect("second highlighted sentence", { top: 360, bottom: 384, left: 320, width: 220, height: 24 });
   const postedDuringDrag = harness.posted().slice(beforeCount);
   assert.ok(!postedDuringDrag.some((msg) => msg.xmatrixAsk === "dock"), "dock tab never flashes during re-selection");
-  assert.equal(postedDuringDrag.at(-1)?.xmatrixAsk, "prepared");
-  assert.equal(postedDuringDrag.at(-1)?.mode, "thread");
+  assert.equal(postedDuringDrag.at(-1)?.xmatrixAsk, "stage-quote");
+  assert.equal("text" in postedDuringDrag.at(-1), false, "stage-quote carries only seq, never raw text");
+  assert.equal(harness.frame().style.top, initialTop, "card anchor top stays pinned on re-selection");
+  assert.equal(harness.frame().style.left, initialLeft, "card anchor left stays pinned on re-selection");
 
-  // D2: Keyboard Shift+Arrow selection while the thread card is open also updates the passage directly.
+  // Keyboard Shift+Arrow selection while the thread card is open also stages in place.
   const beforeKeyCount = harness.posted().length;
-  await harness.keyboardSelect("keyboard expanded sentence", { top: 300, bottom: 324, left: 160, width: 280, height: 24 });
+  await harness.keyboardSelect("keyboard expanded sentence", { top: 360, bottom: 384, left: 320, width: 280, height: 24 });
   const postedDuringKey = harness.posted().slice(beforeKeyCount);
   assert.ok(!postedDuringKey.some((msg) => msg.xmatrixAsk === "dock"));
-  assert.equal(postedDuringKey.at(-1)?.xmatrixAsk, "prepared");
-  assert.equal(postedDuringKey.at(-1)?.mode, "thread");
+  assert.equal(postedDuringKey.at(-1)?.xmatrixAsk, "stage-quote");
+
+  // Once the card reports `engaged`, clicking outside or scrolling never dismisses it.
+  harness.sendFromFrame({ type: "engaged" });
+  const beforeOutside = harness.posted().length;
+  harness.clickOutside();
+  harness.scroll(120);
+  const postedAfterOutside = harness.posted().slice(beforeOutside);
+  assert.ok(!postedAfterOutside.some((msg) => msg.xmatrixAsk === "dock"), "engaged thread stays pinned on outside click and scroll");
+  assert.ok(postedAfterOutside.some((msg) => msg.xmatrixAsk === "host-selection-cleared"), "clearing host selection notifies the card");
 
   // Closing via × (`mode: "dock"`) docks cleanly.
   harness.sendFromFrame({ type: "mode", mode: "dock" });
@@ -437,6 +484,7 @@ test("drag-start prewarms a docked thread and SPA page-updated forwards new URL/
   assert.ok(harness.posted().some((msg) => msg.xmatrixAsk === "prewarm"), "prewarm sent during selection drag");
 
   // SPA navigation while thread card is open forwards page-updated immediately (Item 2).
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
   harness.sendExtensionMessage({ type: "page-updated", title: "Next Tweet", href: "https://x.com/daniel/status/2" });
   assert.equal(harness.lastPosted().xmatrixAsk, "page-updated");
   assert.equal(harness.lastPosted().title, "Next Tweet");

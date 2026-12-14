@@ -48,6 +48,7 @@ import {
 import type { HumanProjectionPublishResult, HumanProjectionSender, HumanProjectionSession } from "../connections/human/registry";
 import { publishHumanChannelCatalogChangedToSessions, publishHumanTraceAccessToSessions, publishHumanWorkspaceResourceChangedToSessions } from "../connections/human/registry";
 import { RuntimeSocketState } from "./ordered-socket-dispatch";
+import { iosHubMobileFanoutPolicy } from "@xmatrix/core-mbt";
 import { HumanPresenceDigests } from "./human-presence-digest";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
 import {
@@ -71,6 +72,19 @@ type AuthorityOutput = HumanServerMessage | readonly HumanServerMessage[] | unde
 const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 /** How long a refused sign-in's socket stays open, bounding how fast a client that redials only on close can retry. */
 const REFUSED_SIGN_IN_CLOSE_DELAY_MS = 30_000;
+
+/** Mobile clients (iOS/Android) show one surface at a time with no desktop sidebar. */
+function isMobileHumanSession(session: HumanRuntimeSession): boolean {
+  return session.platform === "ios" || session.platform === "android";
+}
+
+/** User-level observable events that remain relevant on mobile even outside the focused channel. */
+function isMobileGlobalAttentionEvent(type: string | undefined): boolean {
+  return type === "channel_mention"
+    || type === "channel_attention_updated"
+    || type === "agent_spawn_started"
+    || type === "agent_spawn_finished";
+}
 
 export interface HumanAuthorityAuthentication {
   user: HumanUser;
@@ -254,11 +268,13 @@ export class HumanRuntimeTransport {
       watchChannelLive: (ws, message) => this.sockets.ordered.schedule(this.watchChannelLive(ws, message)),
       workingPresence: (ws, message) => this.sockets.ordered.schedule(this.workingPresence(ws, message)),
       liveBlockDraft: (ws, message) => this.sockets.ordered.schedule(this.liveBlockDraft(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, {
-        type: "pong",
-        requestId,
-        ts: new Date().toISOString(),
-      }),
+      ping: (ws, requestId) => {
+        this.sockets.sendOutput(ws, {
+          type: "pong",
+          requestId,
+          ts: new Date().toISOString(),
+        });
+      },
     };
     this.controller = new HumanConnectionController(port);
   }
@@ -341,7 +357,17 @@ export class HumanRuntimeTransport {
         if (card) this.sockets.send(socket, card);
         if (channel && session.presenceCoverage) this.sockets.send(socket, channel);
       } else if (card) {
-        this.presenceDigests.add(socket, card.agent);
+        // Z3-proved mobile fanout policy: drop unfocused presence completely while
+        // focused inside a channel (0 bytes, 0 radio wakeups); coalesce at 5s on Flow list.
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: false,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: false,
+        });
+        if (!fanout.deliverUnfocusedPresence) continue;
+        this.presenceDigests.add(socket, card.agent, fanout.digestIntervalMs);
       }
     }
     return delivered;
@@ -369,11 +395,39 @@ export class HumanRuntimeTransport {
       if (session.user.id !== userId || !humanSessionAcceptsFrame(session, message)) continue;
       if (message.type === "instance_activity" && session.presenceDigest) {
         const focused = message.activities.filter(activity => activity.channelId === session.focusedChannelId);
-        for (const activity of message.activities) {
-          if (activity.channelId !== session.focusedChannelId) this.presenceDigests.addActivity(socket, activity);
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: false,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: false,
+        });
+        if (fanout.deliverUnfocusedPresence) {
+          for (const activity of message.activities) {
+            if (activity.channelId !== session.focusedChannelId) {
+              this.presenceDigests.addActivity(socket, activity, fanout.digestIntervalMs);
+            }
+          }
         }
-        if (focused.length) this.sockets.send(socket, { type: "instance_activity", activities: focused });
-      } else this.sockets.send(socket, message);
+        if (focused.length) {
+          this.sockets.send(socket, { type: "instance_activity", activities: focused });
+          delivered = true;
+        } else if (fanout.deliverUnfocusedPresence) {
+          delivered = true;
+        }
+        continue;
+      }
+      if (message.type === "observable_event" && message.event.channelId) {
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: message.event.channelId === session.focusedChannelId,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: isMobileGlobalAttentionEvent(message.event.type),
+        });
+        if (!fanout.deliverObservableEvent) continue;
+      }
+      this.sockets.send(socket, message);
       delivered = true;
     }
     return delivered;
@@ -423,6 +477,22 @@ export class HumanRuntimeTransport {
       matched += 1;
       try {
         const outbound = humanChannelDeliveryFrame(input, session.user.id)!;
+        // Z3-proved mobile fanout policy: edit/move updates carry zero notifications
+        // and zero unread state, so drop unfocused Markdown edit bodies on mobile.
+        const isEditOnlyUpdate =
+          outbound.type === "channel_message_updated"
+          && !outbound.message.deletedAt
+          && !outbound.message.recalledAt;
+        if (isEditOnlyUpdate) {
+          const fanout = iosHubMobileFanoutPolicy({
+            isMobile: isMobileHumanSession(session),
+            hasFocusedChannel: session.focusedChannelId !== null,
+            sameChannel: outbound.channelId === session.focusedChannelId,
+            isEditOnlyUpdate: true,
+            isUserAttentionEvent: false,
+          });
+          if (!fanout.deliverMessageUpdate) continue;
+        }
         this.sockets.send(socket, outbound);
         delivered += 1;
       } catch {
@@ -436,7 +506,7 @@ export class HumanRuntimeTransport {
     const compatibility = humanMessageCompatibility(message);
     if (!compatibility.compatible) {
       const upgradeMessage = compatibility.error || "Client upgrade required";
-      this.sockets.send(ws, { type: "error", requestId: message.requestId, message: upgradeMessage });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: upgradeMessage });
       this.sockets.remove(ws);
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return;
@@ -534,29 +604,61 @@ export class HumanRuntimeTransport {
     const session = this.sockets.get(ws);
     if (!session) return this.sockets.sendUnauthenticated(ws, message.requestId, "Human");
     if (message.channelId !== null && (typeof message.channelId !== "string" || !message.channelId.trim())) {
-      return this.sockets.send(ws, { type: "error", requestId: message.requestId, message: "channelId must be a non-empty string or null" });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: "channelId must be a non-empty string or null" });
+      return;
     }
     if (message.historyLimit !== undefined &&
         (!Number.isSafeInteger(message.historyLimit) ||
           message.historyLimit < 1 || message.historyLimit > 50)) {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "historyLimit must be an integer between 1 and 50",
       });
+      return;
     }
     if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "order must be sequence or position",
       });
+      return;
     }
+    if (message.knownContentRevision !== undefined &&
+        (!Number.isSafeInteger(message.knownContentRevision) || message.knownContentRevision < 0)) {
+      this.sockets.sendOutput(ws, {
+        type: "error",
+        requestId: message.requestId,
+        message: "knownContentRevision must be a non-negative safe integer",
+      });
+      return;
+    }
+    if (message.knownHeadSequence !== undefined &&
+        (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
+      this.sockets.sendOutput(ws, {
+        type: "error",
+        requestId: message.requestId,
+        message: "knownHeadSequence must be a non-negative safe integer",
+      });
+      return;
+    }
+    const previousFocusedChannelId = session.focusedChannelId;
     const nextFocusedChannelId = message.channelId;
     const focus = {};
     this.focuses.set(ws, focus);
-    const sameFocus = session.focusedChannelId === nextFocusedChannelId;
+    const sameFocus = previousFocusedChannelId === nextFocusedChannelId;
     const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
+    const promoteAuthorizedFocus = () => {
+      if (this.focuses.get(ws) !== focus || nextFocusedChannelId === null) return;
+      if (session.focusedChannelId !== nextFocusedChannelId) {
+        session.focusedChannelId = nextFocusedChannelId;
+        if (isMobileHumanSession(session)) {
+          this.presenceDigests.discard(ws);
+        }
+        this.dirtyAttachments.add(ws);
+      }
+    };
     const sendIfCurrent = (outbound: HumanServerMessage) => {
       const active = this.sockets.get(ws);
       if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
@@ -570,6 +672,12 @@ export class HumanRuntimeTransport {
       const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.onFastFocusReplay
         ? this.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent })
         : false;
+      if (replayedLocally) {
+        // Authorization is already verified in-cell: promote `focusedChannelId` before
+        // awaiting PostgreSQL history so live `channel_block_state` deltas arriving
+        // right after snapshot replay are delivered instead of dropped during the RTT.
+        promoteAuthorizedFocus();
+      }
       // Start agent/watch authorization in parallel with history instead of serially
       // after it; on same-channel re-focus (e.g. SharedWorker reuse on reload), still
       // replay when the local fast-path did not already satisfy it.
@@ -581,16 +689,26 @@ export class HumanRuntimeTransport {
           nextFocusedChannelId,
           wantsLive,
           replayedLocally,
+          promoteAuthorizedFocus,
         );
       }
       const output = await this.backend.focusChannel(session, message, sendIfCurrent);
-      if (!sameFocus) {
+      if (session.focusedChannelId !== nextFocusedChannelId) {
         session.focusedChannelId = nextFocusedChannelId;
+        if (isMobileHumanSession(session) && nextFocusedChannelId !== null) {
+          this.presenceDigests.discard(ws);
+        }
         this.dirtyAttachments.add(ws);
       }
       this.sockets.sendOutput(ws, output);
     } catch (error) {
-      if (this.focuses.get(ws) === focus) this.focuses.delete(ws);
+      if (this.focuses.get(ws) === focus) {
+        this.focuses.delete(ws);
+        if (!sameFocus && session.focusedChannelId === nextFocusedChannelId) {
+          session.focusedChannelId = previousFocusedChannelId;
+          this.dirtyAttachments.add(ws);
+        }
+      }
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
   }
@@ -690,6 +808,7 @@ export class HumanRuntimeTransport {
     channelId: string,
     instanceLive: boolean,
     skipLocalReplay = false,
+    onWatchAuthorized?: () => void,
   ): void {
     if (!this.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
@@ -704,6 +823,7 @@ export class HumanRuntimeTransport {
       ...(instanceLive && this.onFocusLiveWatch ? {
         grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
           if (current()) {
+            onWatchAuthorized?.();
             this.onFocusLiveWatch!({
               userId,
               channelId,

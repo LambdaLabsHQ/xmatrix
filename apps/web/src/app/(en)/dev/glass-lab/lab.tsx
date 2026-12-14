@@ -142,7 +142,7 @@ function AgentRows() {
     <div className="flex flex-col gap-5">
       {AGENTS.map((agent) => (
         <div key={agent.name} className="flex items-start gap-3">
-          <IdentityAvatar kind="agent" label={agent.name} initials={agent.name.slice(0, 1).toUpperCase()} size="md" shape="circle" />
+          <IdentityAvatar kind="agent" label={agent.name} initials={agent.name.slice(0, 1).toUpperCase()} size="md" shape="circle" glass />
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-base font-black">@{agent.name}</span>
@@ -181,7 +181,7 @@ export default function GlassLab() {
               className="app-rail relative flex w-16 shrink-0 flex-col items-center gap-3 overflow-hidden rounded-[28px] bg-sidebar py-4"
               style={woodStyle}
             >
-              <IdentityAvatar kind="human" label="E2" initials="E2" size="md" shape="circle" />
+              <IdentityAvatar kind="human" label="E2" initials="E2" size="md" shape="circle" glass />
               <RailButton icon={SearchGlyph} label="Search" />
               <RailButton icon={BookOpen} label="Pages" />
               <RailButton active icon={MessagesSquare} label="Conversations" />

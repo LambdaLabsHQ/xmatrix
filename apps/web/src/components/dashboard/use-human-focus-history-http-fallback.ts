@@ -3,24 +3,25 @@
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
-import { earliestPositionCursor, type HistoryPositionCursor } from "./channel-history";
+import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
-import { fetchChannelHistory } from "./workspace-admin-views";
+import { fetchChannelHistory, type ChannelHistoryPage } from "./workspace-admin-views";
 import { useAuth } from "@/lib/auth-context";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+
+export type ApplyFocusHistory = (
+  channelId: string,
+  page: ChannelHistoryPage,
+  heldRevision: number | undefined,
+) => void;
 
 type Input = {
   token: string | undefined;
   selectedChannelIdRef: MutableRefObject<string | null>;
   historyChannelIdRef: MutableRefObject<string | null>;
   channelsRef: MutableRefObject<ChannelSnapshot[]>;
-  applyHistory(
-    channelId: string,
-    messages: ChannelMessage[],
-    hasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-  ): void;
+  applyHistory: ApplyFocusHistory;
   recordTailBase(channelId: string): void;
   onChannelNotFound?: (channelId: string) => void;
   setHistoryError(error: string | null): void;
@@ -62,13 +63,16 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
     if (!token || !isFocused(channelId)) return;
     void (async () => {
       try {
+        // The HTTP reader records the response revision when it parses the page.
+        // Capture the revision of the rows already on screen before that read.
+        const heldRevision = latestChannelContentRevision(channelId);
         const knownHead = current.channelsRef.current.find((item) => item.id === channelId)
           ?.historyHeadSequence ?? 0;
         const onlinePage = await queryClient.fetchQuery({
           queryKey: xmatrixQueryKeys.domain(
             { userId: user?.id ?? "anonymous" },
             "message-history-fallback",
-            [channelId, knownHead, INITIAL_HISTORY_LIMIT],
+            [channelId, knownHead, INITIAL_HISTORY_LIMIT, heldRevision ?? null],
           ),
           queryFn: ({ signal }) => fetchChannelHistory(token, channelId, {
             limit: INITIAL_HISTORY_LIMIT, signal,
@@ -77,12 +81,7 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
         });
         if (!isFocused(channelId)) return;
         const next = inputRef.current;
-        next.applyHistory(
-          channelId,
-          onlinePage.messages,
-          onlinePage.hasMore,
-          earliestPositionCursor(onlinePage.messages),
-        );
+        next.applyHistory(channelId, onlinePage, heldRevision);
         next.recordTailBase(channelId);
         next.setHistoryError(null);
         next.setLoadingHistory(false);

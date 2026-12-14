@@ -1,7 +1,6 @@
 import {
   commentMountKeySource,
   commentPickNearestOccurrence,
-  commentReplyOrderCmp,
   commentReplyPlacementDecision,
   commentTimelineHostingDecision,
   findMarkdownLinkSpans,
@@ -10,9 +9,17 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-  isAddressableAgentInstance,
-  isLiveAgentStatus,
+  compareInlineCommentReplyEntries,
+  formatChannelCommentResolveMessage as formatChannelCommentResolveMessageProtocol,
+  formatInlineCommentBlock,
+  MAX_INLINE_COMMENT_QUOTE_CHARS,
   parseChannelDocumentCommentPayload,
+  parseInlineCommentBlock,
+  sanitizeInlineCommentQuote,
+  selectCommentResolverAgent as selectCommentResolverAgentProtocol,
+  withInlineCommentStatus,
+  type CommentAuthorMessageLike,
+  type CommentResolverCandidate,
 } from "@xmatrix/protocol";
 
 /**
@@ -70,23 +77,10 @@ export interface AnchorTextRange {
   readonly end: number;
 }
 
-export const MAX_REDUCTION_QUOTE_CHARS = 240;
-
-const LEADING_COMMENT_FENCE_RE = /^```comment[ \t]*\r?\n([\s\S]*?)\r?\n```(?:[ \t]*\r?\n|$)/u;
-const COMMENT_RANGE_RE = /^(\d+):(\d+)$/u;
+export const MAX_REDUCTION_QUOTE_CHARS = MAX_INLINE_COMMENT_QUOTE_CHARS;
 
 function sanitizeQuoteLine(raw: string): string {
-  const collapsed = raw.replace(/\s+/gu, " ").replace(/`+/gu, "'").trim();
-  if (collapsed.length <= MAX_REDUCTION_QUOTE_CHARS) return collapsed;
-  return `${collapsed.slice(0, MAX_REDUCTION_QUOTE_CHARS - 1).trimEnd()}…`;
-}
-
-function parseAnchorRange(value: string): AnchorTextRange | undefined {
-  const match = COMMENT_RANGE_RE.exec(value);
-  if (!match) return undefined;
-  const start = Number(match[1]);
-  const end = Number(match[2]);
-  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end > start ? { start, end } : undefined;
+  return sanitizeInlineCommentQuote(raw);
 }
 
 /**
@@ -94,37 +88,7 @@ function parseAnchorRange(value: string): AnchorTextRange | undefined {
  * Reduction Request descriptor, or returns `null` for ordinary blocks.
  */
 export function parseReductionRequestBlock(body: string | undefined): ParsedReductionRequest | null {
-  if (!body || !body.startsWith("```comment")) return null;
-  const match = LEADING_COMMENT_FENCE_RE.exec(body);
-  if (!match) return null;
-  const headerText = match[1] ?? "";
-  let targetMessageId = "";
-  let quote = "";
-  let range: AnchorTextRange | undefined;
-  let status: ReductionRequestStatus = "open";
-
-  for (const rawLine of headerText.split(/\r?\n/u)) {
-    const colon = rawLine.indexOf(":");
-    if (colon <= 0) continue;
-    const key = rawLine.slice(0, colon).trim().toLowerCase();
-    const value = rawLine.slice(colon + 1).trim();
-    if (key === "target") targetMessageId = value;
-    else if (key === "quote") quote = value;
-    else if (key === "range") range = parseAnchorRange(value);
-    else if (key === "status" && (value === "open" || value === "resolving" || value === "resolved")) {
-      status = value;
-    }
-  }
-
-  if (!targetMessageId) return null;
-  const content = body.slice(match[0].length).replace(/^\r?\n+/u, "");
-  return {
-    targetMessageId,
-    quote,
-    ...(range ? { range } : {}),
-    status,
-    content,
-  };
+  return parseInlineCommentBlock(body);
 }
 
 /** Strips the leading ` ```comment ` metadata header for list previews and search results. */
@@ -143,30 +107,11 @@ export function formatReductionRequestBlock(input: {
   readonly status?: ReductionRequestStatus;
   readonly content: string;
 }): string {
-  const target = input.targetMessageId.trim();
-  const quote = input.quote ? sanitizeQuoteLine(input.quote) : "";
-  const status = input.status ?? "open";
-  const headerLines = [`target: ${target}`];
-  if (quote) headerLines.push(`quote: ${quote}`);
-  if (input.range && input.range.end > input.range.start) {
-    headerLines.push(`range: ${input.range.start}:${input.range.end}`);
-  }
-  if (status === "resolving" || status === "resolved") headerLines.push(`status: ${status}`);
-  const body = input.content.trim();
-  const fence = `\`\`\`comment\n${headerLines.join("\n")}\n\`\`\``;
-  return body ? `${fence}\n${body}` : fence;
+  return formatInlineCommentBlock(input);
 }
 
 function withReductionRequestStatus(rawBody: string, status: ReductionRequestStatus): string {
-  const parsed = parseReductionRequestBlock(rawBody);
-  if (!parsed) return rawBody;
-  return formatReductionRequestBlock({
-    targetMessageId: parsed.targetMessageId,
-    quote: parsed.quote,
-    range: parsed.range,
-    status,
-    content: parsed.content,
-  });
+  return withInlineCommentStatus(rawBody, status);
 }
 
 /**
@@ -186,94 +131,19 @@ export function markReductionRequestResolved(rawBody: string): string {
   return withReductionRequestStatus(rawBody, "resolved");
 }
 
-export interface CommentResolverCandidate {
-  readonly id: string;
-  readonly label?: string;
-  readonly agentName: string;
-  readonly status?: unknown;
-  readonly rest?: unknown;
-}
-
-export interface CommentAuthorMessageLike {
-  readonly senderKind?: string;
-  readonly senderInstanceId?: string;
-  readonly author?: string;
-}
-
-function candidateMentionName(candidate: CommentResolverCandidate): string {
-  return (candidate.label || candidate.agentName).trim();
-}
-
-function matchAuthorCandidate(
-  message: CommentAuthorMessageLike | null | undefined,
-  addressable: readonly CommentResolverCandidate[],
-): CommentResolverCandidate | undefined {
-  if (!message) return undefined;
-  const instanceId = message.senderInstanceId?.trim();
-  if (instanceId) {
-    const byId = addressable.find((inst) => inst.id === instanceId);
-    if (byId) return byId;
-  }
-  if (message.senderKind === "agent" && message.author?.trim()) {
-    const authorLower = message.author.trim().toLowerCase();
-    return addressable.find((inst) => candidateMentionName(inst).toLowerCase() === authorLower);
-  }
-  return undefined;
-}
+export type { CommentAuthorMessageLike, CommentResolverCandidate };
 
 /**
  * Picks the single addressable Agent Instance in the Channel that should summarize
- * and crystallize a comment thread when a person initiates resolution:
- * 1. Most recent addressable Agent that participated in the comment thread;
- * 2. Addressable Agent that authored the anchored target block;
- * 3. Idle live addressable Agent, else any live addressable Agent, else resting addressable Agent;
- * 4. `null` when the Channel has no addressable Agent (caller falls back to `@auto`).
+ * and crystallize a comment thread when a person initiates resolution (SSOT in `@xmatrix/protocol`).
  */
-export function selectCommentResolverAgent(input: {
-  readonly instances: readonly CommentResolverCandidate[];
-  readonly threadMessages?: readonly CommentAuthorMessageLike[];
-  readonly targetMessage?: CommentAuthorMessageLike | null;
-}): string | null {
-  const addressable = input.instances.filter(
-    (inst) => isAddressableAgentInstance(inst) && candidateMentionName(inst).length > 0,
-  );
-  if (addressable.length === 0) return null;
-
-  const threadMessages = input.threadMessages ?? [];
-  for (let i = threadMessages.length - 1; i >= 0; i -= 1) {
-    const matched = matchAuthorCandidate(threadMessages[i], addressable);
-    if (matched) return candidateMentionName(matched);
-  }
-
-  const targetMatched = matchAuthorCandidate(input.targetMessage, addressable);
-  if (targetMatched) return candidateMentionName(targetMatched);
-
-  const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
-  if (idleLive) return candidateMentionName(idleLive);
-
-  const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
-  if (anyLive) return candidateMentionName(anyLive);
-
-  return candidateMentionName(addressable[0]!);
-}
+export const selectCommentResolverAgent = selectCommentResolverAgentProtocol;
 
 /**
  * Formats the in-thread resolution request sent when a person clicks Resolve on
- * a Channel inline comment, handing summarization and crystallization to AI.
+ * a Channel inline comment, handing summarization and crystallization to AI (SSOT in `@xmatrix/protocol`).
  */
-export function formatChannelCommentResolveMessage(input: {
-  readonly commentMessageId: string;
-  readonly targetMessageId?: string;
-  readonly quote?: string;
-  readonly resolverAgentName?: string | null;
-}): string {
-  const mention = input.resolverAgentName?.trim() ? `@${input.resolverAgentName.trim()}` : "@auto";
-  const quote = input.quote ? sanitizeQuoteLine(input.quote) : "";
-  const quotePart = quote ? `（围绕「${quote}」）` : "";
-  const targetId = input.targetMessageId?.trim();
-  const targetPart = targetId ? `原块 \`${targetId}\`` : "原段正文";
-  return `${mention} 发起解决：请总结这条评论讨论${quotePart}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
-}
+export const formatChannelCommentResolveMessage = formatChannelCommentResolveMessageProtocol;
 
 /**
  * Formats the opening message of a newly promoted Channel ("拆出频道 / Turn into Channel")
@@ -846,24 +716,10 @@ export function compareCommentReplyOrder(
   a: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
   b: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
 ): number {
-  const aHasSeq = !a.writing && typeof a.sequence === "number" && Number.isFinite(a.sequence) && a.sequence > 0;
-  const bHasSeq = !b.writing && typeof b.sequence === "number" && Number.isFinite(b.sequence) && b.sequence > 0;
-  const aMs = a.sentAt ? Date.parse(a.sentAt) : Number.NaN;
-  const bMs = b.sentAt ? Date.parse(b.sentAt) : Number.NaN;
-  const aId = commentItemIdentity(a) ?? "";
-  const bId = commentItemIdentity(b) ?? "";
-  const idCmp: -1 | 0 | 1 = aId < bId ? -1 : aId > bId ? 1 : 0;
-  return commentReplyOrderCmp({
-    aHasSeq,
-    aSeq: aHasSeq ? a.sequence! : 0,
-    aHasTime: Number.isFinite(aMs),
-    aTimeMs: Number.isFinite(aMs) ? aMs : 0,
-    bHasSeq,
-    bSeq: bHasSeq ? b.sequence! : 0,
-    bHasTime: Number.isFinite(bMs),
-    bTimeMs: Number.isFinite(bMs) ? bMs : 0,
-    idCmp,
-  });
+  return compareInlineCommentReplyEntries(
+    { id: commentItemIdentity(a) ?? "", sequence: a.sequence, sentAt: a.sentAt, writing: a.writing },
+    { id: commentItemIdentity(b) ?? "", sequence: b.sequence, sentAt: b.sentAt, writing: b.writing },
+  );
 }
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly id: string;

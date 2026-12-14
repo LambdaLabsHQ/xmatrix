@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { pageSummaryAnswer, pageSummaryChange, pageSummaryInput, pageSummaryLine, pageSummaryRequest } from "../src/page-summary.ts";
+import { PAGE_SUMMARY_INSTRUCTION, pageSummaryAnswer, pageSummaryChange, pageSummaryInput, pageSummaryLine, pageSummaryRequest } from "../src/page-summary.ts";
+
+test("page summary line 1 asks the AI to write freely without a template or category prefix", () => {
+  assert.match(PAGE_SUMMARY_INSTRUCTION, /write freely/iu);
+  assert.match(PAGE_SUMMARY_INSTRUCTION, /no fixed template/iu);
+  assert.match(PAGE_SUMMARY_INSTRUCTION, /no category tag or prefix/iu);
+});
 
 test("a summary execution's id names the page and the revision it read", () => {
   const id = "page-summary:space-1:page-1:42:00000000-0000-4000-8000-000000000001";

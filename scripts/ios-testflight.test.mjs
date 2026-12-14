@@ -25,7 +25,7 @@ function archive(t, version) {
 }
 
 test("a TestFlight archive loads the Web of the channel its release version names", (t) => {
-  for (const [version, web] of [["1.4.0-beta.12", "https://beta.xmatrix.sh/app"], ["1.4.0", "https://xmatrix.sh/app"]]) {
+  for (const [version, web] of [["1.4.0-beta.12", "https://beta.xmatrix.page/app"], ["1.4.0", "https://xmatrix.page/app"]]) {
     const { status, stderr, calls } = archive(t, version);
     assert.equal(status, 0, stderr);
     assert.equal(calls.length, 2, version);

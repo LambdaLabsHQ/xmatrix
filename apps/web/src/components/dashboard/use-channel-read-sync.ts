@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { ChannelSnapshot } from "@xmatrix/protocol";
+import { sameChannelFreshInkReadState, type ChannelSnapshot } from "@xmatrix/protocol";
 import {
   useCallback,
   useEffect,
@@ -9,8 +9,11 @@ import {
   type SetStateAction,
 } from "react";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { sameValue } from "../../lib/same-value";
 import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
+import { withChannelReadState } from "./channel-read-state";
 import { channelReadSync, type ChannelReadSync } from "./channel-read-sync";
+import type { RealtimeChannels } from "./instance-store";
 import {
   syncChannelReadCursor,
   updateChannelReadState,
@@ -26,6 +29,7 @@ type UseChannelReadSyncOptions = {
   accessTokenRef: MutableRefObject<string | undefined>;
   userId: string | undefined;
   channelsRef: MutableRefObject<ChannelSnapshot[]>;
+  realtimeChannels?: RealtimeChannels;
   selectedChannelIdRef: MutableRefObject<string | null>;
   timelineActiveRef: MutableRefObject<boolean>;
   viewRef: MutableRefObject<AppView>;
@@ -39,6 +43,7 @@ export function useChannelReadSync({
   accessTokenRef,
   userId,
   channelsRef,
+  realtimeChannels,
   selectedChannelIdRef,
   timelineActiveRef,
   viewRef,
@@ -54,6 +59,10 @@ export function useChannelReadSync({
   const userIdRef = useRef(userId);
   userIdRef.current = userId;
 
+  const lookupChannel = useCallback((channelId: string): ChannelSnapshot | undefined => (
+    realtimeChannels ? realtimeChannels.get(channelId) : channelsRef.current.find((c) => c.id === channelId)
+  ), [channelsRef, realtimeChannels]);
+
   const applyReadState = useCallback((channelId: string, readState: ChannelReadStateUpdate) => {
     const readSequence = Math.max(
       lastSyncedReadSequenceRef.current[channelId] || 0,
@@ -61,10 +70,40 @@ export function useChannelReadSync({
     );
     lastSyncedReadSequenceRef.current[channelId] = readSequence;
     onReadStateAnswered?.(channelId);
-    setChannels((current) => updateChannelReadState(current, channelId, {
+    const nextReadState: ChannelReadStateUpdate = {
       ...readState,
       readSequence,
-    }));
+    };
+    const before = lookupChannel(channelId);
+    const attentionChanged = before ? !sameValue(before.attention, nextReadState.attention) : true;
+    const freshInkChanged = Boolean(
+      nextReadState.freshInkReadState
+      && (!before || !sameChannelFreshInkReadState(before.freshInkReadState, nextReadState.freshInkReadState)),
+    );
+    // When the viewer is actively following the open Flow and the Hub echoes back
+    // only a forward `readSequence` with no attention or fresh-ink change, the
+    // sidebar already reflects `channelReadCounts` immediately; patch in O(1) on
+    // the live store and skip the 1,000-row catalog/shell cascade (the next 500ms
+    // catalog window promotes `readSequence` in batch).
+    const routineOpenTailRead = Boolean(
+      before
+      && selectedChannelIdRef.current === channelId
+      && !attentionChanged
+      && !freshInkChanged
+      && (before.attention?.unreadAttentionCount ?? 0) === 0
+      && (before.readSequence ?? 0) >= Math.max(0, (before.messageCount ?? 0) - 1),
+    );
+    if (realtimeChannels) {
+      realtimeChannels.patchOne(
+        channelId,
+        (channel) => withChannelReadState(channel, nextReadState),
+        undefined,
+        routineOpenTailRead ? "live" : "catalog",
+      );
+    } else {
+      setChannels((current) => updateChannelReadState(current, channelId, nextReadState));
+    }
+    if (routineOpenTailRead) return;
     // The sidebar badge is rendered from the paged catalog, which no
     // realtime read update reaches. Without this the channel stays lit
     // after it has been read, until the catalog happens to refetch.
@@ -73,10 +112,10 @@ export function useChannelReadSync({
       applyChannelReadStateToCatalog({
         client: queryClient,
         prefix: xmatrixQueryKeys.all({ userId: currentUserId }),
-        readStates: new Map([[channelId, { ...readState, readSequence }]]),
+        readStates: new Map([[channelId, nextReadState]]),
       });
     }
-  }, [onReadStateAnswered, queryClient, setChannels]);
+  }, [lookupChannel, onReadStateAnswered, queryClient, realtimeChannels, selectedChannelIdRef, setChannels]);
   const applyReadStateRef = useRef(applyReadState);
   applyReadStateRef.current = applyReadState;
 
@@ -97,7 +136,7 @@ export function useChannelReadSync({
   /** The reader is done with what waits on them in a conversation: read to its head, mentions answered. */
   const markChannelResponded = useCallback(async (channelId: string) => {
     const accessToken = accessTokenRef.current;
-    const channel = channelsRef.current.find((candidate) => candidate.id === channelId);
+    const channel = lookupChannel(channelId);
     const sequence = Math.max(channel?.historyHeadSequence ?? 0, channel?.messageCount ?? 0,
       channel?.attention?.lastMessageSequence ?? 0);
     if (!accessToken || sequence <= 0) return;
@@ -106,11 +145,17 @@ export function useChannelReadSync({
       () => syncChannelReadCursor(accessToken, channelId, sequence, true),
       (readState) => {
         // The Hub omits a cleared attention summary, and that absence is the answer.
-        if (readState) applyReadState(channelId, { attention: readState.attention, readSequence: readState.readSequence });
+        if (readState) {
+          applyReadState(channelId, {
+            attention: readState.attention,
+            readSequence: readState.readSequence,
+            ...(readState.freshInkReadState ? { freshInkReadState: readState.freshInkReadState } : {}),
+          });
+        }
         updateChannelReadCounts((current) => (current[channelId] || 0) >= sequence
           ? current : { ...current, [channelId]: sequence });
       });
-  }, [accessTokenRef, applyReadState, channelsRef, updateChannelReadCounts]);
+  }, [accessTokenRef, applyReadState, lookupChannel, updateChannelReadCounts]);
 
   useEffect(() => () => coordinatorRef.current?.reset(), []);
 
@@ -129,7 +174,7 @@ export function useChannelReadSync({
 
     coordinatorRef.current!.noteRead(channelId, sequence);
     const accessToken = accessTokenRef.current;
-    const channelAttentionUnread = channelsRef.current.find((channel) => channel.id === channelId)
+    const channelAttentionUnread = lookupChannel(channelId)
       ?.attention?.unreadAttentionCount || 0;
     if (accessToken) {
       coordinatorRef.current!.observe(channelId, lastSyncedReadSequenceRef.current[channelId]);
@@ -144,7 +189,7 @@ export function useChannelReadSync({
     });
   }, [
     accessTokenRef,
-    channelsRef,
+    lookupChannel,
     selectedChannelIdRef,
     timelineActiveRef,
     updateChannelReadCounts,

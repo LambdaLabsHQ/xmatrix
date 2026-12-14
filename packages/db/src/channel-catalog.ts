@@ -16,6 +16,7 @@ import {
   type ChannelCatalogPageFilter,
   type ChannelCatalogPageView,
 } from "@xmatrix/protocol";
+import { serializeFreshInkCursorRow } from "./fresh-ink-cursor.js";
 import { commandFields } from "./command-fields.js";
 import { DatabaseContractError } from "./errors.js";
 import { ControlError } from "./control-error.js";
@@ -23,6 +24,7 @@ import { messagePreviewColumnsSql, readMessagePreview, type MessagePreview } fro
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
+import { hydrateMissingChannelPublicIds, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 
 export type { ChannelCatalogPageFilter, ChannelCatalogPageView };
 
@@ -111,6 +113,9 @@ interface CatalogRow extends ChannelPresentationRow, CatalogAttentionRow {
   history_head_sequence: string | number;
   content_revision: string | number;
   read_sequence: string | number;
+  cursor_updated_at?: string | Date | null;
+  fresh_ink_seen_at?: string | Date | null;
+  fresh_ink_seen_blocks?: unknown;
   visible_human_ids: string[] | null;
   head_message_id: string | null;
   head_sent_at: string | Date | null;
@@ -305,6 +310,7 @@ function serialize(
   const { metadata, createdBy } = channelPresentation(row);
   const historyHeadSequence = safeCount(row.history_head_sequence);
   const readSequence = safeCount(row.read_sequence);
+  const freshInkReadState = serializeFreshInkCursorRow(row);
   const attentionCount = safeCount(row.attention_count);
   // Chat-list clients (desktop/mobile flat views) rank and render from the
   // serialized Channel's updatedAt. Message appends advance activity_at but not
@@ -323,6 +329,7 @@ function serialize(
     messageCount: historyHeadSequence,
     historyHeadSequence,
     readSequence,
+    ...(freshInkReadState ? { freshInkReadState } : {}),
     contentAuthority: { protocolVersion: 1, contentRevision: safeCount(row.content_revision) },
     projectionCacheScopeId: channelVisibilityScope({ mode: row.mode, channelId: row.channel_id, spaceId: row.space_id }),
     ...(metadata ? { metadata } : {}),
@@ -395,7 +402,7 @@ const AUTHORIZED_CHANNELS_FOR_COUNTS_CTE = `authorized_channels AS (
  * unmaterialized lets PostgreSQL reach those rows by the Channel primary key.
  */
 const RESOLVE_AUTHORIZED_CHANNELS_CTE = `authorized_channels AS NOT MATERIALIZED (
-  SELECT c.channel_id,c.space_id,c.name,c.mode,
+  SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
     c.metadata_json,c.version,c.created_at,c.updated_at,LOWER(c.name) AS name_key_search,
     GREATEST(c.updated_at,COALESCE(c.activity_at,c.updated_at)) AS activity_at,
     s.owner_user_id AS created_by_fallback
@@ -457,20 +464,23 @@ const HEAD_MESSAGE_FIELDS = `
   CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.payload_bundle_base64 ELSE preview_fallback.payload_bundle_base64 END AS head_payload_bundle_base64,
   CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.legacy_body ELSE preview_fallback.legacy_body END AS head_legacy_body,`;
 
-/* The newest message that holds the principal's attention rides the row too,
-   read by its sequence on the timeline index, only for a row that has one. */
+/* The newest message that holds the principal's attention rides the row too. */
 const WAITING_MESSAGE_FIELDS = `
   waiting.message_id AS waiting_message_id,waiting.sent_at AS waiting_sent_at,
   waiting.author_kind AS waiting_author_kind,waiting.author_id AS waiting_author_id,
   waiting.recalled_at AS waiting_recalled_at,waiting.preview_json AS waiting_preview_json,
   waiting.payload_bundle_base64 AS waiting_payload_bundle_base64,
   waiting.legacy_body AS waiting_legacy_body,`;
+// Guard inside LATERAL so a missing wait skips the scan entirely. The sequence
+// is unique per Channel, so checking deletion after the lookup preserves the
+// result and keeps the partial position index out of this timeline probe.
 const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
-  SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+  SELECT ${HEAD_MESSAGE_COLUMNS},message.deleted_at FROM data.messages message
+  WHERE attention.last_attention_sequence IS NOT NULL
+    AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.timeline_sequence=attention.last_attention_sequence
-    AND message.deleted_at IS NULL LIMIT 1
-) waiting ON attention.last_attention_sequence IS NOT NULL`;
+  LIMIT 1
+) waiting ON waiting.deleted_at IS NULL`;
 
 const CATALOG_SUBJECT_ID_PARAM_SQL = "$3::text||':'||$2::text";
 
@@ -538,7 +548,11 @@ function effectiveReadSequenceSql(head: string): string {
  */
 function targetAttentionCte(targetCteName: string): string {
   return `target_cursors AS MATERIALIZED (
-    SELECT t.channel_id, COALESCE(cursor_row.acknowledged_sequence,0) AS acknowledged_sequence
+    SELECT t.channel_id,
+      COALESCE(cursor_row.acknowledged_sequence,0) AS acknowledged_sequence,
+      cursor_row.updated_at AS cursor_updated_at,
+      cursor_row.fresh_ink_seen_at,
+      cursor_row.fresh_ink_seen_blocks
     FROM (SELECT DISTINCT channel_id FROM ${targetCteName}) t
     LEFT JOIN data.delivery_cursors cursor_row
       ON cursor_row.space_id=$1::text AND cursor_row.channel_id=t.channel_id
@@ -644,6 +658,7 @@ function viewSql(view: ChannelCatalogPageView, filter: ChannelCatalogPageFilter)
 
 export class PostgresChannelCatalogRepository {
   private readonly placements: PostgresSpacePlacementDirectory;
+  private readonly publicShareRoutes: PostgresPublicShareRouteDirectory;
 
   constructor(
     private readonly database: AuthorityDatabase,
@@ -653,6 +668,7 @@ export class PostgresChannelCatalogRepository {
       throw new DatabaseContractError("Channel catalog requires uncached PostgreSQL");
     }
     this.placements = new PostgresSpacePlacementDirectory(database);
+    this.publicShareRoutes = new PostgresPublicShareRouteDirectory(database);
   }
 
   private async withRequestSession<T>(
@@ -674,17 +690,33 @@ export class PostgresChannelCatalogRepository {
     requestId: string,
     operation: string,
     spaceId: string,
-    callback: (transaction: DatabaseTransaction) => Promise<T>,
+    callback: (transaction: DatabaseTransaction, placement: { spaceId: string; shardId: string; placementEpoch: number }) => Promise<T>,
   ): Promise<T> {
     const placement = await this.placements.find({ requestId, operation: `${operation}.placement` }, spaceId);
     if (!placement) throw new ControlError("space_not_found", 404, "Space not found");
     if (placement.state !== "active" || placement.targetShardId !== null) {
       throw new DatabaseContractError("Space placement is unavailable");
     }
+    const activePlacement = { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
     return callback(singleReadStatements(this.database, {
       requestId, operation,
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }));
+      placement: activePlacement,
+    }), activePlacement);
+  }
+
+  private async hydrateCatalogPublicIds(
+    requestId: string,
+    spaceId: string,
+    placement: { spaceId: string; shardId: string; placementEpoch: number } | null,
+    channels: readonly Record<string, unknown>[],
+  ): Promise<void> {
+    if (!placement || !channels.some((ch) => !ch.publicId)) return;
+    await hydrateMissingChannelPublicIds(this.database, this.publicShareRoutes, {
+      requestId,
+      spaceId,
+      channels,
+      placement,
+    });
   }
 
   async page(input: ChannelCatalogPageInput): Promise<Record<string, unknown>> {
@@ -695,8 +727,10 @@ export class PostgresChannelCatalogRepository {
     const query = (input.query ?? "").trim().toLocaleLowerCase().slice(0, 200);
     const limit = Math.min(Math.max(Number(input.limit ?? 50), 1), 50);
     if (!Number.isSafeInteger(limit)) throw new DatabaseContractError("limit is invalid");
-    return this.withPlacedReads(
-      requestId, "channel-catalog.page", spaceId, async (transaction) => {
+    let activePlacement: { spaceId: string; shardId: string; placementEpoch: number } | null = null;
+    const result = await this.withPlacedReads(
+      requestId, "channel-catalog.page", spaceId, async (transaction, placement) => {
+      activePlacement = placement;
       const selected = viewSql(input.view, input.filter);
       const cursor = input.cursor;
       const cursorSql = cursor ? `AND (
@@ -712,7 +746,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v22`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v25`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -731,12 +765,15 @@ export class PostgresChannelCatalogRepository {
           LIMIT (SELECT page_limit FROM catalog_input)
         ), ${targetAttentionCte("selected_ids")}, page_rows AS (
           SELECT channel.channel_id,channel.space_id,
-            channel.name,channel.mode,channel.metadata_json,
+            channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
             channel.version,channel.created_at,channel.updated_at,
             LOWER(channel.name) AS name_key_search,s.owner_user_id AS created_by_fallback,
             GREATEST(selected.activity_at,COALESCE(head.sent_at,selected.activity_at)) AS activity_at,
             COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
             ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
+            cursor_row.cursor_updated_at,
+            cursor_row.fresh_ink_seen_at,
+            cursor_row.fresh_ink_seen_blocks,
             COALESCE(attention.attention_count,0) AS attention_count,
             attention.last_attention_at,attention.last_attention_message_id,
             attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
@@ -854,6 +891,9 @@ export class PostgresChannelCatalogRepository {
         } : null,
       };
     });
+    const channels = (result.rows as Array<{ channel: Record<string, unknown> }>).map((row) => row.channel);
+    await this.hydrateCatalogPublicIds(requestId, spaceId, activePlacement, channels);
+    return result;
   }
 
   /**
@@ -870,7 +910,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.attention", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogAttentionEnvelope>({
-        name: "channel_catalog_attention_v2",
+        name: "channel_catalog_attention_v3",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
@@ -935,24 +975,23 @@ export class PostgresChannelCatalogRepository {
         channelIds.length + (routeToken ? 1 : 0) > 200) {
       throw new DatabaseContractError("Catalog resolve must contain between 1 and 200 selectors");
     }
-    return this.withPlacedReads(
-      requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
+    let activePlacement: { spaceId: string; shardId: string; placementEpoch: number } | null = null;
+    const result = await this.withPlacedReads(
+      requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
+      activePlacement = placement;
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v21",
+        name: "channel_catalog_resolve_v24",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
               $6::text[] AS route_range_uppers,$7::text AS requested_route_token
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
-          requested_targets AS MATERIALIZED (
-            SELECT requested.channel_id AS requested_channel_id,NULL::text AS requested_route_token,
-              channel.channel_id
+          requested_ids AS (
+            SELECT requested.channel_id AS requested_channel_id,NULL::text AS requested_route_token
             FROM catalog_input input
             CROSS JOIN UNNEST(input.requested_channel_ids) requested(channel_id)
-            JOIN authorized_channels channel ON channel.channel_id=requested.channel_id
             UNION ALL
-            SELECT channel.channel_id AS requested_channel_id,input.requested_route_token,
-              channel.channel_id
+            SELECT route_target.channel_id,input.requested_route_token
             FROM catalog_input input
             JOIN LATERAL (
               SELECT MIN(candidate.channel_id) AS channel_id
@@ -965,15 +1004,26 @@ export class PostgresChannelCatalogRepository {
                 AND candidate.channel_id~'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
               HAVING COUNT(DISTINCT candidate.channel_id)=1
             ) route_target ON input.requested_route_token IS NOT NULL
-            JOIN authorized_channels channel ON channel.channel_id=route_target.channel_id
+          ), requested_targets AS MATERIALIZED (
+            -- Bind each selector to one authorized primary-key lookup. Without
+            -- the lateral limit a hash join can read the entire Space.
+            SELECT requested.*,channel.*
+            FROM requested_ids requested
+            CROSS JOIN LATERAL (
+              SELECT * FROM authorized_channels
+              WHERE channel_id=requested.requested_channel_id LIMIT 1
+            ) channel
           ), ${targetAttentionCte("requested_targets")}, resolved AS (
             SELECT channel.channel_id,channel.space_id,
-              channel.name,channel.mode,channel.metadata_json,
+              channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
               channel.version,channel.created_at,channel.updated_at,
               channel.name_key_search,channel.created_by_fallback,
               GREATEST(channel.activity_at,COALESCE(head.sent_at,channel.activity_at)) AS activity_at,
               COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
               ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
+              cursor_row.cursor_updated_at,
+              cursor_row.fresh_ink_seen_at,
+              cursor_row.fresh_ink_seen_blocks,
               COALESCE(attention.attention_count,0) AS attention_count,
               attention.last_attention_at,attention.last_attention_message_id,
               attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
@@ -989,10 +1039,8 @@ export class PostgresChannelCatalogRepository {
                 ) ORDER BY member.user_id
               ) ELSE NULL END AS visible_human_ids,
               0 AS sort_group,2147483647 AS pin_rank,
-              requested.requested_channel_id,requested.requested_route_token
-            FROM requested_targets requested
-            JOIN authorized_channels channel ON channel.channel_id=requested.channel_id
-            CROSS JOIN catalog_input input
+              channel.requested_channel_id,channel.requested_route_token
+            FROM requested_targets channel
             LEFT JOIN LATERAL (
               SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
               WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
@@ -1060,5 +1108,7 @@ export class PostgresChannelCatalogRepository {
         pathsByRouteToken,
       };
     });
+    await this.hydrateCatalogPublicIds(requestId, spaceId, activePlacement, result.channels as Record<string, unknown>[]);
+    return result;
   }
 }

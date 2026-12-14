@@ -199,9 +199,6 @@ test("the callback writes credentials only after verified state, provider scope 
     "./connectors/wecom-suite": { wecomNativeSuite: () => undefined },
     "./connectors/dingtalk-native": { dingtalkNativeCompany: () => undefined },
     "./app-connection-check": { checkAppConnection: async () => { effects.push("check"); return { ok: checkPasses }; } },
-    "./billing-paid-calls": { paidXCalls: () => { throw new Error("Vercel must not call X billing"); },
-      paidCallRepository: () => { throw new Error("Vercel must not call X billing"); } },
-    "./admin-platform-access": { platformAdminSpaceId: () => "operator-space" },
     "./app-connectors": { getAppConnectorProvider: () => client.manifest },
     "./connectors/credentials": { INGRESS_KEY_FIELD: "ingressKey", mintConnectorSecret: () => "fixture-ingress", connectorCredentialRepository: () => ({
       authorizeAdmin: async () => {}, put: async () => { effects.push("credentials"); } }) },
@@ -212,7 +209,6 @@ test("the callback writes credentials only after verified state, provider scope 
     },
     "./connectors/vercel-api": { vercelCompletionUrl },
     "./connectors/gmail-mailboxes": { addConnectedMailbox: async () => assert.fail("only a Gmail Connect adds a mailbox") },
-    "./connectors/x-accounts": { connectXAccount: async () => assert.fail("only an X Connect adds an X account") },
     "./connectors/stripe-accounts": { connectStripeAccount: async () => {
       stripeConnects += 1;
       assert.fail("Vercel Connect cannot add a Stripe account");

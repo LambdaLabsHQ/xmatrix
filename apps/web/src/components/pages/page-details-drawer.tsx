@@ -2,6 +2,8 @@
 
 import { Check, FileText, Loader2, MessageSquare, MoreHorizontal, Users } from "lucide-react";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
+import { useActiveInvocationInspector } from "@/components/dashboard/invocation-inspector-context";
+import { InvocationInspectorPanel } from "@/components/dashboard/invocation-inspector-panel";
 import { actionClass } from "@/components/ui/action-tone";
 import { DetailBlock } from "@/components/dashboard/workspace-admin-views";
 import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
@@ -305,17 +307,28 @@ export function PageDetailsDrawer({
     </div>
   );
 
+  const { entry: activeInvocation, close: closeInvocation } = useActiveInvocationInspector();
+
   return (
     <DocumentDetailsDrawerFrame
-      ariaLabel="Page details"
+      ariaLabel={activeInvocation ? `Invocation details for ${activeInvocation.plainTitle}` : "Page details"}
+      overlayAriaLabel={activeInvocation ? `Invocation details for ${activeInvocation.plainTitle}` : "Page details"}
       testId="page-details-drawer"
-      overlayTitle="Page details"
-      overlaySubtitle={pageTitle}
-      backLabel="Back to page"
+      overlayTitle={activeInvocation ? activeInvocation.plainTitle : "Page details"}
+      overlaySubtitle={activeInvocation ? activeInvocation.subtitle : pageTitle}
+      backLabel={activeInvocation ? "Back to details" : "Back to page"}
       overlayOpen={overlayOpen}
-      onCloseOverlay={onCloseOverlay}
+      onCloseOverlay={activeInvocation ? () => closeInvocation() : onCloseOverlay}
     >
-      {detailsBody}
+      {activeInvocation ? (
+        <InvocationInspectorPanel
+          entry={activeInvocation}
+          hideHeader={overlayOpen}
+          onBack={() => closeInvocation({ keepOverlay: !overlayOpen })}
+        />
+      ) : (
+        detailsBody
+      )}
     </DocumentDetailsDrawerFrame>
   );
 }

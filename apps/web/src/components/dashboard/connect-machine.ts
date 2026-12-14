@@ -10,8 +10,8 @@ export type InstallPlatform = "unix" | "windows";
 /** The one line a person pastes on the machine to connect it. */
 export function setupInstallCommand(intentId: string, platform: InstallPlatform): string {
   return platform === "windows"
-    ? `$env:XMATRIX_CONNECT='${intentId}'; irm https://xmatrix.sh/install.ps1 | iex`
-    : `curl -fsSL https://xmatrix.sh/install.sh | bash -s -- --connect ${intentId}`;
+    ? `$env:XMATRIX_CONNECT='${intentId}'; irm https://xmatrix.page/install.ps1 | iex`
+    : `curl -fsSL https://xmatrix.page/install.sh | bash -s -- --connect ${intentId}`;
 }
 
 export function defaultInstallPlatform(userAgent: string): InstallPlatform {

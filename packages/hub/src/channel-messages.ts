@@ -1,15 +1,17 @@
 import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
 import {
   addressesInstance,
+  CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
+  computeEditCursorSpan,
   diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
   filterOperationalMentions,
   hasBirthplaceDeclarationCandidates,
   isChannelResidentInstance,
   messagePublicationEvidence,
+  parseConnectorInvocation,
   parseMessageInteraction,
-  rewriteBirthplaceSummonExpression,
   selectionLaunchConditions,
   summonMentions,
   SYSTEM_ANNOTATION_AUTHOR,
@@ -22,10 +24,9 @@ import {
   dispatchRegistrationLaunchesAfterMessage,
   wakeRestingInstances,
   type MessageLaunchRejection,
-  type PreparedMessageLaunch,
-  type ResolvedBirthplaceLaunchConditions,
 } from "./registration-launch-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
+import { evaluateEditWakeGate } from "./edit-wake-gate";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -65,6 +66,7 @@ import {
   channelMemberReadEvent,
 } from "./product-channel-read-fanout";
 import { sealMessageAttachments } from "./postgres-content-authority";
+import { shareLinkOrigins } from "./deployment-origins";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
   postgresApplyDocumentPatchBatch,
@@ -80,7 +82,6 @@ import {
   postgresMessageLiveAgentPresence,
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
-  postgresReadCollaborativeChannelBlock,
   postgresMessageLiveRecipientUserIds,
   postgresMessageMove,
   postgresMessageMoves,
@@ -439,6 +440,14 @@ export function committedEditPostCommit(receipt: Record<string, unknown>): Commi
   return committedEditPostCommits.get(receipt);
 }
 
+const committedEditCursorSpans = new WeakMap<object, { readonly charOffset: number; readonly charEnd: number }>();
+
+export function committedEditCursorSpan(
+  receipt: Record<string, unknown>,
+): { readonly charOffset: number; readonly charEnd: number } | undefined {
+  return committedEditCursorSpans.get(receipt);
+}
+
 /**
  * Decides which resting (sleeping/interrupted) Agent Instances should wake on a
  * Human's explicit pause-to-commit edit (`notifyAgents: true`), mirroring the
@@ -533,6 +542,7 @@ export async function wakeEditRestingInstances(
     messageId: string;
     entityVersion: number;
     body: string;
+    actorUserId?: string;
     plan: EditRestingWakePlan;
   },
 ): Promise<string[]> {
@@ -545,6 +555,7 @@ export async function wakeEditRestingInstances(
       channelId: input.channelId,
       sourceMessageId: input.messageId,
       ...(targetInstanceId ? { targetInstanceId } : {}),
+      ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
       prompt: input.body,
       wakeKey,
     }).catch((error: unknown) => {
@@ -656,6 +667,13 @@ export async function channelMessageCommand(
           typeof routed.error.detail === "string" ? routed.error.detail : undefined,
         );
       }
+      const nextBody = typeof routed.receipt.body === "string" ? routed.receipt.body : input.body;
+      const routedPrevBody = typeof input.diffPreviousBody === "string"
+        ? input.diffPreviousBody
+        : typeof input.baseBody === "string"
+          ? input.baseBody
+          : undefined;
+      committedEditCursorSpans.set(routed.receipt, computeEditCursorSpan(routedPrevBody, nextBody));
       return routed.receipt;
     }
   }
@@ -703,16 +721,29 @@ export async function channelMessageCommand(
       const editMentionScope = input.notifyAgents === true
         ? effectiveEditMentionScope(edited, prevBody)
         : undefined;
+      const hasExplicitEditAddress =
+        hasNewInstanceSummon || Boolean(editMentionScope?.hasBroadcast || editMentionScope?.hasExact);
+      const editWakeDecision = input.notifyAgents === true && actorUserId && prevBody.length > 0 && prevBody !== editedBody
+        ? await evaluateEditWakeGate({
+            env,
+            ...(typeof fanoutSpaceId === "string" ? { spaceId: fanoutSpaceId } : {}),
+            ownerUserId: actorUserId,
+            previousBody: prevBody,
+            editedBody,
+            hasExplicitMentionOrSummon: hasExplicitEditAddress,
+          })
+        : { wake: input.notifyAgents === true, reason: "explicit_or_summon" as const };
+      const effectiveNotifyAgents = input.notifyAgents === true && editWakeDecision.wake;
       // Both Human and Agent unmentioned edits with `notifyAgents: true` use
       // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
       // `agent-instance-port.ts` always excludes the editing Agent itself.
       const wakeAllOnEdit =
-        input.notifyAgents === true &&
+        effectiveNotifyAgents &&
         editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
-      let presence = input.notifyAgents === true && !wakeAllOnEdit
+      let presence = effectiveNotifyAgents && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
-      const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit && presence
+      const wakeTargetIds = effectiveNotifyAgents && !wakeAllOnEdit && presence
         ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
             hasNewInstanceSummon,
             previousBody: prevBody,
@@ -722,7 +753,7 @@ export async function channelMessageCommand(
       // Pull attention cursor ONLY for operational `@` targets resolved for this edit
       // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
       // so stale pre-existing `@peer:N` mentions inside edited prose never yank cursors).
-      const attentionTargetInstanceIds = input.notifyAgents !== true
+      const attentionTargetInstanceIds = !effectiveNotifyAgents
         ? undefined
         : editMentionScope?.hasBroadcast
           ? undefined
@@ -750,7 +781,7 @@ export async function channelMessageCommand(
         return presencePromise;
       };
       const postWakeTasks: Promise<unknown>[] = [];
-      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
+      if (effectiveNotifyAgents && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         postWakeTasks.push((async () => {
@@ -765,6 +796,7 @@ export async function channelMessageCommand(
             messageId: editedMessageId,
             entityVersion,
             body: editedBody,
+            actorUserId,
             plan: restingPlan,
           });
           for (const id of restingWokenIds) {
@@ -845,17 +877,9 @@ export async function channelMessageCommand(
               });
               return undefined;
             });
-            if (dispatched?.prepared?.length) {
-            await backfillBirthplaceLaunchConditionsFromPrepared({
-              env,
-              channelId,
-              messageId: editedMessageId,
-              actorUserId,
-              commandId: `edit:${editedMessageId}:v${entityVersion}`,
-              prepared: dispatched.prepared,
-            });
-          }
-          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+            // Unidirectional document integrity: runtime launch conditions project from
+            // invocation/runtime records rather than mutating user-authored message bodies.
+            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
           }
         })());
       }
@@ -876,11 +900,15 @@ export async function channelMessageCommand(
         );
       }
       if (input.skipYjsSync !== true) {
-        postWakeTasks.push(syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId));
+        postWakeTasks.push(
+          syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId, input.notifyAgents === true),
+        );
       }
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
+      const editCursorSpan = computeEditCursorSpan(prevBody, editedBody);
       if (input.notifyAgents === true) {
         const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
+        committedEditCursorSpans.set(editReceipt, editCursorSpan);
         if (actorUserId && typeof edited.messageId === "string") {
           committedEditPostCommits.set(editReceipt, {
             channelId,
@@ -896,7 +924,9 @@ export async function channelMessageCommand(
         }
         return editReceipt;
       }
-      return { ...receipt, body: editedBody };
+      const editReceipt = { ...receipt, body: editedBody };
+      committedEditCursorSpans.set(editReceipt, editCursorSpan);
+      return editReceipt;
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {
@@ -937,6 +967,7 @@ function syncEditedChannelBlockToYjs(
   channelId: string,
   edited: Record<string, unknown>,
   actorUserId?: string,
+  notifyAgents?: boolean,
 ): Promise<void> {
   if (
     typeof edited.messageId !== "string" ||
@@ -968,6 +999,7 @@ function syncEditedChannelBlockToYjs(
     body: edited.body,
     authorLabel,
     ...(authorId ? { authorId } : {}),
+    ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
   });
 }
 
@@ -1109,11 +1141,14 @@ export async function channelBlockUndo(
         ? (restoredMessage as Record<string, unknown>)
         : undefined;
     if (restored) {
-      await broadcastMessageUpdateFrames(
-        env, channelId, [restored], "Block undo", scope, undefined,
-        { contentAuthority: contentAuthorityFromReceipt(receipt) },
-      );
-      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored);
+      await Promise.all([
+        broadcastMessageUpdateFrames(
+          env, channelId, [restored], "Block undo", scope, undefined,
+          { contentAuthority: contentAuthorityFromReceipt(receipt) },
+        ),
+        maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored),
+        syncEditedChannelBlockToYjs(env, channelId, restored, undefined, true),
+      ]);
     }
     return {
       ...receipt,
@@ -1306,6 +1341,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
     includeActivityProvenance?: boolean;
+    underMessageId?: string;
+    afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ): Promise<{
@@ -1366,6 +1403,9 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             });
           }
         }
+        if (!includeActivityProvenance || Boolean(updated.outcome.terminal)) {
+          await scheduleChannelAbout(env, { channelId, event: { kind: "edit" } }).catch(() => undefined);
+        }
         return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds };
       }
 
@@ -1373,6 +1413,14 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       const appMetadata = includeActivityProvenance
         ? { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata }
         : { ...outcome.appMetadata };
+      const placementFields = {
+        ...(typeof input.underMessageId === "string" && input.underMessageId.trim()
+          ? { underMessageId: input.underMessageId.trim() }
+          : {}),
+        ...(typeof input.afterMessageId === "string" && input.afterMessageId.trim()
+          ? { afterMessageId: input.afterMessageId.trim() }
+          : {}),
+      };
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
@@ -1382,15 +1430,32 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           body: outcome.body,
           principal,
           appAuthorId,
-          residual: { appMetadata },
+          ...placementFields,
+          residual: {
+            appMetadata,
+            ...(placementFields.afterMessageId ? { afterMessageId: placementFields.afterMessageId } : {}),
+          },
         });
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
+            error.code === "invalid_position_target" &&
+            (placementFields.underMessageId || placementFields.afterMessageId)) {
+          committed = await appendChannelMessage(env, channelId, {
+            commandId: `${attemptCommandId}:tail`.slice(0, 200),
+            messageId,
+            channelId,
+            body: outcome.body,
+            principal,
+            appAuthorId,
+            residual: { appMetadata },
+          });
+        } else if (error instanceof MessageAuthorityError &&
             (error.code === "idempotency_conflict" || error.code === "message_exists") &&
             attempt === 0) {
           continue;
+        } else {
+          throw error;
         }
-        throw error;
       }
       const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
       const wakeTargetFields = !shouldWakeInitial
@@ -1416,6 +1481,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? appAuthorId)),
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
+            ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+            ...(typeof committed.afterMessageId === "string" ? { afterMessageId: committed.afterMessageId } : {}),
             metadata: appMetadata,
             ...wakeTargetFields,
           }, {
@@ -1429,6 +1496,13 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+      if (committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
+          Number.isSafeInteger(sequence) && sequence >= 1) {
+        await scheduleChannelAbout(env, {
+          channelId,
+          event: { kind: sequence === 1 ? "first_message" : "new_message" },
+        }).catch(() => undefined);
       }
       return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
     }
@@ -1445,6 +1519,8 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
     messageId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
+    underMessageId?: string;
+    afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ) {
@@ -1728,12 +1804,7 @@ export async function deliverChannelMessage(
           }))
     : undefined;
   const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
-  const sink = {
-    interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
-    woken: new Set<string>(),
-    workDelivered: new Set<string>(),
-    connected: new Map<string, LiveConnectedCandidate>(),
-  };
+  const sink = createLiveDeliverySink();
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {
@@ -1748,53 +1819,120 @@ export async function deliverChannelMessage(
         instances: share.instances,
       });
     },
-    onResponse: isUpdate && !collectWoken && !allowFallbackWake ? undefined : async (share, response) => {
-      if (!share.instances) return;
-      const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
-      collectDeliveryAgentResponse(
-        share.owner,
-        body,
-        { collectWoken, collectInterrupted: !isUpdate, collectConnected: allowFallbackWake },
-        sink,
-      );
-    },
+    onResponse: isUpdate && !collectWoken && !allowFallbackWake
+      ? undefined
+      : makeDeliveryResponseCollector(sink, { collectWoken, collectInterrupted: !isUpdate, collectConnected: allowFallbackWake }),
   });
   const zeroWorkDelivered = isUpdate ? sink.woken.size === 0 : sink.workDelivered.size === 0;
   if (allowFallbackWake && zeroWorkDelivered && sink.connected.size > 0) {
     const fallback = selectIdlestLiveInstance([...sink.connected.values()]);
     if (fallback) {
       const { deliveryKind: _ignoredDeliveryKind, ...basePayload } = deliveredPayload;
-      const fallbackMetadata = {
-        ...sanitizedMetadata,
-        [WORK_TARGET_INSTANCE_KEY]: fallback.id,
-      };
-      await deliverToAudience({
-        env,
-        audience: { humans: [], instanceOwners: [fallback.ownerUserId] },
-        label: "Channel",
-        ...(self ? { self } : {}),
-        request: () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
+      await sendTargetedInstanceWork(env, {
+        ownerUserId: fallback.ownerUserId,
+        instanceId: fallback.id,
+        payload: {
           ...basePayload,
-          metadata: fallbackMetadata,
-          wakeSubscriberInstanceIds: [fallback.id],
-          wakeOnlyTargetedSubscribers: true,
-          recipientUserIds: [],
-          instances: true,
-        }),
-        onResponse: async (share, response) => {
-          if (!share.instances) return;
-          const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
-          collectDeliveryAgentResponse(
-            share.owner,
-            body,
-            { collectWoken: true, collectInterrupted: !isUpdate, collectConnected: false },
-            sink,
-          );
+          metadata: { ...sanitizedMetadata, [WORK_TARGET_INSTANCE_KEY]: fallback.id },
         },
+        sink,
+        collectInterrupted: !isUpdate,
+        ...(self ? { self } : {}),
       });
     }
   }
   return { interruptedInstances: [...sink.interrupted.values()], wokenInstanceIds: [...sink.woken] };
+}
+
+function createLiveDeliverySink() {
+  return {
+    interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
+    woken: new Set<string>(),
+    workDelivered: new Set<string>(),
+    connected: new Map<string, LiveConnectedCandidate>(),
+  };
+}
+
+function makeDeliveryResponseCollector(
+  sink: ReturnType<typeof createLiveDeliverySink>,
+  options: { collectWoken: boolean; collectInterrupted: boolean; collectConnected: boolean },
+) {
+  return async (share: { owner: string; instances: boolean }, response: Response) => {
+    if (!share.instances) return;
+    const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
+    collectDeliveryAgentResponse(share.owner, body, options, sink);
+  };
+}
+
+async function sendTargetedInstanceWork(
+  env: Env,
+  input: {
+    readonly ownerUserId: string;
+    readonly instanceId: string;
+    readonly payload: Record<string, unknown>;
+    readonly sink: ReturnType<typeof createLiveDeliverySink>;
+    readonly collectInterrupted: boolean;
+    readonly self?: RuntimeLiveDeliverySelf;
+  },
+): Promise<void> {
+  await deliverToAudience({
+    env,
+    audience: { humans: [], instanceOwners: [input.ownerUserId] },
+    label: "Channel",
+    ...(input.self ? { self: input.self } : {}),
+    request: () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
+      ...input.payload,
+      wakeSubscriberInstanceIds: [input.instanceId],
+      wakeOnlyTargetedSubscribers: true,
+      recipientUserIds: [],
+      instances: true,
+    }),
+    onResponse: makeDeliveryResponseCollector(input.sink, {
+      collectWoken: true,
+      collectInterrupted: input.collectInterrupted,
+      collectConnected: false,
+    }),
+  });
+}
+
+/**
+ * Delivers one committed message (or scoped prompt anchored to it) as `work`
+ * strictly to a single live Agent Instance without waking any peer sockets or
+ * notifying human viewers. Returns whether the targeted socket accepted work.
+ */
+export async function deliverTargetedAgentWorkMessage(
+  env: Env,
+  input: {
+    readonly channelId: string;
+    readonly messageId: string;
+    readonly sequence: number;
+    readonly body: string;
+    readonly from: Record<string, unknown>;
+    readonly sentAt: string;
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+    readonly metadata?: Record<string, unknown>;
+  },
+): Promise<{ readonly delivered: boolean }> {
+  const sink = createLiveDeliverySink();
+  const baseMetadata = stripCallerWorkTargetMetadata(input.metadata);
+  await sendTargetedInstanceWork(env, {
+    ownerUserId: input.ownerUserId,
+    instanceId: input.instanceId,
+    payload: {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      sequence: input.sequence,
+      body: input.body,
+      from: input.from,
+      sentAt: input.sentAt,
+      clientMessageId: input.messageId,
+      metadata: { ...baseMetadata, [WORK_TARGET_INSTANCE_KEY]: input.instanceId },
+    },
+    sink,
+    collectInterrupted: false,
+  });
+  return { delivered: sink.workDelivered.has(input.instanceId) };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */
@@ -1863,6 +2001,79 @@ export async function channelMessageHistory(
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
 }
 
+function recordObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+/**
+ * Pure selector picking the newest non-recalled prose work block authored by `instanceId`
+ * from a chronological (oldest-first) Channel history slice. Ignores channel activities,
+ * system facts, read-only connector traces, and pure standalone `@provider:action` commands.
+ */
+export function selectAgentRunWorkBlockId(
+  messages: readonly unknown[],
+  instanceId: string,
+): string | undefined {
+  const targetInstanceId = instanceId.trim();
+  if (!targetInstanceId) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = recordObject(messages[i]);
+    if (!msg) continue;
+    const messageId = typeof msg.messageId === "string" ? msg.messageId.trim() : "";
+    if (!messageId || msg.recalledAt) continue;
+    if (msg.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND) continue;
+    const from = recordObject(msg.from);
+    const senderSnapshot = recordObject(msg.senderSnapshot);
+    const msgInstanceId =
+      (typeof from?.instanceId === "string" && from.instanceId.trim())
+      || (typeof senderSnapshot?.instanceId === "string" && senderSnapshot.instanceId.trim())
+      || (typeof msg.senderInstanceId === "string" && msg.senderInstanceId.trim())
+      || "";
+    if (msgInstanceId !== targetInstanceId) continue;
+    const residual = recordObject(msg.messageResidual);
+    const appMetadata = recordObject(residual?.appMetadata);
+    if (appMetadata?.xmatrixConnectorResultVisibility !== undefined) continue;
+    if (appMetadata?.xmatrixProvenance === "system_fact" || appMetadata?.xmatrixActivity !== undefined) continue;
+    const body = typeof msg.body === "string" ? msg.body : "";
+    if (!body.trim()) continue;
+    const invocation = parseConnectorInvocation(body);
+    if (invocation && body.slice(invocation.end).trim().length === 0) continue;
+    return messageId;
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort server-side fallback resolving an Agent Run's latest active prose work block
+ * in `channelId` when a subscription or recorded connector read omits an explicit anchor.
+ */
+export async function inferAgentRunWorkBlockId(
+  env: Env,
+  input: {
+    channelId: string;
+    instanceId: string;
+    principal: AuthorityPrincipal;
+  },
+): Promise<string | undefined> {
+  if (!input.instanceId.trim()) return undefined;
+  try {
+    const history = await channelMessageHistory(env, {
+      channelId: input.channelId,
+      limit: 16,
+      senderKind: "agent",
+      order: "sequence",
+      principal: input.principal,
+    });
+    return Array.isArray(history.messages)
+      ? selectAgentRunWorkBlockId(history.messages, input.instanceId)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function channelMessageOutline(
   env: Env,
   input: {
@@ -1908,7 +2119,7 @@ export async function publishChannelLiveDelivery(
   if (addressed.length > 0 && env.PUSH_CONFIG) waitUntil(Promise.resolve().then(async () => {
     const config = pushConfig(env.PUSH_CONFIG), devices = pushDevices(env);
     const notifications = await messagePushNotifications({ channelId, payload, userIds: addressed,
-      pages: () => pageTitles(env) });
+      pages: () => pageTitles(env), allowedOrigins: shareLinkOrigins(env) });
     await Promise.all(notifications.map(({ userIds, notification }) =>
       pushToPeople({ config, devices, userIds, notification })));
   }).catch(() => {
@@ -1942,13 +2153,18 @@ export async function publishChannelMemberRead(
     readSequence: number;
     actorUserId: string;
     attention?: import("@xmatrix/protocol").ChannelAttentionSummary;
+    freshInkReadState?: import("@xmatrix/protocol").ChannelFreshInkReadState;
+    /** When true, only notify the reader's own devices (e.g., Fresh Ink mark-seen without cursor sequence change). */
+    viewerOnly?: boolean;
   },
 ): Promise<boolean> {
 
-  const recipientUserIds = (await withPostgresMessageRequestScope(
-    env,
-    (scope) => postgresMessageLiveRecipientUserIds(env, input.channelId, scope),
-  )).filter((userId) => userId !== input.actorUserId);
+  const recipientUserIds = input.viewerOnly
+    ? []
+    : (await withPostgresMessageRequestScope(
+        env,
+        (scope) => postgresMessageLiveRecipientUserIds(env, input.channelId, scope),
+      )).filter((userId) => userId !== input.actorUserId);
   const readEvent = channelMemberReadEvent(input);
   const attentionEvent = channelAttentionUpdatedEvent(input);
   // The reader is told what now waits on them; everyone else, where they have read to.
@@ -2008,85 +2224,4 @@ export function scheduleChannelLiveDelivery(
     });
   });
   waitUntil(task);
-}
-
-/**
- * Pure projection: materializes Jev-inferred launch parameters onto each bare
- * summon expression in `body`, preserving every author-written condition and
- * returning `null` when nothing needs to be backfilled.
- */
-export function applyResolvedLaunchConditionsToBody(
-  body: string,
-  entries: readonly ResolvedBirthplaceLaunchConditions[],
-): string | null {
-  if (!body || entries.length === 0) return null;
-  let current = body;
-  let changed = false;
-  for (const entry of entries) {
-    if (!entry.agent && !entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
-    const rewritten = rewriteBirthplaceSummonExpression(current, {
-      selectionIndex: entry.selectionIndex,
-      agentName: entry.agent,
-      mode: {
-        kind: "update",
-        agent: entry.agent,
-        ...(entry.machine ? { machine: entry.machine } : {}),
-        ...(entry.model ? { model: entry.model } : {}),
-        ...(entry.effort ? { effort: entry.effort } : {}),
-        ...(entry.repo ? { repo: entry.repo } : {}),
-        ...(entry.pwd ? { pwd: entry.pwd } : {}),
-      },
-    });
-    if (rewritten && rewritten !== current) {
-      current = rewritten;
-      changed = true;
-    }
-  }
-  return changed ? current : null;
-}
-
-/**
- * Backfills Hub-inferred launch parameters (`agent`, `machine:`, `model:`,
- * `effort:`, `repo:`/`pwd:`) into the birthplace message body as soon as a
- * buffered summon commits and resolves, syncing live Yjs blocks with
- * `notifyAgents: false` + `skipLaunchDispatch: true`.
- */
-export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
-  readonly env: Env;
-  readonly channelId: string;
-  readonly messageId: string;
-  readonly actorUserId: string;
-  readonly commandId: string;
-  readonly prepared: readonly PreparedMessageLaunch[];
-}): Promise<boolean> {
-  const entries = input.prepared
-    .map((item) => item.resolvedConditions)
-    .filter((entry): entry is ResolvedBirthplaceLaunchConditions => Boolean(entry));
-  if (entries.length === 0) return false;
-  const principal = { kind: "user" as const, id: input.actorUserId };
-  const block = await postgresReadCollaborativeChannelBlock(input.env, {
-    channelId: input.channelId,
-    blockId: input.messageId,
-    principal,
-  }).catch(() => null);
-  if (!block) return false;
-  const nextBody = applyResolvedLaunchConditionsToBody(block.body, entries);
-  if (!nextBody) return false;
-  await channelMessageCommand(input.env, input.channelId, "edit-message", {
-    commandId: `launch-params-backfill:${input.commandId}`.slice(0, 200),
-    messageId: input.messageId,
-    channelId: input.channelId,
-    body: nextBody,
-    baseBody: block.body,
-    notifyAgents: false,
-    skipLaunchDispatch: true,
-    principal,
-  }).catch((error: unknown) => {
-    console.warn("Birthplace launch parameter backfill failed", {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
-  return true;
 }

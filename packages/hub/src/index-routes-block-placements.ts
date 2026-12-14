@@ -11,12 +11,14 @@ import {
   fanoutBlockUpdatedToNonHomeContainers,
   syncHomePageSessionBlockShard,
 } from "./block-placement-fanout";
+import { channelMessageCommand } from "./channel-messages";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { pageDatabaseOptions, recordMemoryCursorTrail, sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
+import { computeEditCursorSpan } from "@xmatrix/protocol";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -308,21 +310,81 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       const expectedVersion = optionalInt(body.expectedVersion);
       const sourceExecutionId = optionalString(body.sourceExecutionId);
       const { principal, agentRun } = await resolvePlacementAuth(c);
+      const nextBody = typeof body.body === "string" ? body.body : "";
+      const { block: existing } = await repo.readContainerBlock({
+        requestId: crypto.randomUUID(),
+        spaceId,
+        principal,
+        containerId,
+        blockId,
+      });
+      if (existing.homeContainerKind === "channel") {
+        // Single authoritative write boundary for Channel-home blocks: route through
+        // `channelMessageCommand("edit-message")` so `payload_bundle_base64`,
+        // `ChannelBlockSession` DO, non-home fanout, and live Channel broadcasts stay exact.
+        const notifyAgents = body.notifyAgents !== false;
+        const receipt = await channelMessageCommand(c.env, existing.homeContainerId, "edit-message", {
+          commandId: `block-placement-edit:${crypto.randomUUID()}`,
+          messageId: blockId,
+          channelId: existing.homeContainerId,
+          body: nextBody,
+          ...(expectedVersion !== undefined ? { expectedEntityVersion: expectedVersion } : {}),
+          ...(sourceExecutionId ? { sourceExecutionId } : {}),
+          ...(notifyAgents && (principal.kind === "user" || principal.kind === "agent")
+            ? { notifyAgents: true }
+            : {}),
+          principal,
+        });
+        if (agentRun) {
+          const editSpan = computeEditCursorSpan(existing.body, typeof receipt.body === "string" ? receipt.body : nextBody);
+          scheduleAgentRunAttention(c, agentRun, {
+            containerKind: "channel",
+            containerId: existing.homeContainerId,
+            blockId,
+            charOffset: editSpan.charOffset,
+            charEnd: editSpan.charEnd,
+            verb: "editing",
+            source: "explicit_write",
+          });
+        }
+        const { block: refreshed } = await repo.readContainerBlock({
+          requestId: crypto.randomUUID(),
+          spaceId,
+          principal,
+          containerId,
+          blockId,
+        });
+        return {
+          kind: "edit" as const,
+          blockId,
+          homeContainerId: existing.homeContainerId,
+          homeContainerKind: "channel" as const,
+          entityVersion: typeof receipt.entityVersion === "number" ? receipt.entityVersion : refreshed.entityVersion,
+          revision: typeof receipt.entityVersion === "number" ? receipt.entityVersion : refreshed.entityVersion,
+          contentHash: refreshed.contentHash,
+          body: typeof receipt.body === "string" ? receipt.body : nextBody,
+          updatedAt: typeof receipt.editedAt === "string" ? receipt.editedAt : refreshed.updatedAt,
+          nonHomeTargets: [],
+        };
+      }
       const result = await repo.editPlacedBlockContent({
         requestId: crypto.randomUUID(),
         spaceId,
         principal,
         containerId,
         blockId,
-        body: typeof body.body === "string" ? body.body : "",
+        body: nextBody,
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         ...(sourceExecutionId ? { sourceExecutionId } : {}),
       });
       if (agentRun && (result.homeContainerKind === "channel" || result.homeContainerKind === "page")) {
+        const editSpan = computeEditCursorSpan(existing.body, nextBody);
         scheduleAgentRunAttention(c, agentRun, {
           containerKind: result.homeContainerKind,
           containerId: result.homeContainerId,
           blockId: result.blockId,
+          charOffset: editSpan.charOffset,
+          charEnd: editSpan.charEnd,
           verb: "editing",
           source: "explicit_write",
         });

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 // ── Constants ────────────────────────────────────────────────────────────────
 
 pub const DEFAULT_HUB_URL: &str = "https://xmatrix-hub.xmatrix.sh";
-pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.sh";
+pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.page";
 pub struct HubRoutes;
 impl HubRoutes {
     pub const NORN_REQUEST_ASK: &str = "/api/norn/requests/ask";
@@ -1398,6 +1398,8 @@ pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1"
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
 /// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
+/// Maximum UTF-8 bytes per `block_stream_open` / `block_stream_close` body (`BLOCK_STREAM_BODY_MAX_BYTES` in protocol/block-stream.ts).
+pub const BLOCK_STREAM_BODY_MAX_BYTES: usize = 64 * 1024;
 
 /// Single-writer DO block stream mode (`BlockStreamMode` in protocol/block-stream.ts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1498,6 +1500,9 @@ pub struct LiveOutputFrame {
     /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub anchor_message_id: Option<String>,
+    /// Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub phase_since: Option<u64>,
     /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub working_presence: Option<WorkingPresenceInput>,
@@ -1884,7 +1889,9 @@ pub enum AgentInstanceClientMessage {
 /// Usage wire types are owned by the independently publishable
 /// `xmatrix-harness` crate; this re-export keeps every `protocol::` path and
 /// the serialized shape unchanged.
-pub use xmatrix_harness::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage};
+pub use xmatrix_harness::usage::{
+    LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2920,6 +2927,7 @@ mod tests {
                 tool_diff: Some("-old\n+new".into()),
                 work_message_id: Some("work-1".into()),
                 anchor_message_id: Some("block-9".into()),
+                phase_since: Some(1_700_000_000_000),
                 working_presence: Some(WorkingPresenceInput {
                     block_id: Some("block-9".into()),
                     verb: "tool".into(),
@@ -2943,6 +2951,7 @@ mod tests {
                 "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
                 "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
                 "anchorMessageId": "block-9",
+                "phaseSince": 1_700_000_000_000_u64,
                 "workingPresence": {
                     "blockId": "block-9",
                     "verb": "tool",

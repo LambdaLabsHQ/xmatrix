@@ -1,15 +1,56 @@
 ///|
-test "attention: soft_read never downgrades busy same-block locus and cross-container switches evict" {
+test "attention: soft_read never downgrades busy same-block locus and phase transitions reset since" {
   let d = @core.attention_decide_focus(
-    true, true, true, 4, 100L, 1, true, true, false, 0L, 200L,
+    true, true, true, 4, 100L, 1, false, true, true, false, 0L, 200L,
   )
   assert_eq(d.action, 1)
+  // reading -> thinking resets since to now_ms (delivery/startup never bleeds into Thinking)
+  let read_to_think = @core.attention_decide_focus(
+    true, true, true, 1, 100L, 2, false, false, true, false, 0L, 500L,
+  )
+  assert_eq(read_to_think.action, 3)
+  assert_eq(read_to_think.since, 500L)
+  // tool -> thinking resets since to now_ms
+  let tool_to_think = @core.attention_decide_focus(
+    true, true, true, 3, 100L, 2, false, false, true, false, 0L, 900L,
+  )
+  assert_eq(tool_to_think.since, 900L)
+  // same tool enrichment preserves prev_since; switching tools resets to now_ms
+  assert_eq(
+    @core.attention_resolve_phase_since(false, 0L, true, true, 3, 3, true, 100L, 400L),
+    100L,
+  )
+  assert_eq(
+    @core.attention_resolve_phase_since(false, 0L, true, true, 3, 3, false, 100L, 400L),
+    400L,
+  )
+  // explicit_since is clamped to [0, now_ms] and floored at reading prev_since
+  assert_eq(
+    @core.attention_resolve_phase_since(true, 9999L, false, false, 0, 2, false, 0L, 500L),
+    500L,
+  )
+  assert_eq(
+    @core.attention_resolve_phase_since(true, 50L, true, true, 1, 2, false, 300L, 500L),
+    300L,
+  )
   assert_eq(@core.attention_classify_locus_diff(true, true, false), 2)
   assert_eq(@core.attention_classify_locus_diff(true, true, true), 3)
   assert_eq(@core.attention_classify_locus_diff(true, false, false), 1)
   assert_eq(@core.attention_classify_locus_diff(false, false, false), 0)
-  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true), 1)
-  assert_eq(@core.attention_decide_rest(true, true, true, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, false, false, true, true, true), 1)
+  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true, true), 2)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, true), 2)
+  assert_eq(@core.attention_resolve_char_span_mode(true, false, 4), 1)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 4), 0)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 5), 0)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 2), 2)
+  assert_eq(@core.attention_resolve_char_span_mode(false, false, 2), 0)
+  assert_eq(@core.attention_live_frame_target_mode(true, true, true, true, true, false), 0)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, true, false, false), 1)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, false, true, false), 1)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, false, true, true), 0)
+  assert_eq(@core.attention_live_frame_target_mode(false, false, true, false, false, false), 2)
 }
 
 ///|
@@ -142,6 +183,18 @@ test "live_block_draft and message_position bounds" {
   assert_eq(span.span_start, 6)
   assert_eq(span.span_end, 15)
   assert_eq(@core.cursor_clamp_anchor_x(999, 40, 100), 60)
+  assert_eq(@core.cursor_agent_placement_slot(false, true, true, true, true, true, true), 0)
+  assert_eq(@core.cursor_agent_placement_slot(true, true, true, true, true, true, true), 1)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, true, true, true, true, true), 2)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, true, true, true), 3)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, true, true), 4)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, true), 5)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, false), 6)
+  assert_eq(@core.cursor_fallback_block_choice(true, 1, true, 0, true), 1)
+  assert_eq(@core.cursor_fallback_block_choice(true, 1, true, 2, true), 2)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, true, 0, true), 2)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, false, 0, true), 3)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, false, 0, false), 0)
 
   let cl = @core.routing_clamp_observed_ms(130L, 100L, 60L)
   assert_eq(cl.valid, true)
@@ -165,10 +218,6 @@ test "live_block_draft and message_position bounds" {
   assert_eq(@core.pr_review_badge_kind(1, 2), 1)
   assert_eq(@core.pr_is_terminal_status(3), true)
   assert_eq(@core.pr_status_rank(5), 4)
-
-  assert_eq(@core.scroll_bounded_layout_correction_x10(4, 100), 0)
-  assert_eq(@core.scroll_bounded_layout_correction_x10(50, 20), 20)
-  assert_eq(@core.scroll_bounded_layout_correction_x10(-50, 20), 0)
 }
 
 ///|
@@ -207,6 +256,30 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.block_session_pg_merge_mode(true, false, false), 0)
   assert_eq(@core.block_session_pg_merge_mode(false, false, true), 1)
   assert_eq(@core.block_session_pg_merge_mode(false, false, false), 2)
+  assert_eq(@core.block_session_disconnect_plan(0, true, false, true), 0)
+  assert_eq(@core.block_session_disconnect_plan(0, true, false, false), 2)
+  assert_eq(@core.block_session_disconnect_plan(0, false, true, true), 3)
+  assert_eq(@core.block_session_alarm_action(true, 0, true, false, false, false), 0)
+  assert_eq(@core.block_session_alarm_action(false, 0, true, false, false, false), 2)
+  assert_eq(@core.block_session_alarm_action(false, 1, true, false, false, false), 1)
+  assert_eq(@core.block_session_alarm_action(false, 0, false, false, true, false), 4)
+  assert_eq(@core.block_session_alarm_action(false, 0, false, false, false, false), 5)
+  assert_eq(@core.block_session_idle_settle_action(true, 0, false, false, true), 2)
+  assert_eq(@core.block_session_idle_settle_action(false, 0, false, false, true), 3)
+  assert_eq(@core.block_session_idle_settle_action(false, 0, true, false, true), 0)
+  assert_eq(@core.block_session_idle_settle_action(false, 0, false, true, true), 1)
+  assert_eq(@core.block_session_external_unnotified_after(true, false), true)
+  assert_eq(@core.block_session_external_unnotified_after(true, true), false)
+  assert_eq(@core.block_session_dormant_reload_action(true, true, false), 1)
+  assert_eq(@core.block_session_dormant_reload_action(true, false, false), 0)
+  assert_eq(@core.block_session_dormant_reload_action(false, true, false), 2)
+  assert_eq(@core.block_session_stream_open_merge_mode(true, false, false, false, false), 0)
+  assert_eq(@core.block_session_stream_open_merge_mode(true, false, false, false, true), 1)
+  assert_eq(@core.block_session_stream_open_merge_mode(false, false, true, false, false), 2)
+  assert_eq(@core.block_session_stream_abort_rollback_mode(true, false, false), 0)
+  assert_eq(@core.block_session_stream_abort_rollback_mode(false, true, false), 1)
+  assert_eq(@core.block_session_stream_abort_rollback_mode(false, false, false), 2)
+  assert_eq(@core.block_session_stream_abort_rollback_mode(false, false, true), 3)
 
   assert_eq(@core.quota_reset_matches(10000L, 11500L), true)
   assert_eq(@core.quota_merge_used_percent(40, 100, true), 100)
@@ -304,6 +377,57 @@ test "wave5: selection range, launch intent" {
   assert_eq(@core.reading_selection_phase(5500L, 6000L, 650L, true), 1)
   assert_eq(@core.reading_selection_phase(6000L, 6000L, 650L, false), 0)
 
+  let sp_ok = @core.flow_block_selection_splice_bounds(12, 3, 9, 2)
+  assert_eq(sp_ok.valid, true)
+  assert_eq(sp_ok.start, 3)
+  assert_eq(sp_ok.end, 9)
+  assert_eq(sp_ok.next_len, 8)
+  assert_eq(sp_ok.caret_offset, 5)
+  let sp_clamp = @core.flow_block_selection_splice_bounds(5, -4, 99, 0)
+  assert_eq(sp_clamp.valid, true)
+  assert_eq(sp_clamp.start, 0)
+  assert_eq(sp_clamp.end, 5)
+  assert_eq(sp_clamp.next_len, 0)
+  assert_eq(sp_clamp.caret_offset, 0)
+  assert_eq(@core.flow_block_selection_splice_bounds(5, 6, 3, 1).valid, false)
+  assert_eq(@core.flow_block_selection_splice_bounds(5, 2, -1, 0).valid, false)
+
+  let cb_merge = @core.flow_cross_block_delete_plan(10, 4, 12, 5, true, false, 1)
+  assert_eq(cb_merge.valid, true)
+  assert_eq(cb_merge.should_merge, true)
+  assert_eq(cb_merge.keep_first, true)
+  assert_eq(cb_merge.keep_last, false)
+  assert_eq(cb_merge.caret_in_first, true)
+  assert_eq(cb_merge.caret_offset, 5)
+
+  let cb_empty = @core.flow_cross_block_delete_plan(6, -2, 8, 20, false, false, 0)
+  assert_eq(cb_empty.valid, true)
+  assert_eq(cb_empty.should_merge, false)
+  assert_eq(cb_empty.keep_first, false)
+  assert_eq(cb_empty.keep_last, false)
+  assert_eq(cb_empty.caret_in_first, false)
+  assert_eq(cb_empty.caret_offset, 0)
+
+  let cb_barrier = @core.flow_cross_block_delete_plan(10, 4, 12, 5, false, true, 0)
+  assert_eq(cb_barrier.valid, true)
+  assert_eq(cb_barrier.should_merge, false)
+  assert_eq(cb_barrier.keep_first, true)
+  assert_eq(cb_barrier.keep_last, true)
+  assert_eq(cb_barrier.caret_in_first, true)
+  assert_eq(cb_barrier.caret_offset, 4)
+
+  let cb_barrier_empty_first = @core.flow_cross_block_delete_plan(10, 0, 12, 5, false, true, 0)
+  assert_eq(cb_barrier_empty_first.valid, true)
+  assert_eq(cb_barrier_empty_first.keep_first, false)
+  assert_eq(cb_barrier_empty_first.keep_last, true)
+  assert_eq(cb_barrier_empty_first.caret_in_first, false)
+  assert_eq(cb_barrier_empty_first.caret_offset, 0)
+
+  let cb_noop = @core.flow_cross_block_delete_plan(10, 15, 12, -3, false, false, 0)
+  assert_eq(cb_noop.valid, false)
+  assert_eq(cb_noop.first_start, 10)
+  assert_eq(cb_noop.last_end, 0)
+
   assert_eq(@core.launch_preview_intent_mode(false, 1, false, false, 0, false, 10, false, false), 1)
   assert_eq(@core.launch_preview_intent_mode(false, 0, false, false, 0, true, 5, false, false), 2)
   assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
@@ -341,14 +465,45 @@ test "scroll_anchor: deviation conservation, vanishing-was fallback, and reading
   )
 
   // iOS active touch scroll with layout shift refreshes anchor without writing scrollTop.
-  let ios_touch = @core.scroll_plan_reading_compensate_x10(800, 0, 800, true, true, 0)
+  let ios_touch = @core.scroll_plan_reading_compensate_x10(800, 0, true, false)
   assert_eq(ios_touch.action, 1)
   assert_eq(ios_touch.correction_x10, 0)
+  assert_eq(ios_touch.capture_after, false)
 
-  // Atomic virtualizer flush settles held state in onScroll with zero correction.
-  let atomic_flush = @core.scroll_plan_reading_scroll_event_x10(-3600, -3600, false, 0)
+  // Desktop layout shift compensates exact layout_delta_x10 without ever undoing user scroll.
+  let layout_shift = @core.scroll_plan_reading_compensate_x10(1200, 300, false, false)
+  assert_eq(layout_shift.action, 2)
+  assert_eq(layout_shift.correction_x10, 1200)
+  assert_eq(layout_shift.capture_after, true)
+
+  // Zero layout shift with arbitrary user scroll never writes scrollTop.
+  let pure_scroll = @core.scroll_plan_reading_compensate_x10(0, 1500, false, false)
+  assert_eq(pure_scroll.action, 1)
+  assert_eq(pure_scroll.correction_x10, 0)
+
+  // Atomic virtualizer flush in compensate and onScroll settles with zero write.
+  let atomic_comp = @core.scroll_plan_reading_compensate_x10(1200, 1200, false, false)
+  assert_eq(atomic_comp.action, 3)
+  assert_eq(atomic_comp.correction_x10, 0)
+
+  let atomic_flush = @core.scroll_plan_reading_scroll_event_x10(-3600, -3600, false, false)
   assert_eq(atomic_flush.action, 3)
   assert_eq(atomic_flush.correction_x10, 0)
+
+  // Non-wheel scroll coinciding with layout shift outside prepend advances anchor (never freezes).
+  let non_wheel_with_shift = @core.scroll_plan_reading_scroll_event_x10(200, 2000, false, false)
+  assert_eq(non_wheel_with_shift.action, 1)
+  assert_eq(non_wheel_with_shift.correction_x10, 0)
+
+  // Pending prepend with simultaneous scroll compensates ONLY layout_delta_x10.
+  let prepend_scroll = @core.scroll_plan_reading_scroll_event_x10(24000, 1200, false, true)
+  assert_eq(prepend_scroll.action, 2)
+  assert_eq(prepend_scroll.correction_x10, 24000)
+
+  // Pending prepend with zero layout shift follows user scroll with 0px write.
+  let prepend_pure_scroll = @core.scroll_plan_reading_scroll_event_x10(0, 1200, false, true)
+  assert_eq(prepend_pure_scroll.action, 1)
+  assert_eq(prepend_pure_scroll.correction_x10, 0)
 }
 
 ///|
@@ -948,10 +1103,22 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
 
 ///|
 test "channel_edit_layout: zero-collapse surface, chrome conservation, tail preservation, and CSS cascade" {
-  // Never collapses to a loading stub while chunk is loading.
-  assert_eq(@core.channel_edit_surface_mode(false, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, true), 1)
+  // Never collapses to a loading stub while chunk is loading, and locks streaming blocks in Read unless already editing.
+  assert_eq(@core.channel_edit_stream_surface_mode(false, false, false, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, false, false, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, true), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, true, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, true), 1)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, false, false), 1)
+  // Edit-entry seed plan refuses active streams and seeds persisted overlays cleanly.
+  assert_eq(@core.channel_edit_seed_plan(true, false, false, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, true, false, false, true, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, true, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, true), 2)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, false, true, true), 3)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, false), 1)
 
   // Every row sibling slot has identical visibility across read and edit modes.
   assert_eq(@core.channel_edit_row_slot_visible(0, true, false, true), true)
@@ -992,6 +1159,13 @@ test "channel_edit_layout: zero-collapse surface, chrome conservation, tail pres
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, true), false)
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, true, false), false)
 
+  // Long code blocks (>26 lines) collapse identically across Read and Edit unless traced, expanded, or caret-focused.
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, false, false), true)
+  assert_eq(@core.channel_edit_code_block_collapsed(26, 26, false, false, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, true, false, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, true, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, false, true), false)
+
   // CSS Cascade Level 5: unlayered beats @layer utilities; @layer utilities beats @layer base; !important reverses layer order.
   assert_true(@core.css_cascade_priority(4, false, 101, 1) > @core.css_cascade_priority(3, false, 300, 999))
   assert_true(@core.css_cascade_priority(3, true, 100, 1) > @core.css_cascade_priority(4, true, 999, 999))
@@ -1020,15 +1194,46 @@ test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short ce
   assert_eq(@core.table_scroll_wrapper_tabindex(true), -1)
   assert_eq(@core.table_scroll_wrapper_tabindex(false), 0)
 
-  // 4) Short cell classifier: CJK counts 2, ASCII counts 1, trims outer whitespace
+  // 4) Short cell classifier: CJK/Hangul counts 2, ASCII counts 1, trims outer whitespace
   assert_eq(@core.table_cell_char_width(0x41), 1)
   assert_eq(@core.table_cell_char_width(0x4E2D), 2) // '中'
+  assert_eq(@core.table_cell_char_width(0xAC00), 2) // '가' (first Hangul syllable)
+  let hangul_over_14 : FixedArray[Int] = [
+    0xAC00, 0xB098, 0xB2E4, 0xB77C, 0xB9C8, 0xBC14, 0xC0AC, 0x61, // "가나다라마바사a" -> 7*2 + 1 = 15 > 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(hangul_over_14, 14), false)
   let short_cjk : FixedArray[Int] = [0x20, 0x31, 0x30, 0x2F, 0x32, 0x38, 0x20, 0x4E09, 0x20] // " 10/28 三 " -> 8 <= 14
   assert_eq(@core.table_cell_is_short_codes(short_cjk, 14), true)
+  // Exact inclusive boundary: 7 CJK chars = width 14 == max_width (14) MUST stay short (true).
+  let exact_14_cjk : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, // 7 CJK chars = 14 == 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(exact_14_cjk, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(exact_14_cjk, 13), false)
   let long_cjk : FixedArray[Int] = [
     0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, // 8 CJK chars = 16 > 14
   ]
   assert_eq(@core.table_cell_is_short_codes(long_cjk, 14), false)
+  // Valid UTF-16 surrogate pair at exact low-surrogate lower bound (0xD83D 0xDC00 = "🐀")
+  // consumes 2 code units and contributes width 1: "一二三四五六a🐀" = 6*2 + 1 + 1 = 14.
+  let surrogate_exact_14 : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x61, 0xD83D, 0xDC00,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 13), false)
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 15), true)
+  // Leading & trailing U+2000 (EN QUAD) are trimmed while interior U+2000 is preserved as width 1.
+  let en_quad_outer_14 : FixedArray[Int] = [
+    0x2000, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x2000,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 13), false)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 15), true)
+  let en_quad_inner_15 : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x2000, 0x4E03,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(en_quad_inner_15, 14), false)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_inner_15, 15), true)
 
   // 5) Local cursor layout parity + horizontal scrollport clipping
   assert_eq(@core.local_cursor_should_show(true, true), true)
@@ -1555,6 +1760,24 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(@core.comment_visual_line_compare(124, 143, 100, 119, 2), -1)
   // Tall inline emoji on line 1 slightly overlapping line 2 top still classifies line 2 as subsequent.
   assert_eq(@core.comment_visual_line_compare(98, 126, 124, 143, 2), 1)
+
+  // Bounded inline comment thread window (default last 2 entries; full when expanded).
+  let w_zero = @core.comment_thread_visible_window(0, 2, false)
+  assert_eq(w_zero.visible_start, 0)
+  assert_eq(w_zero.visible_count, 0)
+  assert_eq(w_zero.hidden_count, 0)
+  let w_two = @core.comment_thread_visible_window(2, 2, false)
+  assert_eq(w_two.visible_start, 0)
+  assert_eq(w_two.visible_count, 2)
+  assert_eq(w_two.hidden_count, 0)
+  let w_five = @core.comment_thread_visible_window(5, 2, false)
+  assert_eq(w_five.visible_start, 3)
+  assert_eq(w_five.visible_count, 2)
+  assert_eq(w_five.hidden_count, 3)
+  let w_five_exp = @core.comment_thread_visible_window(5, 2, true)
+  assert_eq(w_five_exp.visible_start, 0)
+  assert_eq(w_five_exp.visible_count, 5)
+  assert_eq(w_five_exp.hidden_count, 0)
 }
 
 ///|
@@ -1619,7 +1842,7 @@ test "channel_about_policy: trigger delays, debounce max-wait cap, title settlin
   assert_eq(capped.dirty_since_ms, 10000L)
   assert_eq(capped.due_at_ms, 190000L)
 
-  // Exhaustive title-settling matrix
+  // Exhaustive title-naming & evolution matrix
   let bools = [false, true]
   let seqs = [0, 1, 2, 5]
   for auto_name in bools {
@@ -1629,15 +1852,11 @@ test "channel_about_policy: trigger delays, debounce max-wait cap, title settlin
           let dec = @core.channel_about_name_decision(auto_name, settled, force, seq)
           if !auto_name {
             assert_eq(dec.generate_name, false)
-            assert_eq(dec.settle_after_write, false)
-          } else if force {
-            assert_eq(dec.generate_name, true)
-            assert_eq(dec.settle_after_write, seq >= 2)
-          } else if settled {
-            assert_eq(dec.generate_name, false)
+            assert_eq(dec.preserve_existing_name, false)
             assert_eq(dec.settle_after_write, false)
           } else {
             assert_eq(dec.generate_name, true)
+            assert_eq(dec.preserve_existing_name, settled && !force)
             assert_eq(dec.settle_after_write, seq >= 2)
           }
         }
@@ -1780,19 +1999,30 @@ test "memory organizer guardrails and scheduling" {
   assert_eq(@core.memory_organizer_write_guard(true, false, false, false, true), 3)
   assert_eq(@core.memory_organizer_write_guard(false, true, false, false, true), 3)
 
-  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=run_organizer
-  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, false, false), 0)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, false, true), 0)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, true, false), 1)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, false, false), 2)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, false, false), 3)
+  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=defer_cooldown, 4=run_organizer
+  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, 60000L, 30000L, false, false, false), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, false, false, true), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, true, false, false), 1)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, false, true, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, 60000L, 30000L, false, false, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, 10000L, 30000L, false, false, false), 3)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, 30000L, 30000L, false, false, false), 4)
 
-  // Action gate: 0=noop_skip, 1=reject_invalid, 2=apply_update_section, 3=apply_create_page
+  // Action gate: 0=noop_skip, 1=reject_invalid, 2=reconcile_page, 3=apply_create_page, 4=apply_reconcile_sections
   assert_eq(@core.memory_organizer_action_gate(0, false, false, false, false), 0)
-  assert_eq(@core.memory_organizer_action_gate(1, true, true, false, true), 2)
-  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, false), 2)
+  assert_eq(@core.memory_organizer_action_gate(1, false, false, false, false), 1)
   assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
   assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(3, false, true, false, false), 4)
+  assert_eq(@core.memory_organizer_action_gate(3, false, false, false, false), 1)
+
+  // Create guard: 0=block_invalid_parent, 1=block_root_drift, 2=block_duplicate_page, 3=allow_create
+  assert_eq(@core.memory_organizer_create_guard(true, false, true, false), 0)
+  assert_eq(@core.memory_organizer_create_guard(false, false, true, false), 1)
+  assert_eq(@core.memory_organizer_create_guard(true, true, true, true), 2)
+  assert_eq(@core.memory_organizer_create_guard(true, true, true, false), 3)
+  assert_eq(@core.memory_organizer_create_guard(false, false, false, false), 3)
 }
 
 test "mobile dock exclusivity prevents dual docks across every lifecycle phase" {
@@ -1856,13 +2086,17 @@ test "mobile dock exclusivity prevents dual docks across every lifecycle phase" 
   assert_eq(child_exit.wait_for_render_before_slide, true)
 }
 
-test "iOS thermal runtime policy caps clocks, blur, idle animations, and redundant HTTP polling" {
-  // Active iOS pane with live WS push: zero blur, zero idle anim, zero HTTP poll, 5s clock floor, 50ms stream coalesce.
+test "iOS thermal runtime policy caps clocks, blur, idle animations, bandwidth, and redundant HTTP polling" {
+  // Active iOS pane with live WS push: zero blur, zero idle anim, zero HTTP poll,
+  // zero background prefetch, 5s clock floor, 100ms stream/WS coalesce, 5s Hub digest.
   let ios_live = @core.ios_thermal_runtime_policy(true, true, true, 1000)
   assert_eq(ios_live.effective_clock_ms, 5000)
   assert_eq(ios_live.allow_http_history_poll, false)
   assert_eq(ios_live.allow_composer_hint_rotation, false)
-  assert_eq(ios_live.stream_coalesce_ms, 50)
+  assert_eq(ios_live.stream_coalesce_ms, 100)
+  assert_eq(ios_live.ws_packet_coalesce_ms, 100)
+  assert_eq(ios_live.hub_presence_digest_ms, 5000)
+  assert_eq(ios_live.allow_background_prefetch, false)
   assert_eq(ios_live.allow_backdrop_blur, false)
   assert_eq(ios_live.allow_decorative_idle_animation, false)
 
@@ -1870,12 +2104,14 @@ test "iOS thermal runtime policy caps clocks, blur, idle animations, and redunda
   let ios_offline = @core.ios_thermal_runtime_policy(true, false, true, 30000)
   assert_eq(ios_offline.effective_clock_ms, 30000)
   assert_eq(ios_offline.allow_http_history_poll, true)
+  assert_eq(ios_offline.allow_background_prefetch, false)
 
-  // Inactive pane suspends all clocks, polling, and animations on every platform.
+  // Inactive pane suspends all clocks, polling, prefetches, and animations on every platform.
   let inactive = @core.ios_thermal_runtime_policy(false, false, false, 1000)
   assert_eq(inactive.effective_clock_ms, 0)
   assert_eq(inactive.allow_http_history_poll, false)
   assert_eq(inactive.allow_composer_hint_rotation, false)
+  assert_eq(inactive.allow_background_prefetch, false)
   assert_eq(inactive.allow_decorative_idle_animation, false)
 
   // Active desktop/browser preserves full clock cadence and visual effects, still skips HTTP poll when WS is live.
@@ -1883,6 +2119,521 @@ test "iOS thermal runtime policy caps clocks, blur, idle animations, and redunda
   assert_eq(desktop.effective_clock_ms, 1000)
   assert_eq(desktop.allow_http_history_poll, false)
   assert_eq(desktop.allow_composer_hint_rotation, true)
+  assert_eq(desktop.allow_background_prefetch, true)
   assert_eq(desktop.allow_backdrop_blur, true)
   assert_eq(desktop.stream_coalesce_ms, 16)
+  assert_eq(desktop.ws_packet_coalesce_ms, 16)
+  assert_eq(desktop.hub_presence_digest_ms, 1000)
+
+  // Hub mobile fanout: focused mobile drops unfocused presence, unfocused edit bodies,
+  // and unfocused non-attention events, while keeping focused channel and direct mentions.
+  let mobile_focused_other = @core.ios_hub_mobile_fanout_policy(true, true, false, true, false)
+  assert_eq(mobile_focused_other.deliver_unfocused_presence, false)
+  assert_eq(mobile_focused_other.deliver_message_update, false)
+  assert_eq(mobile_focused_other.deliver_observable_event, false)
+  assert_eq(mobile_focused_other.digest_interval_ms, 5000)
+
+  let mobile_focused_same = @core.ios_hub_mobile_fanout_policy(true, true, true, true, false)
+  assert_eq(mobile_focused_same.deliver_message_update, true)
+  assert_eq(mobile_focused_same.deliver_observable_event, true)
+
+  let mobile_mention = @core.ios_hub_mobile_fanout_policy(true, true, false, false, true)
+  assert_eq(mobile_mention.deliver_observable_event, true)
+  assert_eq(mobile_mention.deliver_message_update, true)
+
+  let desktop_other = @core.ios_hub_mobile_fanout_policy(false, true, false, true, false)
+  assert_eq(desktop_other.deliver_unfocused_presence, true)
+  assert_eq(desktop_other.deliver_message_update, true)
+  assert_eq(desktop_other.deliver_observable_event, true)
+  assert_eq(desktop_other.digest_interval_ms, 1000)
+}
+
+test "unidirectional ifc dsl non-interference, op ledger, rebase, pin, ime, history gates" {
+  let s1 : @core.IfcDocState = {
+    authored_body_hash: 101L,
+    pending_op_count: 1,
+    active_ticket_id: 7L,
+    committed_body_hash: 99L,
+    committed_version: 4L,
+    settled_op_count: 3,
+    preview_body_hash: 111L,
+    warmup_version: 2L,
+    acked_hint_seq: 1L,
+    runtime_chip_tag: 1,
+    low_branch_flag: false,
+    ime_candidate_hash: 0L,
+  }
+  let s2 : @core.IfcDocState = {
+    authored_body_hash: 101L,
+    pending_op_count: 1,
+    active_ticket_id: 7L,
+    committed_body_hash: 99L,
+    committed_version: 4L,
+    settled_op_count: 3,
+    preview_body_hash: 999L,
+    warmup_version: 50L,
+    acked_hint_seq: 88L,
+    runtime_chip_tag: 9,
+    low_branch_flag: true,
+    ime_candidate_hash: 777L,
+  }
+  // Auto-generated Goguen-Meseguer inductive lemmas for EVERY DSL reducer
+  assert_eq(@core.ifc_dsl_ni_apply_authored_op_holds(s1, s2, 202L, true), true)
+  assert_eq(@core.ifc_dsl_ni_apply_authored_op_holds(s1, s2, 202L, false), true)
+  assert_eq(@core.ifc_dsl_ni_apply_verified_checkpoint_holds(s1, s2, 303L, 8L, 6), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_history_warmup_holds(s1, s2, 11L, 1L, 99L, 9L), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_persistence_ack_holds(s1, s2, 5L, 50L), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_runtime_projection_holds(s1, s2, 1, false, 10L, 9, true, 90L), true)
+
+  // U1: FIFO + exact OpId ledger (no frontier hole, permanent Applied across Undo)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 4), false)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 1), true)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 3), true)
+  assert_eq(@core.ifc_op_ledger_replay_decision(1, true, true), 0)
+  assert_eq(@core.ifc_op_ledger_replay_decision(4, true, false), 2)
+  assert_eq(@core.ifc_op_ledger_replay_decision(0, true, false), 2)
+
+  // U2: Cross-base OT rebase ("abc" + Insert(1,"L") over Insert(0,"x") -> 2) & orphaned predecessor
+  assert_eq(@core.ifc_rebase_insert_pos(1, 0, 1), 2)
+  assert_eq(@core.ifc_rebase_insert_pos(1, 3, 1), 1)
+  assert_eq(@core.ifc_resolve_anchor_decision(true, true, true, true, false), 2)
+  assert_eq(@core.ifc_resolve_anchor_decision(false, false, true, true, false), 2)
+  assert_eq(@core.ifc_resolve_anchor_decision(false, true, true, true, false), 0)
+  // Live CRDT collaborative anchor rebase: never quarantines; collapses touched selections to caret
+  assert_eq(@core.ifc_live_anchor_rebase_mode(false, true, true), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(false, false, false), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, false, true), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, true, false), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, true, true), 1)
+
+  // U3: 4-part LiveTokenPin rejects deleted token collapse (0..0)
+  assert_eq(@core.ifc_validate_live_token_pin(true, 0, 0, true, true), 1)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 0, 0, true, true), 2)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, false, true), 3)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, true, false), 4)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, true, true), 0)
+
+  // U4: Pure IME reducer (untrusted compositionend -> UncertainCandidate, programmatic blur -> no write, cancel -> Idle)
+  let c0 = @core.ifc_ime_reduce(0, 0, false, false, 0, true, true, false, false)
+  assert_eq(c0.next_phase, 1)
+  assert_eq(c0.emit_write, false)
+  let c1 = @core.ifc_ime_reduce(c0.next_phase, c0.next_session_id, c0.next_session_committed, c0.next_has_candidate, 1, true, true, true, false)
+  assert_eq(c1.next_phase, 1)
+  assert_eq(c1.emit_write, false)
+  // Fake or Blink untrusted compositionend -> UncertainCandidate, ZERO write
+  let c2 = @core.ifc_ime_reduce(c1.next_phase, c1.next_session_id, c1.next_session_committed, c1.next_has_candidate, 2, false, false, true, false)
+  assert_eq(c2.next_phase, 2)
+  assert_eq(c2.emit_write, false)
+  // Programmatic editor.blur() without user focus gesture -> ZERO write
+  let c2_blur = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 5, true, false, false, false)
+  assert_eq(c2_blur.next_phase, 2)
+  assert_eq(c2_blur.emit_write, false)
+  // Cancel -> Idle, ZERO write
+  let c3_cancel = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 3, true, false, false, false)
+  assert_eq(c3_cancel.next_phase, 0)
+  assert_eq(c3_cancel.emit_write, false)
+  // Independent trusted non-composing input confirms UncertainCandidate ONCE
+  let c3_confirm = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 4, true, false, false, false)
+  assert_eq(c3_confirm.emit_write, true)
+  assert_eq(c3_confirm.next_session_committed, true)
+  // Replay confirm on already-committed session -> ZERO write
+  let c4_dup = @core.ifc_ime_reduce(c3_confirm.next_phase, c3_confirm.next_session_id, c3_confirm.next_session_committed, true, 4, true, false, false, false)
+  assert_eq(c4_dup.emit_write, false)
+
+  // U5: History warmup & versionless stream-store gates
+  assert_eq(@core.ifc_history_row_merge_decision(true, false, 5L, 4L, 100L, 200L), 0)
+  assert_eq(@core.ifc_history_row_merge_decision(false, false, 5L, 4L, 100L, 200L), 0)
+  assert_eq(@core.ifc_history_row_merge_decision(false, false, 4L, 5L, 100L, 200L), 1)
+  assert_eq(@core.ifc_stream_persisted_merge_decision(true, 4L, 1L, false, 0L, false), 0)
+  assert_eq(@core.ifc_stream_persisted_merge_decision(true, 4L, 1L, true, 5L, false), 1)
+
+  // Direct witnesses for all 5 generated IFC DSL reducers
+  let r1 = @core.ifc_dsl_apply_authored_op(s1, 404L, true)
+  assert_eq(r1.write_plan_kind, 1)
+  assert_eq(r1.next.authored_body_hash, 404L)
+  let r2 = @core.ifc_dsl_apply_verified_checkpoint(s1, 505L, 9L, 7)
+  assert_eq(r2.write_plan_kind, 0)
+  assert_eq(r2.next.committed_version, 9L)
+  let r3 = @core.ifc_dsl_ingest_history_warmup(s1, 12L, 3L)
+  assert_eq(r3.write_plan_kind, 0)
+  let r4 = @core.ifc_dsl_ingest_persistence_ack(s1, 6L)
+  assert_eq(r4.write_plan_kind, 0)
+  let r5 = @core.ifc_dsl_ingest_runtime_projection(s1, 2, true, 20L)
+  assert_eq(r5.write_plan_kind, 0)
+}
+
+///|
+test "formal_witness_eval_trace_memory_anti_bloat_and_dream_policy" {
+  // eval_trace.mbt: monoid identity, saturation, causal attachment, surface exclusivity
+  let folded = @core.eval_trace_monoid_fold(100L, 2, 1, 10, 3, 250L, 4, 2, 5, 1)
+  assert_eq(folded.duration_ms, 350L)
+  assert_eq(folded.action_count, 6)
+  assert_eq(folded.turn_count, 3)
+  assert_eq(folded.added_lines, 15)
+  assert_eq(folded.removed_lines, 4)
+  let clamped = @core.eval_trace_monoid_fold(-5L, -1, -1, -1, -1, 90_000_000_000L, 2_000_000_000, 1, 1, 1)
+  assert_eq(clamped.duration_ms, 86_400_000_000L)
+  assert_eq(clamped.action_count, 1_000_000_000)
+  let sat = @core.eval_trace_monoid_fold(80_000_000_000L, 900_000_000, 1, 0, 0, 80_000_000_000L, 900_000_000, 0, 0, 0)
+  assert_eq(sat.duration_ms, 86_400_000_000L)
+  assert_eq(sat.action_count, 1_000_000_000)
+  assert_eq(@core.eval_trace_attach_slot(true, true, true, true, true), 1)
+  assert_eq(@core.eval_trace_attach_slot(false, true, true, true, true), 2)
+  assert_eq(@core.eval_trace_attach_slot(false, false, true, true, true), 3)
+  assert_eq(@core.eval_trace_attach_slot(false, false, false, true, true), 4)
+  assert_eq(@core.eval_trace_attach_slot(false, false, false, false, true), 5)
+  assert_eq(@core.eval_trace_attach_slot(false, false, false, false, false), 0)
+  assert_eq(@core.eval_trace_surface_mode(true, true, true), 0)
+  assert_eq(@core.eval_trace_surface_mode(false, true, true), 1)
+  assert_eq(@core.eval_trace_surface_mode(false, false, false), 2)
+
+  // memory_anti_bloat.mbt: one-shot Norn auto-retire & page write budget
+  assert_eq(@core.memory_norn_auto_retire_decision(false, true, false, true, false, false, 90_000_000L, 86_400_000L), 0)
+  assert_eq(@core.memory_norn_auto_retire_decision(true, true, false, true, false, false, 1000L, 86_400_000L), 0)
+  assert_eq(@core.memory_norn_auto_retire_decision(true, true, false, true, true, false, 90_000_000L, 86_400_000L), 1)
+  assert_eq(@core.memory_norn_auto_retire_decision(true, true, false, true, false, true, 90_000_000L, 86_400_000L), 1)
+  assert_eq(@core.memory_norn_auto_retire_decision(true, true, false, true, false, false, 90_000_000L, 86_400_000L), 2)
+  assert_eq(@core.memory_page_write_budget_decision(false, true, true, true, true, true), 0)
+  assert_eq(@core.memory_page_write_budget_decision(true, true, true, true, false, false), 2)
+  assert_eq(@core.memory_page_write_budget_decision(true, false, false, false, true, false), 2)
+  assert_eq(@core.memory_page_write_budget_decision(true, true, false, false, false, true), 1)
+  assert_eq(@core.memory_page_write_budget_decision(true, false, false, false, false, false), 0)
+
+  // memory_dream_policy.mbt: scheduling & proposal apply guardrails
+  assert_eq(@core.memory_dream_schedule_decision(false, true, 1000L, 100L, false, false, 0, 3, true), 0)
+  assert_eq(@core.memory_dream_schedule_decision(true, true, 1000L, 100L, true, true, 0, 3, true), 1)
+  assert_eq(@core.memory_dream_schedule_decision(true, false, 10L, 100L, false, true, 3, 3, false), 5)
+  assert_eq(@core.memory_dream_schedule_decision(true, false, 1000L, 100L, false, false, 0, 3, true), 2)
+  assert_eq(@core.memory_dream_schedule_decision(true, true, 1000L, 100L, false, false, 3, 3, false), 4)
+  assert_eq(@core.memory_dream_schedule_decision(true, true, 50L, 100L, false, false, 0, 3, true), 3)
+  assert_eq(@core.memory_dream_schedule_decision(true, true, 1000L, 100L, false, false, 0, 3, true), 5)
+  assert_eq(@core.memory_dream_proposal_guard(0, false, false, false, false, true, false, false, true, false), 0)
+  assert_eq(@core.memory_dream_proposal_guard(0, true, false, false, true, true, false, false, true, false), 1)
+  assert_eq(@core.memory_dream_proposal_guard(2, true, false, false, false, false, false, false, false, true), 1)
+  assert_eq(@core.memory_dream_proposal_guard(0, true, false, false, false, true, true, false, true, false), 2)
+  assert_eq(@core.memory_dream_proposal_guard(0, true, true, false, false, true, false, false, true, false), 3)
+  assert_eq(@core.memory_dream_proposal_guard(0, true, false, false, false, true, false, false, true, false), 4)
+  assert_eq(@core.memory_dream_proposal_guard(3, true, false, false, false, true, false, false, false, false), 3)
+  assert_eq(@core.memory_dream_proposal_guard(1, true, false, false, false, true, false, false, false, false), 4)
+}
+
+///|
+test "formal_witness_remaining_public_core_functions" {
+  // attention.mbt remaining public functions
+  assert_eq(@core.attention_is_active_verb(0), false)
+  assert_eq(@core.attention_is_active_verb(2), true)
+  assert_eq(@core.attention_is_busy_verb(2), false)
+  assert_eq(@core.attention_is_busy_verb(4), true)
+  assert_eq(@core.attention_clamp_since(-10L, 100L), 0L)
+  assert_eq(@core.attention_clamp_since(500L, 100L), 100L)
+  assert_eq(@core.attention_clamp_since(40L, 100L), 40L)
+  assert_eq(@core.attention_leave_keeps_prev(true, true, false), true)
+  assert_eq(@core.attention_leave_keeps_prev(true, true, true), false)
+  assert_eq(@core.attention_should_keep_channel_presence(0, true, false), false)
+  assert_eq(@core.attention_should_keep_channel_presence(0, true, true), true)
+  assert_eq(@core.attention_should_keep_channel_presence(4, true, true), true)
+  assert_eq(@core.attention_is_presence_alive(true, 1000L, 500L, 600L), true)
+  assert_eq(@core.attention_is_presence_alive(true, 2000L, 500L, 600L), false)
+  assert_eq(@core.attention_is_presence_alive(false, 2000L, 500L, 600L), true)
+
+  // block_session.mbt remaining public functions
+  assert_eq(@core.block_session_should_refill_after_wait(true, false, false, false), true)
+  assert_eq(@core.block_session_should_refill_after_wait(false, false, false, false), false)
+  assert_eq(@core.block_session_post_commit_dirty(true, true, true, true), false)
+  assert_eq(@core.block_session_post_commit_dirty(false, false, true, true), true)
+  assert_eq(@core.block_session_post_commit_dirty(true, true, false, true), true)
+  assert_eq(@core.block_session_crdt_reconnect_action(false, true, true), 0)
+  assert_eq(@core.block_session_crdt_reconnect_action(true, true, true), 0)
+  assert_eq(@core.block_session_crdt_reconnect_action(true, true, false), 1)
+
+  // draft_algebra.mbt remaining public functions
+  assert_eq(@core.draft_clamp_cursor(-3, 10), 0)
+  assert_eq(@core.draft_clamp_cursor(15, 10), 10)
+  assert_eq(@core.draft_clamp_cursor(5, 10), 5)
+  assert_eq(@core.draft_should_clear_reply_on_recall(true, true), true)
+  assert_eq(@core.draft_should_clear_reply_on_recall(true, false), false)
+  assert_eq(@core.draft_normalize_write_target_mode(false, 1), 0)
+  assert_eq(@core.draft_normalize_write_target_mode(true, 2), 2)
+  assert_eq(@core.draft_normalize_write_target_mode(true, 9), 0)
+  let mention = @core.draft_plan_mention_insert(10, 4, 5, true)
+  assert_eq(mention.split_at, 4)
+  assert_eq(mention.next_cursor, 12)
+  let mention_no_space = @core.draft_plan_mention_insert(10, 0, 5, false)
+  assert_eq(mention_no_space.next_cursor, 7)
+
+  // github_fact, history_window, live_block_draft, live_insert_owner, live_media_buffer
+  assert_eq(@core.gh_pr_ci_is_terminal(true, true), false)
+  assert_eq(@core.gh_pr_ci_is_terminal(false, true), true)
+  assert_eq(@core.gh_workflow_should_alert(true, false), true)
+  assert_eq(@core.gh_workflow_should_alert(true, true), false)
+  assert_eq(@core.history_should_retain_window(true, 0, 5000L, 0L, 100L), true)
+  assert_eq(@core.history_should_retain_window(false, 3, 50L, 0L, 100L), true)
+  assert_eq(@core.history_should_retain_window(false, 3, 500L, 0L, 100L), false)
+  assert_eq(@core.live_draft_effective_expiry(1000L, true, 5000L, 600L), 5000L)
+  assert_eq(@core.live_draft_effective_expiry(1000L, false, 0L, 600L), 1600L)
+  assert_eq(@core.live_insert_shows_editor(1), true)
+  assert_eq(@core.live_insert_shows_editor(3), false)
+  assert_eq(@core.live_insert_suppresses_timeline_row(1), true)
+  assert_eq(@core.live_insert_suppresses_timeline_row(3), false)
+  assert_eq(@core.live_media_editor_owns(1, true), true)
+  assert_eq(@core.live_media_editor_owns(3, true), false)
+  assert_eq(@core.live_media_timeline_owns(3, true, true), true)
+  assert_eq(@core.live_media_timeline_owns(1, true, true), false)
+
+  // message_position, pr_lifecycle, presence_merge
+  assert_eq(@core.position_clamp_max_len(100, 64), 64)
+  assert_eq(@core.position_clamp_max_len(-5, 64), 1)
+  assert_eq(@core.pr_slip_collapsed_prefix_count(10, 3), 7)
+  assert_eq(@core.pr_slip_collapsed_prefix_count(2, 3), 0)
+  assert_eq(@core.pr_slip_tail_visible_row_count(10, 3, false), 4)
+  assert_eq(@core.pr_slip_tail_visible_row_count(2, 3, false), 2)
+  assert_eq(@core.pr_slip_tail_visible_row_count(10, 3, true), 10)
+  assert_eq(@core.presence_report_applies(false, true, 1000L, true, 500L), false)
+  assert_eq(@core.presence_report_applies(false, true, 1000L, true, 1500L), true)
+}
+
+///|
+test "desktop_updater_lifecycle covers singleflight, failure recovery, check admission, and manual context" {
+  // Init disabled
+  let disabled = @core.desktop_updater_init_step(0, 0, false, false, 0)
+  assert_eq(disabled.next_init_phase, 3)
+  assert_eq(disabled.should_run_setup, false)
+  assert_eq(disabled.wait_in_flight, false)
+  assert_eq(disabled.next_status, 8)
+  assert_eq(disabled.status_changed, true)
+
+  // Init begin while quitting stays uninit
+  let quitting_begin = @core.desktop_updater_init_step(0, 0, true, true, 0)
+  assert_eq(quitting_begin.next_init_phase, 0)
+  assert_eq(quitting_begin.should_run_setup, false)
+
+  // Init begin normal -> initializing; concurrent begin waits
+  let begin = @core.desktop_updater_init_step(0, 0, true, false, 0)
+  assert_eq(begin.next_init_phase, 1)
+  assert_eq(begin.should_run_setup, true)
+  let concurrent = @core.desktop_updater_init_step(1, 0, true, false, 1)
+  assert_eq(concurrent.next_init_phase, 1)
+  assert_eq(concurrent.should_run_setup, false)
+  assert_eq(concurrent.wait_in_flight, true)
+
+  // Begin when already ready/disabled is a no-op
+  let already_ready = @core.desktop_updater_init_step(2, 0, true, false, 0)
+  assert_eq(already_ready.next_init_phase, 2)
+  assert_eq(already_ready.should_run_setup, false)
+  assert_eq(already_ready.wait_in_flight, false)
+
+  // Init succeeded while idle updates idle message; while checking preserves checking
+  let ok_idle = @core.desktop_updater_init_step(1, 1, true, false, 0)
+  assert_eq(ok_idle.next_init_phase, 2)
+  assert_eq(ok_idle.status_changed, true)
+  let ok_checking = @core.desktop_updater_init_step(1, 1, true, false, 1)
+  assert_eq(ok_checking.next_init_phase, 2)
+  assert_eq(ok_checking.next_status, 1)
+  assert_eq(ok_checking.status_changed, false)
+  let ok_quitting = @core.desktop_updater_init_step(1, 1, true, true, 0)
+  assert_eq(ok_quitting.next_init_phase, 0)
+  assert_eq(ok_quitting.status_changed, false)
+
+  // Init failed / aborted resets to uninit so retry succeeds
+  let failed = @core.desktop_updater_init_step(1, 2, true, false, 1)
+  assert_eq(failed.next_init_phase, 0)
+  assert_eq(failed.status_changed, false)
+  let aborted = @core.desktop_updater_init_step(1, 3, true, true, 0)
+  assert_eq(aborted.next_init_phase, 0)
+
+  // Check admission precedence
+  assert_eq(@core.desktop_updater_check_admission(false, 0, false, true).decision, 1)
+  assert_eq(@core.desktop_updater_check_admission(true, 4, false, true).decision, 2)
+  assert_eq(@core.desktop_updater_check_admission(true, 3, false, true).decision, 3)
+  assert_eq(@core.desktop_updater_check_admission(true, 2, false, true).decision, 4)
+  let dup = @core.desktop_updater_check_admission(true, 1, true, true)
+  assert_eq(dup.decision, 5)
+  assert_eq(dup.show_manual_notice, true)
+  assert_eq(dup.next_checking, true)
+  let admit = @core.desktop_updater_check_admission(true, 0, false, false)
+  assert_eq(admit.decision, 0)
+  assert_eq(admit.show_manual_notice, false)
+  assert_eq(admit.next_checking, true)
+
+  // Event transitions and manual recovery preservation
+  let avail = @core.desktop_updater_event_step(0, true, false, 1)
+  assert_eq(avail.next_status, 3)
+  assert_eq(avail.next_manual_check, false)
+  assert_eq(avail.next_manual_download, true)
+  assert_eq(avail.notify_user, true)
+
+  let not_avail = @core.desktop_updater_event_step(1, true, true, 1)
+  assert_eq(not_avail.next_status, 6)
+  assert_eq(not_avail.next_manual_download, false)
+  assert_eq(not_avail.notify_user, true)
+
+  let downloaded = @core.desktop_updater_event_step(2, false, true, 3)
+  assert_eq(downloaded.next_status, 4)
+  assert_eq(downloaded.next_manual_download, true)
+  assert_eq(downloaded.notify_user, true)
+
+  let err_recovery = @core.desktop_updater_event_step(3, false, true, 4)
+  assert_eq(err_recovery.next_status, 7)
+  assert_eq(err_recovery.show_recovery_dialog, true)
+  assert_eq(err_recovery.next_manual_download, false)
+  let err_quiet = @core.desktop_updater_event_step(3, false, false, 1)
+  assert_eq(err_quiet.show_recovery_dialog, false)
+  let err_installing = @core.desktop_updater_event_step(3, false, false, 5)
+  assert_eq(err_installing.show_recovery_dialog, true)
+
+  let install_ok = @core.desktop_updater_event_step(4, false, true, 4)
+  assert_eq(install_ok.next_status, 5)
+  assert_eq(install_ok.next_manual_download, true)
+  let install_noop = @core.desktop_updater_event_step(4, false, false, 0)
+  assert_eq(install_noop.next_status, 0)
+}
+
+test "region window render: top spacer conservation and per-block reveal isolation" {
+  // 1) Initial under-filled screen with older history anchors tail at bottom via top spacer
+  let init_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 0, true, false, false,
+  )
+  assert_eq(init_under.top_spacer_after_x10, 5000)
+  assert_eq(init_under.scroll_top_after_x10, 0)
+  assert_eq(init_under.spacer_retained, true)
+
+  // 2) Short conversation confirmed no older history before first reveal stays top-aligned
+  let init_short = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 0, false, false, false,
+  )
+  assert_eq(init_short.top_spacer_after_x10, 0)
+  assert_eq(init_short.spacer_retained, false)
+
+  // 3) Counterexample `hasOlder: true -> false`: 800px viewport, 300px initial (500px spacer),
+  //    last older page prepends 420px => 80px spacer retained, 0px anchor drift!
+  let last_page_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 0, 1000, 4200, false, true, false,
+  )
+  assert_eq(last_page_under.top_spacer_after_x10, 800)
+  assert_eq(last_page_under.scroll_top_after_x10, 0)
+  assert_eq(last_page_under.anchor_viewport_y_before_x10, 6000)
+  assert_eq(last_page_under.anchor_viewport_y_after_x10, 6000)
+  assert_eq(last_page_under.spacer_retained, true)
+
+  // 4) Cross-threshold overflow from under-filled (500px spacer, 700px prepend => 0 spacer + 200px scrollTop, 0px drift)
+  let cross_overflow = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 0, 1000, 7000, true, true, false,
+  )
+  assert_eq(cross_overflow.top_spacer_after_x10, 0)
+  assert_eq(cross_overflow.scroll_top_after_x10, 2000)
+  assert_eq(cross_overflow.anchor_viewport_y_after_x10, cross_overflow.anchor_viewport_y_before_x10)
+  assert_eq(cross_overflow.spacer_retained, false)
+
+  // 5) Full-height prepend: pure scrollTop compensation, 0px drift
+  let full_prepend = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 12000, 0, 1500, 2500, 4200, true, true, false,
+  )
+  assert_eq(full_prepend.top_spacer_after_x10, 0)
+  assert_eq(full_prepend.scroll_top_after_x10, 5700)
+  assert_eq(full_prepend.anchor_viewport_y_after_x10, full_prepend.anchor_viewport_y_before_x10)
+
+  // 6) User scrolling yields scrollTop (both with spacer and without)
+  let user_scroll_spacer = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 100, 1000, 7000, true, true, true,
+  )
+  assert_eq(user_scroll_spacer.scroll_top_after_x10, 100)
+  let user_scroll_full = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 12000, 0, 1500, 2500, 4200, true, true, true,
+  )
+  assert_eq(user_scroll_full.scroll_top_after_x10, 1500)
+
+  // 7) Short revealed conversation with no spacer growing past vs under viewport
+  let short_overflow = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 6000, false, true, false,
+  )
+  assert_eq(short_overflow.scroll_top_after_x10, 1000)
+  let short_still_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 2000, false, true, false,
+  )
+  assert_eq(short_still_under.scroll_top_after_x10, 0)
+
+  // 8) Per-block reveal policy: hold -> reveal_final / reveal_failed / collapsed
+  let hold = @core.channel_block_reveal_policy(false, false, false, false, 1, 1, 0, 0, false)
+  assert_eq(hold.action, 0)
+  assert_eq(hold.allow_layout_mutation, false)
+  assert_eq(hold.next_revealed, false)
+
+  let ready = @core.channel_block_reveal_policy(false, true, false, false, 1, 1, 0, 0, false)
+  assert_eq(ready.action, 1)
+  assert_eq(ready.allow_layout_mutation, true)
+  assert_eq(ready.next_revealed, true)
+
+  let collapsed = @core.channel_block_reveal_policy(false, false, false, true, 1, 1, 0, 0, false)
+  assert_eq(collapsed.action, 1)
+
+  let failed = @core.channel_block_reveal_policy(false, false, true, false, 1, 1, 0, 0, false)
+  assert_eq(failed.action, 2)
+  assert_eq(failed.next_revealed, true)
+
+  // 9) Late async arrival for Block A while Block B streams (same version & stream progress on A) => frozen!
+  let late_a = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 120, 120, false)
+  assert_eq(late_a.action, 3)
+  assert_eq(late_a.allow_layout_mutation, false)
+  assert_eq(late_a.is_real_block_write, false)
+
+  // 10) Real AI stream progress on Block B (same version, higher stream_progress) => allowed!
+  let stream_b = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 120, 165, false)
+  assert_eq(stream_b.action, 1)
+  assert_eq(stream_b.allow_layout_mutation, true)
+  assert_eq(stream_b.is_real_block_write, true)
+
+  // 11) Real version bump with failed/pending dep & manual retry exit
+  let bump_failed = @core.channel_block_reveal_policy(true, false, true, false, 3, 4, 0, 0, false)
+  assert_eq(bump_failed.action, 2)
+  let bump_pending = @core.channel_block_reveal_policy(true, false, false, false, 3, 4, 0, 0, false)
+  assert_eq(bump_pending.action, 3)
+  let manual_retry = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 0, 0, true)
+  assert_eq(manual_retry.action, 1)
+  assert_eq(manual_retry.allow_layout_mutation, true)
+}
+
+///|
+test "comment_crystallize_transition: fail-closed status, peer/auto launch conservation, and self mode" {
+  let already_resolving = @core.comment_crystallize_transition(1, true, 0, true, false, true)
+  assert_eq(already_resolving.allowed, false)
+  assert_eq(already_resolving.reject_code, 1)
+  assert_eq(already_resolving.posts_trigger_message, false)
+
+  let already_resolved = @core.comment_crystallize_transition(2, true, 0, true, false, true)
+  assert_eq(already_resolved.allowed, false)
+  assert_eq(already_resolved.reject_code, 2)
+
+  let self_human = @core.comment_crystallize_transition(0, false, 2, false, false, true)
+  assert_eq(self_human.allowed, false)
+  assert_eq(self_human.reject_code, 3)
+
+  let self_agent = @core.comment_crystallize_transition(0, true, 2, false, false, false)
+  assert_eq(self_agent.allowed, true)
+  assert_eq(self_agent.next_status, 1)
+  assert_eq(self_agent.posts_trigger_message, false)
+  assert_eq(self_agent.needs_launch, false)
+
+  let no_channel = @core.comment_crystallize_transition(0, true, 0, true, false, false)
+  assert_eq(no_channel.allowed, false)
+  assert_eq(no_channel.reject_code, 4)
+
+  let auto_with_peer = @core.comment_crystallize_transition(0, true, 0, true, false, true)
+  assert_eq(auto_with_peer.allowed, true)
+  assert_eq(auto_with_peer.posts_trigger_message, true)
+  assert_eq(auto_with_peer.selects_peer_resolver, true)
+  assert_eq(auto_with_peer.needs_launch, false)
+
+  let auto_without_peer = @core.comment_crystallize_transition(0, true, 0, false, false, true)
+  assert_eq(auto_without_peer.allowed, true)
+  assert_eq(auto_without_peer.posts_trigger_message, true)
+  assert_eq(auto_without_peer.selects_peer_resolver, false)
+  assert_eq(auto_without_peer.needs_launch, true)
+
+  let explicit_peer = @core.comment_crystallize_transition(0, true, 1, false, false, true)
+  assert_eq(explicit_peer.allowed, true)
+  assert_eq(explicit_peer.needs_launch, false)
+
+  let explicit_auto = @core.comment_crystallize_transition(0, true, 1, false, true, true)
+  assert_eq(explicit_auto.allowed, true)
+  assert_eq(explicit_auto.needs_launch, true)
 }

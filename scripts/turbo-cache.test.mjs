@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -14,9 +15,11 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  isTurboCacheDirty,
   prepareTurboCache,
   pruneTurboCache,
   resolveTurboCacheDir,
+  turboCacheFingerprint,
 } from "./turbo-cache.mjs";
 
 function writeArtifact(dir, hash, { size, mtimeSec, atimeSec = mtimeSec, metaAtimeSec = atimeSec }) {
@@ -127,6 +130,51 @@ test("pruneTurboCache retains the newest single artifact even when it exceeds ma
   assert.equal(missing.totalArtifacts, 0);
   assert.equal(missing.keptArtifacts, 0);
   assert.throws(() => pruneTurboCache(os.tmpdir(), { maxBytes: 0 }), /positive safe integer/u);
+});
+
+test("turboCacheFingerprint and isTurboCacheDirty detect new archives while ignoring hits and empty dirs", () => {
+  const missing = path.join(os.tmpdir(), "xmatrix-turbo-fp-missing");
+  assert.equal(turboCacheFingerprint(missing), "empty");
+  assert.deepEqual(isTurboCacheDirty(missing, "empty"), { dirty: false, before: "empty", after: "empty" });
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-turbo-fp-"));
+  const ghOut = path.join(dir, "github-output.txt");
+  try {
+    assert.equal(turboCacheFingerprint(dir), "empty");
+    writeArtifact(dir, "0123456789abcdef", { size: 64, mtimeSec: 1_700_000_100 });
+    const prepared = prepareTurboCache(dir);
+    assert.match(prepared.fingerprint, /^[0-9a-f]{64}$/u);
+    assert.equal(isTurboCacheDirty(dir, prepared.fingerprint).dirty, false);
+
+    // Cache hit refreshes atime without creating a new archive: stays clean.
+    utimesSync(path.join(dir, "0123456789abcdef.tar.zst"), 1_760_000_000, 1_700_000_100);
+    assert.equal(isTurboCacheDirty(dir, prepared.fingerprint).dirty, false);
+
+    // Writing a new artifact makes the cache dirty and flips CLI --github-output.
+    writeArtifact(dir, "fedcba9876543210", { size: 64, mtimeSec: 1_700_000_200 });
+    const dirty = isTurboCacheDirty(dir, prepared.fingerprint);
+    assert.equal(dirty.dirty, true);
+    assert.notEqual(dirty.after, prepared.fingerprint);
+
+    execFileSync(
+      process.execPath,
+      [
+        new URL("./turbo-cache.mjs", import.meta.url).pathname,
+        "check-dirty",
+        "--dir",
+        dir,
+        "--before",
+        prepared.fingerprint,
+        "--github-output",
+      ],
+      { env: { ...process.env, GITHUB_OUTPUT: ghOut } },
+    );
+    const out = readFileSync(ghOut, "utf8");
+    assert.match(out, /^dirty=true$/mu);
+    assert.match(out, new RegExp(`^fingerprint=${dirty.after}$`, "mu"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("turbo.json excludes Playwright spec files from web build and unit-test inputs while keeping web-check complete", () => {

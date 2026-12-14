@@ -192,7 +192,7 @@ async fn submit_codex_turn_interruptible(
                                 inbound_execution_sources(std::slice::from_ref(&message))
                                     .into_iter()
                                     .next()
-                                    .and_then(|source| state.join_message_turn_source(source))
+                                    .and_then(|source| state.join_message_turn_source(source).0)
                             });
                             let edited_spec = message
                                 .entity_version
@@ -444,11 +444,11 @@ fn steered_turn_input(
 ) -> String {
     let mut input = if let Some((message_id, version)) = edited_spec {
         format!(
-            "[xMatrix edit v{version}] Block {message_id} changed while you were working. Use the edit to understand what the author changed or asked. Reconcile the current task if it changed, and address questions about the edited passage at that block.\n\n{message_text}"
+            "[xMatrix edit v{version}] Block {message_id} changed while you were working. Use the edit to understand what the author changed or asked. Reconcile `{message_id}` in place via `patch:`, minimally update or supersede-fold only downstream blocks affected by this change (leave unaffected blocks untouched; do not insert mid-doc prose above later blocks), and put genuinely new progression at the tail via `append`.\n\n{message_text}"
         )
     } else {
         format!(
-            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, update your living progress block in place via `⟦doc edit:self⟧` / `⟦doc patch:self⟧` or reconcile the relevant block via `⟦doc …⟧` (skip empty acknowledgments that only restate it; `⟦status⟧` alone is cursor-only). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
+            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person asked a question or changed direction, reflect it in the Channel document via `⟦doc …⟧` (`patch:self` / `edit:self` or the relevant `#seq`; `⟦status⟧` is cursor-only) and adjust your work accordingly.\n\n{message_text}"
         )
     };
     if let Some(instruction) = final_reply_instruction {
@@ -459,17 +459,25 @@ fn steered_turn_input(
 }
 
 /// Bind a steered message onto the running execution, materialize its inbound
-/// attachments when present, and format the steered prompt text.
+/// attachments when present, and format the steered prompt text. Returns the
+/// formatted prompt, any materialized images, and `Some(message_id)` only when
+/// this steer newly appended `message_id` to the execution's source list (so
+/// rollback never unjoins an already-bound source).
 async fn prepare_steered_turn_input(
     message: &InboundChannelMessage,
     agent: &protocol::SerializedAgent,
     relay: Option<&agent_instance_connection::AgentInstanceConnectionClient>,
     runtime_state: &AgentRuntimeStateTracker,
-) -> (String, Option<LocalImageFiles>) {
-    let instruction = inbound_execution_sources(std::slice::from_ref(message))
+) -> (String, Option<LocalImageFiles>, Option<String>) {
+    let (instruction, newly_joined_source_id) = inbound_execution_sources(std::slice::from_ref(message))
         .into_iter()
         .next()
-        .and_then(|source| runtime_state.join_message_turn_source(source));
+        .map(|source| {
+            let msg_id = source.message_id.clone();
+            let (instruction, added) = runtime_state.join_message_turn_source(source);
+            (instruction, added.then_some(msg_id))
+        })
+        .unwrap_or((None, None));
     let inbound_images = if message
         .attachments
         .as_deref()
@@ -489,7 +497,7 @@ async fn prepare_steered_turn_input(
         instruction.as_deref(),
         edited_spec,
     );
-    (input, inbound_images)
+    (input, inbound_images, newly_joined_source_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

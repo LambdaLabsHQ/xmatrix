@@ -3,8 +3,9 @@
 import { createAuthClient } from "better-auth/client";
 import { emailOTPClient, twoFactorClient } from "better-auth/client/plugins";
 import { passkeyClient } from "@better-auth/passkey/client";
-import { trimEnd, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
+import { authBaseUrl } from "@/lib/auth-base-url";
 import type { AuthUser } from "@/lib/auth-context";
 import { classifyAuthClientFailure } from "@/lib/auth-error-policy";
 import { isTransientAuthStatus } from "@/lib/auth-session-policy";
@@ -65,13 +66,13 @@ export function routeAccountCallsThroughApp(on: boolean): void {
 
 /** Where an account call goes: straight to the Hub, or through the app's own session route. */
 function accountUrl(hubUrl: string): string {
-  const prefix = `${getAuthBaseUrl()}/api/auth/`;
+  const prefix = `${authBaseUrl()}/api/auth/`;
   return accountCallsThroughApp && hubUrl.startsWith(prefix)
     ? `${WEB_PROXY_ROUTES.native_auth}/${hubUrl.slice(prefix.length)}` : hubUrl;
 }
 
 const authClient = createAuthClient({
-  baseURL: getAuthBaseUrl(),
+  baseURL: authBaseUrl(),
   plugins: [emailOTPClient(), twoFactorClient(), passkeyClient()],
   fetchOptions: {
     customFetchImpl: (input, init) => {
@@ -91,18 +92,7 @@ function signInStep(data: unknown): SignInStep {
   return (data as { twoFactorRedirect?: unknown } | null)?.twoFactorRedirect === true ? "two_factor" : "signed_in";
 }
 
-/** The Hub origin that serves sign-in. */
-export function authBaseUrl(): string {
-  return getAuthBaseUrl();
-}
-
-function getAuthBaseUrl(): string {
-  return (
-    trimEnd(process.env.NEXT_PUBLIC_AUTH_BASE_URL?.trim() ?? "", "/") ||
-    trimEnd(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL?.trim() ?? "", "/") ||
-    "https://xmatrix-hub.xmatrix.sh"
-  );
-}
+export { authBaseUrl };
 
 /** How long one session read may take before it counts as unanswered. */
 export const SESSION_READ_TIMEOUT_MS = 15_000;
@@ -513,13 +503,13 @@ export function oauthAuthorizeUrl(signedQuery: URLSearchParams): string {
   const prompt = (query.get("prompt") ?? "").split(" ").filter((value) => value && value !== "login");
   if (prompt.length) query.set("prompt", prompt.join(" "));
   else query.delete("prompt");
-  return `${getAuthBaseUrl()}/api/auth/oauth2/authorize?${query}`;
+  return `${authBaseUrl()}/api/auth/oauth2/authorize?${query}`;
 }
 
 export interface OAuthClientSummary { name: string }
 
 async function oauthRequest(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
-  const response = await xmatrixRawResponse(accountUrl(`${getAuthBaseUrl()}/api/auth${path}`), {
+  const response = await xmatrixRawResponse(accountUrl(`${authBaseUrl()}/api/auth${path}`), {
     ...init, credentials: "include", cache: "no-store",
     headers: {
       accept: "application/json",
@@ -553,7 +543,7 @@ export async function answerOAuthConsent(accept: boolean, signedQuery: URLSearch
 
 /** The address an outside AI app connects to (ChatGPT, Grok, Cursor…). */
 export function mcpServerUrl(): string {
-  return `${getAuthBaseUrl()}/mcp`;
+  return `${authBaseUrl()}/mcp`;
 }
 
 export interface ConnectedOAuthApp { consentId: string; clientId: string; name: string; scopes: string[] }

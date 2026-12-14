@@ -17,7 +17,10 @@
  * reading (a passage, or the page itself), to quote in the open conversation
  * or to start a new one with.
  */
-import { browserPageMetadata, browserPageOf, CLIENT_COMPATIBILITY_POLICY, clientCompatibilityHeaders, type AgentInvocationSelections, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
+import {
+  browserPageMetadata, browserPageOf, CLIENT_COMPATIBILITY_POLICY, clientCompatibilityHeaders,
+  postgresJsonText, sliceCodeUnitsSafe, type AgentInvocationSelections, type AuthUser, type SerializedChannel,
+} from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json" with { type: "json" };
 import { EXTENSION_EMBED_ORIGINS, EXTENSION_ID } from "./extension-embed-origins";
 
@@ -25,6 +28,7 @@ const PROTOCOL = "xmatrix-embed/1";
 /** The platform this app names itself as when it runs in the extension. */
 export const EXTENSION_CLIENT_PLATFORM = "chrome-extension";
 const MAX_PASSAGE_CHARS = 20_000;
+const MAX_PASSAGE_HTML_CHARS = 64 * 1024;
 const MAX_LABEL_CHARS = 300;
 const MAX_HREF_CHARS = 2_000;
 
@@ -162,11 +166,12 @@ export type EmbedStartConversation = {
   spaceId?: string;
   href?: string;
   label?: string;
+  launch?: boolean;
   invocationSelections?: AgentInvocationSelections;
 };
 
 export function parseEmbedStartConversation(data: Record<string, unknown>): EmbedStartConversation | null {
-  const { id, body, requestKey, clientMessageId, rawQuestion, title, spaceId, href, label, invocationSelections } = data;
+  const { id, body, requestKey, clientMessageId, rawQuestion, title, spaceId, href, label, launch, invocationSelections } = data;
   if (typeof id !== "string" || !id || id.length > 128) return null;
   if (typeof body !== "string" || !body.trim() || body.length > 64 * 1024) return null;
   const cleanHref = href === undefined ? undefined : webAddress(href) ?? undefined;
@@ -176,10 +181,11 @@ export function parseEmbedStartConversation(data: Record<string, unknown>): Embe
     ...(typeof requestKey === "string" && requestKey.length >= 8 && requestKey.length <= 128 ? { requestKey } : {}),
     ...(typeof clientMessageId === "string" && clientMessageId.length >= 8 && clientMessageId.length <= 128 ? { clientMessageId } : {}),
     ...(typeof rawQuestion === "string" && rawQuestion.length <= MAX_PASSAGE_CHARS ? { rawQuestion } : {}),
-    ...(typeof title === "string" && title.length <= MAX_LABEL_CHARS ? { title } : {}),
+    ...(typeof title === "string" ? { title: embedTitle(title) } : {}),
     ...(typeof spaceId === "string" && spaceId.length <= 128 ? { spaceId } : {}),
     ...(cleanHref ? { href: cleanHref } : {}),
-    ...(typeof label === "string" && label.length <= MAX_LABEL_CHARS ? { label } : {}),
+    ...(typeof label === "string" ? { label: embedTitle(label) } : {}),
+    ...(launch === false ? { launch: false } : {}),
     ...(invocationSelections && typeof invocationSelections === "object"
       ? { invocationSelections: invocationSelections as AgentInvocationSelections }
       : {}),
@@ -205,24 +211,45 @@ export type EmbedOutboxEntry = {
   spaceId?: string;
   channelCreate?: EmbedOutboxChannelCreate;
   body: string;
+  launch?: boolean;
   invocationSelections?: AgentInvocationSelections;
   metadata?: Record<string, unknown>;
   replyToMessageId?: string;
   appMentions?: unknown[];
   title?: string;
   href?: string;
+  /** True only while an inline live-doc draft has confirmed non-IME text awaiting the 450ms first commit. */
+  draftMutable?: boolean;
 };
 
-/** Registers an in-flight send with the extension service worker so page close/navigation cannot drop it. */
+// Direct IPC survives removal of the parent iframe. Other embeds use their parent bridge.
+function sendInlineOutbox(type: "outboxRegister" | "outboxAck", args: Record<string, unknown>): boolean {
+  if (!isExtensionInlinePopover()) return false;
+  const runtime = browserExtensionRuntime();
+  if (!runtime) return false;
+  try {
+    void runtime.sendMessage({ type, args }).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function announceEmbedOutboxRegister(entry: EmbedOutboxEntry) {
+  const hostTabId = isExtensionInlinePopover() ? resolveInlineHostTabId() : null;
+  if (sendInlineOutbox("outboxRegister", {
+    ...entry,
+    ...(hostTabId !== null ? { tabId: hostTabId } : {}),
+    source: "inline",
+  })) return;
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "outbox-register", entry });
 }
 
-/** Confirms (or discards) an in-flight send with the extension service worker so it won't retry. */
 export function announceEmbedOutboxAck(clientMessageId: string) {
+  if (!clientMessageId || sendInlineOutbox("outboxAck", { clientMessageId })) return;
   const parent = extensionEmbedParent();
-  if (parent && clientMessageId) postToParent(parent, { type: "outbox-ack", clientMessageId });
+  if (parent) postToParent(parent, { type: "outbox-ack", clientMessageId });
 }
 
 /** Subscribes to 0ms optimistic conversation starts sent from the floating ask capsule to the embedded App. */
@@ -237,6 +264,128 @@ export function subscribeEmbedStartConversation(onStart: (start: EmbedStartConve
 export function announceEmbedMinimize() {
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "minimize" });
+}
+
+/**
+ * A passage selected on the host webpage and staged locally in the inline live
+ * document card before the user types. `html` stays strictly in memory for rich
+ * Cmd+C copy and is never persisted or rendered into the DOM.
+ */
+export type EmbedStagedQuote = {
+  id: number;
+  text: string;
+  label: string;
+  href: string;
+  html?: string;
+};
+
+export type EmbedQuoteState = "staged" | "latched" | "none";
+
+export function parseEmbedStageQuote(data: Record<string, unknown>): EmbedStagedQuote | null {
+  if (typeof data.text !== "string") return null;
+  const trimmed = data.text.trim();
+  if (!trimmed) return null;
+  const href = webAddress(data.href);
+  if (!href) return null;
+  const text = trimmed.length > MAX_PASSAGE_CHARS ? sliceCodeUnitsSafe(trimmed, MAX_PASSAGE_CHARS) : trimmed;
+  let fallbackHost = "";
+  try {
+    fallbackHost = new URL(href).host;
+  } catch {
+    fallbackHost = "";
+  }
+  const label = embedTitle(data.label) || fallbackHost || "source";
+  const html = typeof data.html === "string" && data.html.length > 0 && data.html.length <= MAX_PASSAGE_HTML_CHARS
+    ? data.html
+    : undefined;
+  const id = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : Date.now();
+  return { id, text, label, href, ...(html ? { html } : {}) };
+}
+
+/**
+ * Subscribes to transient in-memory staged quotes sent from the inline card shell
+ * while the user selects passages on a webpage already bound to a Flow.
+ */
+export function subscribeEmbedStageQuote(handlers: {
+  onStage: (quote: EmbedStagedQuote) => void;
+  onUnstage: () => void;
+  onHostSelectionCleared?: () => void;
+}): () => void {
+  const stopStage = subscribeParent("stage-quote", (data) => {
+    const parsed = parseEmbedStageQuote(data);
+    if (parsed) handlers.onStage(parsed);
+  });
+  const stopUnstage = subscribeParent("unstage-quote", () => {
+    handlers.onUnstage();
+  });
+  const stopCleared = subscribeParent("host-selection-cleared", () => {
+    handlers.onHostSelectionCleared?.();
+  });
+  return () => {
+    stopStage();
+    stopUnstage();
+    stopCleared();
+  };
+}
+
+/** Reports whether the inline live document currently holds a staged quote, latched it, or has none. */
+export function announceEmbedQuoteState(state: EmbedQuoteState, id?: number) {
+  const parent = extensionEmbedParent();
+  if (parent) postToParent(parent, { type: "quote-state", state, ...(typeof id === "number" ? { id } : {}) });
+}
+
+/** Tells the inline popover shell that the user actively engaged with the card (pins it against scroll/outside-click dismiss). */
+export function announceEmbedEngaged() {
+  const parent = extensionEmbedParent();
+  if (parent) postToParent(parent, { type: "engaged" });
+}
+
+/** Reports the natural content height of the inline live document so the card adapts to its content without empty stretch. */
+export function announceEmbedContentHeight(height: number) {
+  const parent = extensionEmbedParent();
+  if (parent && Number.isFinite(height) && height > 0) {
+    postToParent(parent, { type: "content-height", height: Math.ceil(height) });
+  }
+}
+
+/** Tells the inline card shell that the live document's tail editor is mounted and ready to receive focus / buffered early input. */
+export function announceEmbedComposerReady(ready: boolean) {
+  const parent = extensionEmbedParent();
+  if (parent) postToParent(parent, { type: "composer-ready", ready });
+}
+
+/** Confirms to the inline card shell that DOM focus has landed inside the embedded tail editor. */
+export function announceEmbedComposerFocused() {
+  const parent = extensionEmbedParent();
+  if (parent) postToParent(parent, { type: "composer-focused" });
+}
+
+// The input can enter composition *after* posting a focus request. Recheck in
+// the receiving task before focusing the editor and forcing the candidate into text.
+function shellIsComposing(): boolean {
+  return Boolean(extensionEmbedParent() && window.parent.document?.getElementById("ask-input")?.dataset.composing === "true");
+}
+
+/** Receives early keystrokes / IME-committed text captured by `ask.html` before the embedded tail editor finished mounting. */
+export function subscribeEmbedEarlyInput(
+  onInput: (input: { text: string; focus?: boolean; appendAtEnd?: boolean }) => void,
+): () => void {
+  return subscribeParent("seed-early-input", (data) => {
+    if (typeof data.text === "string" && data.text.length > 0 && data.text.length <= MAX_PASSAGE_CHARS) {
+      onInput({
+        text: data.text,
+        ...(data.focus === true && !shellIsComposing() ? { focus: true } : {}),
+        ...(data.appendAtEnd === true ? { appendAtEnd: true } : {}),
+      });
+    }
+  });
+}
+
+/** Receives explicit focus handoff commands from the inline card shell once any early IME composition has settled. */
+export function subscribeEmbedFocusComposer(onFocus: () => void): () => void {
+  return subscribeParent("focus-composer", () => {
+    if (!shellIsComposing()) onFocus();
+  });
 }
 
 /** Reports the count of in-flight conversation creates or sends so the host never unmounts mid-send. */
@@ -375,27 +524,39 @@ export type EmbedPage = { title: string; href: string; path?: string };
 /** One conversation started from the extension, for the panel's Recent list. */
 export type EmbedRecent = { path: string; title: string; href: string };
 
+/** One open browser tab joined to the active Flow (readable by `xmatrix browse` without prompting). */
+export type EmbedBoundTab = {
+  tabId: number;
+  title: string;
+  href: string;
+  current?: boolean;
+  active?: boolean;
+};
+
 function webAddress(value: unknown): string | null {
   if (typeof value !== "string" || value.length > MAX_HREF_CHARS) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+    return (url.protocol === "https:" || url.protocol === "http:") && url.href.length <= MAX_HREF_CHARS ? url.href : null;
   } catch {
     return null;
   }
 }
 
-function boundedText(value: unknown, max: number): string | null {
-  return typeof value === "string" && value.length <= max ? value : null;
+// A tab can put the entire article in document.title, including on inline-card
+// navigation. Bound the display label without dropping the address or tab.
+function embedTitle(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const title = value.trim();
+  return postgresJsonText(title.length > MAX_LABEL_CHARS ? sliceCodeUnitsSafe(title, MAX_LABEL_CHARS - 1) + "…" : title);
 }
 
-/** Validates a page message: a web address, a bounded title, an app conversation path. */
+/** The address identifies the page. A title is only a display hint, even when missing or malformed. */
 export function parseEmbedPage(data: Record<string, unknown>): EmbedPage | null {
   const href = webAddress(data.href);
-  const title = boundedText(data.title, MAX_LABEL_CHARS);
-  if (!href || title === null) return null;
+  if (!href) return null;
   const path = typeof data.path === "string" && APP_CONVERSATION_PATH.test(data.path) ? data.path : undefined;
-  return { title, href, ...(path ? { path } : {}) };
+  return { title: embedTitle(data.title), href, ...(path ? { path } : {}) };
 }
 
 /** Validates the Recent list: at most a few conversations, each an app path with a web page. */
@@ -406,12 +567,34 @@ export function parseEmbedRecent(value: unknown): EmbedRecent[] {
     if (!item || typeof item !== "object") continue;
     const { path, title, href } = item as Record<string, unknown>;
     const page = webAddress(href);
-    const name = boundedText(title, MAX_LABEL_CHARS);
-    if (typeof path === "string" && APP_CONVERSATION_PATH.test(path) && page && name !== null) {
-      recent.push({ path, title: name, href: page });
+    if (typeof path === "string" && APP_CONVERSATION_PATH.test(path) && page) {
+      recent.push({ path, title: embedTitle(title), href: page });
     }
   }
   return recent;
+}
+
+/** Validates the bound-tab list synced from the extension service worker. */
+export function parseEmbedBoundTabs(value: unknown): EmbedBoundTab[] {
+  if (!Array.isArray(value)) return [];
+  const tabs: EmbedBoundTab[] = [];
+  const seen = new Set<number>();
+  for (const item of value.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const { tabId, title, href, current, active } = item as Record<string, unknown>;
+    const page = webAddress(href);
+    if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0 && !seen.has(tabId) && page) {
+      seen.add(tabId);
+      tabs.push({
+        tabId,
+        title: embedTitle(title),
+        href: page,
+        ...(current === true ? { current: true } : {}),
+        ...(active === true ? { active: true } : {}),
+      });
+    }
+  }
+  return tabs;
 }
 
 /** Whether this app is the extension's side panel: the companion of the page beside it. */
@@ -420,12 +603,12 @@ export function isExtensionCompanion(): boolean {
 }
 
 /** The page beside the panel, each time it changes. */
-export function subscribeEmbedPage(onPage: (page: EmbedPage) => void): () => void {
+export function subscribeEmbedPage(onPage: (page: EmbedPage | null) => void): () => void {
   return subscribeParent("page", (data) => {
     const page = parseEmbedPage(data);
-    if (!page) return;
-    if (pageBesidePanel?.href !== page.href || pageBesidePanel.title !== page.title) {
-      pageBesidePanel = { title: page.title, href: page.href };
+    // An unsupported page must also replace the previous tab context.
+    if (pageBesidePanel?.href !== page?.href || pageBesidePanel?.title !== page?.title) {
+      pageBesidePanel = page ? { title: page.title, href: page.href } : null;
       notifyBrowserPage();
     }
     onPage(page);
@@ -452,10 +635,26 @@ export function embedBrowserPage(): { title: string; href: string } | null {
   return pageBesidePanel;
 }
 
-/** Takes the page beside the panel off what the person writes (the composer's page chip, ×), until they move on. */
+/**
+ * The raw page beside the side panel, even when the person temporarily omitted it
+ * from outgoing blocks (so the context strip can offer a one-click restore).
+ */
+export function embedRawBrowserPage(): { title: string; href: string } | null {
+  if (!extensionEmbedParent() || !pageBesidePanel) return null;
+  return pageBesidePanel;
+}
+
+/** Takes the page beside the panel off what the person writes (the page sources strip, ×), until they move on or restore it. */
 export function leaveOutEmbedBrowserPage() {
   if (!pageBesidePanel) return;
   leftOutPage = pageBesidePanel.href;
+  notifyBrowserPage();
+}
+
+/** Re-includes the page beside the panel after the person previously clicked × to omit it. */
+export function restoreEmbedBrowserPage() {
+  if (leftOutPage === null) return;
+  leftOutPage = null;
   notifyBrowserPage();
 }
 
@@ -468,6 +667,38 @@ export function subscribeEmbedBrowserPage(onChange: () => void): () => void {
 /** The conversations started from the extension, newest first, each time the list changes. */
 export function subscribeEmbedRecent(onRecent: (recent: EmbedRecent[]) => void): () => void {
   return subscribeParent("recent", (data) => onRecent(parseEmbedRecent(data.recent)));
+}
+
+/** Open browser tabs currently joined to a Flow, synced from the extension service worker. */
+export function subscribeEmbedBoundTabs(
+  onBoundTabs: (update: { channelId: string; tabs: EmbedBoundTab[] }) => void,
+): () => void {
+  return subscribeParent("bound-tabs", (data) => {
+    const channelId = typeof data.channelId === "string" && data.channelId.length <= 128 ? data.channelId : "";
+    onBoundTabs({ channelId, tabs: parseEmbedBoundTabs(data.tabs) });
+  });
+}
+
+/** Detaches a browser tab from its bound Flow so `xmatrix browse` no longer reads it automatically. */
+export function announceEmbedDetachTab(tabId: number) {
+  const parent = extensionEmbedParent();
+  if (parent && Number.isInteger(tabId) && tabId > 0) {
+    postToParent(parent, { type: "detach-tab", tabId });
+  }
+}
+
+/** Joins the current panel's browser tab to the Flow currently displayed in the side panel. */
+export function announceEmbedAttachCurrentTab(thread: { spaceId: string; channelId: string; title?: string }) {
+  const parent = extensionEmbedParent();
+  if (!parent || !thread.spaceId || !thread.channelId) return;
+  const path = `/app/${encodeURIComponent(thread.spaceId)}/channels/${encodeURIComponent(thread.channelId)}`;
+  if (!APP_CONVERSATION_PATH.test(path)) return;
+  postToParent(parent, {
+    type: "attach-current-tab",
+    spaceId: thread.spaceId,
+    channelId: thread.channelId,
+    ...(typeof thread.title === "string" ? { title: embedTitle(thread.title) } : {}),
+  });
 }
 
 /** Tells the extension a conversation was started or opened for this tab. */
@@ -505,10 +736,10 @@ export type EmbedBrowserReadApproval = { requestId: string; agentName: string; t
 export function subscribeEmbedBrowserReadApprovals(onApproval: (approval: EmbedBrowserReadApproval) => void): () => void {
   return subscribeParent("browser-read-approve", (data) => {
     const href = webAddress(data.href);
-    const title = boundedText(data.title, MAX_LABEL_CHARS);
-    const agentName = boundedText(data.agentName, MAX_LABEL_CHARS);
-    if (typeof data.requestId === "string" && data.requestId.length <= 80 && href && title !== null && agentName !== null) {
-      onApproval({ requestId: data.requestId, agentName, title, href });
+    const { requestId, title, agentName } = data;
+    if (typeof requestId === "string" && requestId.length <= 80 && href
+      && typeof agentName === "string" && agentName.length <= MAX_LABEL_CHARS) {
+      onApproval({ requestId, agentName, title: embedTitle(title), href });
     }
   });
 }
@@ -521,11 +752,12 @@ export function answerEmbedBrowserReadApproval(requestId: string, allow: boolean
 
 type ChromeExternalRuntime = {
   lastError?: { message?: string };
-  sendMessage: (
+  sendMessage(message: Record<string, unknown>): Promise<unknown>;
+  sendMessage(
     extensionId: string,
     message: Record<string, unknown>,
     callback: (response?: { ok?: boolean; value?: unknown }) => void,
-  ) => void;
+  ): void;
 };
 
 const PLAY_BUCKET_PATTERN = /^pubsite_prod(?:_rev)?_[0-9]{6,30}$/u;
@@ -678,4 +910,18 @@ export function embedClientCompatibilityHeaders(): Record<string, string> {
     protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
     platform: EXTENSION_CLIENT_PLATFORM,
   });
+}
+
+/** Keep native copy for a selection inside the card, including a pending IME field. */
+export function copyHostPassage(event: ClipboardEvent, passage: { text: string; html?: string | null }) {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    if ((active.selectionStart ?? 0) !== (active.selectionEnd ?? 0)) return;
+  }
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
+  if (!event.clipboardData) return;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", passage.text);
+  if (passage.html) event.clipboardData.setData("text/html", passage.html);
 }

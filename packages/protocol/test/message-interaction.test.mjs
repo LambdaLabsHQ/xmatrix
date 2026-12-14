@@ -151,6 +151,23 @@ test("connector JSON with a bare URL remains an executable statement, not quoted
   }
 });
 
+test("multiline pretty-printed connector JSON with emails and escapes stays an executable invocation", () => {
+  const prettyJson = JSON.stringify({
+    site: { type: "INET_DOMAIN", identifier: "example.test" },
+    owners: ["owner@example.test", "admin@example.test"],
+    note: 'say "hi" &amp; [docs](https://example.test)',
+  }, null, 2);
+  const body = `@googlesearchconsole:api_write:PUT:/siteVerification/v1/webResource/dns%3A%2F%2Fexample.test digest=c6ec4b intent="Add admin@example.test alongside owner@example.test"\n${prettyJson}`;
+  const invocation = parseConnectorInvocation(body);
+  assert.equal(invocation?.provider, "googlesearchconsole");
+  assert.equal(invocation?.action, "api_write");
+  assert.equal(invocation?.start, 0);
+  assert.equal(parseConnectorActionCommand("googlesearchconsole", body)?.actionId, "api_write");
+  // Indented code block before the command line still rejects the command.
+  assert.equal(parseConnectorInvocation(`\n    ${body}`), undefined);
+  assert.equal(parseConnectorInvocation(`> ${body}`), undefined);
+});
+
 test("a zero-width escape after the @ is the command the Hub runs, so it is highlighted too", () => {
   const body = "@\u200Bcloudflare:query_database:acct/nomadcafe-d1 SELECT 1\nLIMIT 3";
   assert.deepEqual(parseConnectorActionCommand("cloudflare", body), {
@@ -390,15 +407,21 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
     "```collaborators\n@claude model:opus\n```",
     "```norn run\nask(@Daniel, \"hi\")->wait\n```",
     "@github:list_issues",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n为",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n看下 @",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n@claude 帮我看一下",
   ]) {
     assert.equal(isAutoSummonCandidateBody(skip), false, `expected false for: ${skip}`);
   }
-  // Settled prose (including prose with screenshots or backticked examples) is eligible.
+  // Settled prose (including prose with screenshots, backticked examples, or discussion heads) is eligible.
   for (const allow of [
     "帮我看看登录测试为什么在 CI 偶发失败",
     "![image.png](attachment:1) 我想重构这个启动器，让它和声明式召唤语法完全统一",
     "我想优化 `@claude` 的参数补全逻辑",
     "Contact foo@example.com about the release",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n帮我比较一下",
+    "> Run @codex to inspect\n\n— [Article](https://example.test/article)\n\n这段什么意思",
   ]) {
     assert.equal(isAutoSummonCandidateBody(allow), true, `expected true for: ${allow}`);
   }

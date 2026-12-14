@@ -144,14 +144,17 @@ evict the least recently used artifact groups atomically before saving
 for `product` and `web-browser`), preventing unbounded multi-gigabyte cache
 growth and egress stalls across parallel shards.
 
-Hub shards share the checked-in `packages/hub/test/timing-history.json` snapshot.
-Refresh it from complete passing hosted suites when new files accumulate:
-unmeasured files otherwise receive the median weight regardless of their actual
-cost. The current snapshot uses two complete hosted suites and the telemetry
-updater's duration smoothing. Existing resource peaks are retained; new files
-have unknown peaks because the source logs contain only elapsed time.
-The snapshot affects scheduling, never test
-discovery or authorization; all shards of one revision must use the same input.
+Hub scheduling reads `packages/hub/test/timing-history.json` as a seed. A hosted
+Hub suite restores the newest `artifacts/test-telemetry/hub-timing-history.json`
+that a previous run saved to the Actions cache (`hub-timing-history-<os>-*`),
+uses it for that run, and saves its refreshed history back, so per-file durations
+and new files track the current suite instead of a stale checked-in snapshot;
+the EWMA updater smooths each measurement. The checked-in file remains the
+fallback when no cached history exists. Unmeasured files otherwise receive the
+median weight regardless of their actual cost; existing resource peaks are
+retained, and new files have unknown peaks because the source logs contain only
+elapsed time. The snapshot affects scheduling, never test discovery or
+authorization; all shards of one revision must use the same input.
 
 Hosted jobs do not restore a PNPM store from the Actions cache. That archive
 is about 488 MiB and every install job would download it; overlapping pull
@@ -182,7 +185,15 @@ successful build it prunes webpack `*.pack.old` backups, then LRU-trims numbered
 saw warm jobs nuclear-drop the cache and leave every later PR on a stale
 `next-cache-*` seed); only a tree that still cannot fit is dropped.
 `ci-cache-warm.yml` fails the product warm when that directory is missing so an
-empty Actions save cannot silently abandon the last good seed. `apps/web/next.config.ts`
+empty Actions save cannot silently abandon the last good seed, and both
+`ci.yml` and `ci-cache-warm.yml` share `.github/actions/next-build-cache-save`
+(`scripts/next-build-cache.mjs check-save` via `XMATRIX_NEXT_CACHE_REPORT_PATH`):
+`main` skips redundant uploads on `FULL TURBO` hits where webpack packs did not
+change, while pull requests save their incremental `next-cache-<lockfile>-<sha>`
+only when a dirty compile crosses the wall-time threshold (38s), so multi-push
+PRs that touch shared packages or heavy components reuse their own warm webpack
+packs instead of recompiling the entire PR diff against `main` while small leaf
+PRs skip the upload. `apps/web/next.config.ts`
 explicitly enables `experimental.webpackBuildWorker`, `parallelServerCompiles`,
 and `parallelServerBuildTraces` (Next 15 otherwise disables build workers when a
 custom `webpack()` hook is present) and bounds Webpack filesystem cache
@@ -199,15 +210,31 @@ Because pull requests can read `refs/heads/main` caches but not sibling PR
 caches — and `ci.yml` does not run on `push: main` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
-`chrome-extension-build-app`, `test-pass-cache-Linux-node`), Web fast-tier
-jobs (`next-cache-<lockfile>-*` plus Turbo scopes `turbo-Linux-product`,
-`turbo-Linux-web-check`, and `turbo-Linux-web-unit`), and `rust-clippy`
-(`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
+`chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
+`@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
+jobs (`next-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
+`turbo-Linux-web-check`, and `turbo-Linux-web-unit`, plus
+`test-pass-cache-Linux-web-unit` for pure Web unit tests), Hub fast-tier jobs
+(`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
+and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
-pruning via `actions-cache-prune.yml`. Full-tier `ci.yml` jobs guard exact-SHA
-saves with `cache-hit != 'true'` and `lookup-only` probes on `test-pass-cache`
-so release trains never collide with caches already warmed for that commit.
+pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
+exact file-level dependencies through workspace package entrypoints, package-local
+`@/` source aliases, `#imports`
+(such as `@xmatrix/core-mbt`'s `#mbt`), destructured `await import(...)`, and
+verified pure re-export barrels (`packages/protocol/src/index.ts`,
+`packages/db/src/index.ts`), ignores compile-time TypeScript `import().Type`
+queries and workspace `package.json` `"version"` stamps, and scopes
+`pnpm-lock.yaml` hashing per workspace importer closure — failing closed on
+namespace/default/dynamic imports, opaque filesystem/eval reads (`skipOpaqueIo`),
+non-barrel modules, global or unresolvable
+lockfile changes, or PostgreSQL migration changes so unrelated edits do not
+trigger full-suite cache misses. Release-stamped `ci.yml` runs
+(`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped
+release checkouts never overwrite `refs/heads/main`'s pass cache, while
+unstamped full-tier `ci.yml` jobs guard exact-SHA saves with `cache-hit != 'true'`
+and `lookup-only` probes on `test-pass-cache`.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
 to a JSON runner label or array, for example `'"ubuntu-24.04"'`. These inputs
 select compute only; they do not change the tests or release authorization.
@@ -389,8 +416,10 @@ commit window rather than polling on a daily schedule. Runner queue capacity
 warnings remain informational so external concurrency bursts do not trigger
 code-optimization runs. Pull-request Hub runs also emit non-blocking warnings
 from `packages/hub/test/run-suite.mjs` when individual test files exceed
-`hubTestFileBudget.warnSec` or when untracked files drift beyond
-`hubTestFileBudget.maxUntrackedFiles` in `packages/hub/test/timing-history.json`.
+`hubTestFileBudget.warnSec` or when files remain unmeasured beyond
+`hubTestFileBudget.maxUntrackedFiles`. The restored cached history normally
+covers every file that has run before, so the drift warning only reflects a
+genuinely new file on a runner with no cached history yet.
 
 ## Shared Linux host admission
 

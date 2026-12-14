@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentType, SVGProps } from "react";
+import type { ComponentType, ReactNode, SVGProps } from "react";
 import { Clock } from "lucide-react";
 
 import { tagClass } from "./status-tag";
@@ -17,11 +17,13 @@ export const RECENT_SECTION: { label: string; mark: ListSectionMark } = { label:
  * does, with one action at its end. The name is a paper label in the
  * section's tone, with its icon before it and its count inside it.
  */
-export function ListSectionHeading({ label, count, action, mark }: {
+export function ListSectionHeading({ label, count, action, trailing, mark }: {
   label: string;
   count?: number;
   /** `expanded` says the action folds the section's rows, and whether they show now. */
   action?: { label: string; onClick: () => void; expanded?: boolean };
+  /** Optional inline control group aligned to the end of the heading (e.g., view toggle). */
+  trailing?: ReactNode;
   mark?: ListSectionMark;
 }) {
   return (
@@ -32,6 +34,11 @@ export function ListSectionHeading({ label, count, action, mark }: {
           aria-expanded={action.expanded} onClick={action.onClick}>
           {action.label}
         </button>
+      )}
+      {!action && trailing && (
+        <div className="ml-auto flex shrink-0 items-center pl-2">
+          {trailing}
+        </div>
       )}
     </div>
   );

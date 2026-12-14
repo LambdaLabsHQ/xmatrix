@@ -3,7 +3,7 @@
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
-  pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
+  markdownToPageDoc, pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
   Code2, FileCode2, ImagePlus, Heading1, Heading2, Heading3,
@@ -16,7 +16,7 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
+  staticFace, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
@@ -31,6 +31,12 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
+import {
+  activeTextblockSnapshot,
+  createTextblockCompletionField,
+  type ActiveTextblockSnapshot,
+} from "@/components/document/document-textblock-completion";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
   createDocumentImeGuard,
@@ -65,9 +71,9 @@ import { PageAuthorGutterLayer, type PageBlameSource } from "./page-blame";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
 import {
-  anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, discussionsKey,
-  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
-  selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
+  anchorOffsets, anchorPosition, caretBlockAnchor, discussionsKey,
+  editorPlugins, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
+  selectionAnchor, setBlockKind, setLink, sharedPosition, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type ReadCard,
 } from "./page-editor-setup";
 import {
@@ -85,6 +91,17 @@ import {
   currentSuggestionTop, leaveSuggestion, pageSuggestions, showSuggestions, stepSuggestion, suggestionsKey,
   takeSuggestion, type PageSuggestion, type SuggestionsReport,
 } from "./page-suggestions";
+import {
+  ensureRecentDiffScrolled, pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
+  type RecentDiffControl, type RecentDiffReport,
+} from "./page-recent-diff";
+import {
+  commentAnchorKey,
+  reconcileCommentDraftAfterSend,
+  shouldRestoreCommentDraftAfterFailure,
+  stashUnsentComment,
+  type UnsentCommentStash,
+} from "./page-session-state";
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
@@ -101,15 +118,29 @@ export interface PageSectionActions {
   /** A conversation about the section; from a selection, anchored to that text. */
   discuss?: (blockId: string, anchor?: PassageAnchor) => void;
   /** An in-place comment anchored directly on a Page passage. */
-  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void;
+  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void | Promise<void>;
   /** What the inline `@` composer completes from. */
   commentComposer?: PageCommentComposerContext;
 }
 
 type PassageAnchor = { quote: string; from: unknown; to: unknown };
 
+const EMPTY_FORMAT_MARKS: Record<SelectionFormatMark, boolean> = {
+  strong: false,
+  em: false,
+  code: false,
+  strike: false,
+};
+
+function enclosingTablePos(state: EditorState): number {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.spec.tableRole === "table") return $from.before(depth);
+  }
+  return -1;
+}
+
 interface Toolbar {
-  kind: BlockKind;
   link: string | null;
   empty: boolean;
   focused: boolean;
@@ -119,28 +150,52 @@ interface Toolbar {
   quoteLen: number;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
+  /** Start position of the enclosing table node (`-1` outside tables) so moving inside one table avoids re-rendering. */
+  tablePos: number;
   trigger: PageTrigger | null;
   /** The marks the selection carries anywhere, which its button then takes off, as the shortcut does. */
   marks: Record<SelectionFormatMark, boolean>;
 }
 
-function readToolbar(view: EditorView, composing = view.composing): Toolbar {
+function readToolbar(view: EditorView, composing = view.composing, needLink = false): Toolbar {
   const { state } = view;
   const { from, to, empty } = state.selection;
+  const tablePos = enclosingTablePos(state);
+  const focused = view.hasFocus();
+  const trigger = triggersKey.getState(state) ?? null;
+  // Collapsed caret with no link popover open never renders formatting or selection actions;
+  // skip all 5 mark scans, link scan, and selection text extraction so arrow navigation stays O(1).
+  if (empty && !needLink) {
+    return {
+      marks: EMPTY_FORMAT_MARKS,
+      link: null,
+      empty: true,
+      inTable: tablePos >= 0,
+      tablePos,
+      focused,
+      composing,
+      whollyInCodeBlock: false,
+      hasInlineCodeMark: false,
+      quoteLen: 0,
+      trigger,
+    };
+  }
   const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
-  const selCtx = readEditorSelectionContext(state);
+  const selCtx = empty
+    ? { whollyInCodeBlock: false, hasInlineCodeMark: false, quoteLen: 0 }
+    : readEditorSelectionContext(state);
   return {
-    marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
-    kind: blockKind(state),
+    marks: empty ? EMPTY_FORMAT_MARKS : { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
     link: linkAt(state),
     empty,
-    inTable: isInTable(state),
-    focused: view.hasFocus(),
+    inTable: tablePos >= 0,
+    tablePos,
+    focused,
     composing,
     whollyInCodeBlock: selCtx.whollyInCodeBlock,
     hasInlineCodeMark: selCtx.hasInlineCodeMark,
     quoteLen: selCtx.quoteLen,
-    trigger: triggersKey.getState(state) ?? null,
+    trigger,
   };
 }
 
@@ -206,7 +261,7 @@ export interface PageCompletion {
     harness: string,
     blockId: string,
     at: unknown,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => void;
   /** `@` picked a live Instance: it is told in its own conversation to co-write the page from where it was mentioned. */
   summonInstance: (instance: PageInstance, blockId: string, at: unknown) => void;
@@ -356,23 +411,6 @@ function matchingItems(query: string, canUploadMedia: boolean): InsertItem[] {
 
 const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 
-function activeTextblockSnapshot(state: EditorState): {
-  readonly blockStart: number;
-  readonly text: string;
-  readonly start: number;
-  readonly end: number;
-} | null {
-  if (!state.selection.empty) return null;
-  const { $from } = state.selection;
-  if (!$from.parent.isTextblock || $from.parent.type.spec.code) return null;
-  if (state.storedMarks?.some((mark) => mark.type === pageSchema.marks.code)
-    || $from.marks().some((mark) => mark.type === pageSchema.marks.code)) return null;
-  const blockStart = $from.start();
-  const text = $from.parent.textBetween(0, $from.parent.content.size, undefined, "\uFFFC");
-  const start = $from.parentOffset;
-  return { blockStart, text, start, end: start };
-}
-
 export interface PageEditorProps {
   session: PageLiveSession;
   /** Who wrote what, revealed on hover in the left margin gutter. */
@@ -430,6 +468,16 @@ export interface PageEditorProps {
   onSuggestions?: (report: SuggestionsReport) => void;
   /** Lets the page's own controls take, leave or step through the changes. */
   suggestionControl?: MutableRefObject<SuggestionControl | null>;
+  /** Baseline markdown body to diff against inline in the live document; null disables the overlay. */
+  recentDiffBaseline?: string | null;
+  /** Active hunk index carried over from `PageDocumentStatic` when swapping into the live editor. */
+  recentDiffInitialIndex?: number;
+  /** True when `PageDocumentStatic` already positioned the viewport on the active diff hunk. */
+  recentDiffSkipInitialScroll?: boolean;
+  /** Reports total inline diff hunks and the active hunk index. */
+  onRecentDiff?: (report: RecentDiffReport) => void;
+  /** Lets the top-right diff stepper step up/down through inline diffs in the live document. */
+  recentDiffControl?: MutableRefObject<RecentDiffControl | null>;
   /** The changes Ctrl+Z steps back through, everyone's since the page opened; null once the editor is gone. */
   onChanges?: (changes: PageSessionChanges | null) => void;
   /** Reads a GitHub file the page embeds, through the Hub. */
@@ -450,6 +498,8 @@ export interface PageEditorProps {
   renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
   /** Called when the reader clicks an Agent's solid-color collaborative cursor pill in the document. */
   onAgentCursorClick?: (info: { readonly clientId: number; readonly point: { readonly x: number; readonly y: number } }) => void;
+  /** Intercepts clicks on internal xMatrix links (`/p/…`, `/f/…`, `/app/…`) before opening a new tab. */
+  onOpenInternalLink?: (href: string) => boolean;
 }
 
 export function PageEditor({ session, canEdit, visible = true, pendingCaret = null, onPendingCaretApplied,
@@ -457,13 +507,34 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
   onFocusConversation, inlineComments,
   onAnchorOffsets, cursorPresence, cursorFace, onReady,
-  suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick }: PageEditorProps) {
+  suggestions = null, onSuggestions, suggestionControl,
+  recentDiffBaseline = null, recentDiffInitialIndex = 0, recentDiffSkipInitialScroll = false, onRecentDiff, recentDiffControl,
+  readGitHubFile, references, completion, placeholder, mediaUrl,
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick, onOpenInternalLink }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const documentSessionPool = useDocumentSessionPool();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const parseRecentDiffDocRef = useRef((source: string) =>
+    documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source));
+  parseRecentDiffDocRef.current = (source: string) =>
+    documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source);
+  const recentDiffInitRef = useRef({
+    baseline: recentDiffBaseline,
+    initialCurrent: recentDiffInitialIndex,
+    skipInitialScroll: recentDiffSkipInitialScroll,
+  });
+  recentDiffInitRef.current = {
+    baseline: recentDiffBaseline,
+    initialCurrent: recentDiffInitialIndex,
+    skipInitialScroll: recentDiffSkipInitialScroll,
+  };
   const onAgentCursorClickRef = useRef(onAgentCursorClick);
   onAgentCursorClickRef.current = onAgentCursorClick;
+  const onOpenInternalLinkRef = useRef(onOpenInternalLink);
+  onOpenInternalLinkRef.current = onOpenInternalLink;
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
@@ -606,8 +677,16 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   passageActions.current = actions;
   const [commentDraft, setCommentDraftState] = useState<PageInlineCommentDraft | null>(null);
   const draftRef = useRef<PageInlineCommentDraft | null>(null);
-  /** A comment closed before it was sent, by its passage's text. */
-  const unsent = useRef<{ quote: string; text: string } | null>(null);
+  const nextDraftIdRef = useRef(0);
+  /** Comments closed before being confirmed, keyed per anchored passage (`anchorKey`). */
+  const unsent = useRef<Map<string, UnsentCommentStash>>(new Map());
+  const latestDraftIdByAnchorRef = useRef<Map<string, number>>(new Map());
+  const sendingDraftIdsRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    unsent.current.clear();
+    latestDraftIdByAnchorRef.current.clear();
+    sendingDraftIdsRef.current.clear();
+  }, [session]);
   const setCommentDraft = useCallback((next: PageInlineCommentDraft | null) => {
     draftRef.current = next;
     setCommentDraftState(next);
@@ -646,6 +725,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   }, []);
   const [menuIndex, setMenuIndex] = useState(0);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const linkDraftRef = useRef<string | null>(null);
+  linkDraftRef.current = linkDraft;
   // A GitHub file link being pasted to embed, and why the last one was not a file.
   const [fileDraft, setFileDraft] = useState<string | null>(null);
   const [fileDraftError, setFileDraftError] = useState(false);
@@ -655,7 +736,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
 
   // Full `@` / launch-condition (`machine:` / `model:` / `effort:` / `repo:` / `workspace:`) & App completion
   // ported directly onto the active Yjs textblock of the Page editor.
-  const activeBlockRef = useRef<{ blockStart: number; text: string; start: number; end: number } | null>(null);
+  const activeBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
   const [blockDraftText, setBlockDraftText] = useState("");
   const pageFieldRef = useRef<ComposerField | null>(null);
   const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number) => {
@@ -682,22 +763,16 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       setBlockDraftText(next);
       applyPageBlockDraft(next, nextCursor);
     },
-    onInvocationSelect: (next, selected) => {
+    onSummonSelect: (next, summon) => {
       setBlockDraftText(next);
       applyPageBlockDraft(next);
       const current = view.current;
       if (!current || current.isDestroyed || !completion) return;
       const latest = activeTextblockSnapshot(current.state);
-      const pos = latest ? Math.min(latest.blockStart + selected.start, current.state.doc.content.size) : current.state.selection.from;
+      const pos = latest ? Math.min(latest.blockStart + summon.start, current.state.doc.content.size) : current.state.selection.from;
       const blockId = pageDocBlockAt(current.state.doc, pos);
-      const harness = selected.target.kind === "registration"
-        ? selected.target.key.harness
-        : selected.target.kind === "capability"
-          ? selected.target.harness
-          : "auto";
-      completion.summonAgent(harness, blockId, sharedPosition(current.state, session.fragment, pos), {
-        mentionText: selected.text,
-        selection: selected,
+      completion.summonAgent(summon.harness, blockId, sharedPosition(current.state, session.fragment, pos), {
+        mentionText: summon.text,
       });
     },
     channel: null,
@@ -708,6 +783,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     enabled: Boolean(canEdit && pageComposerContext?.space),
     instanceTargetScope: "none",
     panelPlacement: "popover",
+    allowSlashCommands: false,
     onConfigureAppConnector: () => {
       const spaceId = pageComposerContext?.space?.id;
       if (spaceId) pageComposerContext?.onOpenAppsForSpace?.(spaceId);
@@ -740,8 +816,28 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       ?? (caretBlock ? caretBlockAnchor(current.state, session.fragment) : null);
     if (!anchor) return false;
     const from = selection.empty ? selection.$from.start() : selection.from;
-    const text = unsent.current?.quote === anchor.quote ? unsent.current.text : "";
-    setCommentDraft({ blockId: pageDocBlockAt(current.state.doc, from), anchor, text });
+    const blockId = pageDocBlockAt(current.state.doc, from);
+    const anchorKey = commentAnchorKey(blockId, anchor);
+    // If another passage's draft is currently open with text, stash it before switching passages.
+    const prevDraft = draftRef.current;
+    if (prevDraft && prevDraft.text.trim()) {
+      const prevKey = commentAnchorKey(prevDraft.blockId, prevDraft.anchor);
+      if (prevKey !== anchorKey) {
+        const prevDraftId = prevDraft.draftId ?? ++nextDraftIdRef.current;
+        latestDraftIdByAnchorRef.current.set(prevKey, prevDraftId);
+        stashUnsentComment(unsent.current, {
+          draftId: prevDraftId,
+          anchorKey: prevKey,
+          quote: prevDraft.anchor.quote,
+          text: prevDraft.text,
+        });
+      }
+    }
+    const restored = unsent.current.get(anchorKey) ?? null;
+    const draftId = restored ? restored.draftId : ++nextDraftIdRef.current;
+    const text = restored ? restored.text : "";
+    latestDraftIdByAnchorRef.current.set(anchorKey, draftId);
+    setCommentDraft({ draftId, blockId, anchor, text });
     return true;
   }, [session, setCommentDraft]);
 
@@ -752,7 +848,27 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const closeComment = useCallback(({ collapse = false, away = false } = {}) => {
     const draft = draftRef.current;
     if (!draft) return;
-    unsent.current = !collapse && draft.text.trim() ? { quote: draft.anchor.quote, text: draft.text } : null;
+    const draftAnchorKey = commentAnchorKey(draft.blockId, draft.anchor);
+    if (!collapse && draft.text.trim()) {
+      const draftId = draft.draftId ?? ++nextDraftIdRef.current;
+      latestDraftIdByAnchorRef.current.set(draftAnchorKey, draftId);
+      stashUnsentComment(unsent.current, {
+        draftId,
+        anchorKey: draftAnchorKey,
+        quote: draft.anchor.quote,
+        text: draft.text,
+      });
+    } else {
+      if (!collapse) {
+        // User explicitly emptied and closed this passage's draft: advance the watermark
+        // so any earlier in-flight failure for this passage cannot resurrect cleared text.
+        latestDraftIdByAnchorRef.current.set(draftAnchorKey, ++nextDraftIdRef.current);
+      }
+      const existing = unsent.current.get(draftAnchorKey);
+      if (existing && (!collapse || existing.draftId === draft.draftId)) {
+        unsent.current.delete(draftAnchorKey);
+      }
+    }
     setCommentDraft(null);
     const current = view.current;
     if (!current || current.isDestroyed) return;
@@ -764,13 +880,54 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
 
   const handleDraftText = useCallback((text: string) => {
     const draft = draftRef.current;
-    if (draft) setCommentDraft({ ...draft, text });
+    if (!draft) return;
+    if (text === draft.text) return;
+    const nextDraftId = ++nextDraftIdRef.current;
+    latestDraftIdByAnchorRef.current.set(commentAnchorKey(draft.blockId, draft.anchor), nextDraftId);
+    setCommentDraft({ ...draft, draftId: nextDraftId, text });
   }, [setCommentDraft]);
   const handleDraftSend = useCallback((comment: PageCommentText) => {
-    const draft = draftRef.current;
-    if (!draft) return;
-    passageActions.current?.comment?.(draft.blockId, draft.anchor, comment);
-    closeComment({ collapse: true });
+    const sentDraft = draftRef.current;
+    if (!sentDraft) return;
+    const sentId = sentDraft.draftId ?? ++nextDraftIdRef.current;
+    const normalizedSentDraft = sentDraft.draftId === sentId ? sentDraft : { ...sentDraft, draftId: sentId };
+    const sentAnchorKey = commentAnchorKey(normalizedSentDraft.blockId, normalizedSentDraft.anchor);
+    if (!latestDraftIdByAnchorRef.current.has(sentAnchorKey)) {
+      latestDraftIdByAnchorRef.current.set(sentAnchorKey, sentId);
+    }
+    if (sendingDraftIdsRef.current.has(sentId)) return;
+    const submit = passageActions.current?.comment;
+    if (!submit) return;
+    sendingDraftIdsRef.current.add(sentId);
+    void Promise.resolve(submit(normalizedSentDraft.blockId, normalizedSentDraft.anchor, comment)).then(
+      () => {
+        sendingDraftIdsRef.current.delete(sentId);
+        const decision = reconcileCommentDraftAfterSend(draftRef.current, normalizedSentDraft, unsent.current);
+        if (decision.clearUnsent) {
+          unsent.current.delete(decision.sentAnchorKey);
+        }
+        if (decision.closeCurrentDraft) {
+          closeComment({ collapse: true });
+        }
+      },
+      () => {
+        sendingDraftIdsRef.current.delete(sentId);
+        const failureDecision = shouldRestoreCommentDraftAfterFailure(
+          draftRef.current,
+          normalizedSentDraft,
+          unsent.current,
+          latestDraftIdByAnchorRef.current,
+        );
+        if (failureDecision.restoreToUnsent) {
+          stashUnsentComment(unsent.current, {
+            draftId: sentId,
+            anchorKey: failureDecision.sentAnchorKey,
+            quote: normalizedSentDraft.anchor.quote,
+            text: normalizedSentDraft.text,
+          });
+        }
+      },
+    );
   }, [closeComment]);
   const handleDraftClose = useCallback((away?: boolean) => {
     closeComment({ away });
@@ -828,6 +985,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       referencesKey,
       remoteChangesKey,
       suggestionsKey,
+      recentDiffKey,
       syntaxKey,
       "placeholder",
     ];
@@ -850,7 +1008,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         }
       }
       if (!activeView.isDestroyed) {
-        showToolbar(readToolbar(activeView, imeGuard.isBusy(activeView)));
+        showToolbar(readToolbar(activeView, imeGuard.isBusy(activeView), linkDraftRef.current !== null));
       }
       if (pageFieldRef.current) {
         if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
@@ -917,7 +1075,11 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       blocksChange.current?.(blocks);
     };
 
-    const editor = new EditorView(host.current, {
+    const hostEl = host.current;
+    let mountedEditorDom: HTMLElement | null = null;
+    const editor = new EditorView((dom) => {
+      mountedEditorDom = dom;
+    }, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
         fragment: session.fragment, awareness: session.awareness, session, handleKeyDown,
         onChanges: (changes) => sessionChanges.current?.(changes),
@@ -936,7 +1098,10 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         onMediaFailure: setMediaFailure,
         openCommentIds: () => openCommentIdsRef.current,
         extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
-      }), pageSuggestions(() => suggestionReport.current)] }),
+      }), pageSuggestions(() => suggestionReport.current), pageRecentDiff(() => recentDiffReport.current, {
+        parseDoc: () => parseRecentDiffDocRef.current,
+        isVisible: () => visibleRef.current,
+      })] }),
       nodeViews: nodeViews(() => media.current.url
         ? { url: media.current.url, local: (file) => localMedia.get(file) } : undefined),
       editable: () => editable.current,
@@ -957,7 +1122,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           const nextDoc = this.state.doc;
           startTransition(() => setDrawn({ view: this, doc: nextDoc }));
         }
-        const next = readToolbar(this, imeGuard.isBusy(this));
+        const next = readToolbar(this, imeGuard.isBusy(this), linkDraftRef.current !== null);
         if (triggerKey(next.trigger) !== triggerKey(menu.current.trigger)) {
           menu.current.index = 0;
           setMenuIndex(0);
@@ -966,29 +1131,31 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         const blockSnap = activeTextblockSnapshot(this.state);
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
-        const syncComposer = () => {
+        const hasMentionBeforeCaret = Boolean(
+          blockSnap && (
+            nextBlockText.lastIndexOf("@", blockSnap.start) !== -1
+            || nextBlockText.lastIndexOf("＠", blockSnap.start) !== -1
+          ),
+        );
+        if (hasMentionBeforeCaret || pageComposerCompletionRef.current.isCompletionOpen) {
           setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
           if (!imeGuard.isBusy(this) && pageFieldRef.current) {
             if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
             else pageComposerCompletionRef.current.setCursor(-1);
           }
-        };
-        if (
-          nextBlockText.includes("@")
-          || nextBlockText.includes("＠")
-          || pageComposerCompletionRef.current.isCompletionOpen
-        ) {
-          syncComposer();
-        } else {
-          startTransition(syncComposer);
+        } else if (pageComposerCompletionRef.current.cursor !== -1) {
+          pageComposerCompletionRef.current.setCursor(-1);
         }
         // Metadata-only transactions do not move the selection menu. Reposition on document/selection
-        // changes only when an inline surface (selection bar, table tools, or trigger menu) is active.
-        const needsReposition = !next.empty || next.inTable || Boolean(next.trigger);
+        // changes only when a caret-anchored surface (selection bar or trigger menu) is active;
+        // moving inside the same table keeps the table toolbar anchored without re-rendering.
+        const needsReposition = !next.empty || Boolean(next.trigger) || (next.inTable && tr.docChanged);
         if ((needsReposition && (tr.docChanged || tr.selectionSet || tr.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
           showToolbar(next);
         }
-        measure();
+        if (tr.docChanged || tr.getMeta(discussionsKey) !== undefined || tr.getMeta(suggestionsKey) !== undefined) {
+          measure();
+        }
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -996,12 +1163,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           return false;
         },
         ...imeGuard.domEvents,
-        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused))); return false; },
+        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused), linkDraftRef.current !== null)); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
           if (frame.current?.contains(event.relatedTarget as Node | null)) return false;
           imeGuard.settleNow(blurred);
-          showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred)));
+          showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred), linkDraftRef.current !== null));
           return false;
         },
         click: (current, event) => {
@@ -1023,60 +1190,47 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           // A drag across a link selects its words; only a click or tap opens it.
           if (event.button !== 0 || !current.dom.ownerDocument.getSelection()?.isCollapsed) return true;
           if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
+          if (onOpenInternalLinkRef.current?.(anchor.href)) return true;
           window.open(anchor.href, "_blank", "noopener,noreferrer");
           return true;
         },
       },
     });
+    if (mountedEditorDom) {
+      hostEl.appendChild(mountedEditorDom);
+    }
     editorRef = editor;
     view.current = editor;
     lastAppliedEditableRef.current = editable.current;
     pendingEditableSyncRef.current = null;
-    const adapter: ComposerField = {
-      element: editor.dom,
-      get value() {
-        return activeBlockRef.current?.text ?? "";
-      },
-      set value(next: string) {
-        applyPageBlockDraft(next);
-      },
-      get selectionStart() {
-        return activeBlockRef.current?.start ?? 0;
-      },
-      get selectionEnd() {
-        return activeBlockRef.current?.end ?? 0;
-      },
-      get disabled() {
-        return !editable.current;
-      },
-      setSelectionRange(start: number, end: number) {
-        if (editor.isDestroyed) return;
-        const latest = activeTextblockSnapshot(editor.state);
-        if (!latest) return;
-        const maxOffset = latest.text.length;
-        const from = latest.blockStart + Math.max(0, Math.min(start, maxOffset));
-        const to = latest.blockStart + Math.max(0, Math.min(end, maxOffset));
-        editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)));
-        pageComposerCompletionRef.current.syncCursor(adapter);
-      },
-      focus(options?: FocusOptions) {
-        if (editor.isDestroyed) return;
-        editor.dom.focus(options);
-        editor.focus();
-      },
-      blur() {
-        if (!editor.isDestroyed) editor.dom.blur();
-      },
-    };
+    const adapter = createTextblockCompletionField({
+      view: editor,
+      isDisabled: () => !editable.current,
+      onValueSet: (next) => applyPageBlockDraft(next),
+      onSelectionSync: (field) => pageComposerCompletionRef.current.syncCursor(field),
+    });
     pageFieldRef.current = adapter;
     setDrawn({ view: editor, doc: editor.state.doc });
     showToolbar(readToolbar(editor, imeGuard.isBusy(editor)));
     readBlocks(editor);
     const resized = new ResizeObserver(() => measure());
     resized.observe(editor.dom);
-    // Others' carets move without the document changing.
-    session.awareness.on("change", measure);
+    // Others' carets move without the document changing; ignore local-only awareness ticks.
+    const measureOnRemoteAwareness = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+      const own = session.doc.clientID;
+      for (const id of changes.added) if (id !== own) { measure(); return; }
+      for (const id of changes.updated) if (id !== own) { measure(); return; }
+      for (const id of changes.removed) if (id !== own) { measure(); return; }
+    };
+    session.awareness.on("change", measureOnRemoteAwareness);
     measure();
+    if (recentDiffInitRef.current.baseline !== null) {
+      prevRecentDiffEmptyRef.current = false;
+      showRecentDiff(editor, recentDiffInitRef.current.baseline, {
+        initialCurrent: recentDiffInitRef.current.initialCurrent,
+        skipInitialScroll: recentDiffInitRef.current.skipInitialScroll,
+      });
+    }
     ready.current?.();
     return () => {
       const activeFocusedIme = editor.hasFocus() && (imeGuard.isComposing() || editor.composing);
@@ -1087,10 +1241,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       pendingEditableSyncRef.current = null;
       resized.disconnect();
-      session.awareness.off("change", measure);
+      session.awareness.off("change", measureOnRemoteAwareness);
       cancelAnimationFrame(measureFrame.current);
       measureFrame.current = 0;
       editor.destroy();
+      if (editor.dom.parentNode === hostEl) {
+        hostEl.removeChild(editor.dom);
+      }
       editorRef = null;
       pageFieldRef.current = null;
       view.current = null;
@@ -1182,6 +1339,46 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     };
     return () => { suggestionControl.current = null; };
   }, [suggestionControl, session]);
+
+  const recentDiffReport = useRef(onRecentDiff);
+  recentDiffReport.current = onRecentDiff;
+  const prevRecentDiffEmptyRef = useRef(true);
+  useLayoutEffect(() => {
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
+    if (recentDiffBaseline === null && prevRecentDiffEmptyRef.current) return;
+    prevRecentDiffEmptyRef.current = recentDiffBaseline === null;
+    showRecentDiff(current, recentDiffBaseline, {
+      initialCurrent: recentDiffInitialIndex,
+      skipInitialScroll: recentDiffSkipInitialScroll,
+    });
+  }, [recentDiffBaseline, recentDiffInitialIndex, recentDiffSkipInitialScroll, session, drawn]);
+  const recentDiffScrolledVisibleRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    if (recentDiffBaseline === null) {
+      recentDiffScrolledVisibleRef.current = null;
+      return;
+    }
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
+    const state = recentDiffKey.getState(current.state);
+    if (state?.ready) {
+      recentDiffReport.current?.({ count: state.hunks.length, current: state.current, ready: true });
+    }
+    if (recentDiffScrolledVisibleRef.current === recentDiffBaseline) return;
+    if (ensureRecentDiffScrolled(current, recentDiffSkipInitialScroll)) {
+      recentDiffScrolledVisibleRef.current = recentDiffBaseline;
+    }
+  }, [visible, recentDiffBaseline, recentDiffSkipInitialScroll, drawn]);
+  useEffect(() => {
+    if (!recentDiffControl) return;
+    const handle: RecentDiffControl = {
+      step: (by) => { if (view.current) stepRecentDiff(view.current, by); },
+    };
+    recentDiffControl.current = handle;
+    return () => { if (recentDiffControl.current === handle) recentDiffControl.current = null; };
+  }, [recentDiffControl, session]);
 
   useEffect(() => {
     // An Agent's Run going to sleep or waking changes whose carets show, with no awareness change.

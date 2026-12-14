@@ -236,7 +236,11 @@ export async function appendToRoutes(
       const mergedMetadata: Record<string, unknown> = {
         ...appMetadata,
         ...(event.card ? { [EVENT_CARD_METADATA_KEY]: event.card } : {}),
-        ...(event.factKey ? { xmatrixFactKey: event.factKey, xmatrixFactEventId: event.eventId } : {}),
+        ...(event.factKey ? {
+          xmatrixFactKey: event.factKey,
+          xmatrixFactEventId: event.eventId,
+          ...(event.factRank !== undefined ? { xmatrixFactRank: event.factRank } : {}),
+        } : {}),
       };
       const hasMetadata = Object.keys(mergedMetadata).length > 0;
       const response = await append(env, route.channelId, {

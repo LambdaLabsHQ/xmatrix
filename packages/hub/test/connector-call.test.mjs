@@ -33,7 +33,7 @@ const gmail = text => ({ body: { status: 200, data: { payload: { mimeType: "text
 // Here we protect private response delivery, policy admission, and masking
 // before result persistence, which public Channel-command tests cannot see.
 function fixture({ mode = null, failAtAuthorization, authorizationError, otherMailbox = false, noMailbox = false, changeConnection = false, retry,
-  receiptRefusal, appendError, providerId = "gmail", stored } = {}) {
+  receiptRefusal, appendError, appendResponse, inferredWorkBlockId, providerId = "gmail", stored } = {}) {
   const checks = [], reports = [], refused = [], policies = [], appends = [], recorded = [], persisted = [], privateRecords = [];
   let scopes = 0;
   const run = { runId: "run-alpha", instanceId: "instance-alpha", agentId: "agent-alpha", channelId: "channel-alpha",
@@ -44,6 +44,7 @@ function fixture({ mode = null, failAtAuthorization, authorizationError, otherMa
   const append = async (_env, channelId, command) => {
     assert.equal(channelId, run.channelId); appends.push(command);
     if (appendError && appends.length === 1) throw appendError;
+    if (appendResponse) return appendResponse(appends.length, command);
     return Response.json({});
   };
   const recordResult = async (_env, input) => {
@@ -105,6 +106,7 @@ function fixture({ mode = null, failAtAuthorization, authorizationError, otherMa
     "./connectors/command-support": support,
     "./connectors/private-result-content": { writeConnectorPrivateResult: async (_env, record) => { privateRecords.push(record); } },
     "./product-message-append": { dispatchProductMessageAppend: append },
+    "./channel-messages": { inferAgentRunWorkBlockId: async () => inferredWorkBlockId },
     "./app-connectors": { getAppConnectorProvider: providerId => protocol.APP_CONNECTOR_PROVIDER_MANIFESTS.find(p => p.id === providerId) },
   })[name]).registerConnectorCallRoutes(app);
   return { checks, reports, refused, policies, appends, recorded, persisted, privateRecords,
@@ -375,4 +377,28 @@ test("a write whose result is the caller's own capability runs only as a call an
   const refused = await fetched([], () => asked.request({ command }));
   assert.equal(refused.result.status, 403);
   assert.equal(refused.calls.length, 0);
+});
+
+test("agent connector reads automatically anchor to the inferred work block and retry cleanly on stale anchor", async () => {
+  const anchored = fixture({ inferredWorkBlockId: "work-block-1" });
+  const { result: okRes } = await fetched([gmail(privateText)],
+    () => anchored.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
+  assert.equal(okRes.status, 200, await okRes.clone().text());
+  assert.equal(anchored.appends.length, 1);
+  assert.equal(anchored.appends[0].underMessageId, "work-block-1");
+  assert.equal(anchored.appends[0].residual.appMetadata.subjectBlockId, "work-block-1");
+
+  const stale = fixture({
+    inferredWorkBlockId: "stale-work-block",
+    appendResponse: (attempt) => attempt === 1
+      ? Response.json({ error: "Anchor missing" }, { status: 404 })
+      : Response.json({}),
+  });
+  const { result: retryRes } = await fetched([gmail(privateText)],
+    () => stale.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
+  assert.equal(retryRes.status, 200, await retryRes.clone().text());
+  assert.equal(stale.appends.length, 2);
+  assert.equal(stale.appends[0].underMessageId, "stale-work-block");
+  assert.equal(stale.appends[1].underMessageId, undefined);
+  assert.equal(stale.appends[1].residual.appMetadata.subjectBlockId, undefined);
 });

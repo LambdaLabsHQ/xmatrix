@@ -100,7 +100,8 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
   assert.equal(shortcutPlan.notifyAgents, true);
   assert.equal(shortcutPlan.landsInPlace, true);
 
-  // Pause in a zero-agent channel defers auto-summon and arms settle flush.
+  // Settled pause in a zero-agent channel notifies directly without an extra settle cycle;
+  // mid-typing keepup writes still defer and arm settle flush.
   const pauseZeroAgent = planLiveBlockCommit(basePlanInput({
     reason: "pause",
     rawMd: "Please help investigate",
@@ -110,9 +111,103 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
     isAutoSummonCandidate: true,
   }));
   assert.equal(pauseZeroAgent.kind, "commit");
-  assert.equal(pauseZeroAgent.deferAutoSummon, true);
-  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, true);
-  assert.equal(pauseZeroAgent.notifyAgents, false);
+  assert.equal(pauseZeroAgent.deferAutoSummon, false);
+  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, false);
+  assert.equal(pauseZeroAgent.notifyAgents, true);
+
+  const keepupZeroAgent = planLiveBlockCommit(basePlanInput({
+    reason: "keepup",
+    rawMd: "Please help investigate",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    isZeroAgentChannel: true,
+    isAutoSummonCandidate: true,
+  }));
+  assert.equal(keepupZeroAgent.kind, "commit");
+  assert.equal(keepupZeroAgent.deferAutoSummon, true);
+  assert.equal(keepupZeroAgent.nextPendingAutoSummonSettle, true);
+  assert.equal(keepupZeroAgent.notifyAgents, false);
+});
+
+test("planLiveBlockCommit defers Agent wake on existing-block pause and notifies on calm settle or blur/shortcut", () => {
+  // 450ms pause while focused inside an edited block persists silently (`notifyAgents: false`)
+  // and arms the calm edit-notify settle timer.
+  const silentPause = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "pause",
+    rawMd: "Updated prose with mid-sentence",
+    baselineMarkdown: "Initial prose",
+    landedMarkdown: "Initial prose",
+    hasUserDocChange: true,
+    pendingEditNotifySettle: false,
+  }));
+  assert.equal(silentPause.kind, "commit");
+  assert.equal(silentPause.deferEditNotify, true);
+  assert.equal(silentPause.nextPendingEditNotifySettle, true);
+  assert.equal(silentPause.notifyAgents, false);
+  assert.equal(silentPause.settleFlush, false);
+
+  // Calm settle flush after 3.5s with no further text changes wakes Agents once.
+  const calmSettle = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "pause",
+    settleEditNotify: true,
+    rawMd: "Updated prose with complete sentence.",
+    baselineMarkdown: "Updated prose with complete sentence.",
+    landedMarkdown: "Updated prose with complete sentence.",
+    hasUserDocChange: false,
+    pendingEditNotifySettle: true,
+  }));
+  assert.equal(calmSettle.kind, "commit");
+  assert.equal(calmSettle.deferEditNotify, false);
+  assert.equal(calmSettle.nextPendingEditNotifySettle, false);
+  assert.equal(calmSettle.notifyAgents, true);
+  assert.equal(calmSettle.settleFlush, true);
+
+  // Blurring out of the edited block before the 3.5s settle fires wakes Agents immediately.
+  const blurNotify = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "blur",
+    closeAfter: true,
+    rawMd: "Updated prose with complete sentence.",
+    baselineMarkdown: "Updated prose with complete sentence.",
+    landedMarkdown: "Updated prose with complete sentence.",
+    hasUserDocChange: false,
+    pendingEditNotifySettle: true,
+  }));
+  assert.equal(blurNotify.kind, "commit");
+  assert.equal(blurNotify.deferEditNotify, false);
+  assert.equal(blurNotify.nextPendingEditNotifySettle, false);
+  assert.equal(blurNotify.notifyAgents, true);
+  assert.equal(blurNotify.settleFlush, true);
+
+  // Explicit Cmd+Enter shortcut inside an edited block wakes Agents immediately without waiting.
+  const shortcutNotify = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "shortcut",
+    closeAfter: false,
+    rawMd: "Updated prose immediately",
+    baselineMarkdown: "Initial prose",
+    landedMarkdown: "Initial prose",
+    hasUserDocChange: true,
+    pendingEditNotifySettle: false,
+  }));
+  assert.equal(shortcutNotify.kind, "commit");
+  assert.equal(shortcutNotify.deferEditNotify, false);
+  assert.equal(shortcutNotify.notifyAgents, true);
+
+  // New-block insert mode is unaffected by edit-notify deferral.
+  const insertPause = planLiveBlockCommit(basePlanInput({
+    mode: "insert",
+    reason: "pause",
+    rawMd: "Brand new message",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    hasUserDocChange: true,
+  }));
+  assert.equal(insertPause.kind, "commit");
+  assert.equal(insertPause.deferEditNotify, false);
+  assert.equal(insertPause.notifyAgents, true);
 });
 
 test("createLiveBlockWriteLoop serializes async commits, drains coalesced requests, and runs onIdle strictly after inFlight clears", async () => {
@@ -344,4 +439,88 @@ test("createLiveBlockWriteLoop invokes onIdle for synchronous commits and recove
   assert.equal(failingLoop.isInFlight(), false);
   assert.equal(asyncIdle, 1);
   failingLoop.stop();
+});
+
+test("createLiveBlockWriteLoop preserves armed settle timers across no-op submits and synchronous re-arms", async () => {
+  let settleFired = 0;
+  let commitMode = "silent_crdt";
+  const loop = createLiveBlockWriteLoop({
+    execute: (req) => {
+      if (commitMode === "silent_crdt" && req.reason === "pause" && !req.settleEditNotify) {
+        commitMode = "noop";
+        // Simulate Stage 1 synchronous CRDT flush arming the 3.5s settle timer inside execute().
+        loop.scheduleSettle(20, () => {
+          settleFired += 1;
+        });
+        return true;
+      }
+      // Simulate OS-window blur firing `commitIfDirty("pause", false)` when body is already saved -> noop (false).
+      return false;
+    },
+    onIdle: () => {},
+  });
+
+  // 1) Stage 1 synchronous flush arms settle timer; submit() must NOT cancel the newly armed timer.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), true);
+  // 2) No-op pause submit (e.g. OS-window blur / voice dictation HUD) must NOT kill the armed settle timer.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(settleFired, 1, "armed edit-notify settle timer must survive synchronous arming and subsequent no-op submits");
+  loop.stop();
+});
+
+test("zero-agent quiet pauses notify once regardless of question marks, including after a deferred keepup save", () => {
+  for (const rawMd of [
+    "我们那个秒开 AI 的频道在哪里",
+    "帮我比较一下",
+    "潮水为什么会退去？",
+    "Why?",
+    "> 原文\n\n— [来源](https://example.org)\n\n这两段矛盾吗",
+  ]) {
+    for (const mode of ["insert", "edit"]) {
+      const request = basePlanInput({
+        mode, rawMd, isAutoSummonCandidate: true, isZeroAgentChannel: true,
+        pendingAutoSummonSettle: true, pendingEditNotifySettle: true,
+      });
+      const first = planLiveBlockCommit(request);
+      assert.equal(first.kind, "commit");
+      assert.equal(first.deferAutoSummon, false);
+      assert.equal(first.notifyAgents, true);
+      assert.equal(first.nextPendingAutoSummonSettle, false);
+      assert.equal(first.nextPendingEditNotifySettle, false);
+      const stale = planLiveBlockCommit({
+        ...request, baselineMarkdown: rawMd, landedMarkdown: rawMd, settleAutoSummon: true,
+        pendingAutoSummonSettle: first.nextPendingAutoSummonSettle,
+        pendingEditNotifySettle: first.nextPendingEditNotifySettle,
+      });
+      assert.equal(stale.kind, "noop");
+    }
+  }
+});
+
+test("edits in a channel with an Agent always keep the calm settle window, even with a question mark", () => {
+  for (const rawMd of ["How deep is this pool?", "请帮我查一下这个日志"]) {
+    const pauseEdit = planLiveBlockCommit(basePlanInput({
+      mode: "edit", reason: "pause", isZeroAgentChannel: false, isAutoSummonCandidate: true,
+      rawMd, baselineMarkdown: "How deep", landedMarkdown: "How deep",
+      hasUserDocChange: true, pendingEditNotifySettle: true,
+    }));
+    assert.equal(pauseEdit.kind, "commit");
+    assert.equal(pauseEdit.deferEditNotify, true);
+    assert.equal(pauseEdit.notifyAgents, false);
+    assert.equal(pauseEdit.nextPendingEditNotifySettle, true);
+  }
+});
+
+test("mid-typing keepup writes in a zero-agent channel keep deferring until pause or settle", () => {
+  for (const rawMd of ["帮我比较一下", "Is this right?"]) {
+    const keepup = planLiveBlockCommit(basePlanInput({
+      mode: "insert", reason: "keepup", rawMd, isZeroAgentChannel: true, isAutoSummonCandidate: true,
+    }));
+    assert.equal(keepup.kind, "commit");
+    assert.equal(keepup.deferAutoSummon, true);
+    assert.equal(keepup.notifyAgents, false);
+    assert.equal(keepup.nextPendingAutoSummonSettle, true);
+  }
 });

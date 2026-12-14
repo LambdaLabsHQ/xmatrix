@@ -52,6 +52,7 @@ function parseTwDecl(util) {
     "mt-0": [["margin-top", "0px"]],
     "mt-0.5": [["margin-top", "2px"]],
     "mt-1": [["margin-top", "4px"]],
+    "mt-1.5": [["margin-top", "6px"]],
     "mt-2": [["margin-top", "8px"]],
     "mt-2.5": [["margin-top", "10px"]],
     "mt-3": [["margin-top", "12px"]],
@@ -66,8 +67,11 @@ function parseTwDecl(util) {
     "pl-0": [["padding-left", "0px"]],
     "pr-0": [["padding-right", "0px"]],
     "py-0": [["padding-top", "0px"], ["padding-bottom", "0px"]],
+    "py-2.5": [["padding-top", "10px"], ["padding-bottom", "10px"]],
+    "pt-0": [["padding-top", "0px"]],
     "pt-2": [["padding-top", "8px"]],
     "pt-2.5": [["padding-top", "10px"]],
+    "pb-2.5": [["padding-bottom", "10px"]],
     "pb-[11px]": [["padding-bottom", "11px"]],
     "px-3.5": [["padding-left", "14px"], ["padding-right", "14px"]],
     "pr-3.5": [["padding-right", "14px"]],
@@ -228,7 +232,7 @@ function editSelectorSpec(sel) {
 }
 
 function extractCssModel() {
-  const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-view.ts");
   const proseTypographySrc = readFile("apps/web/src/components/dashboard/document-prose-typography.ts");
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
@@ -430,6 +434,14 @@ function extractCssModel() {
   assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
   addImageTokens("(= tag 18)", imgClassTernary[1], "display");
   addImageTokens("(= tag 19)", imgClassTernary[2], "width");
+  // Extract shared code block pre classes directly from code-block-frame.ts (used verbatim by BOTH Read & Edit)
+  const codeBlockFrameSrc = readFile("apps/web/src/components/document/code-block-frame.ts");
+  const codePreBaseMatch = /export const CODE_BLOCK_PRE_BASE_CLASS =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  const codePrePadMatch = /export const CODE_BLOCK_PRE_PADDING_NORMAL =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  const codeUnwrappedMatch = /export const CODE_BLOCK_CODE_UNWRAPPED_CLASS =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  assert.ok(codePreBaseMatch && codePrePadMatch && codeUnwrappedMatch, "code-block-frame.ts must export shared pre/code classes");
+  const sharedCodePreClass = `${codePreBaseMatch[1]} ${codePrePadMatch[1]} ${codeUnwrappedMatch[1]}`;
+  addImageTokens("(= tag 12)", sharedCodePreClass);
   // Extract shared table & table-scroll wrapper classes from LiveBlockTableNodeView (used by both Read & Edit)
   const tableScrollMatch = /export const MESSAGE_TABLE_SCROLL_CLASS_NAME =\s*"([^"]+)"/.exec(nodeViewsSrc);
   assert.ok(tableScrollMatch, "Expected MESSAGE_TABLE_SCROLL_CLASS_NAME in live-block-node-views.ts");
@@ -523,7 +535,7 @@ function extractCssModel() {
   }
   readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
   readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
-  addReadTokens("(= tag 12)", "mt-2 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  addReadTokens("(= tag 12)", sharedCodePreClass);
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
   // Extract actual read-mode attachment button + img classes from workspace-message-timeline.tsx
@@ -556,7 +568,9 @@ function extractCssModel() {
     readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
   }
   if (/\.xmatrix-app \.rich-message li > div > :is\(ul, ol\)/.test(globalsSrc)) {
-    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (or (= parent 2) (= parent 3)))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+    const nestedListMt = /\.xmatrix-app \.rich-message li > div > :is\(ul, ol\)\s*\{\s*margin-top:\s*([^;]+);/.exec(globalsSrc)?.[1]?.trim();
+    const resolvedNestedMt = nestedListMt === "0.375rem" ? "6px" : "4px";
+    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (or (= parent 2) (= parent 3)))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: resolvedNestedMt });
   }
   readRules.push({ pred: "(= tag 13)", layer: "unlayered", spec: 201, important: true, order: rSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
 
@@ -757,15 +771,19 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     + "\n"
     + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
-  const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx")
+    + readFile("apps/web/src/components/dashboard/live-block-view.ts")
+    + readFile("apps/web/src/components/dashboard/live-block-session.ts")
+    + "\n"
+    + readFile("apps/web/src/components/dashboard/use-live-block-reference-targets.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
   const mediaPlayerSrc = readFile("apps/web/src/components/dashboard/media-player.tsx");
   const domHelpersSrc = readFile("apps/web/src/components/dashboard/live-block-dom-helpers.ts");
   const refsSrc = readFile("apps/web/src/components/pages/page-reference-chips.ts");
 
-  assert.ok(timelineSrc.includes("channelEditSurfaceMode("), "timeline must gate editor swap on channelEditSurfaceMode");
+  assert.ok(timelineSrc.includes("channelEditStreamSurfaceMode("), "timeline must gate editor swap on Z3-proved channelEditStreamSurfaceMode");
   assert.ok(timelineSrc.includes('channelEditRowSlotVisible('), "timeline must gate row sibling chrome via channelEditRowSlotVisible");
-  assert.ok(timelineSrc.includes("channelEditSeedFromDisplay("), "timeline must preserve remote/streaming displayBody on edit entry");
+  assert.ok(timelineSrc.includes("channelEditSeedPlan("), "timeline must enforce Z3-proved channelEditSeedPlan on edit entry");
   assert.ok(shellSrc.includes("channelEditTailSlotOpen("), "shell must preserve open tail slot via channelEditTailSlotOpen");
   assert.ok(editorSrc.includes("channelEditFocusPreventScroll("), "editor must prevent focus auto-scroll via channelEditFocusPreventScroll");
   assert.ok(editorSrc.includes("liveBlockPictureRowDecorations()"), "editor must preserve horizontal multi-attachment picture rows");
@@ -821,6 +839,25 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
       `isInlineEditBypassTarget must exclude ${selector} to prevent accidental Read->Edit toggles on media click`,
     );
   }
+
+  // @ invocation Read/Edit parity invariants:
+  // Read (`MessageRow`/`MentionRichText`) and Edit (`LiveBlockEditor`) MUST share
+  // one `buildMentionReadMessageScope` builder and portal Read mode's exact
+  // `InteractionSegmentView` instead of maintaining separate invocation UIs.
+  const invocationWidgetsSrc = readFile("apps/web/src/components/dashboard/live-block-invocation-widgets.tsx");
+  const invocationSpansSrc = readFile("apps/web/src/components/dashboard/live-block-invocation-spans.ts");
+  assert.ok(
+    timelineSrc.includes("buildMentionReadMessageScope(") && timelineSrc.includes("<ChannelBlockInvocationProvider"),
+    "timeline and MessageRow must share buildMentionReadMessageScope and expose ChannelBlockInvocationProvider",
+  );
+  assert.ok(
+    editorSrc.includes("useChannelBlockInvocationScope(") && editorSrc.includes("<LiveBlockInvocationPortals"),
+    "LiveBlockEditor must consume ChannelBlockInvocationProvider and mount LiveBlockInvocationPortals",
+  );
+  assert.ok(
+    invocationWidgetsSrc.includes("<InteractionSegmentView") && /segmentMessageInteraction(?:<[^>]+>)?\(/u.test(invocationSpansSrc),
+    "LiveBlockEditor invocation widgets must reuse Read mode's exact InteractionSegmentView and segmentMessageInteraction",
+  );
 
   // Closed-world single-engine gate:
   // 1. ZERO `react-markdown` imports anywhere in `apps/web/src/components/dashboard/`.
@@ -901,5 +938,127 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     schemaMarks,
     ["code", "em", "link", "strike", "strong"],
     "pageSchema.marks changed without updating Read/Edit parity manifest & Z3 proof",
+  );
+
+  // Closed-world rich-component & stateful-fold Read/Edit parity gates (prevents silent rot):
+  // 1. Inline paragraph embeds (Memory windows, PageEdit cards, GitHub slips, Connector groups)
+  //    MUST stay in place across Read <-> Edit via persistent portals — NEVER gated on `!editing`.
+  const messageRowSrc = readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
+  const flowEmbedsSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds.tsx");
+  const flowEmbedsModelSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds-model.ts");
+  assert.doesNotMatch(
+    messageRowSrc,
+    /const inlineEmbedLayout = useMemo\([\s\S]{0,200}?!editing\b/u,
+    "inlineEmbedLayout must NEVER be gated on !editing (causes inline Memory/PageEdit/GitHub/Connector embeds to teleport to footer and jump layout on click)",
+  );
+  assert.ok(
+    messageRowSrc.includes("useFlowInlineEmbedPortals(") && messageRowSrc.includes("inlineEmbeds={editInlineEmbedsConfig}"),
+    "MessageRow must own persistent inline-embed portals outside the Read/Edit branch and pass editInlineEmbedsConfig into LiveBlockEditor",
+  );
+  assert.ok(
+    editorSrc.includes("flowInlineEmbedsPlugin(") && flowEmbedsSrc.includes("planProseMirrorParagraphEmbeds("),
+    "LiveBlockEditor must mount flowInlineEmbedsPlugin sharing planParagraphEmbedsFromRefs with Read mode",
+  );
+  assert.ok(
+    flowEmbedsModelSrc.includes("export const CONNECTOR_EMBED_LINK_CLASS =")
+      && readFile("apps/web/src/components/dashboard/page-doc-react-renderer.tsx").includes("CONNECTOR_EMBED_LINK_CLASS")
+      && flowEmbedsSrc.includes("CONNECTOR_EMBED_LINK_CLASS"),
+    "xmatrix:connector/ links must share CONNECTOR_EMBED_LINK_CLASS across Read and Edit",
+  );
+
+  // 2. Host row chrome (BlockAttachedCursors, GoalCommandReceiptBar) MUST be hoisted once outside
+  //    the Read/Edit JSX branch — never duplicated into asymmetric Read vs Edit branches.
+  assert.equal(
+    (messageRowSrc.match(/<GoalCommandReceiptBar\b/gu) ?? []).length,
+    1,
+    "GoalCommandReceiptBar must appear exactly once (hoisted outside Read/Edit branch)",
+  );
+  assert.equal(
+    (messageRowSrc.match(/channelEditRowSlotVisible\(\s*"attached_cursors"/gu) ?? []).length,
+    1,
+    "BlockAttachedCursors must be gated once outside the Read/Edit branch (never split with asymmetric predicates)",
+  );
+
+  // 3. Fenced code blocks MUST share one single frame/header/collapse contract across Read & Edit.
+  const pageDocRendererSrc = readFile("apps/web/src/components/dashboard/page-doc-react-renderer.tsx");
+  const codeFrameSrc = readFile("apps/web/src/components/document/code-block-frame.ts");
+  assert.ok(
+    codeFrameSrc.includes("channelEditCodeBlockCollapsed(")
+      && pageDocRendererSrc.includes("CODE_BLOCK_CARD_BASE_CLASS")
+      && pageDocRendererSrc.includes("shouldCollapseLongCode(")
+      && nodeViewsSrc.includes("CODE_BLOCK_CARD_BASE_CLASS")
+      && nodeViewsSrc.includes("shouldCollapseLongCode("),
+    "MarkdownCodeBlock (Read) and LiveBlockCodeBlockNodeView (Edit) must share code-block-frame.ts + Z3-proved channelEditCodeBlockCollapsed",
+  );
+  assert.doesNotMatch(
+    editorSrc,
+    /\[&_pre\[data-language-label\]\]:before/u,
+    "LiveBlockEditor must not keep a duplicate ::before code-block stylesheet diverging from code-block-frame.ts",
+  );
+
+  // 4. GFM Callouts (> [!NOTE] etc.) MUST share callout-model.ts across Read, Static, and Edit.
+  const docPluginsSrc = readFile("apps/web/src/components/document/document-editor-plugins.ts");
+  const calloutDomSrc = readFile("apps/web/src/components/document/callout-dom.ts");
+  assert.ok(
+    calloutDomSrc.includes("CALLOUT_CARD_BASE_CLASS")
+      && calloutDomSrc.includes("parseCalloutMarker(")
+      && docPluginsSrc.includes("BlockquoteCalloutView")
+      && docPluginsSrc.includes("calloutMarkerPlugin()"),
+    "Document editor plugins must register BlockquoteCalloutView and calloutMarkerPlugin sharing callout-model.ts with Read mode",
+  );
+
+  // 4b. Attributed quotes (> passage\n\n— [label](href)) MUST share attributed-quote-model.ts
+  //     across streaming chunking, Flow Read, Edit, and Static Pages for 0px Read <-> Edit parity.
+  const attributedDomSrc = readFile("apps/web/src/components/document/attributed-quote-dom.ts");
+  const staticPageRenderSrc = readFile("apps/web/src/components/pages/page-document-render.ts");
+  const streamingSplitSrc = readFile("apps/web/src/components/dashboard/streaming-markdown-blocks.ts");
+  assert.ok(
+    attributedDomSrc.includes("ATTRIBUTED_QUOTE_BODY_CLASS")
+      && attributedDomSrc.includes("ATTRIBUTED_QUOTE_SOURCE_CLASS")
+      && docPluginsSrc.includes("attributedQuotePlugin()")
+      && pageDocRendererSrc.includes("extractAttributedQuoteFromHastPair(")
+      && staticPageRenderSrc.includes("decorateStaticAttributedQuotes(")
+      && streamingSplitSrc.includes("isAttributionMarkdownLine("),
+    "Attributed quotes must share attributed-quote-model.ts across streaming chunking, Flow Read, Edit, and Static Pages",
+  );
+
+  // 5. Per-block fold state (code blocks & TaskPlanCard) MUST be preserved across Read <-> Edit
+  //    in both MessageRow and MemoryLiveBlockWindow, and MemoryLiveBlockWindow header controls
+  //    must not unmount on edit entry.
+  const taskCardSrc = readFile("apps/web/src/components/document/task-plan-card.tsx");
+  const memoryWindowSrc = readFile("apps/web/src/components/dashboard/memory-live-block-window.tsx");
+  assert.ok(
+    taskCardSrc.includes("useDocumentBlockFoldStore()") && docPluginsSrc.includes("taskListFoldKey("),
+    "TaskPlanCard (Read) and BulletListView (Edit) must share DocumentBlockFoldStore collapse state",
+  );
+  assert.ok(
+    messageRowSrc.includes("DocumentBlockFoldProvider")
+      && messageRowSrc.includes("blockFoldStore={blockFoldStore}")
+      && memoryWindowSrc.includes("DocumentBlockFoldProvider")
+      && memoryWindowSrc.includes("blockFoldStore={blockFoldStore}"),
+    "MessageRow and MemoryLiveBlockWindow must share DocumentBlockFoldStore across Read and Edit",
+  );
+  assert.doesNotMatch(
+    memoryWindowSrc,
+    /collapsible\s*&&\s*!editing|previousRevision\s*!==\s*null\s*&&\s*!editing/u,
+    "MemoryLiveBlockWindow must keep Diff/Collapse header buttons in layout during editing so narrow headers never re-wrap",
+  );
+
+  // 6. Live Agent In-progress task-plan state MUST work identically across Read (TaskPlanCard)
+  //    and always-live Edit (LiveBlockEditor / BulletListView), and default tail cursors MUST NOT
+  //    mis-highlight the last unchecked step as active.
+  const richMsgSrc = readFile("apps/web/src/components/dashboard/workspace-shell-rich-message.tsx");
+  assert.ok(
+    editorSrc.includes("taskPlanLivePlugin(")
+      && editorSrc.includes("resolveLiveBlockTaskPlanState(")
+      && docPluginsSrc.includes("taskPlanLiveKey.getState(")
+      && docPluginsSrc.includes("syncChildStepStates("),
+    "LiveBlockEditor and BulletListView must drive In progress header & active step state via taskPlanLivePlugin",
+  );
+  assert.ok(
+    richMsgSrc.includes('data-cursor-focused-agent')
+      && pageDocRendererSrc.includes("hastContainsFocusedAgentCursor(")
+      && richMsgSrc.includes("resolveLiveTaskCursorSignal("),
+    "Read-mode TaskPlanCard must ignore default tail cursors and only prefer explicit mid-block live agent cursors",
   );
 });

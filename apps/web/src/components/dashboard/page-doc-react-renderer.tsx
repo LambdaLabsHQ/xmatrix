@@ -25,12 +25,35 @@ import {
   loneMessageReference,
   parseGitHubFileReference,
 } from "@xmatrix/protocol";
-import { Braces, Check, Copy, FileCode2, Terminal } from "lucide-react";
+import {
+  ArrowUpRight,
+  Braces,
+  Check,
+  ChevronDown,
+  Code2,
+  Copy,
+  Eye,
+  FileCode2,
+  FileText,
+  Globe,
+  Link2,
+  MessageSquare,
+  Terminal,
+  Workflow,
+  WrapText,
+} from "lucide-react";
+import { openWebPageLink } from "@/lib/extension-embed";
 import { isShortCell } from "../pages/page-table-cells";
 import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { INLINE_COMMENT_SLOT_TAG, type SelectionHastNode } from "./collaborative-selection";
 import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
+import { FlowParagraphInlineEmbeds } from "./flow-inline-embeds";
+import {
+  CONNECTOR_EMBED_LINK_CLASS,
+  CONNECTOR_EMBED_SCHEME,
+  parseConnectorEmbedHref,
+} from "./flow-inline-embeds-model";
 import { MessagePicture } from "./inline-pictures";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { MediaLink } from "./media-player";
@@ -42,19 +65,71 @@ import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
+import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
+import { codeBlockFoldKey, useDocumentBlockFoldStore } from "../document/block-fold-store";
+import {
+  CODE_BLOCK_CARD_BASE_CLASS,
+  CODE_BLOCK_CARD_PROGRAM_RADIUS,
+  CODE_BLOCK_CARD_STANDALONE_RADIUS,
+  CODE_BLOCK_CODE_BASE_CLASS,
+  CODE_BLOCK_CODE_UNWRAPPED_CLASS,
+  CODE_BLOCK_CODE_WRAPPED_CLASS,
+  CODE_BLOCK_COLLAPSED_WRAP_CLASS,
+  CODE_BLOCK_COPY_BUTTON_CLASS,
+  CODE_BLOCK_EXPAND_BUTTON_CLASS,
+  CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_HEADER_CLASS,
+  CODE_BLOCK_LANGUAGE_CLASS,
+  CODE_BLOCK_LINE_COUNT_CLASS,
+  CODE_BLOCK_MODE_BUTTON_CLASS,
+  CODE_BLOCK_PRE_BASE_CLASS,
+  CODE_BLOCK_PRE_PADDING_NORMAL,
+  CODE_BLOCK_PRE_PADDING_TRACE,
+  CODE_BLOCK_WRAP_BUTTON_ACTIVE_CLASS,
+  CODE_BLOCK_WRAP_BUTTON_BASE_CLASS,
+  CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS,
+  countCodeLines,
+  LONG_CODE_LINE_THRESHOLD,
+  shouldCollapseLongCode,
+} from "../document/code-block-frame";
+import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
+import { MermaidDiagram } from "../document/mermaid-diagram";
+import { isMermaidLanguage } from "../document/mermaid-renderer";
+import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
+import {
+  ATTRIBUTED_QUOTE_BODY_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_HOST_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_ICON_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS,
+  extractAttributedQuoteFromHastPair,
+  type AttributedQuoteSourceKind,
+} from "../document/attributed-quote-model";
+import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
+import type { TaskStepState } from "../document/task-list-model";
 
 export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 
 export interface PageHastRenderOptions {
   readonly onOpenInternalAppLink?: (href: string) => boolean;
   readonly allowExternalMedia?: boolean;
-  readonly renderCollaborativeCursor?: () => ReactNode;
+  readonly renderCollaborativeCursor?: (cursorGroup?: string) => ReactNode;
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+  /** UTF-16 offset floor above which emerging streaming text renders with progressive opacity fade. */
+  readonly streamFadeFloorOffset?: number;
 }
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
-const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
+const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, diagram: Workflow, source: FileCode2 };
+const ATTRIBUTED_QUOTE_ICONS: Record<AttributedQuoteSourceKind, typeof Globe> = {
+  web: Globe,
+  page: FileText,
+  channel: MessageSquare,
+  link: Link2,
+};
 
 type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
 
@@ -76,13 +151,13 @@ function CommentPassage<T extends CommentPassageTag>({
   return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
 }
 
-function MarkdownCodeLanguage({ language, compact = false }: { readonly language: string; readonly compact?: boolean }) {
+function MarkdownCodeLanguage({ language }: { readonly language: string }) {
   const label = codeLanguageLabel(language);
   const Icon = CODE_LANGUAGE_ICONS[label.kind];
   return (
-    <div className={`message-code-language flex min-w-0 items-center gap-1.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground ${compact ? "p-0" : "pt-2.5 pr-12 pb-0 pl-3.5"}`}>
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">{label.name}</span>
+    <div className={CODE_BLOCK_LANGUAGE_CLASS}>
+      <Icon aria-hidden className="size-3.5 shrink-0 opacity-80" />
+      <span className="truncate">{language ? label.name : "Code"}</span>
     </div>
   );
 }
@@ -99,11 +174,18 @@ function MarkdownCodeBlock({
   readonly node: SelectionHastNode;
 }) {
   const passageProps = useCommentPassageProps(node);
+  const foldStore = useDocumentBlockFoldStore();
+  const foldKey = codeBlockFoldKey(language, text);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(() => Boolean(foldStore?.wrappedCodeBlocks.has(foldKey)));
+  const [expanded, setExpanded] = useState(() => Boolean(foldStore?.expandedCodeBlocks.has(foldKey)));
+  const [showMermaidSource, setShowMermaidSource] = useState(
+    () => Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)),
+  );
 
   useEffect(() => {
     if (!codeCopied) return;
-    const timeout = window.setTimeout(() => setCodeCopied(false), 1200);
+    const timeout = window.setTimeout(() => setCodeCopied(false), 1400);
     return () => window.clearTimeout(timeout);
   }, [codeCopied]);
 
@@ -112,94 +194,262 @@ function MarkdownCodeBlock({
     setCodeCopied(true);
   }
 
+  function toggleWrapped() {
+    setWrapped((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.wrappedCodeBlocks.add(foldKey);
+        else foldStore.wrappedCodeBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
+  function toggleExpanded() {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.expandedCodeBlocks.add(foldKey);
+        else foldStore.expandedCodeBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
+  function toggleMermaidSource() {
+    setShowMermaidSource((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.sourceViewMermaidBlocks.add(foldKey);
+        else foldStore.sourceViewMermaidBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
   const highlighted = useHighlightedCode(text, language);
   const programExec = useMessageProgramExecution(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
   const hasTrace = Boolean(programExec?.program.trace?.length);
+  const isMermaid = !hasTrace && isMermaidLanguage(language);
+  const showDiagram = isMermaid && !showMermaidSource;
+  const lineCount = countCodeLines(text);
+  const isCollapsibleLong = !hasTrace && !showDiagram && lineCount > LONG_CODE_LINE_THRESHOLD;
+  const isCollapsedLong = !showDiagram && shouldCollapseLongCode({
+    lineCount,
+    hasTrace,
+    userExpanded: expanded,
+    caretInside: false,
+  });
   const traceStamp = hasTrace && programExec ? summarizeTraceHeader(programExec.program) : null;
   const stampClass = traceStamp?.tone === "failed"
     ? "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
     : traceStamp?.tone === "waiting"
       ? "border-primary/25 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary"
       : "border-foreground/[0.08] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,var(--background)))] text-muted-foreground";
+  const codeBody = (
+    <div className={isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : undefined}>
+      <pre
+        className={`${CODE_BLOCK_PRE_BASE_CLASS} ${hasTrace ? CODE_BLOCK_PRE_PADDING_TRACE : CODE_BLOCK_PRE_PADDING_NORMAL}`}
+        tabIndex={0}
+      >
+        {hasTrace && programExec ? (
+          <NornTracedCodeBlock
+            text={text}
+            highlighted={highlighted}
+            program={programExec.program}
+            channelId={programExec.channelId}
+            token={programExec.token}
+            userId={programExec.userId}
+            ownedNornCards={programExec.ownedNornCards}
+            renderProgramText={programExec.render}
+            onProgramMutated={programExec.onProgramMutated}
+          />
+        ) : highlighted === null ? (
+          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`}>{text}</code>
+        ) : (
+          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
+        )}
+      </pre>
+      {isCollapsedLong ? (
+        <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} />
+      ) : null}
+    </div>
+  );
   return (
     <>
       <div
         {...passageProps}
-        className={hasTrace
-          ? `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border border-foreground/[0.09]! ${programFlow ? "rounded-t-[10px]! rounded-b-none! border-b-0!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,var(--app-panel-paper,var(--background)))]! shadow-[0_1px_2px_oklch(0.3_0.04_60/0.05)]! first:mt-0`
-          : `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0`}
+        className={`${CODE_BLOCK_CARD_BASE_CLASS} ${programFlow ? CODE_BLOCK_CARD_PROGRAM_RADIUS : CODE_BLOCK_CARD_STANDALONE_RADIUS}`}
         data-language={language || undefined}
+        data-mermaid={isMermaid ? "true" : undefined}
       >
-        {hasTrace ? (
-          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-foreground/[0.07] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_11%,var(--app-panel-paper,var(--background)))] px-3 py-1.5">
-            <div className="flex min-w-0 items-center gap-2">
-              {language ? <MarkdownCodeLanguage language={language} compact /> : null}
-              {traceStamp && (
-                <span
-                  data-testid="norn-trace-header-stamp"
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
-                >
-                  {traceStamp.tone === "waiting" ? (
-                    <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
-                  ) : traceStamp.tone === "failed" ? (
-                    <span aria-hidden="true">✗</span>
-                  ) : (
-                    <span className="text-[oklch(0.45_0.1_145)] dark:text-[oklch(0.68_0.12_145)]" aria-hidden="true">✓</span>
-                  )}
-                  <span className="truncate">{traceStamp.label}</span>
-                </span>
-              )}
-            </div>
+        <div className={CODE_BLOCK_HEADER_CLASS}>
+          <div className="flex min-w-0 items-center gap-2">
+            <MarkdownCodeLanguage language={language} />
+            {!hasTrace && !showDiagram && lineCount >= 12 ? (
+              <span className={CODE_BLOCK_LINE_COUNT_CLASS}>
+                {lineCount} lines
+              </span>
+            ) : null}
+            {traceStamp && (
+              <span
+                data-testid="norn-trace-header-stamp"
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
+              >
+                {traceStamp.tone === "waiting" ? (
+                  <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+                ) : traceStamp.tone === "failed" ? (
+                  <span aria-hidden="true">✗</span>
+                ) : (
+                  <span className="text-[oklch(0.45_0.1_145)] dark:text-[oklch(0.68_0.12_145)]" aria-hidden="true">✓</span>
+                )}
+                <span className="truncate">{traceStamp.label}</span>
+              </span>
+            )}
+          </div>
+          <div
+            data-inline-edit-bypass="true"
+            onClick={(event) => event.stopPropagation()}
+            className="flex shrink-0 items-center gap-0.5"
+          >
+            {isMermaid ? (
+              <button
+                type="button"
+                title={showMermaidSource ? "Show rendered diagram" : "View Mermaid source"}
+                aria-label={showMermaidSource ? "Show rendered diagram" : "View Mermaid source"}
+                aria-pressed={showMermaidSource}
+                onClick={toggleMermaidSource}
+                className={CODE_BLOCK_MODE_BUTTON_CLASS}
+              >
+                {showMermaidSource ? <Eye className="size-3.5" /> : <Code2 className="size-3.5" />}
+                <span>{showMermaidSource ? "Diagram" : "Code"}</span>
+              </button>
+            ) : null}
+            {!hasTrace && !showDiagram ? (
+              <button
+                type="button"
+                title={wrapped ? "Disable line wrap" : "Wrap long lines"}
+                aria-label={wrapped ? "Disable line wrap" : "Wrap long lines"}
+                aria-pressed={wrapped}
+                onClick={toggleWrapped}
+                className={`${CODE_BLOCK_WRAP_BUTTON_BASE_CLASS} ${wrapped ? CODE_BLOCK_WRAP_BUTTON_ACTIVE_CLASS : CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS}`}
+              >
+                <WrapText className="size-3.5" />
+              </button>
+            ) : null}
             <button
               type="button"
               title={codeCopied ? "Copied" : "Copy code"}
               aria-label={codeCopied ? "Copied" : "Copy code"}
               onClick={() => void copyCodeBlock()}
-              className="message-code-copy inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px]! text-muted-foreground/80 transition hover:bg-foreground/[0.07] hover:text-foreground"
+              className={CODE_BLOCK_COPY_BUTTON_CLASS}
             >
-              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+              {codeCopied ? (
+                <>
+                  <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
+                  <span className="hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy className="size-3.5" />
+              )}
             </button>
           </div>
+        </div>
+        {showDiagram ? (
+          <MermaidDiagram source={text} fallbackCode={codeBody} />
         ) : (
-          <>
-            {language ? <MarkdownCodeLanguage language={language} /> : null}
-            <button
-              type="button"
-              title={codeCopied ? "Copied" : "Copy code"}
-              aria-label={codeCopied ? "Copied" : "Copy code"}
-              onClick={() => void copyCodeBlock()}
-              className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
-            >
-              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
-            </button>
-          </>
+          codeBody
         )}
-        <pre
-          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0 py-1.5" : `px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"}`} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
-          tabIndex={0}
-        >
-          {hasTrace && programExec ? (
-            <NornTracedCodeBlock
-              text={text}
-              highlighted={highlighted}
-              program={programExec.program}
-              channelId={programExec.channelId}
-              token={programExec.token}
-              userId={programExec.userId}
-              ownedNornCards={programExec.ownedNornCards}
-              renderProgramText={programExec.render}
-              onProgramMutated={programExec.onProgramMutated}
-            />
-          ) : highlighted === null ? (
-            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
-          ) : (
-            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
-          )}
-        </pre>
+        {isCollapsibleLong ? (
+          <button
+            type="button"
+            data-inline-edit-bypass="true"
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleExpanded();
+            }}
+            className={CODE_BLOCK_EXPAND_BUTTON_CLASS}
+          >
+            <ChevronDown className={`size-3.5 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`} />
+            <span>{expanded ? "Collapse code" : `Show all ${lineCount} lines`}</span>
+          </button>
+        ) : null}
       </div>
       {programFlow}
     </>
+  );
+}
+
+function extractHastTableTsv(node: SelectionHastNode): string {
+  const rows: string[] = [];
+  const walk = (n: SelectionHastNode) => {
+    if (n.type !== "element") return;
+    if (n.tagName === "tr") {
+      const cells = (n.children ?? [])
+        .filter((c) => c.type === "element" && (c.tagName === "th" || c.tagName === "td"))
+        .map((c) => hastTextContent(c).replace(/\s+/gu, " ").trim());
+      if (cells.length > 0) rows.push(cells.join("\t"));
+      return;
+    }
+    for (const child of n.children ?? []) walk(child);
+  };
+  walk(node);
+  return rows.join("\n");
+}
+
+function MarkdownTableBlock({
+  node,
+  children,
+}: {
+  readonly node: SelectionHastNode;
+  readonly children: ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
+
+  async function copyTable() {
+    const tsv = extractHastTableTsv(node);
+    if (!tsv) return;
+    await copyTextToClipboard(tsv);
+    setCopied(true);
+  }
+
+  return (
+    <div className="group/table relative mt-3 first:mt-0">
+      <button
+        type="button"
+        data-inline-edit-bypass="true"
+        title={copied ? "Copied table" : "Copy table"}
+        aria-label={copied ? "Copied table" : "Copy table"}
+        onClick={(event) => {
+          event.stopPropagation();
+          void copyTable();
+        }}
+        className="absolute top-1 right-1 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px]! bg-[color-mix(in_oklch,var(--app-panel-paper,var(--background))_88%,transparent)] text-muted-foreground opacity-0 transition hover:bg-foreground/[0.08] hover:text-foreground focus-visible:opacity-100 group-hover/table:opacity-100"
+      >
+        {copied ? (
+          <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+      </button>
+      <CommentPassage
+        as="div"
+        node={node}
+        className={`${MESSAGE_TABLE_SCROLL_CLASS_NAME} mt-0!`}
+        tabIndex={tableScrollWrapperTabIndex(false)}
+      >
+        <table className={MESSAGE_TABLE_CLASS_NAME}>
+          {children}
+        </table>
+      </CommentPassage>
+    </div>
   );
 }
 
@@ -272,25 +522,208 @@ function collectSelectionSpanDomProps(
   return out;
 }
 
-function renderTextLeaf(node: SelectionHastNode, key: number, mentionsActive: boolean): ReactNode {
+function StreamingTextLeaf({
+  text,
+  localStart,
+  localEnd,
+  fadeFloorOffset,
+  mentionsActive,
+}: {
+  readonly text: string;
+  readonly localStart: number;
+  readonly localEnd: number | undefined;
+  readonly fadeFloorOffset: number;
+  readonly mentionsActive: boolean;
+}) {
+  const baseOffset = useMarkdownSourceBaseOffset();
+  const absStart = baseOffset + localStart;
+  if (mentionsActive && INTERACTIVE_TEXT_TRIGGER.test(text)) {
+    const sourcePosition = typeof localEnd === "number" ? { start: localStart, end: localEnd } : null;
+    const mention = <MentionRichText text={text} sourcePosition={sourcePosition} />;
+    return absStart + text.length > fadeFloorOffset
+      ? <span className={STREAM_CHUNK_CLASS}>{mention}</span>
+      : mention;
+  }
+  const { settledPrefix, fadingChunks } = partitionStreamingTextLeaf(text, absStart, fadeFloorOffset);
+  if (fadingChunks.length === 0) return <>{settledPrefix}</>;
+  return (
+    <>
+      {settledPrefix}
+      {fadingChunks.map((chunk) => (
+        <span key={chunk.start} className={STREAM_CHUNK_CLASS}>{chunk.text}</span>
+      ))}
+    </>
+  );
+}
+
+function renderTextLeaf(
+  node: SelectionHastNode,
+  key: number,
+  mentionsActive: boolean,
+  options: PageHastRenderOptions,
+): ReactNode {
   const text = node.value ?? "";
-  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
+  if (typeof options.streamFadeFloorOffset === "number" && typeof start === "number" && text) {
+    return (
+      <StreamingTextLeaf
+        key={key}
+        text={text}
+        localStart={start}
+        localEnd={end}
+        fadeFloorOffset={options.streamFadeFloorOffset}
+        mentionsActive={mentionsActive}
+      />
+    );
+  }
+  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const sourcePosition = typeof start === "number" && typeof end === "number" ? { start, end } : null;
   return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
+}
+
+function hastContainsFocusedAgentCursor(node: SelectionHastNode): boolean {
+  if (node.type === "element" && node.tagName === PAGE_DOC_COLLABORATIVE_CURSOR_TAG) {
+    const props = node.properties ?? {};
+    return props["data-cursor-focused-agent"] === "true" || props.dataCursorFocusedAgent === "true";
+  }
+  if (!node.children?.length) return false;
+  for (const child of node.children) {
+    if (hastContainsFocusedAgentCursor(child)) return true;
+  }
+  return false;
+}
+
+function renderTaskListItem(
+  node: SelectionHastNode,
+  key: number,
+  options: PageHastRenderOptions,
+  checked: boolean,
+  stepState: TaskStepState,
+): ReactNode {
+  const dataChecked = checked ? "true" : "false";
+  return (
+    <CommentPassage
+      key={key}
+      as="li"
+      node={node}
+      className="page-task"
+      data-checked={dataChecked}
+      data-step-state={stepState}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        readOnly
+        tabIndex={-1}
+        className={taskCheckboxClass(stepState)}
+        data-task-checkbox={checked ? "checked" : "unchecked"}
+        data-step-state={stepState}
+      />
+      <div>{renderHastChildren(node.children, options, true, true)}</div>
+    </CommentPassage>
+  );
 }
 
 function renderHastChildren(
   children: readonly SelectionHastNode[] | undefined,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (!children || children.length === 0) return null;
   if (children.length === 1) {
-    return renderHastNode(children[0]!, 0, options, mentionsActive);
+    return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
   }
-  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive));
+  const rendered: ReactNode[] = [];
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    const attributed =
+      index + 1 < children.length
+        ? extractAttributedQuoteFromHastPair(child, children[index + 1], PAGE_DOC_COLLABORATIVE_CURSOR_TAG)
+        : null;
+    if (attributed) {
+      const pNode = children[index + 1]!;
+      const { source, linkNode, trailingCursorNodes } = attributed;
+      const SourceIcon = ATTRIBUTED_QUOTE_ICONS[source.kind];
+      const onOpenInternalAppLink = options.onOpenInternalAppLink;
+      const handleAttributionClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        if (
+          event.defaultPrevented
+          || event.button !== 0
+          || event.metaKey
+          || event.ctrlKey
+          || event.shiftKey
+          || event.altKey
+        ) {
+          return;
+        }
+        if ((source.kind === "page" || source.kind === "channel") && onOpenInternalAppLink) {
+          if (onOpenInternalAppLink(source.href)) {
+            event.preventDefault();
+          }
+          return;
+        }
+        if (source.kind === "web") {
+          openWebPageLink(event, source.href);
+        }
+      };
+      rendered.push(
+        <Fragment key={index}>
+          <blockquote
+            data-attributed-quote="body"
+            className={ATTRIBUTED_QUOTE_BODY_CLASS}
+          >
+            <NonOperationalMentions>
+              {renderHastChildren(child.children, options, true)}
+            </NonOperationalMentions>
+          </blockquote>
+          <CommentPassage
+            as="p"
+            node={pNode}
+            data-attributed-quote="source"
+            data-attributed-quote-kind={source.kind}
+            className={ATTRIBUTED_QUOTE_SOURCE_CLASS}
+          >
+            <a
+              href={source.href}
+              title={source.tooltip}
+              target="_blank"
+              rel="noreferrer"
+              onClick={handleAttributionClick}
+              className={ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS}
+            >
+              <SourceIcon aria-hidden="true" className={ATTRIBUTED_QUOTE_SOURCE_ICON_CLASS} />
+              <span className={ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS}>
+                {renderHastChildren(linkNode.children, options, false)}
+              </span>
+              {source.kind === "web" ? (
+                <span aria-hidden="true" className={ATTRIBUTED_QUOTE_SOURCE_HOST_CLASS}>
+                  {source.showHost && source.host ? (
+                    <>
+                      <span>·</span>
+                      <span>{source.host}</span>
+                    </>
+                  ) : null}
+                  <ArrowUpRight className={ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS} />
+                </span>
+              ) : null}
+            </a>
+            {trailingCursorNodes.length > 0
+              ? trailingCursorNodes.map((cursorNode, cursorIdx) =>
+                  renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
+                )
+              : null}
+          </CommentPassage>
+          <FlowParagraphInlineEmbeds node={pNode} />
+        </Fragment>,
+      );
+      index += 1;
+      continue;
+    }
+    rendered.push(renderHastNode(child, index, options, mentionsActive, inListItem));
+  }
+  return rendered;
 }
 
 function renderHastNode(
@@ -298,12 +731,13 @@ function renderHastNode(
   key: number,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (node.type === "text") {
-    return renderTextLeaf(node, key, mentionsActive);
+    return renderTextLeaf(node, key, mentionsActive, options);
   }
   if (node.type === "root") {
-    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive)}</Fragment>;
+    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive, inListItem)}</Fragment>;
   }
   if (node.type !== "element") return null;
 
@@ -311,8 +745,14 @@ function renderHastNode(
   const allowExternalMedia = options.allowExternalMedia !== false;
 
   switch (node.tagName) {
-    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG:
-      return <Fragment key={key}>{options.renderCollaborativeCursor?.() ?? null}</Fragment>;
+    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG: {
+      const rawGroup = typeof props["data-cursor-group"] === "string"
+        ? props["data-cursor-group"]
+        : typeof props.dataCursorGroup === "string"
+          ? props.dataCursorGroup
+          : undefined;
+      return <Fragment key={key}>{options.renderCollaborativeCursor?.(rawGroup) ?? null}</Fragment>;
+    }
     case INLINE_COMMENT_SLOT_TAG: {
       const rawIds = typeof props["data-comment-ids"] === "string"
         ? props["data-comment-ids"]
@@ -363,44 +803,65 @@ function renderHastNode(
           {renderHastChildren(node.children, options, true)}
         </CommentPassage>
       );
-      if (embeddedGitHubFiles.length === 0) return paragraph;
       return (
         <Fragment key={key}>
           {paragraph}
-          <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />
+          {embeddedGitHubFiles.length > 0 && <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />}
+          <FlowParagraphInlineEmbeds node={node} splitPart={splitPart} />
         </Fragment>
       );
     }
-    case "blockquote":
+    case "blockquote": {
+      const callout = extractHastBlockquoteCallout(node);
+      if (callout) {
+        return (
+          <DocumentCalloutCard key={key} kind={callout.kind} label={callout.label}>
+            <NonOperationalMentions>{renderHastChildren(callout.bodyChildren, options, true)}</NonOperationalMentions>
+          </DocumentCalloutCard>
+        );
+      }
       return (
         <blockquote key={key}>
           <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
         </blockquote>
       );
-    case "ul":
-      return <ul key={key}>{renderHastChildren(node.children, options, true)}</ul>;
+    }
+    case "ul": {
+      const directItems = (node.children ?? []).filter(
+        (child) => child.type === "element" && child.tagName === "li",
+      );
+      const isPureTaskList =
+        directItems.length > 0
+        && directItems.every(
+          (child) =>
+            child.properties?.dataChecked === "true" || child.properties?.dataChecked === "false",
+        );
+      if (isPureTaskList) {
+        const items: TaskPlanItemDescriptor[] = directItems.map((child, index) => {
+          const checked = child.properties?.dataChecked === "true";
+          const previewText = hastTextContent(child).replace(/\s+/gu, " ").trim().slice(0, 140);
+          return {
+            checked,
+            previewText,
+            hasActiveCursor: hastContainsFocusedAgentCursor(child),
+            render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
+          };
+        });
+        return <TaskPlanCard key={key} nested={inListItem} items={items} />;
+      }
+      return <ul key={key}>{renderHastChildren(node.children, options, true, inListItem)}</ul>;
+    }
     case "ol": {
       const start = typeof props.start === "number" ? props.start : undefined;
-      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true)}</ol>;
+      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true, inListItem)}</ol>;
     }
     case "li": {
       const dataChecked = typeof props.dataChecked === "string" ? props.dataChecked : undefined;
-      const children = renderHastChildren(node.children, options, true);
       if (dataChecked === "true" || dataChecked === "false") {
         const checked = dataChecked === "true";
-        return (
-          <CommentPassage key={key} as="li" node={node} className="page-task" data-checked={dataChecked}>
-            <input
-              type="checkbox"
-              checked={checked}
-              readOnly
-              tabIndex={-1}
-              data-task-checkbox={checked ? "checked" : "unchecked"}
-            />
-            <div>{children}</div>
-          </CommentPassage>
-        );
+        return renderTaskListItem(node, key, options, checked, checked ? "done" : "pending");
       }
+      const children = renderHastChildren(node.children, options, true, true);
       return (
         <CommentPassage key={key} as="li" node={node}>
           <div>{children}</div>
@@ -459,17 +920,9 @@ function renderHastNode(
     }
     case "table":
       return (
-        <CommentPassage
-          key={key}
-          as="div"
-          node={node}
-          className={MESSAGE_TABLE_SCROLL_CLASS_NAME}
-          tabIndex={tableScrollWrapperTabIndex(false)}
-        >
-          <table className={MESSAGE_TABLE_CLASS_NAME}>
-            {renderHastChildren(node.children, options, true)}
-          </table>
-        </CommentPassage>
+        <MarkdownTableBlock key={key} node={node}>
+          {renderHastChildren(node.children, options, true)}
+        </MarkdownTableBlock>
       );
     case "tbody":
       return <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>;
@@ -512,6 +965,33 @@ function renderHastNode(
             </a>
           );
         }
+      }
+      if (href.startsWith(CONNECTOR_EMBED_SCHEME) && parseConnectorEmbedHref(href)) {
+        return (
+          <span
+            key={key}
+            data-connector-embed-ref={parseConnectorEmbedHref(href) ?? undefined}
+            className={CONNECTOR_EMBED_LINK_CLASS}
+          >
+            {children}
+          </span>
+        );
+      }
+      const refSpan = loneMessageReference(href);
+      if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
+        const linkText = hastTextContent(node);
+        const trimmedLabel = linkText.trim();
+        const customLabel = trimmedLabel && trimmedLabel !== href.trim() ? trimmedLabel : undefined;
+        return (
+          <span
+            key={key}
+            data-hast-len={linkText.length}
+            data-comment-raw-text={linkText}
+            className="inline"
+          >
+            <MessageReferenceChip span={refSpan} customLabel={customLabel} />
+          </span>
+        );
       }
       const safeHref = isSafeRichTextHref(href) ? href : undefined;
       if (!safeHref) return <Fragment key={key}>{children}</Fragment>;

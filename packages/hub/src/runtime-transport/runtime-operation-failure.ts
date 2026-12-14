@@ -57,6 +57,14 @@ const ACK_AHEAD_OF_COMMIT_CODE = "ack_ahead_of_commit";
 const ENDED_AGENT_RUN_REASONS = new Set([
   "run_not_live", "instance_deleted", "instance_handed_off", "execution_cancelled",
 ]);
+// A launch that already reached a terminal state cannot accept late daemon
+// lifecycle reports (`cancelled_to_failed`, etc.). The 409 is that lifecycle
+// fence, not a Hub fault (XMATRIX-HUB-FE); unexpected transitions (such as
+// `connected_to_prepared`) still log at error.
+const TERMINAL_LAUNCH_CONFLICT_REASONS = new Set([
+  "cancelled_to_admitted", "cancelled_to_spawned", "cancelled_to_connected", "cancelled_to_failed",
+  "connected_to_failed",
+]);
 const AUTHORITY_CODE = /^[a-z][a-z0-9_.]{0,79}$/u;
 /** A release the connect handshake named (`4.16.1`, `4.16.1-beta.66`). Same shape as a diagnostic version. */
 const CLIENT_RELEASE_VERSION = /^\d{1,6}(\.\d{1,6}){0,3}(-[0-9A-Za-z.]{1,32})?$/u;
@@ -100,7 +108,9 @@ export class RuntimeAuthorityOperationError extends Error {
       code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
       ORDINARY_GONE_CODES.has(authorityCode) || authorityCode === ACK_AHEAD_OF_COMMIT_CODE ||
       (authorityCode === "agent_run_forbidden" && authorityReason !== undefined &&
-        ENDED_AGENT_RUN_REASONS.has(authorityReason)) ? console.warn : console.error)(
+        ENDED_AGENT_RUN_REASONS.has(authorityReason)) ||
+      (authorityCode === "launch_transition_conflict" && authorityReason !== undefined &&
+        TERMINAL_LAUNCH_CONFLICT_REASONS.has(authorityReason)) ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,
         ...(authorityReason ? { authorityReason } : {}), ...(commandType ? { commandType } : {}),
         ...leaseTimingDiagnostic(value), ...quotaSkewDiagnostic(value) });

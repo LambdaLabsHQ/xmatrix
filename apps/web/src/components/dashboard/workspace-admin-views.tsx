@@ -1,6 +1,10 @@
 "use client";
 
-import { withChannelReadState, type ChannelReadStateUpdate } from "./channel-read-state";
+import {
+  withChannelFreshInkReadState,
+  withChannelReadState,
+  type ChannelReadStateUpdate,
+} from "./channel-read-state";
 import type { RealtimeCollectionCommit } from "./realtime-collection";
 import type {
   AgentConfigForm,
@@ -8,7 +12,13 @@ import type {
 
 import { WORKING_SPACE_KV_KEY } from "./workspace-shell-constants";
 import { useLatestComponentRelease, type LatestRelease, type ReleaseComponent } from "./latest-component-releases";
-import { releaseNotesPath, isChannelResidentInstance, isLiveChannel } from "@xmatrix/protocol";
+import {
+  releaseNotesPath,
+  isChannelResidentInstance,
+  isLiveChannel,
+  normalizeChannelFreshInkReadState,
+  type ChannelFreshInkReadState,
+} from "@xmatrix/protocol";
 
 import {
   accountQuotaUsageFromCandidates,
@@ -505,6 +515,8 @@ export async function deleteWorkspace(token: string, workspace: SerializedWorksp
 
 export type ChannelHistoryPage = {
   historyHeadSequence?: number;
+  principalAckedSequence?: number;
+  principalFreshInkReadState?: ChannelFreshInkReadState;
   messages: ChannelMessage[];
   hasMore: boolean;
   contentRevision?: number;
@@ -516,6 +528,8 @@ type RawChannelHistoryResponse = {
   hasMore?: unknown;
   contentAuthority?: unknown;
   historyHeadSequence?: unknown;
+  principalAckedSequence?: unknown;
+  principalFreshInkReadState?: unknown;
 };
 
 function parseChannelHistoryPayload(
@@ -528,6 +542,8 @@ function parseChannelHistoryPayload(
   }
   const contentRevision = parseChannelContentRevision(data.contentAuthority);
   noteChannelContentRevision(channelId, contentRevision);
+  const principalAckedSequence = validChannelReadSequence(data.principalAckedSequence);
+  const principalFreshInkReadState = normalizeChannelFreshInkReadState(data.principalFreshInkReadState);
   return {
     messages: filterHistoryForChannel(
       channelId,
@@ -540,6 +556,8 @@ function parseChannelHistoryPayload(
     ...(typeof data.historyHeadSequence === "number" &&
       Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
       ? { historyHeadSequence: data.historyHeadSequence } : {}),
+    ...(principalAckedSequence !== undefined ? { principalAckedSequence } : {}),
+    ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
     ...(openBundle ? { openBundle } : {}),
   };
 }
@@ -716,6 +734,32 @@ export function normalizeChannelMessageAttachments(
   } : entry;
 }
 
+async function postChannelReadUpdate(
+  token: string,
+  channelId: string,
+  body: Record<string, unknown>,
+): Promise<ChannelReadStateUpdate | undefined> {
+  const res = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_read(channelId),
+    webUrl: WEB_PROXY_ROUTES.channel_read(channelId),
+    method: "POST",
+    body,
+    token,
+  });
+  if (!res.ok) return undefined;
+  const data = (await res.json().catch(() => ({}))) as {
+    attention?: unknown;
+    readSequence?: unknown;
+    freshInkReadState?: unknown;
+  };
+  const attention = isChannelAttentionSummary(data.attention) ? data.attention : undefined;
+  const readSequence = validChannelReadSequence(data.readSequence);
+  const freshInkReadState = normalizeChannelFreshInkReadState(data.freshInkReadState);
+  return attention || readSequence !== undefined || freshInkReadState
+    ? { attention, readSequence, ...(freshInkReadState ? { freshInkReadState } : {}) }
+    : undefined;
+}
+
 export async function syncChannelReadCursor(
   token: string,
   channelId: string,
@@ -723,22 +767,7 @@ export async function syncChannelReadCursor(
   /** The reader has dealt with the mentions waiting on them here without replying. */
   responded = false,
 ): Promise<ChannelReadStateUpdate | undefined> {
-  const res = await hubReadResponse({
-    hubPath: HUB_ROUTES.channel_read(channelId),
-    webUrl: WEB_PROXY_ROUTES.channel_read(channelId),
-    method: "POST",
-    body: responded ? { sequence, responded } : { sequence },
-    token,
-  });
-
-  if (!res.ok) return undefined;
-  const data = (await res.json().catch(() => ({}))) as {
-    attention?: unknown;
-    readSequence?: unknown;
-  };
-  const attention = isChannelAttentionSummary(data.attention) ? data.attention : undefined;
-  const readSequence = validChannelReadSequence(data.readSequence);
-  return attention || readSequence !== undefined ? { attention, readSequence } : undefined;
+  return postChannelReadUpdate(token, channelId, responded ? { sequence, responded } : { sequence });
 }
 
 export async function reactToChannelMessage(
@@ -779,13 +808,23 @@ export async function attachChannelMessageAttachments(
   if (!res.ok) throw await errorFromResponse(res);
 }
 
+export type ChannelMessageEditReceipt = ChannelMessage & {
+  readonly settledRecoveryOpIds?: readonly string[];
+};
+
 export async function updateChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
   body: string,
-  options?: { notifyAgents?: boolean; baseBody?: string; invocationSelections?: unknown },
-): Promise<ChannelMessage> {
+  options?: {
+    notifyAgents?: boolean;
+    baseBody?: string;
+    diffPreviousBody?: string;
+    invocationSelections?: unknown;
+    recoveryOpIds?: readonly string[];
+  },
+): Promise<ChannelMessageEditReceipt> {
   const res = await hubReadResponse({
     hubPath: HUB_ROUTES.channel_message(channelId, messageId),
     webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
@@ -794,12 +833,14 @@ export async function updateChannelMessage(
     body: {
       body,
       ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+      ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
+      ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
     },
   });
 
-  return requireMessageResponse(res);
+  return requireMessageResponse(res) as Promise<ChannelMessageEditReceipt>;
 }
 
 export async function recallChannelMessage(
@@ -1268,14 +1309,31 @@ export function removeChannelAgentInstancePresence(
 
 export type { ChannelReadStateUpdate } from "./channel-read-state";
 
-export function updateChannelReadState(
-  channels: ChannelSnapshot[],
+export function updateChannelReadState<C extends ChannelSnapshot>(
+  channels: readonly C[],
   channelId: string,
   update: ChannelReadStateUpdate
-): ChannelSnapshot[] {
+): C[] {
   return channels.map((channel) => (
     channel.id === channelId ? withChannelReadState(channel, update) : channel
   ));
+}
+
+export function updateChannelFreshInkReadState<C extends ChannelSnapshot>(
+  channels: C[],
+  channelId: string,
+  freshInkReadState: ChannelFreshInkReadState | undefined,
+  readSequence?: number,
+): C[] {
+  if (!freshInkReadState && readSequence === undefined) return channels;
+  let changed = false;
+  const next = channels.map((channel) => {
+    if (channel.id !== channelId) return channel;
+    const updated = withChannelFreshInkReadState(channel, freshInkReadState, readSequence);
+    if (updated !== channel) changed = true;
+    return updated;
+  });
+  return changed ? next : channels;
 }
 
 export function replaceSpace(spaces: SerializedSpace[], space: SerializedSpace): SerializedSpace[] {
@@ -1312,6 +1370,12 @@ export function emptyAgentConfigForm(): AgentConfigForm {
 
 export function channelReadSequenceFromEvent(event: ObservabilityEvent): number | undefined {
   return validChannelReadSequence(event.metadata?.readSequence);
+}
+
+export function channelFreshInkReadStateFromEvent(
+  event: ObservabilityEvent,
+): ChannelFreshInkReadState | undefined {
+  return normalizeChannelFreshInkReadState(event.metadata?.freshInkReadState);
 }
 
 export { normalizeChannelSearchText } from "./workspace-shell-search-model";

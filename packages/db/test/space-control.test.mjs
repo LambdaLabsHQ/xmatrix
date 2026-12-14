@@ -356,8 +356,10 @@ test("Channel creation publishes its shard-local fact into the fenced global dir
     ? [placement]
     : query.name === "channel_create_checks_v2"
       ? [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }]
-      : query.name === "channel_create_v4"
-        ? [{ channel_id: "channel-1", search_rank_sequence: "pg:00000000000000000002" }]
+      : query.name === "channel_create_v5"
+        ? [{ channel_id: "channel-1", search_rank_sequence: "pg:00000000000000000002", public_id: query.values[5] }]
+      : query.name === "public_share_route_ensure_v1"
+        ? [{ public_id: query.values[0] }]
       : query.name === "space_control_head_advance_v1"
             ? [{ commit_sequence: 2 }]
             : []);
@@ -376,11 +378,11 @@ test("Channel creation publishes its shard-local fact into the fenced global dir
   assert.equal(result.searchRankSeq, "pg:00000000000000000002");
   const createQueries = db.calls.filter((call) => call.name?.startsWith("channel_create"));
   assert.deepEqual(createQueries.map((call) => call.name), [
-    "channel_create_checks_v2", "channel_create_v4", "channel_create_outbox_v1",
+    "channel_create_checks_v2", "channel_create_v5", "channel_create_outbox_v1",
   ]);
   assert.equal(db.calls.some((call) => call.name === "channel_search_rank_allocate_v1"), false);
   assert.equal(db.calls.some((call) => call.name === "channel_create_name_conflict_v1"), false);
-  const inserted = db.calls.find((call) => call.name === "channel_create_v4");
+  const inserted = db.calls.find((call) => call.name === "channel_create_v5");
   assert.match(inserted.values[3], /channel-1$/u);
   const local = db.calls.find((call) => call.name === "channel_space_directory_create_v1");
   assert.deepEqual(local.values.slice(0, 2), ["channel-1", "space-1"]);
@@ -401,8 +403,10 @@ for (const [label, granted] of [["a live Run of the owner", true], ["no live Run
       ? [activePlacementRow("space-1", { planClass: "paid" })]
       : query.name === "channel_create_checks_v2"
         ? [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }]
-      : query.name === "channel_create_v4"
-        ? [{ channel_id: "channel-2", search_rank_sequence: "pg:00000000000000000003" }]
+      : query.name === "channel_create_v5"
+        ? [{ channel_id: "channel-2", search_rank_sequence: "pg:00000000000000000003", public_id: query.values[5] }]
+      : query.name === "public_share_route_ensure_v1"
+        ? [{ public_id: query.values[0] }]
       : query.name === "channel_access_create_agent_v1" ? (granted ? [{ subject_id: "instance-1" }] : [])
       : query.name === "space_control_head_advance_v1" ? [{ commit_sequence: 3 }]
       : []);
@@ -553,7 +557,7 @@ function channelMutationDatabase(respond) {
       return [{ commit_sequence: 2 }];
     }
     if (query.name === "channel_mutation_recipients_v1") return [{ user_id: "u" }];
-    if (query.name === "channel_space_directory_source_v1") {
+    if (query.name === "channel_space_directory_source_v2") {
       return [{ channel_id: "c", space_id: query.values?.[0]?.includes?.("target") ? "target" : "s",
         version: 2, updated_at: at }];
     }
@@ -574,7 +578,7 @@ function mutation(kind, extra = {}) {
 
 test("Cross-Space Channel moves reassign Space-scoped message facts", async () => {
   const db = channelMutationDatabase((query) => {
-    if (query.name === "channel_space_directory_source_v1") {
+    if (query.name === "channel_space_directory_source_v2") {
       return [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }];
     }
   });

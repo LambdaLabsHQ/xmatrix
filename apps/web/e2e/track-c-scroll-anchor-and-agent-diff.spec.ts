@@ -34,6 +34,7 @@ function makeNumberedMessages(count: number) {
       messageId: `m-${seq}`,
       channelId: E2E_CHANNEL.id,
       sequence: seq,
+      entityVersion: 1,
       position: defaultMessagePosition(seq),
       body: `Block #${seq}: steady reading paragraph for scroll anchor verification.`,
       sentAt: new Date(Date.parse(E2E_NOW) + seq * 10_000).toISOString(),
@@ -123,6 +124,7 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
       channelId: channel.id,
       message: {
         ...original,
+        entityVersion: 2,
         body: tallWave1(seq),
         editedAt: new Date(Date.parse(E2E_NOW) + 900_000 + seq * 1_000).toISOString(),
         editedBy: AGENT_EDITOR,
@@ -130,6 +132,7 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
     });
   }
 
+  await expect(timeline.getByText(/live wave 1 expansion/)).toHaveCount(3);
   await page.waitForTimeout(300);
   const afterWave1Top = await row40.evaluate((el) => el.getBoundingClientRect().top);
   const afterWave1ScrollTop = await timeline.evaluate((el) => el.scrollTop);
@@ -144,6 +147,7 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
       channelId: channel.id,
       message: {
         ...original,
+        entityVersion: 3,
         body: `${tallWave1(seq)}\n\n${Array.from({ length: 6 }, (_, line) => `Follow-up paragraph ${line + 1} appended live to block #${seq}.`).join("\n\n")}`,
         editedAt: new Date(Date.parse(E2E_NOW) + 960_000 + seq * 1_000).toISOString(),
         editedBy: AGENT_EDITOR,
@@ -151,6 +155,7 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
     });
   }
 
+  await expect(timeline.getByText(/Follow-up paragraph 6/)).toHaveCount(2);
   await page.waitForTimeout(300);
   const afterWave2Top = await row40.evaluate((el) => el.getBoundingClientRect().top);
   const afterWave2ScrollTop = await timeline.evaluate((el) => el.scrollTop);

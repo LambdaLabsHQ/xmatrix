@@ -69,6 +69,8 @@ const HOLDS_RESOURCE: Record<WorkspaceResourceKind, (key: QueryKey, change: Work
       : key[0] === "cross-space-read-grant" && (!spaceId || key[2] === spaceId),
   connector_action_requests: (key, { channelId }) => key[0] === "connector-action-approvals" &&
     (!channelId || key[2] === channelId),
+  page_comments: (key, { spaceId }) => key[0] === "xmatrix" && key[3] === "page-comments" &&
+    (!spaceId || key[4] === spaceId),
 };
 
 /** Re-read the lists whose fixed polls stop while the Human socket is up: the named one, or all of them. */

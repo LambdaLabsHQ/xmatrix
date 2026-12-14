@@ -515,20 +515,35 @@ test("jump-highlighted AskCard stays cohesive with an adjacent card without an o
     expect(Math.abs(openBox!.x - settledBox!.x)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(openBox!.width - settledBox!.width)).toBeLessThanOrEqual(0.5);
 
-    // Uniform 1.5px inset hairline following the card's 10px radius, never a left-only rail.
-    // Poll until the card's 200ms box-shadow transition reaches its full 1.5px inset width.
-    await expect.poll(() => openCardEl.evaluate((el) => getComputedStyle(el).boxShadow), { timeout: 3_000 }).toContain("0px 0px 0px 1.5px inset");
+    // Borderless warm-paper slip (zero perimeter border or left rail) paired with
+    // a crisp 6px brass editorial dot in the left paper margin.
+    await expect.poll(
+      () => openCardEl.evaluate((el) => getComputedStyle(el, "::before").opacity),
+      { timeout: 3_000 },
+    ).toBe("1");
     const openCardStyles = await openCardEl.evaluate((el) => {
       const style = getComputedStyle(el);
+      const before = getComputedStyle(el, "::before");
       return {
         borderRadius: style.borderRadius,
+        borderWidth: style.borderTopWidth,
         boxShadow: style.boxShadow,
         backgroundColor: style.backgroundColor,
+        dotWidth: before.width,
+        dotHeight: before.height,
+        dotLeft: parseFloat(before.left),
+        dotOpacity: before.opacity,
+        dotBg: before.backgroundColor,
       };
     });
     expect(openCardStyles.borderRadius).toBe("10px");
-    expect(openCardStyles.boxShadow).toContain("0px 0px 0px 1.5px inset");
-    expect(openCardStyles.boxShadow).not.toMatch(/inset\s+[1-9]\d*px\s+0px\s+0px/u);
+    expect(openCardStyles.borderWidth).toBe("0px");
+    expect(openCardStyles.boxShadow).toBe("none");
+    expect(openCardStyles.dotWidth).toBe("6px");
+    expect(openCardStyles.dotHeight).toBe("6px");
+    expect(openCardStyles.dotLeft).toBeLessThan(0);
+    expect(openCardStyles.dotOpacity).toBe("1");
+    expect(openCardStyles.dotBg).not.toBe("rgba(0, 0, 0, 0)");
 
     // Toggling message-jump-highlight causes 0px height shift.
     const heightDelta = await openRow.evaluate((row) => {

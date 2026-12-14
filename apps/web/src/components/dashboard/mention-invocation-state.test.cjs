@@ -234,6 +234,18 @@ test("stale or unrefreshed evidence keeps its answer but stops spinning", () => 
   const cached = summonView({ ...base, firstReplyAt: at }, [], true);
   assert.equal(cached.label, "Started");
   assert.match(cached.detail, /could not be refreshed/);
+  const startedStale = summonView({
+    ...base,
+    firstReplyAt: at,
+    activity: { runStatus: "running", phase: "turn_running", observedAt: at, updatedAt: at, evidenceStale: true },
+  });
+  assert.equal(startedStale.label, "Started");
+  assert.equal(startedStale.detail, "", "terminal Started state must not show stale-progress warning");
+  const { invocationStartupDuration } = require("./mention-invocation-state.ts");
+  assert.equal(invocationStartupDuration([
+    { label: "Process started", at: "2026-12-10T06:26:06.000Z", state: "done" },
+    { label: "Reasoning started", at: "2026-12-10T06:26:08.500Z", state: "done" },
+  ]), "2.5s");
 });
 test("reborn and handoff read as the same startup", () => {
   const record = { schemaVersion: 1, kind: "handoff", sourceMessageId: "message", sourceMessageVersion: 1,
@@ -469,4 +481,24 @@ test("a refused handoff segment names the successor it asked for", () => {
     .find(part => part.presentationRef === "handoff.v1");
   assert.equal(segment?.successor, "@claude");
   assert.equal(segment?.ordinal, 1);
+});
+
+test("segmentMessageInteraction binds CommandResult.reusedInstances onto @auto? and @claude? launch segments", () => {
+  const reused = {
+    sourceMention: "@auto?",
+    instanceId: "ch-1:1",
+    agentName: "antigravity",
+    harness: "antigravity",
+    channelInstanceId: "1",
+    mode: "live",
+    at: "2026-12-11T20:40:00.000Z",
+  };
+  const segs = segmentMessageInteraction("@auto? 正在检查 183 篇公开记忆。", {
+    reusedInstances: [reused],
+  });
+  const launchSeg = segs.find((s) => s.presentationRef === "launch.v1");
+  assert.ok(launchSeg, "expected @auto? to parse as a launch.v1 segment");
+  assert.equal(launchSeg.text, "@auto?");
+  assert.equal(launchSeg.mention?.tags.reuse, "idle");
+  assert.deepEqual(launchSeg.reused, reused);
 });

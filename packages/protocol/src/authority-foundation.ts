@@ -374,12 +374,16 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/attachments`,
     channel_message_revisions: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/revisions`,
+    channel_message_settled_ops: (channelId: string, messageId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/settled-ops`,
     channel_message_undo: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/undo`,
     channel_block_yjs: (channelId: string, blockId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/blocks/${encodeURIComponent(blockId)}/yjs`,
     channel_collaborators_reconcile: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`,
+    channel_document_comment: (channelId: string, commentId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/document/comments/${encodeURIComponent(commentId)}`,
     migrations_slack: `${api}/migrations/slack` as const,
     slack_oauth_start: `${api}/migrations/slack/oauth/start` as const,
     slack_oauth_approve: `${api}/migrations/slack/oauth/approve` as const,
@@ -411,6 +415,14 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     shared_memory: `${api}/shared-memory` as const,
     channel_annotations: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/annotations`,
+    share_resolve: (kind: "page" | "channel", publicId: string) =>
+    `${api}/share/resolve/${kind}/${encodeURIComponent(publicId)}`,
+    page_short_reader: (publicId: string) =>
+    `${api}/pages/${encodeURIComponent(publicId)}/reader`,
+    page_short_reader_media: (publicId: string, file: string) =>
+    `${api}/pages/${encodeURIComponent(publicId)}/reader/media/${encodeURIComponent(file)}`,
+    channel_short_reader: (publicId: string) =>
+    `${api}/channels/${encodeURIComponent(publicId)}/reader`,
   };
 }
 
@@ -552,6 +564,8 @@ export const WEB_PROXY_ROUTES = {
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}`,
   space_page_history: (spaceId: string, pageId: string) =>
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/history`,
+  space_page_recent_changes: (spaceId: string, pageId: string) =>
+    `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/recent-changes`,
   space_page_read: (spaceId: string, pageId: string) =>
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/read`,
   space_page_live: (spaceId: string, pageId: string) =>
@@ -915,6 +929,10 @@ export function agentUsageLimitFromError(error: string | undefined | null): { re
     "hit your weekly limit", "insufficient_quota", "exceeded your current quota", "quota exceeded",
     // Gemini CLI on a personal account: "You have exhausted your daily quota on this model."
     "exhausted your daily quota",
+    // ConnectRPC / gRPC resource exhaustion surfaced as a terminal turn failure
+    // (e.g. Cursor ACP `Internal error | code=-32603 | [resource_exhausted] Error`,
+    // Google/gRPC `RESOURCE_EXHAUSTED`) after the harness's own retries failed.
+    "resource_exhausted", "resource exhausted",
     ...ACCOUNT_BILLING_REFUSAL_PHRASES]
     .some((phrase) => lower.includes(phrase))
     || ((lower.includes("limit reached") || lower.includes("quota reached")) && lower.includes("reset"));

@@ -6,11 +6,13 @@ pub fn activity_is_agent_context(Int32) -> Bool
 
 pub fn activity_work_diff_admits(Int32, Int32, Int32, Int32) -> Bool
 
+pub fn attention_clamp_since(Int64, Int64) -> Int64
+
 pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
 
-pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
+pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
 
-pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn attention_is_active_verb(Int32) -> Bool
 
@@ -20,7 +22,11 @@ pub fn attention_is_presence_alive(Bool, Int64, Int64, Int64) -> Bool
 
 pub fn attention_leave_keeps_prev(Bool, Bool, Bool) -> Bool
 
-pub fn attention_resolve_continuous_since(Bool, Int64, Bool, Bool, Int32, Int32, Int64, Int64) -> Int64
+pub fn attention_live_frame_target_mode(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn attention_resolve_char_span_mode(Bool, Bool, Int32) -> Int32
+
+pub fn attention_resolve_phase_since(Bool, Int64, Bool, Bool, Int32, Int32, Bool, Int64, Int64) -> Int64
 
 pub fn attention_should_keep_channel_presence(Int32, Bool, Bool) -> Bool
 
@@ -28,15 +34,25 @@ pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
 
 pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn block_session_alarm_action(Bool, Int32, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn block_session_crdt_reconnect_action(Bool, Bool, Bool) -> Int32
 
 pub fn block_session_disconnect_action(Int32, Bool, Bool) -> Int32
+
+pub fn block_session_disconnect_plan(Int32, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_dormant_reload_action(Bool, Bool, Bool) -> Int32
 
 pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_external_submit_prefer(Bool, Bool) -> Int32
 
+pub fn block_session_external_unnotified_after(Bool, Bool) -> Bool
+
 pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_idle_settle_action(Bool, Int32, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_pg_merge_mode(Bool, Bool, Bool) -> Int32
 
@@ -45,6 +61,10 @@ pub fn block_session_post_commit_dirty(Bool, Bool, Bool, Bool) -> Bool
 pub fn block_session_post_commit_reconcile_action(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn block_session_stream_abort_rollback_mode(Bool, Bool, Bool) -> Int32
+
+pub fn block_session_stream_open_merge_mode(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_write_route(Bool, Bool, Bool, Bool) -> Int32
 
@@ -72,11 +92,15 @@ pub fn channel_about_watermark_staleness(Bool, Bool, Int32, Int32, Bool, Int32, 
 
 pub fn channel_about_write_supersedes(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Bool
 
+pub fn channel_block_reveal_policy(Bool, Bool, Bool, Bool, Int32, Int32, Int32, Int32, Bool) -> BlockRevealDecision
+
 pub fn channel_doc_clamp_char_span(Int32, Int32, Int32) -> ChannelDocCharSpan
 
 pub fn channel_doc_local_offset(Int32, Int32, Int32) -> Int32
 
 pub fn channel_doc_patch_chunk_slice(Int32, Int32, Int32, Int32) -> ChannelDocChunkPatchSlice
+
+pub fn channel_edit_code_block_collapsed(Int32, Int32, Bool, Bool, Bool) -> Bool
 
 pub fn channel_edit_focus_prevent_scroll(Bool, Bool) -> Bool
 
@@ -94,9 +118,9 @@ pub fn channel_edit_row_chrome_delta(Bool, Bool, Int32, Bool, Int32, Bool, Int32
 
 pub fn channel_edit_row_slot_visible(Int32, Bool, Bool, Bool) -> Bool
 
-pub fn channel_edit_seed_from_display(Bool, Bool) -> Bool
+pub fn channel_edit_seed_plan(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn channel_edit_surface_mode(Bool, Bool) -> Int32
+pub fn channel_edit_stream_surface_mode(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> Int32
 
@@ -122,6 +146,8 @@ pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> Co
 
 pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
 
+pub fn comment_crystallize_transition(Int32, Bool, Int32, Bool, Bool, Bool) -> CommentCrystallizeDecision
+
 pub fn comment_host_ownership_step(Int32, Int32, Bool, Bool, Int32) -> CommentHostOwnership
 
 pub fn comment_inline_anchor_alignment(Bool, Int32, Int32, Int32, Int32, Int32) -> CommentInlineAnchorAlignment
@@ -137,6 +163,8 @@ pub fn comment_reply_order_cmp(Bool, Int64, Bool, Int64, Bool, Int64, Bool, Int6
 pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
 
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
+
+pub fn comment_thread_visible_window(Int32, Int32, Bool) -> CommentThreadWindow
 
 pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
 
@@ -164,7 +192,11 @@ pub fn css_edit_override_beats_prosemirror(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn css_utilities_beat_base_prosemirror(Int32, Int32, Int32, Int32) -> Bool
 
+pub fn cursor_agent_placement_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
+
+pub fn cursor_fallback_block_choice(Bool, Int32, Bool, Int32, Bool) -> Int32
 
 pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
 
@@ -181,6 +213,12 @@ pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 pub fn default_model_backfill_source(Bool, Bool, Bool, Bool, Bool, Int32, Bool) -> Int32
 
 pub fn default_model_catalog_index(Int32, Int32, Int32, Bool) -> Int32
+
+pub fn desktop_updater_check_admission(Bool, Int32, Bool, Bool) -> DesktopUpdaterCheckAdmission
+
+pub fn desktop_updater_event_step(Int32, Bool, Bool, Int32) -> DesktopUpdaterEventStep
+
+pub fn desktop_updater_init_step(Int32, Int32, Bool, Bool, Int32) -> DesktopUpdaterInitStep
 
 pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
 
@@ -203,6 +241,10 @@ pub fn eval_trace_monoid_fold(Int64, Int32, Int32, Int32, Int32, Int64, Int32, I
 pub fn eval_trace_surface_mode(Bool, Bool, Bool) -> Int32
 
 pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
+
+pub fn flow_block_selection_splice_bounds(Int32, Int32, Int32, Int32) -> FlowSelectionSpliceBounds
+
+pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
 
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
@@ -242,7 +284,47 @@ pub fn history_resolve_has_older(Bool, Bool, Bool, Bool, Bool, Int32) -> Bool
 
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
+pub fn ifc_dsl_apply_authored_op(IfcDocState, Int64, Bool) -> IfcStepOutcome
+
+pub fn ifc_dsl_apply_verified_checkpoint(IfcDocState, Int64, Int64, Int32) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_history_warmup(IfcDocState, Int64, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_persistence_ack(IfcDocState, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_runtime_projection(IfcDocState, Int32, Bool, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ni_apply_authored_op_holds(IfcDocState, IfcDocState, Int64, Bool) -> Bool
+
+pub fn ifc_dsl_ni_apply_verified_checkpoint_holds(IfcDocState, IfcDocState, Int64, Int64, Int32) -> Bool
+
+pub fn ifc_dsl_ni_ingest_history_warmup_holds(IfcDocState, IfcDocState, Int64, Int64, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_persistence_ack_holds(IfcDocState, IfcDocState, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_runtime_projection_holds(IfcDocState, IfcDocState, Int32, Bool, Int64, Int32, Bool, Int64) -> Bool
+
+pub fn ifc_history_row_merge_decision(Bool, Bool, Int64, Int64, Int64, Int64) -> Int32
+
+pub fn ifc_ime_reduce(Int32, Int32, Bool, Bool, Int32, Bool, Bool, Bool, Bool) -> IfcImeStep
+
+pub fn ifc_live_anchor_rebase_mode(Bool, Bool, Bool) -> Int32
+
+pub fn ifc_op_fifo_can_commit(Bool, Int32) -> Bool
+
+pub fn ifc_op_ledger_replay_decision(Int32, Bool, Bool) -> Int32
+
+pub fn ifc_rebase_insert_pos(Int32, Int32, Int32) -> Int32
+
+pub fn ifc_resolve_anchor_decision(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn ifc_stream_persisted_merge_decision(Bool, Int64, Int64, Bool, Int64, Bool) -> Int32
+
+pub fn ifc_validate_live_token_pin(Bool, Int32, Int32, Bool, Bool) -> Int32
+
 pub fn instance_deletion_fence(Bool, Bool) -> InstanceDeletionFence
+
+pub fn ios_hub_mobile_fanout_policy(Bool, Bool, Bool, Bool, Bool) -> HubMobileFanoutPlan
 
 pub fn ios_thermal_runtime_policy(Bool, Bool, Bool, Int32) -> IosThermalRuntimePlan
 
@@ -344,11 +426,17 @@ pub fn memory_dream_proposal_guard(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bo
 
 pub fn memory_dream_schedule_decision(Bool, Bool, Int64, Int64, Bool, Bool, Int32, Int32, Bool) -> Int32
 
+pub fn memory_norn_auto_retire_decision(Bool, Bool, Bool, Bool, Bool, Bool, Int64, Int64) -> Int32
+
 pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
+pub fn memory_organizer_create_guard(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_page_write_budget_decision(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn memory_slice_focus_window(Int32, Int32, Int32, Int32, Int32) -> MemorySliceFocusWindow
 
@@ -490,13 +578,11 @@ pub fn scan_trailing_field_prefix_word(FixedArray[Int32]) -> SpanBounds
 
 pub fn scroll_anchor_offset_delta_x10(Bool, Int32, Int32, Bool, Int32, Bool, Int32, Int32) -> Int32
 
-pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
-
 pub fn scroll_plan_deviation_step_x10(Int32, Int32, Int32, Bool) -> ScrollDeviationPlan
 
-pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Int32, Bool, Bool, Int32) -> ScrollReadingCompensatePlan
+pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Bool, Bool) -> ScrollReadingCompensatePlan
 
-pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> ScrollReadingScrollEventPlan
+pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Bool) -> ScrollReadingScrollEventPlan
 
 pub fn selection_bar_vertical_placement(Int32, Int32, Int32, Int32, Int32) -> SelectionBarVerticalPlacement
 
@@ -543,6 +629,8 @@ pub fn tail_claim_epoch(Int64, Int64) -> Int64
 pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
+
+pub fn timeline_top_spacer_anchor_step_x10(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool) -> TopSpacerAnchorPlan
 
 pub fn tombstone_mutation_gate(Bool, Bool, Bool, Bool, Bool) -> TombstoneMutationGate
 
@@ -596,8 +684,16 @@ pub(all) struct BirthplaceSyncPlan {
   run_post_commit : Bool
 }
 
+pub(all) struct BlockRevealDecision {
+  action : Int32
+  allow_layout_mutation : Bool
+  is_real_block_write : Bool
+  next_revealed : Bool
+}
+
 pub(all) struct ChannelAboutNameDecision {
   generate_name : Bool
+  preserve_existing_name : Bool
   settle_after_write : Bool
 }
 
@@ -647,6 +743,15 @@ pub(all) struct CommentComposerHandoffDecision {
   enable_reply_submit : Bool
 }
 
+pub(all) struct CommentCrystallizeDecision {
+  allowed : Bool
+  reject_code : Int32
+  next_status : Int32
+  posts_trigger_message : Bool
+  needs_launch : Bool
+  selects_peer_resolver : Bool
+}
+
 pub(all) struct CommentHostOwnership {
   tier : Int32
   host_index : Int32
@@ -676,6 +781,12 @@ pub(all) struct CommentSlotPlacement {
   highlight_to : Int32
 }
 
+pub struct CommentThreadWindow {
+  visible_start : Int32
+  visible_count : Int32
+  hidden_count : Int32
+}
+
 pub(all) struct CommentTimelineHostingDecision {
   render_in_inline_slot : Bool
   filter_from_main_timeline : Bool
@@ -696,6 +807,28 @@ pub(all) struct CrossSpaceGrantDecision {
 pub(all) struct DaemonSpawnOutcome {
   run_status : Int32
   launch_state : Int32
+}
+
+pub(all) struct DesktopUpdaterCheckAdmission {
+  decision : Int32
+  show_manual_notice : Bool
+  next_checking : Bool
+}
+
+pub(all) struct DesktopUpdaterEventStep {
+  next_status : Int32
+  next_manual_check : Bool
+  next_manual_download : Bool
+  show_recovery_dialog : Bool
+  notify_user : Bool
+}
+
+pub(all) struct DesktopUpdaterInitStep {
+  next_init_phase : Int32
+  should_run_setup : Bool
+  wait_in_flight : Bool
+  next_status : Int32
+  status_changed : Bool
 }
 
 pub(all) struct DraftMentionInsertPlan {
@@ -734,6 +867,25 @@ pub struct FenceScanStep {
   span_end : Int32
 }
 
+pub struct FlowCrossBlockDeletePlan {
+  valid : Bool
+  first_start : Int32
+  last_end : Int32
+  should_merge : Bool
+  keep_first : Bool
+  keep_last : Bool
+  caret_in_first : Bool
+  caret_offset : Int32
+}
+
+pub struct FlowSelectionSpliceBounds {
+  valid : Bool
+  start : Int32
+  end : Int32
+  next_len : Int32
+  caret_offset : Int32
+}
+
 pub(all) struct HandoffPrecheckDecision {
   keep_source : Bool
   refusal_code : Int32
@@ -749,6 +901,44 @@ pub(all) struct HistoryCompactionPlan {
   drop_count : Int32
   kept_len : Int32
   next_has_older : Bool
+}
+
+pub(all) struct HubMobileFanoutPlan {
+  deliver_unfocused_presence : Bool
+  deliver_message_update : Bool
+  deliver_observable_event : Bool
+  digest_interval_ms : Int32
+}
+
+pub(all) struct IfcDocState {
+  authored_body_hash : Int64
+  pending_op_count : Int32
+  active_ticket_id : Int64
+  committed_body_hash : Int64
+  committed_version : Int64
+  settled_op_count : Int32
+  preview_body_hash : Int64
+  warmup_version : Int64
+  acked_hint_seq : Int64
+  runtime_chip_tag : Int32
+  low_branch_flag : Bool
+  ime_candidate_hash : Int64
+}
+
+pub(all) struct IfcImeStep {
+  next_phase : Int32
+  next_session_id : Int32
+  next_session_committed : Bool
+  next_has_candidate : Bool
+  emit_write : Bool
+}
+
+pub(all) struct IfcStepOutcome {
+  next : IfcDocState
+  write_plan_kind : Int32
+  plan_body_hash : Int64
+  plan_version : Int64
+  plan_settled_count : Int32
 }
 
 pub(all) struct InkSpan {
@@ -773,6 +963,9 @@ pub(all) struct IosThermalRuntimePlan {
   allow_http_history_poll : Bool
   allow_composer_hint_rotation : Bool
   stream_coalesce_ms : Int32
+  ws_packet_coalesce_ms : Int32
+  hub_presence_digest_ms : Int32
+  allow_background_prefetch : Bool
   allow_backdrop_blur : Bool
   allow_decorative_idle_animation : Bool
 }
@@ -899,7 +1092,6 @@ pub(all) struct ScrollDeviationPlan {
 pub(all) struct ScrollReadingCompensatePlan {
   action : Int32
   correction_x10 : Int32
-  record_echo : Bool
   capture_after : Bool
 }
 
@@ -953,6 +1145,14 @@ pub struct TokenScanStep {
 pub(all) struct TombstoneMutationGate {
   verdict : Int32
   record_block_revision : Bool
+}
+
+pub(all) struct TopSpacerAnchorPlan {
+  top_spacer_after_x10 : Int32
+  scroll_top_after_x10 : Int32
+  anchor_viewport_y_before_x10 : Int32
+  anchor_viewport_y_after_x10 : Int32
+  spacer_retained : Bool
 }
 
 pub struct TrailingBadgeMatch {

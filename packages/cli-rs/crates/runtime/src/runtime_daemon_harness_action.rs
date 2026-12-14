@@ -17,8 +17,8 @@ use xmatrix_cli_core::machine_daemon_connection::{
 use xmatrix_cli_core::quota_access;
 
 use crate::runtime_daemon_harness_inventory::{
-    LatestRead, harness_command, inventory, probe, read_latest_release, read_latest_version,
-    resolve_launcher, resolve_recipe_program,
+    LatestRead, ResolveProgramError, harness_command, inventory, probe, read_latest_release,
+    read_latest_version, resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
 };
 use crate::runtime_daemon_harness_policy::{
     HarnessPolicy, daemon_runs_updates, schedules_updates, set_json_control,
@@ -106,13 +106,46 @@ async fn run_bounded(
     recipe: &HarnessCommand,
     timeout: Duration,
 ) -> std::result::Result<RunOutcome, String> {
-    let program = resolve_recipe_program(preset_id, &recipe.command).ok_or_else(|| {
-        format!(
-            "harness command not found or identity is ambiguous: {}",
-            recipe.command
-        )
-    })?;
-    let mut child = harness_command(&program, &recipe.args)
+    let program = match resolve_recipe_program_checked(preset_id, &recipe.command) {
+        Ok(program) => program,
+        Err(ResolveProgramError::ToolNotFound { ref command }) => {
+            let stem = xmatrix_cli_agent::launcher_stem(command);
+            if stem.eq_ignore_ascii_case("npm") {
+                crate::runtime_daemon_harness_native::ensure_managed_npm()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `npm` was not found on PATH and automatic Node.js setup failed: {error}"
+                        )
+                    })?
+            } else if stem.eq_ignore_ascii_case("bun") {
+                crate::runtime_daemon_harness_native::ensure_managed_bun()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `bun` was not found on PATH and automatic Bun setup failed: {error}"
+                        )
+                    })?
+            } else if stem.eq_ignore_ascii_case("uv") {
+                crate::runtime_daemon_harness_native::ensure_managed_uv()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `uv` was not found on PATH and automatic uv setup failed: {error}"
+                        )
+                    })?
+            } else {
+                return Err(ResolveProgramError::ToolNotFound {
+                    command: command.clone(),
+                }
+                .to_string());
+            }
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut command = harness_command(&program, &recipe.args);
+    command.env("CI", "1").env("NONINTERACTIVE", "1");
+    let mut child = command
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", recipe.command))?;
     let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
@@ -616,6 +649,126 @@ pub(crate) async fn probed_item(preset: &AgentPreset) -> Option<serde_json::Valu
     serde_json::to_value(probe(preset, &HarnessPolicy::load()).await).ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HomebrewPackage {
+    Formula(String),
+    Cask(String),
+}
+
+fn is_valid_homebrew_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('-')
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+'))
+}
+
+/// Detect whether a resolved launcher belongs to a Homebrew Cellar formula or
+/// Caskroom cask so automatic updates run `brew upgrade` instead of colliding
+/// with Homebrew-managed symlinks in `/opt/homebrew/bin` (`npm error EEXIST`).
+fn detect_homebrew_package_from_path(path: &std::path::Path) -> Option<HomebrewPackage> {
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    for index in 0..components.len().saturating_sub(1) {
+        let dir = components[index].as_str();
+        let pkg = components[index + 1].as_str();
+        if !is_valid_homebrew_token(pkg) {
+            continue;
+        }
+        let has_brew_prefix = index >= 1
+            && matches!(
+                components[index - 1].as_str(),
+                "homebrew" | "local" | ".linuxbrew" | "Homebrew"
+            );
+        if !has_brew_prefix {
+            continue;
+        }
+        if dir == "Cellar" {
+            return Some(HomebrewPackage::Formula(pkg.to_string()));
+        }
+        if dir == "Caskroom" {
+            return Some(HomebrewPackage::Cask(pkg.to_string()));
+        }
+    }
+    None
+}
+
+fn detect_homebrew_package(launcher: &std::path::Path) -> Option<HomebrewPackage> {
+    if let Some(found) = detect_homebrew_package_from_path(launcher) {
+        return Some(found);
+    }
+    let canonical = std::fs::canonicalize(launcher).ok()?;
+    detect_homebrew_package_from_path(&canonical)
+}
+
+fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
+    match package {
+        HomebrewPackage::Formula(formula) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["upgrade".into(), formula.clone()],
+        },
+        HomebrewPackage::Cask(cask) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["upgrade".into(), "--cask".into(), cask.clone()],
+        },
+    }
+}
+
+/// Cursor's `cursor-agent update` exits 1 when the machine is not signed in
+/// (`[unauthenticated] Error`) or on older builds whose self-updater endpoint
+/// fails silently. Falling back to Cursor's official installer recipe upgrades
+/// the binary in place without requiring sign-in.
+fn should_fallback_update_to_install(
+    preset_id: &str,
+    outcome: &HarnessActionResult,
+    has_install_recipe: bool,
+) -> bool {
+    preset_id == "cursor"
+        && has_install_recipe
+        && outcome.status == HarnessActionStatus::Failed
+        && outcome.exit_code.is_some()
+}
+
+async fn run_update_with_fallback(
+    preset: &AgentPreset,
+    management: &HarnessManagement,
+    recipe: &HarnessCommand,
+) -> HarnessActionResult {
+    if let Some(package) = resolve_launcher(preset).as_deref().and_then(detect_homebrew_package)
+        && resolve_recipe_program(&preset.id, "brew").is_some()
+    {
+        let brew_recipe = homebrew_upgrade_recipe(&package);
+        let outcome = run_recipe(&preset.id, HarnessAction::Update, &brew_recipe, ACTION_TIMEOUT).await;
+        return verify_launcher(preset, &brew_recipe, outcome).await;
+    }
+    let outcome = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
+    let install_recipe = management.install.current();
+    if should_fallback_update_to_install(&preset.id, &outcome, install_recipe.is_some())
+        && let Some(install_recipe) = install_recipe
+    {
+        let fallback =
+            run_recipe(&preset.id, HarnessAction::Update, install_recipe, ACTION_TIMEOUT).await;
+        let mut verified = verify_launcher(preset, install_recipe, fallback).await;
+        if verified.status != HarnessActionStatus::Succeeded {
+            let mut combined = outcome.output_tail.unwrap_or_default();
+            if let Some(fallback_tail) = verified.output_tail.take() {
+                if !combined.is_empty() {
+                    combined.push_str("\n[installer fallback]\n");
+                }
+                combined.push_str(&fallback_tail);
+            }
+            verified = with_tail(verified, &combined);
+        }
+        return verified;
+    }
+    verify_launcher(preset, recipe, outcome).await
+}
+
 /// The shared executor: unknown presets and missing platform recipes are
 /// `unsupported`; every completed action re-probes its preset.
 pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessActionResult {
@@ -650,6 +803,10 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         HarnessAction::QuotaAccessOn | HarnessAction::QuotaAccessOff
     ) {
         return set_quota_access(preset_id, action, preset).await;
+    }
+    if action == HarnessAction::QuotaReset {
+        let key = uuid::Uuid::new_v4().to_string();
+        return execute_quota_reset(preset_id, &key).await;
     }
     if action == HarnessAction::Refresh {
         for preset in agent_presets() {
@@ -690,9 +847,59 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         result(preset_id, action, HarnessActionStatus::Unsupported)
     } else if let Some(_lock) = try_lock_preset(&preset.id) {
         match (action, recipe) {
-            (HarnessAction::Install | HarnessAction::Update, Some(recipe)) => {
+            (HarnessAction::Install, Some(_)) if preset.id == "codex" => {
+                let outcome =
+                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
+                        .await;
+                if outcome.status == HarnessActionStatus::Succeeded {
+                    verify_launcher_runs(preset, outcome).await
+                } else {
+                    outcome
+                }
+            }
+            (HarnessAction::Update, Some(_recipe))
+                if preset.id == "codex"
+                    && (resolve_launcher(preset).is_some_and(|launcher| {
+                        crate::runtime_daemon_harness_native::is_managed_codex_launcher(&launcher)
+                    }) || resolve_recipe_program("codex", "npm").is_none()) =>
+            {
+                let outcome =
+                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
+                        .await;
+                if outcome.status == HarnessActionStatus::Succeeded {
+                    verify_launcher_runs(preset, outcome).await
+                } else {
+                    outcome
+                }
+            }
+            (HarnessAction::Uninstall, Some(recipe)) if preset.id == "codex" => {
+                match crate::runtime_daemon_harness_native::uninstall_codex_native() {
+                    Err(error) => with_tail(
+                        result(preset_id, action, HarnessActionStatus::Failed),
+                        &error,
+                    ),
+                    Ok(removed_native) => {
+                        if resolve_launcher(preset).is_some()
+                            && resolve_recipe_program("codex", "npm").is_some()
+                        {
+                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
+                        } else if removed_native || resolve_launcher(preset).is_none() {
+                            let mut ok =
+                                result(preset_id, action, HarnessActionStatus::Succeeded);
+                            ok.exit_code = Some(0);
+                            with_tail(ok, "Removed xMatrix-managed Codex installation.")
+                        } else {
+                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
+                        }
+                    }
+                }
+            }
+            (HarnessAction::Install, Some(recipe)) => {
                 let outcome = run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await;
                 verify_launcher(preset, recipe, outcome).await
+            }
+            (HarnessAction::Update, Some(recipe)) => {
+                run_update_with_fallback(preset, management, recipe).await
             }
             (_, Some(recipe)) => run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await,
             (HarnessAction::AutoUpdateOn, _) => set_auto_update(preset, true).await,
@@ -739,6 +946,68 @@ async fn set_quota_access(
             result(preset_id, action, HarnessActionStatus::Succeeded)
         }
     };
+    answer.item = probed_item(preset).await;
+    answer
+}
+
+/// Redeem one earned quota-reset credit for `preset_id` (currently Codex) using
+/// `request_id` as the idempotency key so retries never consume a second credit.
+pub(crate) async fn execute_quota_reset(preset_id: &str, request_id: &str) -> HarnessActionResult {
+    let action = HarnessAction::QuotaReset;
+    let Some(preset) = agent_presets().iter().find(|p| p.id == preset_id) else {
+        return result(preset_id, action, HarnessActionStatus::Unsupported);
+    };
+    let supported = preset
+        .management
+        .as_ref()
+        .is_some_and(|management| management.quota_reset)
+        && preset.id == "codex";
+    if !supported {
+        return result(preset_id, action, HarnessActionStatus::Unsupported);
+    }
+    let Some(_lock) = try_lock_preset(&preset.id) else {
+        return with_tail(
+            result(preset_id, action, HarnessActionStatus::Failed),
+            BUSY_MESSAGE,
+        );
+    };
+    let idempotency_key = request_id.strip_prefix("harness:").unwrap_or(request_id);
+    let mut answer =
+        match xmatrix_harness::quota::codex::consume_codex_reset_credit(None, idempotency_key).await
+        {
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::Reset) => with_tail(
+                result(preset_id, action, HarnessActionStatus::Succeeded),
+                "Quota reset applied.",
+            ),
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::AlreadyRedeemed) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Succeeded),
+                    "Quota reset was already applied.",
+                )
+            }
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NothingToReset) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Failed),
+                    "No rate-limit window is currently eligible to reset.",
+                )
+            }
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NoCredit) => with_tail(
+                result(preset_id, action, HarnessActionStatus::Failed),
+                "No reset credits are available on this account.",
+            ),
+            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Unsupported(message)) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Unsupported),
+                    &message,
+                )
+            }
+            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Failed(message)) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Failed),
+                    &message,
+                )
+            }
+        };
     answer.item = probed_item(preset).await;
     answer
 }
@@ -854,8 +1123,7 @@ async fn apply_release(
             BUSY_MESSAGE,
         );
     };
-    let update = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
-    let update = verify_launcher(preset, recipe, update).await;
+    let update = run_update_with_fallback(preset, management, recipe).await;
     eprintln!(
         "Automatic {} update {:?} (exit {:?})",
         preset.id, update.status, update.exit_code
@@ -1075,7 +1343,7 @@ mod tests {
             missing
                 .output_tail
                 .unwrap()
-                .starts_with("harness command not found")
+                .starts_with("Required tool `xmatrix-no-such-installer-5c1e` was not found")
         );
     }
 
@@ -1182,5 +1450,114 @@ mod tests {
             "failed",
             Some("0.173.0")
         ));
+    }
+
+    #[test]
+    fn cursor_update_nonzero_exit_falls_back_to_official_installer_only() {
+        let mut failed_exit_1 = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        failed_exit_1.exit_code = Some(1);
+        assert!(should_fallback_update_to_install(
+            "cursor",
+            &failed_exit_1,
+            true
+        ));
+        assert!(!should_fallback_update_to_install(
+            "cursor",
+            &failed_exit_1,
+            false
+        ));
+        assert!(!should_fallback_update_to_install(
+            "codex",
+            &failed_exit_1,
+            true
+        ));
+
+        let timed_out = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        assert!(!should_fallback_update_to_install("cursor", &timed_out, true));
+
+        let mut ok = result(
+            "cursor",
+            HarnessAction::Update,
+            HarnessActionStatus::Succeeded,
+        );
+        ok.exit_code = Some(0);
+        assert!(!should_fallback_update_to_install("cursor", &ok, true));
+    }
+
+    #[test]
+    fn homebrew_launcher_detection_identifies_cellar_formulas_and_caskroom_casks() {
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Cellar/gemini-cli/0.68.0/libexec/bin/gemini"
+            )),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Caskroom/copilot-cli/1.2.3/copilot"
+            )),
+            Some(HomebrewPackage::Cask("copilot-cli".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/usr/local/Cellar/opencode/1.19.0/bin/opencode"
+            )),
+            Some(HomebrewPackage::Formula("opencode".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/home/linuxbrew/.linuxbrew/Cellar/gemini-cli/0.70.0/bin/gemini"
+            )),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        // Non-Homebrew paths and flag-like/unsafe package names must never match.
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new("/usr/local/bin/gemini")),
+            None
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Cellar/--bad/1.0.0/bin/gemini"
+            )),
+            None
+        );
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Formula("gemini-cli".into())),
+            HarnessCommand {
+                command: "brew".into(),
+                args: vec!["upgrade".into(), "gemini-cli".into()],
+            }
+        );
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Cask("copilot-cli".into())),
+            HarnessCommand {
+                command: "brew".into(),
+                args: vec!["upgrade".into(), "--cask".into(), "copilot-cli".into()],
+            }
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn homebrew_launcher_detection_follows_bin_symlinks_into_cellar() {
+        let root = std::env::temp_dir().join(format!("xmatrix-brew-detect-{}", uuid::Uuid::new_v4()));
+        let bin_dir = root.join("homebrew").join("bin");
+        let target_dir = root
+            .join("homebrew")
+            .join("Cellar")
+            .join("gemini-cli")
+            .join("0.68.0")
+            .join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target = target_dir.join("gemini");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        let symlink = bin_dir.join("gemini");
+        std::os::unix::fs::symlink(&target, &symlink).unwrap();
+        assert_eq!(
+            detect_homebrew_package(&symlink),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

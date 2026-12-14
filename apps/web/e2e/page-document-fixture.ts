@@ -1,4 +1,7 @@
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { encodePageSync } from "../src/lib/pages/page-sync-codec";
 import { editPageMarkdown, pageMarkdown } from "../src/lib/pages/page-markdown-edit";
 
 export { editPageMarkdown, pageMarkdown };
@@ -13,9 +16,17 @@ export function pageDocument(markdown: string): Y.Doc {
   return doc;
 }
 
-/** The markdown of a document a new page was made from: `document` in its create request (base64 Yjs state). */
-export function startedMarkdown(document: unknown): string {
-  const doc = new Y.Doc();
-  Y.applyUpdate(doc, Buffer.from(String(document), "base64"));
-  return pageMarkdown(doc);
+/** Sends initial Yjs sync step1 + step2 + session notice over a Playwright WebSocket route. */
+export function sendInitialLivePageSync(
+  socket: { send(data: string | Buffer): void },
+  markdown: string,
+  headRevision: number,
+): void {
+  const serverDoc = pageDocument(markdown);
+  socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc))));
+  socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc))));
+  const notice = encoding.createEncoder();
+  encoding.writeVarUint(notice, 2);
+  encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision, canEdit: true }));
+  socket.send(Buffer.from(encoding.toUint8Array(notice)));
 }

@@ -96,12 +96,42 @@ export function composerInstance(instance: AgentInstancePresence): AgentInstance
 }
 
 /**
- * The Channel as the composer needs it: who is here and whether each Instance
- * is busy, idle or offline, without live activity/intent/heartbeat updates.
- * Streaming agent activity therefore never re-renders the editor while typing.
+ * True when two snapshots of a Channel carry identical composer-facing metadata
+ * (identity, visibility, membership, metadata, and durable member presence),
+ * ignoring volatile message/read counters (`messageCount`, `historyHeadSequence`,
+ * `lastMessageSequence`, `lastMessage`, `updatedAt`, `readSequence`,
+ * `memberReadSequences`, `attention`, `freshInkReadState`).
  */
-export function useChannelForComposer(channel: ChannelSnapshot | null,
-  source?: LiveChannelSource): LiveChannel | null {
+export function sameComposerChannelMetadata(
+  a: ChannelSnapshot | null | undefined,
+  b: ChannelSnapshot | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id
+    && a.spaceId === b.spaceId
+    && a.name === b.name
+    && a.publicId === b.publicId
+    && a.publicSlug === b.publicSlug
+    && a.published === b.published
+    && a.topic === b.topic
+    && a.summary === b.summary
+    && a.mode === b.mode
+    && a.createdBy === b.createdBy
+    && a.createdAt === b.createdAt
+    && sameValue(a.createdByAgent, b.createdByAgent)
+    && sameValue(a.visibleHumanMemberIds, b.visibleHumanMemberIds)
+    && sameValue(a.metadata, b.metadata)
+  );
+}
+
+function useProjectedLiveChannel(
+  channel: ChannelSnapshot | null,
+  source: LiveChannelSource | undefined,
+  sameMetadata: (a: ChannelSnapshot, b: ChannelSnapshot) => boolean,
+  projectInstance: (instance: AgentInstancePresence) => AgentInstancePresence,
+): LiveChannel | null {
   const held = useRef<{
     channel: ChannelSnapshot;
     humans: ReadonlyMap<string, HumanPresence>;
@@ -113,10 +143,11 @@ export function useChannelForComposer(channel: ChannelSnapshot | null,
     const prior = held.current?.channel.id === channel.id ? held.current : null;
     const rawHumans = live?.presence?.humans ?? channel.presence?.humans ?? new Map<string, HumanPresence>();
     const humans = prior && sameValue(prior.humans, rawHumans) ? prior.humans : rawHumans;
-    const rawInstances = new Map([...live?.presence?.instances ?? []]
-      .map(([id, instance]) => [id, composerInstance(instance)]));
+    const rawInstances = new Map(
+      [...live?.presence?.instances ?? []].map(([id, instance]) => [id, projectInstance(instance)]),
+    );
     const instances = prior && sameValue(prior.instances, rawInstances) ? prior.instances : rawInstances;
-    if (prior && prior.channel === channel && prior.humans === humans && prior.instances === instances) {
+    if (prior && sameMetadata(prior.channel, channel) && prior.humans === humans && prior.instances === instances) {
       return prior.view;
     }
     const view: LiveChannel = {
@@ -130,8 +161,52 @@ export function useChannelForComposer(channel: ChannelSnapshot | null,
     };
     held.current = { channel, humans, instances, view };
     return view;
-  }, [channel]);
+  }, [channel, projectInstance, sameMetadata]);
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
+}
+
+/**
+ * The Channel as the composer needs it: who is here and whether each Instance
+ * is busy, idle or offline, without live activity/intent/heartbeat updates.
+ * Streaming agent activity therefore never re-renders the editor while typing.
+ */
+export function useChannelForComposer(channel: ChannelSnapshot | null,
+  source?: LiveChannelSource): LiveChannel | null {
+  return useProjectedLiveChannel(channel, source, sameComposerChannelMetadata, composerInstance);
+}
+
+/**
+ * The Channel as the right-hand details rail needs it: live presence (including
+ * status, activity, intent, files, rest, goal, model, effort) and durable channel
+ * metadata/summary state, without waking synchronously on every incoming message's
+ * `lastMessage` / `messageCount` / `updatedAt` / `instance.lastSeenAt` bump.
+ */
+function sameDetailsChannelMetadata(
+  a: ChannelSnapshot | null | undefined,
+  b: ChannelSnapshot | null | undefined,
+): boolean {
+  if (!sameComposerChannelMetadata(a, b)) return false;
+  if (!a || !b) return a === b;
+  if (!sameValue(a.summarySource, b.summarySource)) return false;
+  if (!sameValue(a.contentAuthority, b.contentAuthority)) return false;
+  const aSummaryBehind = Boolean(
+    a.summarySource?.throughSequence && (a.historyHeadSequence ?? 0) > a.summarySource.throughSequence,
+  );
+  const bSummaryBehind = Boolean(
+    b.summarySource?.throughSequence && (b.historyHeadSequence ?? 0) > b.summarySource.throughSequence,
+  );
+  return aSummaryBehind === bSummaryBehind;
+}
+
+function detailsInstance(instance: AgentInstancePresence): AgentInstancePresence {
+  return instance.lastSeenAt === instance.connectedAt ? instance : { ...instance, lastSeenAt: instance.connectedAt };
+}
+
+export function useChannelForDetails(
+  channel: ChannelSnapshot | null,
+  source?: LiveChannelSource,
+): LiveChannel | null {
+  return useProjectedLiveChannel(channel, source, sameDetailsChannelMetadata, detailsInstance);
 }
 
 const senderIdentities: Identities = (live, prior) => {
@@ -201,9 +276,15 @@ export function useLiveChannelsSelection<T>(
   active = true,
 ): T {
   const store = useContext(RealtimeChannelsContext);
-  const held = useRef<{ has: boolean; channels: readonly LiveChannel[] | null; value: T }>({
+  const held = useRef<{
+    has: boolean;
+    channels: readonly LiveChannel[] | null;
+    select: ((channels: readonly LiveChannel[]) => T) | null;
+    value: T;
+  }>({
     has: false,
     channels: null,
+    select: null,
     value: undefined as T,
   });
   const subscribe = useCallback((notify: () => void) => (
@@ -212,13 +293,13 @@ export function useLiveChannelsSelection<T>(
   const snapshot = useCallback(() => {
     if (!active && held.current.has) return held.current.value;
     const channels = store ? store.getSnapshot() : NO_CHANNELS;
-    if (held.current.has && held.current.channels === channels) return held.current.value;
+    if (held.current.has && held.current.channels === channels && held.current.select === select) return held.current.value;
     const next = select(channels);
     if (held.current.has && equal(held.current.value, next)) {
-      held.current = { has: true, channels, value: held.current.value };
+      held.current = { has: true, channels, select, value: held.current.value };
       return held.current.value;
     }
-    held.current = { has: true, channels, value: next };
+    held.current = { has: true, channels, select, value: next };
     return next;
   }, [active, store, select, equal]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);

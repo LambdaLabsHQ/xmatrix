@@ -385,6 +385,8 @@ pub async fn cmd_channel_subscribe_wait<F, Fut>(
     channel_id: &str,
     url: &str,
     timeout: Duration,
+    under_anchor: Option<&str>,
+    after_anchor: Option<&str>,
 ) -> error::Result<()>
 where
     F: Fn() -> Fut,
@@ -407,7 +409,7 @@ where
         .unwrap_or(0);
     let mut baseline = baseline_fingerprint(&target, &recent);
     if let Subscribed::Completed(conclusion) =
-        cmd_channel_subscribe(hub_url, &token, channel_id, url).await?
+        cmd_channel_subscribe(hub_url, &token, channel_id, url, under_anchor, after_anchor).await?
     {
         return match conclusion.as_str() {
             "success" | "skipped" | "neutral" => Ok(()),

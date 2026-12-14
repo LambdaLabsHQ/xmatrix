@@ -3,7 +3,7 @@ import type { AuthUser } from "@/lib/auth-context";
 import type { ChannelMessage, LiveChannel, ObservabilityEvent } from "@xmatrix/protocol";
 import type { RealtimeChannels } from "./instance-store";
 import type { AppView } from "./workspace-shell-navigation";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { writeChannelReadCounts, writeChannelMentionClearedAt, latestChannelMentionTimestampMs, conversationViewOpen, latestSequence } from "./workspace-shell-modules";
 import { TIMELINE_BOTTOM_STICK_MS } from "./workspace-shell-constants";
 import { useChannelReadSync } from "./use-channel-read-sync";
@@ -11,6 +11,7 @@ import { useChannelReadSync } from "./use-channel-read-sync";
 export interface ShellReadStateContext {
   accessTokenRef: RefObject<string | undefined>;
   channelsRef: RefObject<LiveChannel[]>;
+  realtimeChannels: RealtimeChannels;
   eventsRef: RefObject<ObservabilityEvent[]>;
   noteReadStateAnswered: (channelId: string) => void;
   pendingChannelScrollRef: RefObject<{ channelId: string; } | null>;
@@ -27,16 +28,72 @@ export interface ShellReadStateContext {
   viewRef: RefObject<AppView>;
 }
 
+const READ_COUNTS_PERSIST_DEBOUNCE_MS = 400;
+
 /**
  * The reader's place in the open conversation: what has been read, mentions
  * seen, and the scroll the next landing asks for.
  */
 export function useShellReadState(ctx: ShellReadStateContext) {
   const {
-    accessTokenRef, channelsRef, eventsRef, noteReadStateAnswered, pendingChannelScrollRef, presentedHistory,
+    accessTokenRef, channelsRef, realtimeChannels, eventsRef, noteReadStateAnswered, pendingChannelScrollRef, presentedHistory,
     selectedChannelIdRef, setChannelMentionClearedAt, setChannelReadCounts, setChannels, timelineActiveRef,
     timelineBottomStickUntilRef, timelinePinnedToBottomRef, timelineScrollTopRef, user, viewRef,
   } = ctx;
+  const pendingReadCountsPersistRef = useRef<{
+    userId: string;
+    counts: Record<string, number>;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  const flushPendingReadCountsPersist = useCallback(() => {
+    const pending = pendingReadCountsPersistRef.current;
+    if (!pending) return;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    pendingReadCountsPersistRef.current = null;
+    writeChannelReadCounts(pending.userId, pending.counts);
+  }, []);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) flushPendingReadCountsPersist();
+    };
+    window.addEventListener("pagehide", flushPendingReadCountsPersist);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushPendingReadCountsPersist);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushPendingReadCountsPersist();
+    };
+  }, [flushPendingReadCountsPersist]);
+
+  const scheduleReadCountsPersist = useCallback((userId: string, next: Record<string, number>) => {
+    const pending = pendingReadCountsPersistRef.current;
+    if (pending && pending.userId !== userId) {
+      flushPendingReadCountsPersist();
+    }
+    const existing = pendingReadCountsPersistRef.current;
+    if (existing) {
+      existing.counts = next;
+      return;
+    }
+    const entry: {
+      userId: string;
+      counts: Record<string, number>;
+      timer: ReturnType<typeof setTimeout> | null;
+    } = {
+      userId,
+      counts: next,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      if (pendingReadCountsPersistRef.current !== entry) return;
+      pendingReadCountsPersistRef.current = null;
+      writeChannelReadCounts(entry.userId, entry.counts);
+    }, READ_COUNTS_PERSIST_DEBOUNCE_MS);
+    pendingReadCountsPersistRef.current = entry;
+  }, [flushPendingReadCountsPersist]);
+
   const updateChannelReadCounts = useCallback((
     updater: (current: Record<string, number>) => Record<string, number>
   ) => {
@@ -44,10 +101,10 @@ export function useShellReadState(ctx: ShellReadStateContext) {
     setChannelReadCounts((current) => {
       const next = updater(current);
       if (next === current) return current;
-      writeChannelReadCounts(user.id, next);
+      scheduleReadCountsPersist(user.id, next);
       return next;
     });
-  }, [setChannelReadCounts, user?.id]);
+  }, [scheduleReadCountsPersist, setChannelReadCounts, user?.id]);
 
   const updateChannelMentionClearedAt = useCallback((
     updater: (current: Record<string, number>) => Record<string, number>
@@ -96,6 +153,7 @@ export function useShellReadState(ctx: ShellReadStateContext) {
     accessTokenRef,
     userId: user?.id,
     channelsRef,
+    realtimeChannels,
     selectedChannelIdRef,
     timelineActiveRef,
     viewRef,

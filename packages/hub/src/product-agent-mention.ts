@@ -52,6 +52,7 @@ export interface ProductAgentMentionPort {
     channelId: string;
     agentName: string;
     channelInstanceId: number;
+    instanceId?: string;
   }): Promise<ProductRebornTarget | null>;
   /**
    * Reborn in a composite Space: the successor is a registration Run of the
@@ -78,10 +79,11 @@ export interface ProductAgentMentionPort {
     channelId: string;
     agentName: string;
     channelInstanceId: number;
+    instanceId?: string;
   }): Promise<ProductRebornTarget | null>;
-  /** Jev's decision on a zero-Agent live document block that summons nobody:
+  /** The decision on a zero-Agent live document block that summons nobody:
    * the harness and optional canonical declarative summon text, or none. */
-  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean }):
+  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true }):
     Promise<{ claimed: boolean; harness?: string; declaration?: string }>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
    * (`key` names it) rather than posted as a message. */
@@ -150,9 +152,12 @@ export async function orchestrateProductNewConversationStart(input: {
   const discussion = metadataString(channel.metadata, "fromPageId") ||
     (metadataString(channel.metadata, "fromChannelId") && metadataString(channel.metadata, "fromMessageId"));
   if (channel.metadata?.autoName !== true && !discussion) return {};
+  // Regular new conversations, discussions, and Chrome selections share one
+  // mechanical fast-reply path for human-authored settled prose.
+  const preferFastReply = input.authorKind === "user";
   try {
     const { harness, declaration } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
-      body: input.body, window: input.authorKind === "user" });
+      body: input.body, window: input.authorKind === "user", ...(preferFastReply ? { preferFastReply: true } : {}) });
     return harness ? { harness, ...(declaration ? { declaration } : {}) } : {};
   } catch (error) {
     const refused = registrationRefusalCode(error);

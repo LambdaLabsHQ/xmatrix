@@ -95,7 +95,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const send = await openWorkingAgentsSpace(page, space, history, "Document section 26:", {
     routeSocket: (target, onFrame) => routeHumanSocket(target, (frame, reply, connection) => {
       sent.push(frame as ClientFrame);
-      onFrame(frame, reply, connection);
+      onFrame?.(frame, reply, connection);
     }),
   });
 
@@ -135,10 +135,11 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     since: Date.now() - 45_000,
   });
 
-  // Desktop docks the Channel details drawer open by default and lets the viewer collapse/reopen it.
+  // Desktop permanently docks the Channel details rail on xl+ with no header toggle icon.
   const rail = page.locator(".app-details");
   await expect(rail).toBeVisible();
   await expect(rail).toHaveAttribute("data-details-drawer", "docked");
+  await expect(page.getByRole("button", { name: "Channel details" })).toHaveCount(0);
   const editorRow = rail.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`);
   await expect(editorRow).toBeVisible();
   await expect(editorRow).toContainText("正在改 · Section 3");
@@ -147,8 +148,6 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(waiterRow).toBeVisible();
   await expect(waiterRow).toHaveAttribute("data-waiting-on-viewer", "true");
   await expect(waiterRow).toContainText("在等你 · 批准发布");
-  await closeChannelDetails(page);
-  await expect(rail).toHaveCount(0);
 
   // Viewer stayed at the bottom (never auto-jumped!) and sees the off-viewport cursor showing who is doing what above.
   await expect(bottomRow).toBeVisible();
@@ -177,21 +176,32 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
 
-  // Once off-viewport blocks have measured their in-document X, further scrolling must keep pills horizontally steady.
-  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 420); });
-  await page.waitForTimeout(160);
-  const agentPillAfterFirstScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
-  expect(agentPillAfterFirstScroll).not.toBeNull();
-  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = el.scrollTop + 240; });
-  await page.waitForTimeout(160);
-  const agentPillAfterSecondScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
-  expect(agentPillAfterSecondScroll).not.toBeNull();
-  expect(Math.abs(agentPillAfterSecondScroll!.x - agentPillAfterFirstScroll!.x)).toBeLessThanOrEqual(1);
+  // The first scroll mounts more rows. Their throttled measurement can start
+  // a transform transition well after the scroll itself. Compare resting Xs.
+  const agentPill = aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`);
+  const settledPillXAfterScroll = async (delta: number) => {
+    await page.locator(".app-message-timeline").evaluate((el, dy) => { el.scrollTop += dy; }, delta);
+    let lastX: number | null = null;
+    await expect.poll(async () => {
+      const x = await agentPill.evaluate((pill) => {
+        const box = pill.getBoundingClientRect();
+        const moving = pill.getAnimations().some((a) => a instanceof CSSTransition && a.transitionProperty === "transform");
+        return moving || !box.width ? null : box.x;
+      });
+      const settled = x !== null && x === lastX;
+      lastX = x;
+      return settled;
+    }, { intervals: [160] }).toBe(true);
+    return lastX!;
+  };
+  const firstX = await settledPillXAfterScroll(-420);
+  const secondX = await settledPillXAfterScroll(240);
+  expect(Math.abs(secondX - firstX)).toBeLessThanOrEqual(1);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-offscreen-counter.png") });
 
   // 3. One click on the Agent's sliding edge avatar jumps directly to the old block being edited!
-  await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).click();
+  await agentPill.click();
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
   await expectInTimelineViewport(targetRow);
@@ -744,7 +754,7 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
     hostname: "devbox-1",
   };
   const baseChannel = baseSpace.channels[0]!;
-  const basePresence = (baseChannel.memberPresence as Record<string, Record<string, unknown>>)[baseAgent.id]!;
+  const basePresence = baseChannel.memberPresence[baseAgent.id]!;
   const space = {
     ...baseSpace,
     agents: [
@@ -1176,7 +1186,8 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
   const activeFlag = activeRow.locator('[data-working-cursor-flag="true"]');
   await expect(activeFlag).toBeVisible();
   await expect(activeFlag).toContainText(i0.label);
-  await expect(activeFlag).toContainText(/Thinking \d+s/);
+  // `working_presence` starts at `now - 65_000`, and the unified phase clock honors that authoritative origin.
+  await expect(activeFlag).toContainText(/Thinking 1m \d{2}s/);
   await expect(activeFlag.locator(".identity-avatar")).toHaveCount(1);
 
   const cjkRow = page.locator('[id="message:unify-cjk-block"]');
@@ -1347,7 +1358,10 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
     )).map((msg, idx) => ({ ...msg, sequence: idx + 3 })),
   ];
 
-  const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 24:");
+  // Opening focuses the active work. Move it above the viewport just as a reader would.
+  const send = await openWorkingAgentsSpace(page, space, history, history[0]!.body);
+  await page.getByRole("button", { name: "Jump to end" }).click();
+  await expectInTimelineViewport(page.locator('[id="message:offscreen-fill-24"]'));
   send({
     type: "working_presence",
     channelId: E2E_CHANNEL.id,
@@ -1551,6 +1565,24 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
   expect(minGap).toBeGreaterThanOrEqual(-1);
 });
 
+function emitWorkingPresence(
+  send: (frame: unknown) => void,
+  inst: { id: string; label: string },
+  blockId: string,
+  verb: string,
+): void {
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId,
+      verb,
+      since: Date.now(),
+    },
+  });
+}
+
 test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {
   const space = workingAgentsSpace(1, "glide", { focusedInstances: 1 });
   const agent = space.agents[0]!;
@@ -1568,6 +1600,24 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   const row2 = page.locator(`[data-timeline-row-id="message:${secondId}"]`);
   await expect(row1).toBeVisible();
   await expect(row2).toBeVisible();
+
+  // Cursor widgets must arrive non-editable. Rewriting that boundary
+  // when a flag mounts or changes state forces style work in the live editor.
+  const boundary = await page.evaluateHandle(() => {
+    const changes: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const el = record.target;
+        if (el instanceof HTMLElement && el.dataset.workingCursorCaret === "true") {
+          changes.push(el.dataset.cursorActorKey ?? "unknown");
+        }
+      }
+    });
+    observer.observe(document.querySelector(".app-message-timeline")!, {
+      subtree: true, attributes: true, attributeFilter: ["contenteditable"],
+    });
+    return { observer, changes };
+  });
 
   // Spy on Element.prototype.animate for collaborative cursors so we assert exact Web Animations FLIP invocations.
   await page.evaluate(() => {
@@ -1587,19 +1637,9 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
     };
   });
 
-  const sendPresence = (blockId: string, verb: string) =>
-    send({
-      type: "working_presence",
-      channelId: E2E_CHANNEL.id,
-      record: {
-        actor: { kind: "agent", id: inst.id, name: inst.label },
-        blockId,
-        verb,
-        since: Date.now(),
-      },
-    });
+  const sendPresence = (blockId: string, verb: string) => emitWorkingPresence(send, inst, blockId, verb);
 
-  // Anchor on Block 1 first (0ms immediate) -> transient reading focus selection ("思考框选") appears softly and clears cleanly on switch/expiry.
+  // The persistent cursor may already be on the second block when reading starts.
   sendPresence(firstId, "reading");
   const caret1 = row1.locator('[data-working-cursor-caret="true"]');
   const readingHighlight1 = row1.locator('[data-reading-selection="true"]');
@@ -1628,7 +1668,11 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
     };
   });
 
-  // Capture exact caret geometry and animation count while the reading highlight is visible.
+  // Measure the settled caret, not a frame of the initial glide from the previous host.
+  await expect.poll(() => caret1.evaluate(el => el.getAnimations().some(animation =>
+    animation.effect?.getTiming().duration === 260 && animation.playState === "running",
+  ))).toBe(false);
+  await expect(readingHighlight1.first()).toBeVisible();
   const beforeExpiry = await readCaretGeometry();
   expect(beforeExpiry.beforeSecondSentence).toBe(true);
 
@@ -1652,10 +1696,18 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   await expect(caret1).toHaveCount(0);
   await expect(row2.locator('[data-reading-selection="true"]')).toHaveCount(0);
 
+  await expect(caret2).toHaveAttribute("contenteditable", "false");
+  await expect(caret2).toHaveAttribute("data-inline-caret-flag", "true");
+  expect(await boundary.evaluate(({ observer, changes }) => {
+    observer.disconnect();
+    return changes;
+  })).toEqual([]);
+  await boundary.dispose();
+
   const normalLog = await page.evaluate(() => (
     (window as unknown as { __cursorAnimLog?: Array<{ actorKey: string | null; duration: number | null; keyframes: Array<{ transform?: string }> }> }).__cursorAnimLog ?? []
   ));
-  expect(normalLog.length).toBeGreaterThanOrEqual(1);
+  expect(normalLog.length).toBe(beforeExpiry.animCount + 1);
   const crossBlockAnim = normalLog[normalLog.length - 1]!;
   expect(crossBlockAnim.actorKey).toBe(`agent:${inst.id}`);
   expect(crossBlockAnim.duration).toBe(260);
@@ -1690,8 +1742,66 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   expect(reducedState.transform).toBe("none");
 });
 
+test("consecutive cursor glides still cancel cleanly when the user scrolls", async ({ page }) => {
+  const space = workingAgentsSpace(1, "glide-scroll", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const history = channelHistory(20, "glide-scroll", (row) => (
+    `Paragraph ${row}: consecutive cursor glide scroll-cancellation verification copy for row ${row}.`
+  ));
+  const idA = history[17]!.messageId;
+  const idB = history[18]!.messageId;
+  const idC = history[19]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Paragraph 20:");
+  const rowA = page.locator(`[data-timeline-row-id="message:${idA}"]`);
+  const rowB = page.locator(`[data-timeline-row-id="message:${idB}"]`);
+  const rowC = page.locator(`[data-timeline-row-id="message:${idC}"]`);
+  await expect(rowA).toBeVisible();
+  await expect(rowB).toBeVisible();
+  await expect(rowC).toBeVisible();
+
+  const sendPresence = (blockId: string, verb: string) => emitWorkingPresence(send, inst, blockId, verb);
+
+  // Establish baseline anchor on row A.
+  sendPresence(idA, "writing");
+  await expect(rowA.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await page.waitForTimeout(350);
+
+  // Move A -> B (starts glide #1), then immediately B -> C (cancels glide #1, starts glide #2).
+  sendPresence(idB, "writing");
+  await expect(rowB.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await page.waitForTimeout(20);
+  sendPresence(idC, "writing");
+  const caretC = rowC.locator('[data-working-cursor-caret="true"]');
+  await expect(caretC).toBeVisible();
+
+  // Wait one tick so glide #1's async cancel event has had a chance to fire, then scroll 28px.
+  await page.waitForTimeout(30);
+  await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".app-message-timeline");
+    if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollTop - 28);
+  });
+
+  // Glide #2's scroll listener must remain intact and cancel the glide immediately on scroll.
+  await expect.poll(() => caretC.evaluate((el) =>
+    el.getAnimations().some((anim) => anim.effect?.getTiming().duration === 260 && anim.playState === "running"),
+  )).toBe(false);
+});
+
+// Scrolling cancels the cross-block glide. Compare the edge flag with its
+// destination in the prose, not a transient x partway through that glide.
+async function settledInlineFlagBox(flag: Locator) {
+  await expect(flag).toBeVisible();
+  await expect.poll(() => flag.evaluate((el) => {
+    const caret = el.closest('[data-working-cursor-caret="true"]');
+    return caret && getComputedStyle(caret).transform;
+  })).toBe("none");
+  return flag.boundingBox();
+}
+
 test("off-viewport cursors keep the exact horizontal X coordinate they have on screen and never drift on scroll", async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.setViewportSize({ width: 1680, height: 860 });
   const space = workingAgentsSpace(2, "alignx", { focusedInstances: 2 });
   const inst1 = space.agents[0]!.instances[0]!;
   const inst2 = space.agents[1]!.instances[0]!;
@@ -1722,8 +1832,7 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
   sendPresence(inst2, bottomTargetId, "长行对齐");
   const bottomRow = page.locator(`[id="message:${bottomTargetId}"]`);
   const bottomInlineFlag = bottomRow.locator('[data-working-cursor-flag="true"]');
-  await expect(bottomInlineFlag).toBeVisible();
-  const bottomOnscreenBox = await bottomInlineFlag.boundingBox();
+  const bottomOnscreenBox = await settledInlineFlagBox(bottomInlineFlag);
   expect(bottomOnscreenBox).not.toBeNull();
   const bottomRowContentLeft = await bottomRow.evaluate((el) => {
     const row = el.querySelector<HTMLElement>(".app-message-row") ?? el;
@@ -1744,8 +1853,7 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
   sendPresence(inst1, topTargetId, "短行对齐");
   const topRow = page.locator(`[id="message:${topTargetId}"]`);
   const topInlineFlag = topRow.locator('[data-working-cursor-flag="true"]');
-  await expect(topInlineFlag).toBeVisible();
-  const topOnscreenBox = await topInlineFlag.boundingBox();
+  const topOnscreenBox = await settledInlineFlagBox(topInlineFlag);
   expect(topOnscreenBox).not.toBeNull();
   expect(topOnscreenBox!.x).toBeLessThan(bottomOnscreenBox!.x - 100);
 
@@ -1969,10 +2077,15 @@ test("clicking an offscreen cursor pill scrolls directly to the cursor inside a 
   await expect(commentTargetCaret).toBeVisible();
   await expectInTimelineViewport(commentTargetCaret);
 
-  // 2. Scroll to the TOP of the tall diff block so the tall block itself is partially on screen,
-  // while tallAgent's cursor at the bottom of that same tall block sits offscreen below.
+  // 2. Scroll to the TOP of the tall diff block (expanding its long-code fold if collapsed by default)
+  // so the tall block itself is partially on screen while tallAgent's cursor at the bottom sits offscreen below.
   const scrollRoot = page.locator(".app-message-timeline");
-  await page.locator(`[id="message:${tallRow.messageId}"]`).scrollIntoViewIfNeeded();
+  const tallRowLocator = page.locator(`[id="message:${tallRow.messageId}"]`);
+  await tallRowLocator.scrollIntoViewIfNeeded();
+  const expandCodeBtn = tallRowLocator.getByRole("button", { name: /Show all \d+ lines/i });
+  if (await expandCodeBtn.isVisible().catch(() => false)) {
+    await expandCodeBtn.click();
+  }
   await scrollRoot.evaluate((root, id) => {
     const row = document.getElementById(`message:${id}`);
     if (!row) return;

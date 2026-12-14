@@ -1,4 +1,5 @@
 import { recordCommandResult } from "./command-result";
+import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -6,12 +7,13 @@ import { registrationLaunchContextReader, registrationLaunchPreviewContextReader
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
 import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
-import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
+import type { AutoLaunchTags, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
 import {
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
   PostgresSpacePlacementDirectory, PostgresRuntimeRepository, RegistrationAccessError, type AuthorityDatabase,
   PostgresFirstMessageLaunchChoiceRepository, PostgresMessageAskRepository, PostgresMessageRepository, MACHINE_OFFLINE_REST_REASON,
+  type ReusableChannelInstanceMatch, type ReusableInstanceTarget, type ReusableMessageSelection,
 } from "@xmatrix/db";
 import { postgresProductMessage } from "./postgres-message-authority";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
@@ -41,9 +43,16 @@ async function spaceLaunchRepository(input: { database: AuthorityDatabase; direc
   if (placement.state !== "active" || placement.spaceId !== input.spaceId) {
     throw new RegistrationAccessError("registration_placement_unavailable", 503);
   }
-  return { placement, repository: new PostgresRegistrationLaunchRepository(input.database, input.directory, {
+  return { placement, repository: registrationLaunchRepositoryForPlacement(input, placement) };
+}
+
+function registrationLaunchRepositoryForPlacement(
+  input: { database: AuthorityDatabase; directory: AuthorityDatabase; env?: AppConnectorEnv },
+  placement: { spaceId: string; shardId: string; placementEpoch: number },
+) {
+  return new PostgresRegistrationLaunchRepository(input.database, input.directory, {
     spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    input.env ? registrationRepositoryCatalog(input.env, input.database, placement.spaceId) : undefined) };
+    input.env ? registrationRepositoryCatalog(input.env, input.database, placement.spaceId) : undefined);
 }
 
 /** Jev for one launch decision, in the Space its Channel is placed in. */
@@ -101,6 +110,8 @@ export async function executeRegistrationLaunchDispatch(input: {
   commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; body: string;
   /** "Start" on one summon its send did not launch. */
   forceMention?: string;
+  /** Instance IDs already attempted for reuse on this message (skipped on fallback). */
+  excludeReuseInstanceIds?: ReadonlySet<string>;
 }) {
   const timing = launchStageTiming(input.env as PostgresObservabilityEnv | undefined);
   const { placement, repository } = await channelLaunchRepository(input);
@@ -307,7 +318,7 @@ export function formatAutoSummonDeclaration(selection: SpaceLaunchPreviewSelecti
  * Unified declarative auto-summon for live-document Channels:
  * - Guards against half-finished drafts (`isAutoSummonCandidateBody`).
  * - Skips Channels that already have an Agent instance or a prior auto-summon.
- * - Evaluates Jev immediately with zero countdown window; ordinary conversation
+ * - Selects a reply immediately with zero countdown window; ordinary conversation
  *   leaves no tombstone so subsequent edits or follow-up blocks can re-evaluate.
  * - Atomically claims the Channel's single auto-summon and returns the full
  *   declarative summon expression (`@<harness> machine:… model:… effort:… repo:…`)
@@ -323,20 +334,41 @@ export async function executeChannelAutoSummon(input: {
   channelId: string;
   messageId: string;
   body: string;
+  preferFastReply?: true;
   claimed?: () => Promise<void>;
 }): Promise<FirstMessageDecision> {
   if (!isAutoSummonCandidateBody(input.body)) return { claimed: false };
-  const { placement, repository } = await channelLaunchRepository(input);
+  const preSession = typeof input.database.openSession === "function" ? input.database.openSession() : undefined;
+  const preDirSession = input.directory === input.database
+    ? preSession
+    : typeof input.directory.openSession === "function" ? input.directory.openSession() : undefined;
+  const preDb = preSession ?? input.database;
+  const preDir = preDirSession ?? input.directory;
+  let placement: Awaited<ReturnType<typeof channelLaunchRepository>>["placement"];
+  try {
+    ({ placement } = await channelLaunchRepository({ database: preDb, directory: preDir, commandId: input.commandId, channelId: input.channelId }));
+    const choices = new PostgresFirstMessageLaunchChoiceRepository(preDb, {
+      spaceId: placement.spaceId,
+      shardId: placement.shardId,
+      placementEpoch: placement.placementEpoch,
+    });
+    const eligible = await choices.isChannelEligibleForAutoSummon({
+      requestId: `${input.commandId}:eligible`.slice(0, 200),
+      channelId: input.channelId,
+    });
+    if (!eligible) return { claimed: false };
+  } finally {
+    await Promise.allSettled([
+      preSession?.close(),
+      preDirSession && preDirSession !== preSession ? preDirSession.close() : undefined,
+    ]);
+  }
+  const repository = registrationLaunchRepositoryForPlacement(input, placement);
   const choices = new PostgresFirstMessageLaunchChoiceRepository(input.database, {
     spaceId: placement.spaceId,
     shardId: placement.shardId,
     placementEpoch: placement.placementEpoch,
   });
-  const eligible = await choices.isChannelEligibleForAutoSummon({
-    requestId: `${input.commandId}:eligible`.slice(0, 200),
-    channelId: input.channelId,
-  });
-  if (!eligible) return { claimed: false };
   const reader = registrationLaunchPreviewContextReader({
     database: input.database,
     spaceId: placement.spaceId,
@@ -347,7 +379,8 @@ export async function executeChannelAutoSummon(input: {
   let selection: SpaceLaunchPreviewSelection;
   try {
     selection = await repository.previewLaunch(
-      { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1 },
+      { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1,
+        ...(input.preferFastReply ? { preferFastReply: true } : {}) },
       choose,
     );
   } catch (error) {
@@ -357,6 +390,7 @@ export async function executeChannelAutoSummon(input: {
     throw error;
   }
   const { claimed } = await choices.claimChannelAutoSummon({
+    body: input.body,
     requestId: `${input.commandId}:claim`.slice(0, 200),
     channelId: input.channelId,
     messageId: input.messageId,
@@ -640,16 +674,17 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
 /** Jev decides whether a zero-Agent live document asks for an Agent and claims
  * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
-  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean;
-}) {
-  const evaluatorFor = jevEvaluator(env, { feature: "start_intent", actorUserId: input.actorUserId,
-    channelId: input.channelId, sourceMessageId: input.commandId, invocationId: input.commandId });
+  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
+}, dependencies?: { evaluator?: typeof jevEvaluator; execute?: typeof executeChannelAutoSummon; placement?: typeof runtimePlacement }) {
+  const evaluatorFor = (dependencies?.evaluator ?? jevEvaluator)(env, { feature: "start_intent", actorUserId: input.actorUserId,
+    channelId: input.channelId, sourceMessageId: input.messageId, invocationId: input.commandId });
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
   // The request deciding this may end before its summon does (a background
   // budget runs out); the coordinator then finishes it once it is due.
-  return executeChannelAutoSummon({ ...runtimePlacement(env), env, evaluatorFor,
+  return (dependencies?.execute ?? executeChannelAutoSummon)({ ...(dependencies?.placement ?? runtimePlacement)(env), env, evaluatorFor,
     commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
     messageId: input.messageId, body: input.body,
+    ...(input.preferFastReply ? { preferFastReply: true } : {}),
     claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
       console.warn("First message summon handover failed", { channelId: input.channelId, messageId: input.messageId,
         error: error instanceof Error ? error.message : String(error) })) });
@@ -678,6 +713,24 @@ export async function readFirstMessageBody(env: Env, input: { channelId: string;
   if (message?.messageId !== input.messageId || typeof message.body !== "string") return undefined;
   const from = message.from as { kind?: unknown } | undefined;
   return { body: message.body, authorKind: from?.kind === "agent" ? "agent" as const : "user" as const };
+}
+
+/** Hub-side lookup for an existing eligible live or resting Agent Instance in a Channel. */
+export async function findReusableChannelInstance(env: Env, input: {
+  commandId: string;
+  channelId: string;
+  actorUserId: string;
+  policy: LaunchReusePolicy;
+  target?: ReusableInstanceTarget;
+  tags?: AutoLaunchTags;
+  excludeInstanceIds?: ReadonlySet<string>;
+}): Promise<ReusableChannelInstanceMatch | undefined> {
+  const { repository } = await channelLaunchRepository({
+    ...runtimePlacement(env),
+    commandId: input.commandId,
+    channelId: input.channelId,
+  });
+  return repository.findReusableInstance(input);
 }
 
 /** Hub-side caller for any-input launches; wakes the daemon after the durable prepare. */
@@ -811,6 +864,8 @@ export async function executeRegistrationUsageLimitHold(input: {
 interface MessageLaunch {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string;
   commandId: string; forceMention?: string; allowedSummonTexts?: readonly string[];
+  onlySelectionIndex?: number;
+  excludeReuseInstanceIds?: ReadonlySet<string>;
 }
 
 export interface ResolvedBirthplaceLaunchConditions {
@@ -831,6 +886,7 @@ export interface PreparedMessageLaunch {
 interface MessageLaunchResult {
   selectionCount?: number; shardId?: string;
   prepared?: PreparedMessageLaunch[];
+  reused?: ReusableMessageSelection[];
   rejected?: MessageLaunchRejection[];
 }
 
@@ -842,6 +898,11 @@ export interface MessageLaunchRejection { code: string; sourceMention?: string; 
 type MessageLaunchDependencies = {
   launch?: (input: MessageLaunch) => Promise<MessageLaunchResult>;
   refreshQuota?: (input: { env: Env; channelId: string; actorUserId: string }) => Promise<unknown>;
+  dispatchPrepared?: typeof dispatchPreparedAgentLaunches;
+  readReuseEnvelope?: typeof readCommittedMessageForReuse;
+  deliverLiveReuse?: typeof deliverTargetedAgentWorkMessage;
+  wakeRestingReuse?: typeof wakeRestingInstances;
+  recordReuseResult?: typeof recordCommandResult;
 };
 
 /** The registration dispatch for one stored message, with Jev when it is configured. */
@@ -852,20 +913,177 @@ function launchFromMessage(input: MessageLaunch): Promise<MessageLaunchResult> {
       channelId: input.channelId, sourceMessageId: messageId, invocationId: input.commandId }) });
 }
 
+/** Reads the committed product message envelope once for targeted live reuse delivery. */
+async function readCommittedMessageForReuse(env: Env, input: {
+  channelId: string;
+  messageId: string;
+  actorUserId: string;
+  commandId: string;
+}): Promise<{ sequence: number; from: Record<string, unknown>; sentAt: string } | undefined> {
+  const { database, directory } = runtimePlacement(env);
+  const { placement } = await channelLaunchRepository({
+    database,
+    directory,
+    commandId: `${input.commandId}:reuse-read`.slice(0, 200),
+    channelId: input.channelId,
+  });
+  const page = await new PostgresMessageRepository(database).history({
+    requestId: `${input.commandId}:reuse-read`.slice(0, 200),
+    spaceId: placement.spaceId,
+    principal: { kind: "user", id: input.actorUserId },
+    channelId: input.channelId,
+    limit: 25,
+  });
+  const found = page.messages.map(postgresProductMessage).find(item => item.messageId === input.messageId);
+  if (!found || typeof found.sequence !== "number" || !found.from || typeof found.from !== "object") return undefined;
+  return {
+    sequence: found.sequence,
+    from: found.from as Record<string, unknown>,
+    sentAt: typeof found.sentAt === "string" ? found.sentAt : new Date().toISOString(),
+  };
+}
+
 /** One registration dispatch from a stored message, then the daemon wake for
- * whatever it prepared. */
+ * whatever it prepared, plus targeted delivery/wake for any reused instances. */
 async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLaunchDependencies) {
-  const result = await (dependencies.launch ?? launchFromMessage)(input);
+  const runLaunch = dependencies.launch ?? launchFromMessage;
+  const dispatchPrepared = dependencies.dispatchPrepared ?? dispatchPreparedAgentLaunches;
+  const readEnvelope = dependencies.readReuseEnvelope ?? readCommittedMessageForReuse;
+  const deliverLive = dependencies.deliverLiveReuse ?? deliverTargetedAgentWorkMessage;
+  const wakeResting = dependencies.wakeRestingReuse ?? wakeRestingInstances;
+  const recordReuse = dependencies.recordReuseResult ?? recordCommandResult;
+
+  const result = await runLaunch(input);
   const prepared = Array.isArray(result.prepared) ? result.prepared.filter(item => typeof item.launchId === "string") : [];
+  const reused = Array.isArray(result.reused) ? result.reused : [];
+  const rejected = Array.isArray(result.rejected) ? [...result.rejected] : [];
   if (prepared.length) {
-    await dispatchPreparedAgentLaunches({
+    await dispatchPrepared({
       env: input.env,
       channelId: input.channelId, launchIds: prepared.map(item => item.launchId),
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });
   }
-  return { prepared, selectionCount: Number(result.selectionCount) || 0,
-    rejected: Array.isArray(result.rejected) ? result.rejected : [] };
+  const confirmedReused: Array<ReusableMessageSelection & { mode: "live" | "resting" }> = [];
+  if (reused.length) {
+    let envelope: { sequence: number; from: Record<string, unknown>; sentAt: string } | undefined;
+    let envelopeLoaded = false;
+    const ensureEnvelope = async () => {
+      if (!envelopeLoaded) {
+        envelopeLoaded = true;
+        envelope = await readEnvelope(input.env, {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          actorUserId: input.actorUserId,
+          commandId: input.commandId,
+        }).catch(() => undefined);
+      }
+      return envelope;
+    };
+    const deliverOrWake = async (entry: ReusableMessageSelection): Promise<"live" | "resting" | undefined> => {
+      if (entry.mode === "live") {
+        const committed = await ensureEnvelope();
+        if (committed) {
+          const { delivered } = await deliverLive(input.env, {
+            channelId: input.channelId,
+            messageId: input.messageId,
+            sequence: committed.sequence,
+            body: input.body,
+            from: committed.from,
+            sentAt: committed.sentAt,
+            instanceId: entry.instanceId,
+            ownerUserId: entry.ownerUserId,
+          });
+          if (delivered) return "live";
+        }
+      }
+      const wake = await wakeResting(input.env, {
+        commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}:${entry.instanceId}`.slice(0, 200),
+        channelId: input.channelId,
+        sourceMessageId: input.messageId,
+        targetInstanceId: entry.instanceId,
+        prompt: input.body,
+        actorUserId: input.actorUserId,
+      });
+      return wake.woken.length > 0 ? "resting" : undefined;
+    };
+
+    const failedSelections: ReusableMessageSelection[] = [];
+    const attemptedIds = new Set<string>(input.excludeReuseInstanceIds);
+    for (const entry of reused) {
+      attemptedIds.add(entry.instanceId);
+      const deliveredMode = await deliverOrWake(entry);
+      if (deliveredMode) {
+        confirmedReused.push({ ...entry, mode: deliveredMode });
+      } else {
+        failedSelections.push(entry);
+      }
+    }
+    // If a matched instance could neither accept live delivery nor wake (e.g.,
+    // resting on an offline machine or stopped mid-race), retry that selection
+    // excluding already-tried instances so it can reuse another eligible instance
+    // or fall back to a fresh launch.
+    if (failedSelections.length > 0 && input.excludeReuseInstanceIds === undefined) {
+      for (const failed of failedSelections) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const fallback = await runLaunch({
+            ...input,
+            onlySelectionIndex: failed.selectionIndex,
+            excludeReuseInstanceIds: new Set(attemptedIds),
+          });
+          const fallbackPrepared = Array.isArray(fallback.prepared)
+            ? fallback.prepared.filter(item => typeof item.launchId === "string")
+            : [];
+          if (fallbackPrepared.length) {
+            prepared.push(...fallbackPrepared);
+            await dispatchPrepared({
+              env: input.env,
+              channelId: input.channelId,
+              launchIds: fallbackPrepared.map(item => item.launchId),
+              ...(typeof fallback.shardId === "string" ? { shardId: fallback.shardId } : {}),
+            });
+            break;
+          }
+          const fallbackReused = Array.isArray(fallback.reused) ? fallback.reused[0] : undefined;
+          if (fallbackReused && !attemptedIds.has(fallbackReused.instanceId)) {
+            attemptedIds.add(fallbackReused.instanceId);
+            const deliveredMode = await deliverOrWake(fallbackReused);
+            if (deliveredMode) {
+              confirmedReused.push({ ...fallbackReused, mode: deliveredMode });
+              break;
+            }
+            continue;
+          }
+          if (Array.isArray(fallback.rejected) && fallback.rejected.length) {
+            rejected.push(...fallback.rejected);
+          }
+          break;
+        }
+      }
+    }
+    if (confirmedReused.length) {
+      await recordReuse(input.env, {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        key: "reuse",
+        entry: {
+          reusedInstances: confirmedReused.map(entry => ({
+            sourceMention: entry.sourceMention,
+            instanceId: entry.instanceId,
+            agentName: entry.agentName,
+            ...(entry.harness ? { harness: entry.harness } : {}),
+            channelInstanceId: String(entry.channelInstanceId),
+            mode: entry.mode,
+          })),
+        },
+      }).catch((error: unknown) => console.warn("Reused instance result was not recorded", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+  }
+  return { prepared, reused: confirmedReused, selectionCount: Number(result.selectionCount) || 0, rejected };
 }
 
 /**

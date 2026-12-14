@@ -15,7 +15,7 @@ async function openAsPhoneApp(page: Page, options: { inPlace: boolean; answerSta
     shell.__authorizeRequests = [];
     shell.xmatrixDesktop = {
       client, platform: client === "ios" ? "ios" : "darwin",
-      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "1.0.600" }),
+      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "5.1.5" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: false }),
@@ -44,6 +44,9 @@ async function openAsPhoneApp(page: Page, options: { inPlace: boolean; answerSta
       } : {}),
     };
   }, options);
+  await page.route(/\/api\/(?:xmatrix\/)?client-compatibility(?:\?.*)?$/u, route => route.fulfill({
+    json: { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: "https://xmatrix.page/download" },
+  }));
   await page.route("**/api/auth/get-session", route => route.fulfill({ json: null }));
   await page.route("**/api/xmatrix/native-session", route => route.request().method() === "GET"
     ? route.fulfill({ json: { session: null } })
@@ -125,6 +128,43 @@ for (const newAccount of [false, true]) {
     // Only the page that started the sign-in holds the verifier its challenge was made from.
     expect(createHash("sha256").update(redeemed[0].codeVerifier).digest("base64url"))
       .toBe(start.searchParams.get("code_challenge"));
+  });
+}
+
+test("desktop retries a lost sign-in response without reopening Google", async ({ page }) => {
+  await openAsPhoneApp(page, { inPlace: true, client: "desktop", answerState: "same" });
+  const attempts: string[] = [];
+  await page.route("**/api/xmatrix/app-sign-in/token", async route => {
+    attempts.push(route.request().postData() ?? "");
+    if (attempts.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ json: signedIn });
+  });
+  const providers: string[] = [];
+  await page.exposeFunction("__noteAuthorize", (url: string) => {
+    const provider = new URL(url).searchParams.get("provider");
+    if (provider) providers.push(provider);
+  });
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await page.waitForURL(/\/app/u);
+  expect(providers).toEqual(["google"]);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toBe(attempts[0]);
+});
+
+for (const failure of ["offline", "refused"] as const) {
+  test(`desktop stops the sign-in exchange when ${failure}`, async ({ page }) => {
+    await openAsPhoneApp(page, { inPlace: true, client: "desktop", answerState: "same" });
+    let attempts = 0;
+    await page.route("**/api/xmatrix/app-sign-in/token", async route => {
+      attempts++;
+      if (failure === "offline") return route.abort("connectionreset");
+      await route.fulfill({ status: 400, json: { code: "invalid_grant", error: "Start the sign-in again." } });
+    });
+    await page.goto("/login");
+    await page.getByRole("button", { name: "Continue with Google" }).click();
+    await expect(page.getByText(/Couldn't sign you in/u)).toBeVisible();
+    expect(attempts).toBe(failure === "offline" ? 3 : 1);
   });
 }
 

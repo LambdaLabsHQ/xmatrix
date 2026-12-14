@@ -1,0 +1,3 @@
+- **Dual `.sh` / `.page` workspace and auth trust.** Trusts `xmatrix.page`, `www.xmatrix.page`, and `auth.xmatrix.page` alongside the legacy `xmatrix.sh` and `xmatrix-hub.xmatrix.sh` origins for workspace navigation and browser sign-in, ensuring seamless continuity across the upcoming App domain migration.
+- **Updated `xmatrix.page` links.** Routes Desktop documentation, manual download, and update release-notes links to `https://xmatrix.page`.
+- **Signed macOS and Windows installers.** Publishes signed and notarized Desktop builds bundled with the aligned `5.1.1` CLI.

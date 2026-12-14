@@ -403,10 +403,13 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
       .filter(decl => decl.parsed.conditions.length > 0 && !handoffs.some(span => decl.start >= span.start && decl.start < span.end))
       .map(decl => {
         const harness = decl.parsed.tags.harness ?? agentPresetForLauncher(decl.agent)?.id;
+        const face: FaceOf = harness
+          ? { kind: "agent", name: harness, harness }
+          : (index?.byToken.get(decl.agent.toLowerCase())?.face ?? { kind: "agent", name: decl.agent });
         return {
           start: decl.start, end: decl.end, kind: "summon" as const,
           ...(decl.parsed.error ? { invalid: true } : {}),
-          ...(harness ? { face: { kind: "agent" as const, name: harness, harness } } : {}),
+          face,
         };
       }),
   ];

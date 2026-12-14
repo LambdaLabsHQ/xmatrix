@@ -16,17 +16,14 @@
  * against. Neither forces the memoized markdown body to re-render.
  */
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, memo, use, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { CommandNotice } from "./command-notices";
-import { parseAgentInterruptInvocation, parseAgentStopInvocation, type AgentControlInvocation, type ChannelMentionReadStatus, type CommandResultInterrupt, type ConnectorInvocation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop } from "@xmatrix/protocol";
+import type { ConnectorInvocation, FaceOf, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_CHIP_SELF_CLASS,
-  MentionChipFace,
+  MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import {
@@ -45,15 +42,30 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
   MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
-import { handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
+import { addressedAgentFace, handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
-import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision, type NonOperationalMentionRange } from "@xmatrix/protocol";
+import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { PageReferenceRichText } from "./page-reference-chip";
-import { NornInstanceInvocationChip, type NornInstanceDelivery } from "./norn-instance-invocation-chip";
+import { NornInstanceInvocationChip } from "./norn-instance-invocation-chip";
 import { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
+import {
+  buildMentionReadMessageScope,
+  buildMessageInteractionRecords,
+  type MentionReadMessageScope,
+} from "./mention-invocation-scope";
+import {
+  LiveBlockChipActionsProvider,
+  useLiveBlockChipActions,
+} from "./invocation-inspector-context";
+import { invocationSpanTargetSummary } from "./live-block-invocation-spans";
 export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
+export {
+  buildMentionReadMessageScope,
+  type BuildMentionReadMessageScopeInput,
+  type MentionReadMessageScope,
+} from "./mention-invocation-scope";
 
 export type MentionReadChannelScope = {
   index: MentionReadIndex | null;
@@ -64,43 +76,74 @@ export type MentionReadChannelScope = {
   machineOfflineSubjectIds?: ReadonlySet<string>;
 };
 
-export type MentionReadMessageScope = {
-  sequence?: number;
-  launches?: readonly SerializedAgentLaunch[];
-  /** Receipts for this message's stop command. Present only when this message is allowed to show one. */
-  stops?: readonly SerializedAgentStop[];
-  /** False while the invocation query has not answered. Absent hides the stop chip. */
-  stopReceiptsLoaded?: boolean;
-  rejections?: readonly SerializedAgentInvocationRejection[];
-  /** The model and effort statements this message is. Absent on a quote of it. */
-  controls?: readonly AgentControlInvocation[];
-  /** Hub receipts for this message's command, drawn on it instead of as rows. */
-  notices?: readonly CommandNotice[];
-  /** Live Instances whose running turn this message's `@` interrupted. */
-  interrupts?: readonly CommandResultInterrupt[];
-  continuations?: readonly import("@xmatrix/protocol").SerializedAgentContinuation[];
-  executions?: readonly import("@xmatrix/protocol").SerializedAgentMessageExecution[];
-  nornDelivery?: NornInstanceDelivery;
-  sourceBody?: string;
-  nonOperationalRanges?: readonly NonOperationalMentionRange[];
-  launchStatusUnavailable?: boolean;
-  onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
-  /** Present only for the message's author: start a summon its send only mentioned. */
-  onLaunchAnyway?: (sourceMention: string) => Promise<void>;
-  /** Present only for the message's author: send the next step of a refused command. */
-  onRunCommand?: (body: string) => Promise<void>;
-  /** When the message was sent, so a fresh summon can show it starting. */
-  sentAt?: string;
-  statuses?: readonly ChannelMentionReadStatus[];
-};
+export interface ChannelBlockInvocationSource {
+  /** Builds the authoritative `MentionReadMessageScope` for an edited/bound block in this Channel. */
+  readonly resolveScope: (input: {
+    readonly blockId: string | null;
+    readonly body: string;
+    readonly nonOperationalRanges: MentionReadMessageScope["nonOperationalRanges"];
+    readonly localLandedAt?: string;
+  }) => MentionReadMessageScope | null;
+}
 
-/** True while a just-sent summon is within its starting window; flips off on its own. */
-function useSummonStarting(sentAt: string | undefined): boolean {
-  const [now, setNow] = useState(() => Date.now());
+const ChannelBlockInvocationContext = createContext<ChannelBlockInvocationSource | null>(null);
+
+export function ChannelBlockInvocationProvider({
+  source,
+  children,
+}: {
+  source: ChannelBlockInvocationSource;
+  children: ReactNode;
+}) {
+  return (
+    <ChannelBlockInvocationContext.Provider value={source}>
+      {children}
+    </ChannelBlockInvocationContext.Provider>
+  );
+}
+
+/**
+ * Resolves the authoritative `MentionReadMessageScope` for a `LiveBlockEditor`
+ * from the surrounding Channel timeline's single invocation query, falling back
+ * to a local `summonSentAt` scope during the brief pre-bind window right after Enter.
+ */
+export function useChannelBlockInvocationScope(
+  blockId: string | null,
+  body: string,
+  localLandedAt?: string,
+): MentionReadMessageScope | null {
+  // Only bodies that can draw invocation spans need the timeline's live
+  // launch receipts. React re-subscribes on the first typed or remote @.
+  const hasMention = /[@＠]/u.test(body);
+  const source = hasMention ? use(ChannelBlockInvocationContext) : null;
+  // Receipt updates can replace the context without changing the Markdown.
+  const needsRanges = hasMention && Boolean(blockId || localLandedAt);
+  const nonOperationalRanges = useMemo(
+    () => needsRanges ? nonOperationalMentionRanges(body) : undefined,
+    [body, needsRanges],
+  );
+  return useMemo(() => {
+    if (!hasMention) return null;
+    if (source) {
+      return source.resolveScope({ blockId, body, nonOperationalRanges, localLandedAt });
+    }
+    if (!localLandedAt) return null;
+    return buildMentionReadMessageScope({
+      displayBody: body,
+      nonOperationalRanges,
+      localLandedAt,
+    });
+  }, [hasMention, source, blockId, body, nonOperationalRanges, localLandedAt]);
+}
+
+/** True while a just-sent or just-landed summon is within its starting window; flips off on its own. */
+export function useSummonStarting(sentAt: string | undefined): boolean {
+  const [tick, setTick] = useState(() => Date.now());
+  const now = sentAt ? Math.max(tick, Date.now()) : tick;
   const until = summonStartingUntil(sentAt, now);
   useEffect(() => {
     if (until === undefined) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()) + 50);
+    const timer = setTimeout(() => setTick(Date.now()), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [until]);
   return until !== undefined;
@@ -134,8 +177,8 @@ type ResolvedMentionReadMessageScope = MentionReadMessageScope & {
 const MessageScopeContext = createContext<ResolvedMentionReadMessageScope | null>(null);
 const OperationalMentionContext = createContext(true);
 
-export function useMentionReadIndex(): MentionReadIndex | null {
-  return useContext(MentionIndexContext);
+export function useMentionReadIndex(active: boolean): MentionReadIndex | null {
+  return active ? use(MentionIndexContext) : null;
 }
 
 export function NonOperationalMentions({ children }: { children: ReactNode }) {
@@ -255,38 +298,21 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   }, [rawMarkdown, text, sourcePosition, chunkBaseOffset, scope?.sourceBody, scope?.nonOperationalRanges]);
   const base = useContext(MentionIndexContext);
   const hasAt = /[@＠]/u.test(text);
-  const starting = useSummonStarting(hasAt && !scope?.launchStatusUnavailable ? scope?.sentAt : undefined);
+  const starting = useSummonStarting(
+    hasAt && !scope?.launchStatusUnavailable ? (scope?.summonSentAt ?? scope?.sentAt) : undefined,
+  );
   const segments = useMemo(() => {
     const launches = scope?.launches ?? [];
     const index = base || launches.length
       ? (run: string) => withWrittenInvocationTargets(withInvocationMentionTargets(
         base ?? { tokens: [], byToken: new Map() }, launches), run)
       : null;
-    const stopInvocation = scope?.stopReceiptsLoaded !== undefined && scope.sourceBody
-      ? parseAgentStopInvocation(scope.sourceBody) : undefined;
-    // Imperative :stop / /stop commands are retired; only render historical stop chips
-    // when recorded receipts or a settled stop outcome notice exist for that message.
-    const hasStopEvidence = (scope?.stops?.length ?? 0) > 0 || Boolean(scope?.notices?.some(n => n.stopOutcome));
-    const stop = stopInvocation && hasStopEvidence ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
-    const rawTurnInterrupt = scope?.sentAt && scope.sourceBody
-      ? parseAgentInterruptInvocation(scope.sourceBody) : undefined;
-    const hasInterruptEvidence = Boolean(scope?.notices?.some(n => n.turnInterruptOutcomes?.length || n.body));
-    const turnInterrupt = rawTurnInterrupt && hasInterruptEvidence ? rawTurnInterrupt : undefined;
-    return segmentMessageInteraction<MentionReadTarget>(text, {
-      continuations: scope?.continuations, rejections: scope?.rejections, launches,
+    const records = buildMessageInteractionRecords<MentionReadTarget>(scope, {
       ...(sourceOffset && scope?.launchMatches ? { launchMatches: scope.launchMatches, sourceOffset } : {}),
-      ...(stop ? { stop } : {}),
-      ...(turnInterrupt ? { turnInterrupt } : {}),
-      ...(scope?.controls ? { controls: scope.controls } : {}),
-      ...(scope?.notices ? { notices: scope.notices } : {}),
-      ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
-      launchStatusUnavailable: scope?.launchStatusUnavailable,
-      nornInstanceAddress: scope?.nornDelivery?.address,
       mentions: run => splitMentionSegments(run, index ? index(run) : null),
-    }, allowed);
-  }, [text, allowed, sourceOffset, base, scope?.continuations, scope?.rejections, scope?.launches, scope?.launchMatches,
-    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt,
-    scope?.launchStatusUnavailable, scope?.nornDelivery?.address]);
+    });
+    return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
+  }, [text, allowed, sourceOffset, base, scope]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) => {
     const rendered = <InteractionSegmentView segment={segment} scope={scope} starting={starting} />;
@@ -299,14 +325,109 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   })}</>;
 });
 
+function ReadModeDeclarationActions({
+  segment,
+  scope,
+  children,
+}: {
+  readonly segment: InteractionSegment<MentionReadTarget>;
+  readonly scope: MentionReadMessageScope | null;
+  readonly children: ReactNode;
+}) {
+  const existing = useLiveBlockChipActions();
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    return listenForOverlayDismissal(
+      (event) => {
+        if (event.target instanceof Element && event.target.closest("[data-testid='live-block-chip-delete-confirm']")) {
+          return;
+        }
+        setArmed(false);
+      },
+      () => setArmed(false),
+    );
+  }, [armed]);
+
+  const supportsReadControls =
+    !existing
+    && Boolean(scope?.onEditDeclaration || scope?.onRemoveDeclaration)
+    && (segment.presentationRef === "launch.v1"
+      || segment.presentationRef === "reborn.v1"
+      || segment.presentationRef === "handoff.v1")
+    && !(
+      segment.presentationRef === "launch.v1"
+      && !segment.launch
+      && segment.rejection
+      && (mentionOnly(segment.rejection.code) || isLaunchHintRejection(segment.rejection.code))
+    );
+
+  if (!supportsReadControls) return <>{children}</>;
+
+  const summary = invocationSpanTargetSummary(segment);
+  return (
+    <LiveBlockChipActionsProvider
+      value={{
+        spanKey: `read:${segment.presentationRef}:${segment.text}`,
+        armed,
+        armedByKeyboard: false,
+        stopsInstance: summary.stopsInstance,
+        targetLabel: summary.targetLabel,
+        onEdit: () => {
+          setArmed(false);
+          scope?.onEditDeclaration?.(segment.text);
+        },
+        onArmDelete: () => setArmed(true),
+        onConfirmDelete: () => {
+          setArmed(false);
+          void scope?.onRemoveDeclaration?.(segment.text);
+        },
+        onCancelDelete: () => setArmed(false),
+      }}
+    >
+      {children}
+    </LiveBlockChipActionsProvider>
+  );
+}
+
 /**
  * Each presentation contract maps to the component that already draws it;
  * the protocol chooses the contract, never the markup. A text run with no
  * interaction keeps the page-reference rendering every plain run gets.
  */
-function InteractionSegmentView({ segment, scope, starting }: {
+function pendingSummonFace(mention: AutoLaunchMention, index: MentionReadIndex | null): FaceOf {
+  if (mention.tags.harness) {
+    return { kind: "agent", name: mention.tags.harness, harness: mention.tags.harness };
+  }
+  const head = (mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "").replace(/\?$/u, "");
+  const lower = head.toLowerCase();
+  if (lower) {
+    const matched = index?.byToken.get(lower);
+    if (matched) return matched.face;
+  }
+  if (!lower || lower === "auto") return { kind: "system", name: "auto" };
+  return addressedAgentFace({ name: head, address: mention.text });
+}
+
+export function InteractionSegmentView({ segment, scope, starting }: {
   segment: InteractionSegment<MentionReadTarget>; scope: MentionReadMessageScope | null; starting: boolean;
 }) {
+  const mentionIndex = useContext(MentionIndexContext);
+  const inner = renderInteractionSegment(segment, scope, starting, mentionIndex);
+  return (
+    <ReadModeDeclarationActions segment={segment} scope={scope}>
+      {inner}
+    </ReadModeDeclarationActions>
+  );
+}
+
+function renderInteractionSegment(
+  segment: InteractionSegment<MentionReadTarget>,
+  scope: MentionReadMessageScope | null,
+  starting: boolean,
+  mentionIndex: MentionReadIndex | null,
+) {
   switch (segment.presentationRef) {
     case null:
       return <PageReferenceRichText text={segment.text} />;
@@ -357,7 +478,36 @@ function InteractionSegmentView({ segment, scope, starting }: {
           onRetry={scope?.onRetryLaunch}
           unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />
         : segment.rejection ? <RecordedRejectionChip rejection={segment.rejection} labelContent={expression} announcement={announcement} scope={scope} />
-        : <MentionSummonPending labelContent={expression} fillKey={fillKey}
+        : segment.reused ? (() => {
+          const targetLabel = segment.reused.channelInstanceId
+            ? `@${segment.reused.agentName}:${segment.reused.channelInstanceId}`
+            : `@${segment.reused.agentName}`;
+          const reusedFace: FaceOf = segment.reused.harness
+            ? { kind: "agent", name: segment.reused.agentName, harness: segment.reused.harness }
+            : addressedAgentFace({
+                name: segment.reused.agentName,
+                instanceId: segment.reused.instanceId,
+                address: targetLabel,
+              });
+          const statusTitle = segment.reused.mode === "resting"
+            ? `Waking ${targetLabel}`
+            : `Reused ${targetLabel}`;
+          return (
+            <span
+              className={MENTION_CHIP_CLASS}
+              data-reused-instance={segment.reused.instanceId}
+              data-reuse-mode={segment.reused.mode}
+              title={`${segment.text} · ${statusTitle}`}
+            >
+              <MentionChipAvatar of={reusedFace} />
+              <span className={MENTION_CHIP_LABEL_CLASS}>
+                {expression}
+                <span className="ml-1 text-[0.82em] opacity-70">→ {targetLabel}</span>
+              </span>
+            </span>
+          );
+        })()
+        : <MentionSummonPending labelContent={expression} face={pendingSummonFace(segment.mention, mentionIndex)} fillKey={fillKey}
           starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
     }
     case "stop.v1":
@@ -379,6 +529,14 @@ function InteractionSegmentView({ segment, scope, starting }: {
       const names = segment.interrupts
         .map((entry) => entry.channelInstanceId ? `@${entry.agentName}:${entry.channelInstanceId}` : `@${entry.agentName}`)
         .join(", ");
+      const head = segment.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0]?.toLowerCase() ?? "";
+      const first = segment.interrupts[0];
+      const interruptFace: FaceOf | undefined = (head ? mentionIndex?.byToken.get(head)?.face : undefined)
+        ?? (head === "all" && segment.interrupts.length > 1
+          ? { kind: "system", name: "all" }
+          : first
+            ? addressedAgentFace({ name: first.agentName, instanceId: first.instanceId, address: `@${first.agentName}` })
+            : undefined);
       return (
         // A document reads the mention as text; the interrupt is provenance,
         // shown on hover, not a status painted into the prose.
@@ -387,6 +545,7 @@ function InteractionSegmentView({ segment, scope, starting }: {
           data-interrupted="true"
           title={`${segment.text} · Interrupted ${names}`}
         >
+          {interruptFace && <MentionChipAvatar of={interruptFace} />}
           <span className={MENTION_CHIP_LABEL_CLASS}>{segment.text}</span>
         </span>
       );
@@ -498,6 +657,7 @@ export function MentionReadChip({
           setReceiptOpen((current) => !current);
         }}
       >
+        <MentionChipAvatar of={target.face} />
         <span className={MENTION_CHIP_LABEL_CLASS}>@{label}</span>
       </button>
       {receiptOpen && (
@@ -541,11 +701,7 @@ export function ConnectorCommandLabel({ invocation, text, showIcon = false }: {
   return <>
     {showIcon ? (
       <span className="whitespace-nowrap">
-        <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true" contentEditable={false}>
-          <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
-            <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
-          </span>
-        </span>
+        <MentionChipAvatar of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
         {leadChar ? <span className="app-connector-command-prefix font-medium opacity-75">{leadChar}</span> : null}
       </span>
     ) : null}

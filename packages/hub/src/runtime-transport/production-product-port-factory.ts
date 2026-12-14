@@ -52,7 +52,7 @@ import type {
   RelayRuntimeLiveOutputPort,
   RelayRuntimeProductPortFactory,
 } from "./relay-runtime-product-adapter";
-import { channelHistoryAs } from "./runtime-messages";
+import { channelHistoryAs, type RuntimeMessages } from "./runtime-messages";
 import {
   channelAgentPresenceDeliveryBody,
   type ChannelAgentPresenceRecipient,
@@ -112,6 +112,8 @@ export function createProductionRelayRuntimeProductPortFactory(
     readQuota?: (registration: AgentRegistrationKey) => Promise<LlmUsage | undefined>;
     /** The Agent Instance socket's Run and Instance facts; PostgreSQL by default. */
     runtime?: AgentInstanceRuntime;
+    /** The Agent Instance socket's message commands; PostgreSQL by default. */
+    messages?: RuntimeMessages;
     /** How Agent sockets read Channel history; PostgreSQL by default. */
     readHistory?: ReadAgentChannelHistory;
     analytics?: RuntimeAnalyticsSink;
@@ -274,6 +276,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         : {}),
       ...(options.runtimeSelf ? { runtimeSelf: options.runtimeSelf } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.messages ? { messages: options.messages } : {}),
       instanceRecords,
     })),
     onRegistrationQuotaChange: async ({ ownerUserId, deliver }) => {

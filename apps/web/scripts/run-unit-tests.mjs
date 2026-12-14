@@ -6,9 +6,11 @@ import path from "node:path";
 import process from "node:process";
 import { run as runNodeTestStream } from "node:test";
 import { fileURLToPath } from "node:url";
+import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
 const runnerFile = fileURLToPath(import.meta.url);
 const webDir = path.resolve(path.dirname(runnerFile), "..");
+const repoRoot = path.resolve(webDir, "../..");
 const SKIP_DIRS = new Set(["node_modules", ".next", ".open-next", "e2e", "dist", "coverage"]);
 const TEST_FILE_RE = /\.test\.(?:cjs|mjs|js)$/u;
 // Files that register top-level hooks or mutate process/global state keep full process isolation.
@@ -74,15 +76,41 @@ if (cliArgs[0] === "--pooled-worker") {
   process.exit(result.code);
 } else {
   const allFiles = discoverTests(webDir).sort();
+  const repoFiles = allFiles.map((file) => path.posix.join("apps/web", file.replaceAll("\\", "/")));
+  const cachePlan = partitionCachedTests({
+    rootDir: repoRoot,
+    scope: "web-unit",
+    files: repoFiles,
+    extraFiles: [
+      "apps/web/scripts/run-unit-tests.mjs",
+      "apps/web/src/components/dashboard/typescript-require.cjs",
+      "apps/web/tsconfig.json",
+    ],
+    skipOpaqueIo: true,
+    ignoreOpaqueFiles: ["apps/web/src/components/dashboard/typescript-require.cjs"],
+  });
+  const filesToRun = cachePlan.enabled
+    ? cachePlan.uncachedFiles.map((file) => file.slice("apps/web/".length))
+    : allFiles;
+  if (cachePlan.enabled) {
+    console.log(
+      `[web-unit] content cache: ${cachePlan.cachedFiles.length}/${allFiles.length} unchanged, `
+      + `${filesToRun.length} to run`,
+    );
+    if (filesToRun.length === 0) {
+      process.exit(0);
+    }
+  }
+
   const pooled = [];
   const isolated = [];
-  for (const file of allFiles) {
+  for (const file of filesToRun) {
     if (ISOLATION_RE.test(readFileSync(path.join(webDir, file), "utf8"))) isolated.push(file);
     else pooled.push(file);
   }
 
   const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-  const poolWorkers = Math.max(1, Math.min(4, cpuCount, pooled.length));
+  const poolWorkers = pooled.length > 0 ? Math.max(1, Math.min(4, cpuCount, pooled.length)) : 0;
   const buckets = Array.from({ length: poolWorkers }, () => []);
   pooled.forEach((file, index) => buckets[index % poolWorkers].push(file));
 
@@ -116,8 +144,9 @@ if (cliArgs[0] === "--pooled-worker") {
 
   const elapsedMs = Date.now() - startedAt;
   console.log(
-    `[web-unit] ${allFiles.length} files (${pooled.length} pooled in ${poolWorkers} workers, ${isolated.length} isolated): `
+    `[web-unit] ${filesToRun.length} files (${pooled.length} pooled in ${poolWorkers} workers, ${isolated.length} isolated): `
     + `${totalPass} passed, ${totalFail} failed in ${elapsedMs}ms`,
   );
+  if (!failed) cachePlan.recordPassed();
   process.exit(failed ? 1 : 0);
 }

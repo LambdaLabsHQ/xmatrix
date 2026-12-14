@@ -112,6 +112,7 @@ export function syncLiveChannelBlockEdit(
     body: string;
     authorLabel: string;
     authorId?: string;
+    notifyAgents?: boolean;
   },
 ): Promise<void> {
   return postChannelBlockInternal(
@@ -184,6 +185,8 @@ export function openLiveChannelBlockStream(
     placement?: BlockStreamPlacement;
     from?: MessageSender;
     since?: number;
+    minLiveRev?: number;
+    initialSeq?: number;
     principal?: ChannelBlockSessionPrincipal;
   },
 ): Promise<LiveChannelBlockStreamStepResponse> {

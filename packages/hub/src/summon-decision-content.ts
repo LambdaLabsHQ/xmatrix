@@ -69,17 +69,29 @@ export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY
   evaluate: RoutingEvaluator; actorUserId: string; channelId: string; sourceMessageId: string; invocationId: string;
   /** The Space the caller already resolved the Channel's placement to; without it the clock reads the directory. */
   spaceId?: string;
-}): RoutingEvaluator {
+}, dependencies: {
+  createDatabase?: typeof createPostgresAuthorityDatabase;
+} = {}): RoutingEvaluator {
   if (!env.RELAY_PAYLOAD_BUCKET || !env.RELAY_POSTGRES_SHARD_ID || !env.RELAY_SUMMON_DECISION_CLOCK) {
     return Object.assign(((request, options) => context.evaluate(request, options)) as RoutingEvaluator, {
       recordDecision: async () => { throw new DecisionEvidenceStepFailed("unconfigured"); },
     });
   }
-  const database = createPostgresAuthorityDatabase(env, { applicationName: "xmatrix-summon-evidence",
+  const database = (dependencies.createDatabase ?? createPostgresAuthorityDatabase)(env, { applicationName: "xmatrix-summon-evidence",
     statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 });
+  const bucket = env.RELAY_PAYLOAD_BUCKET;
+  const shardId = env.RELAY_POSTGRES_SHARD_ID;
   const { spaceId: placedSpaceId, ...decision } = context;
-  const captured = withSummonDecisionContent({ ...decision, bucket: env.RELAY_PAYLOAD_BUCKET,
-    content: new PostgresContentRepository(database, env.RELAY_POSTGRES_SHARD_ID) });
+  const recordEvent = async (event: RoutingDecisionEvent) => {
+    const session = typeof database.openSession === "function" ? database.openSession() : undefined;
+    try {
+      const scoped = withSummonDecisionContent({ ...decision, bucket,
+        content: new PostgresContentRepository(session ?? database, shardId) });
+      await scoped.recordDecision!(event);
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  };
   const namespace = env.RELAY_SUMMON_DECISION_CLOCK;
   const clockOf = (spaceId: string) => {
     const stub = namespace.get(namespace.idFromName(spaceId)) as unknown as { arm(spaceId: string): Promise<void> };
@@ -87,7 +99,7 @@ export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY
   };
   // A summon already knows its Space from the placement that owns its launch,
   // so the clock reads no directory row on the way to the model call.
-  captured.recordDecision = withDecisionClock(captured.recordDecision!, () => placedSpaceId
+  const recordDecision = withDecisionClock(recordEvent, () => placedSpaceId
     ? Promise.resolve(clockOf(placedSpaceId))
     : retrySummonDecisionStep(() => new PostgresChannelSpaceDirectory(database).resolve({
       requestId: crypto.randomUUID(), operation: "decision.clock.resolve",
@@ -95,5 +107,5 @@ export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY
       if (!route) throw new Error("Decision Space is unavailable");
       return clockOf(route.spaceId);
     }));
-  return captured;
+  return Object.assign(((request, options) => context.evaluate(request, options)) as RoutingEvaluator, { recordDecision });
 }

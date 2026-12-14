@@ -1,22 +1,39 @@
 import { replaceMarkdownBracketTargets } from "@xmatrix/core-mbt";
+import { parseLaunchConditions } from "./agent-auto-mention.js";
 import { summonMentions } from "./agent-invocation-selection.js";
 import { withoutDiscussionHeads } from "./discussion-head.js";
 import { postgresJsonText, sliceCodeUnitsSafe } from "./field-validation.js";
+import { isOperationalMentionStart, nonOperationalMentionRanges } from "./operational-mention-context.js";
+
+const INSTANCE_MENTION_RE = /(?:^|[\s([{<])([@＠][a-zA-Z][a-zA-Z0-9_-]{0,79}:[1-9]\d*)(?=[\s\]})]|$)/gu;
 
 /**
- * Removes operational summon mentions together with their trailing launch
- * conditions (for example `@antigravity machine:build01 model:gemini-4-neon`
- * or `@auto repo:owner/repo`), preserving line breaks so summaries and
- * automatic conversation names read the human's actual words.
+ * Removes operational summon mentions (including addressed Agent instances such as
+ * `@antigravity:1`) together with their trailing launch conditions (for example
+ * `@antigravity machine:build01 model:gemini-4-neon` or `@auto repo:owner/repo`),
+ * preserving line breaks so summaries, automatic conversation names, and page
+ * attachment read the human's actual words.
  */
 export function stripSummonMentions(body: string): string {
-  const spans = summonMentions(body);
+  const spans: Array<{ start: number; end: number }> = summonMentions(body)
+    .map(({ start, end }) => ({ start, end }));
+  if (body.includes(":") && (body.includes("@") || body.includes("＠"))) {
+    let ranges: ReturnType<typeof nonOperationalMentionRanges> | undefined;
+    for (const match of body.matchAll(INSTANCE_MENTION_RE)) {
+      const token = match[1]!;
+      const start = (match.index ?? 0) + match[0].length - token.length;
+      if (!isOperationalMentionStart(start, ranges ??= nonOperationalMentionRanges(body))) continue;
+      const end = parseLaunchConditions(body, start + token.length).end;
+      spans.push({ start, end });
+    }
+  }
   if (spans.length === 0) return body;
+  spans.sort((left, right) => left.start - right.start || right.end - left.end);
   let out = "";
   let cursor = 0;
   for (const span of spans) {
-    if (span.start < cursor) continue;
-    out += body.slice(cursor, span.start);
+    if (span.end <= cursor) continue;
+    if (span.start > cursor) out += body.slice(cursor, span.start);
     cursor = span.end;
   }
   return out + body.slice(cursor);

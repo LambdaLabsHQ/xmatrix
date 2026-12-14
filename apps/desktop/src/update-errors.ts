@@ -1,17 +1,3 @@
-type DesktopUpdateErrorContext = {
-  manualUpdateCheck: boolean;
-  manualDownloadInProgress: boolean;
-  state: string;
-};
-
-export function shouldShowUpdateRecovery(context: DesktopUpdateErrorContext) {
-  return (
-    context.manualUpdateCheck ||
-    context.manualDownloadInProgress ||
-    context.state === "installing"
-  );
-}
-
 export function readableUpdateErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : String(error || "Unknown update error.");
   if (

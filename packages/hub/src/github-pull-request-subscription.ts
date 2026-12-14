@@ -16,7 +16,8 @@ import {
   type PullRequestPendingReviewEvent,
 } from "./github-fact-block-state";
 import {
-  record, text, withGitHubSubscriptionSubscribers, type GitHubRepositoryFeature,
+  githubSubscriptionPlacementFields, record, text, withGitHubSubscriptionAnchor, withGitHubSubscriptionSubscribers,
+  type GitHubRepositoryFeature,
 } from "./github-subscription-domain";
 import type { Env } from "./types";
 
@@ -87,6 +88,20 @@ export function githubPullRequestRunningCiSha(event: string, payload: Record<str
   }
   if (event === "pull_request" && payload.action === "synchronize") {
     return text(record(record(payload.pull_request).head).sha) || undefined;
+  }
+  return undefined;
+}
+
+/** ISO-8601 UTC start time reported by GitHub when CI begins running on a pull request. */
+export function githubPullRequestRunningCiStartedAt(
+  event: string,
+  payload: Record<string, unknown>,
+): string | undefined {
+  if (event === "check_suite" && (payload.action === "requested" || payload.action === "rerequested")) {
+    return text(record(payload.check_suite).created_at) || text(record(payload.check_suite).updated_at) || undefined;
+  }
+  if (event === "pull_request" && payload.action === "synchronize") {
+    return text(record(payload.pull_request).updated_at) || undefined;
   }
   return undefined;
 }
@@ -252,7 +267,7 @@ export function githubPullRequestEventMessage(input: {
   repository: { owner: string; repo: string; url: string };
   number: number;
   verdict?: GitHubCommitCheckVerdict;
-}): { body: string; fact?: GitHubPullRequestFact } | undefined {
+}): { body: string; fact: GitHubPullRequestFact } | undefined {
   const { event, payload, repository, number } = input;
   const subject = record(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
   const author = login(subject.user);
@@ -326,6 +341,8 @@ interface PullRequestSubscriber {
   ownerUserId: string;
   commandId: string;
   subscriberInstanceId?: string;
+  underMessageId?: string;
+  afterMessageId?: string;
 }
 
 type SubscriptionFailureEvent = "subscribe" | "pull_end" | "workflow_end";
@@ -391,7 +408,10 @@ async function connectionReaching(env: Env, input: PullRequestSubscriber, owner:
 
 async function subscribe(env: Env, input: PullRequestSubscriber, connectionId: string, repository: string,
   number: number, dependencies: Partial<PullRequestSubscriptionDependencies>): Promise<void> {
-  const features = withGitHubSubscriptionSubscribers(PULL_REQUEST_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]);
+  const features = withGitHubSubscriptionAnchor(
+    withGitHubSubscriptionSubscribers(PULL_REQUEST_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]),
+    { underMessageId: input.underMessageId, afterMessageId: input.afterMessageId },
+  );
   await (dependencies.command ?? appCommand)(env, "put-relation", {
     commandId: `product:github-pull-request:${input.commandId}`.slice(0, 200),
     connectionId, channelId: input.channelId, sourceKind: "issue",
@@ -435,6 +455,7 @@ async function ensurePullRequestBlock(env: Env,
       channelId: input.channelId,
       messageId,
       principal: { kind: "user", id: input.ownerUserId },
+      ...githubSubscriptionPlacementFields(input),
       merge: (existing) => {
         const merged = mergeGitHubPullRequestStatusFact(existing, {
           kind: "subscribed",
@@ -485,7 +506,12 @@ async function ensurePullRequestBlock(env: Env,
  */
 export async function subscribeRunToPullRequest(env: Env, input: PullRequestSubscriber & { url: unknown },
   dependencies: Partial<PullRequestSubscriptionDependencies> = {}): Promise<{
-    repository: string; number: number; subscription: "subscribed" | "closed" | "unreachable";
+    repository: string;
+    number: number;
+    subscription: "subscribed" | "closed" | "unreachable";
+    blockMessageId?: string;
+    underMessageId?: string;
+    afterMessageId?: string;
   }> {
   const pull = normalizeChannelActivity({ kind: "pull_request", url: input.url });
   if (pull.kind !== "pull_request") throw new ChannelActivityInvalid("kind");
@@ -497,6 +523,7 @@ export async function subscribeRunToPullRequest(env: Env, input: PullRequestSubs
   if (!connection || open === undefined) return { repository, number, subscription: "unreachable" };
   if (!open) return { repository, number, subscription: "closed" };
   await subscribe(env, input, connection.id, repository, number, dependencies);
+  const blockMessageId = pullRequestStatusBlockKey(repository, number, input.channelId);
   if (dependencies.upsertFact || (env as { RELAY_POSTGRES?: unknown }).RELAY_POSTGRES) {
     const title = await (dependencies.pullRequestTitle ?? readGitHubPullRequestTitle)(
       env, connection, { owner, repo }, number).catch(() => "");
@@ -507,5 +534,11 @@ export async function subscribeRunToPullRequest(env: Env, input: PullRequestSubs
       });
     });
   }
-  return { repository, number, subscription: "subscribed" };
+  return {
+    repository,
+    number,
+    subscription: "subscribed",
+    blockMessageId,
+    ...githubSubscriptionPlacementFields(input),
+  };
 }

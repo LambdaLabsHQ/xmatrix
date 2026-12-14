@@ -1,7 +1,7 @@
 //! What an Instance is doing and writing right now, for the people watching
-//! its Channel. Nothing here is stored or traced: frames go out only while
-//! the Hub says someone watches (`live_output_wanted`), at most one every
-//! [`FRAME_EVERY`], and a frame that cannot be written is dropped.
+//! its Channel. Cursor frames are paced while the Hub requests them
+//! (`live_output_wanted`). A marked block opens as soon as there is text,
+//! independently of cursor demand. Later deltas are paced until close.
 //!
 //! The harness's text passes through the reply markers (`runtime_say_marker`).
 //! Only a marked reply's text is ever sent as text: it becomes a Channel
@@ -21,7 +21,8 @@ use serde_json::Value;
 use xmatrix_cli_channel::MarkedControl;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
-    AgentInstanceClientMessage, BLOCK_STREAM_DELTA_MAX_CHARS, BLOCK_STREAM_V1_CAPABILITY,
+    AgentInstanceClientMessage, BLOCK_STREAM_BODY_MAX_BYTES, BLOCK_STREAM_DELTA_MAX_CHARS,
+    BLOCK_STREAM_V1_CAPABILITY,
     BlockStreamMode, BlockStreamPlacement, ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS,
     LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame,
     LiveOutputState, SerializedAgent, WORK_ACTIVITY_MAX_STEPS,
@@ -37,7 +38,7 @@ use crate::runtime_live_sync::{LiveSyncWatchdog, UnmarkedTurnSummary};
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
-/// Frames of one Instance are at least this far apart (matches Pages live co-writing cadence).
+/// Normal cadence for cursor frames and steady-state block deltas.
 const FRAME_EVERY: Duration = Duration::from_millis(80);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
@@ -48,9 +49,22 @@ const WORK_CHECKPOINT_FIRST_DELAY: Duration = Duration::from_millis(800);
 /// refresh/crash recovery and should not amplify PostgreSQL edits and egress.
 const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(10);
 const TOOL_NAME_MAX_CHARS: usize = 80;
+/// Upper bound on concurrently tracked active tool calls per Channel turn.
+const ACTIVE_TOOLS_MAX: usize = 64;
 /// Claude's text and tool starts are reported from its stream as they come
 /// (`runtime_claude_stream_io`), ahead of the traces that gather them.
 const CLAUDE_SOURCE: &str = "claude_code";
+
+/// One currently executing tool call tracked by optional provider call id so
+/// parallel tool completions never flip the cursor prematurely to `Thinking`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveTool {
+    call_id: Option<String>,
+    name: Option<String>,
+    detail: Option<String>,
+    diff: Option<String>,
+    started_at_ms: u64,
+}
 
 /// A reply as watchers know it: what a later frame about it must name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +162,50 @@ struct ActiveBlockStream {
     opened: bool,
     sent_bytes: usize,
     seq: u64,
+    /// Connection generation on which `BlockStreamOpen` was transmitted; a mismatch
+    /// after a transient WS reconnect forces a clean reopen with the full accumulated draft.
+    ws_generation: u64,
+    /// True after a transient WS drop/reconnect reset; reopen sends the full accumulated
+    /// prefix (up to `BLOCK_STREAM_BODY_MAX_BYTES`) so viewers never see visible truncation.
+    reopening: bool,
+}
+
+fn utf8_prefix_max_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+impl ActiveBlockStream {
+    /// First text, registration during a draft, retry and close must all agree
+    /// on the exact UTF-8 prefix consumed by the opening frame.
+    fn open_frame(&mut self, channel_id: &str, text: &str) -> Option<AgentInstanceClientMessage> {
+        if self.opened || text.is_empty() {
+            return None;
+        }
+        let initial = if self.reopening {
+            utf8_prefix_max_bytes(text, BLOCK_STREAM_BODY_MAX_BYTES)
+        } else {
+            piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS)
+        };
+        self.sent_bytes = initial.len();
+        self.opened = true;
+        self.reopening = false;
+        Some(AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: None,
+            channel_id: channel_id.to_string(),
+            block_id: self.block_id.clone(),
+            mode: self.mode,
+            placement: self.placement.clone(),
+            initial_text: Some(initial.to_string()),
+            base_body: None,
+        })
+    }
 }
 
 struct Draft {
@@ -247,8 +305,11 @@ pub(crate) struct Reporter {
     /// Optimistic id of the living block created during this turn so a second
     /// `edit:self` before the first POST settles still streams in place.
     pending_own_block_id: Option<String>,
-    /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
-    stretch_since_ms: Option<u64>,
+    /// Epoch ms when the current live phase (`Thinking`, `Writing`, or current `Tool`) began.
+    phase_since_ms: Option<u64>,
+    /// Ordered set of currently running tool calls so parallel fast tool completions
+    /// keep displaying any remaining long-running tool instead of falsely reporting `Thinking`.
+    active_tools: Vec<ActiveTool>,
     work: Option<WorkSpan>,
     /// Stable logical `evaluationId` per `subjectBlockId` so multi-turn edits to
     /// the same block fold via Monoid upsert into ONE block-level proof record.
@@ -291,7 +352,8 @@ impl Reporter {
             trigger_message_id: trigger_message_for_channel(channel_id),
             default_reply_placement: default_reply_placement_for_channel(channel_id),
             pending_own_block_id: None,
-            stretch_since_ms: None,
+            phase_since_ms: None,
+            active_tools: Vec::new(),
             work: None,
             evaluation_ids_by_subject: HashMap::new(),
             committed_work: Vec::new(),
@@ -365,6 +427,7 @@ impl Reporter {
 
     pub(crate) fn thinking(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_message_boundary();
+        self.active_tools.retain(|entry| entry.call_id.is_some());
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
         ends
@@ -396,11 +459,23 @@ impl Reporter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tool(
         &mut self,
         name: Option<&str>,
         detail: Option<&str>,
         diff: Option<&str>,
+    ) -> Vec<ReplyEnd> {
+        self.tool_with_id(None, name, detail, diff, false)
+    }
+
+    pub(crate) fn tool_with_id(
+        &mut self,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+        already_finished: bool,
     ) -> Vec<ReplyEnd> {
         // End any in-flight assistant message (unclosed `⟦status⟧`, malformed
         // `InvalidDoc`, or a steer-interrupted `⟦doc …⟧` draft) and reset
@@ -408,6 +483,10 @@ impl Reporter {
         // corrupt subsequent `⟦doc …⟧` blocks.
         let ends = self.finish_message_boundary();
         self.live_sync.on_tool();
+        let call_id = call_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
         let name = name
             .map(|name| {
                 name.chars()
@@ -460,14 +539,117 @@ impl Reporter {
                 work.mark_dirty(std::time::Instant::now());
             }
         }
-        self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
+        if already_finished {
+            self.remove_active_tool(call_id.as_deref());
+            self.sync_active_tool_or_thinking();
+            return ends;
+        }
+        let started_at_ms = self.upsert_active_tool(
+            call_id,
+            name.clone(),
+            live_detail.clone(),
+            live_diff.clone(),
+        );
+        self.set_state_at(
+            LiveOutputState::Tool,
+            name,
+            live_detail,
+            live_diff,
+            Some(started_at_ms),
+        );
+        ends
+    }
+
+    fn upsert_active_tool(
+        &mut self,
+        call_id: Option<String>,
+        name: Option<String>,
+        detail: Option<String>,
+        diff: Option<String>,
+    ) -> u64 {
+        if let Some(ref id) = call_id {
+            if let Some(existing) = self
+                .active_tools
+                .iter_mut()
+                .find(|entry| entry.call_id.as_deref() == Some(id.as_str()))
+            {
+                if name.is_some() {
+                    existing.name = name;
+                }
+                if detail.is_some() {
+                    existing.detail = detail;
+                }
+                if diff.is_some() {
+                    existing.diff = diff;
+                }
+                return existing.started_at_ms;
+            }
+        } else {
+            // Anonymous tool calls without a provider call id cannot be distinguished
+            // concurrently; replace any prior anonymous entry so stale ones never stack.
+            self.active_tools.retain(|entry| entry.call_id.is_some());
+        }
+        let started_at_ms = now_unix_ms();
+        if self.active_tools.len() >= ACTIVE_TOOLS_MAX {
+            self.active_tools.remove(0);
+        }
+        self.active_tools.push(ActiveTool {
+            call_id,
+            name,
+            detail,
+            diff,
+            started_at_ms,
+        });
+        started_at_ms
+    }
+
+    fn remove_active_tool(&mut self, call_id: Option<&str>) {
+        if let Some(id) = call_id.map(str::trim).filter(|id| !id.is_empty()) {
+            if let Some(pos) = self
+                .active_tools
+                .iter()
+                .rposition(|entry| entry.call_id.as_deref() == Some(id))
+            {
+                self.active_tools.remove(pos);
+            }
+            return;
+        }
+        let before = self.active_tools.len();
+        self.active_tools.retain(|entry| entry.call_id.is_some());
+        if self.active_tools.len() == before {
+            self.active_tools.pop();
+        }
+    }
+
+    fn sync_active_tool_or_thinking(&mut self) {
+        if let Some(remaining) = self.active_tools.last().cloned() {
+            self.set_state_at(
+                LiveOutputState::Tool,
+                remaining.name,
+                remaining.detail,
+                remaining.diff,
+                Some(remaining.started_at_ms),
+            );
+        } else {
+            self.set_state(LiveOutputState::Thinking, None, None, None);
+        }
+    }
+
+    /// Marks one active tool call finished (e.g. Claude `tool_result`). Keeps
+    /// showing any remaining concurrent tool instead of falsely flipping to `Thinking`.
+    pub(crate) fn tool_finished(&mut self, call_id: Option<&str>) -> Vec<ReplyEnd> {
+        let ends = self.finish_message_boundary();
+        self.ensure_work_span();
+        self.remove_active_tool(call_id);
+        self.sync_active_tool_or_thinking();
         ends
     }
 
     /// Enriches the active tool step with late-arriving detail/diff (such as
     /// ACP `tool_call_update` or Codex `fileChange` `patchUpdated`/`completed`).
     /// When `finish_after` is true, queues the enriched tool frame for synced
-    /// watchers before transitioning back to `Thinking`.
+    /// watchers before transitioning back to any remaining active tool or `Thinking`.
+    #[cfg(test)]
     pub(crate) fn enrich_tool(
         &mut self,
         name: Option<&str>,
@@ -475,24 +657,42 @@ impl Reporter {
         diff: Option<&str>,
         finish_after: bool,
     ) -> Vec<ReplyEnd> {
+        self.enrich_tool_with_id(None, name, detail, diff, finish_after)
+    }
+
+    pub(crate) fn enrich_tool_with_id(
+        &mut self,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+        finish_after: bool,
+    ) -> Vec<ReplyEnd> {
         let mut ends = Vec::new();
+        let clean_call_id = call_id.map(str::trim).filter(|id| !id.is_empty());
         let detail = detail.and_then(sanitize_tool_detail);
         let diff = diff.and_then(|raw| sanitize_tool_diff(raw, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS));
         if detail.is_some() || diff.is_some() {
             if self.work.as_ref().is_none_or(|work| work.steps.is_empty()) {
-                ends.extend(self.tool(name, detail.as_deref(), diff.as_deref()));
+                ends.extend(self.tool_with_id(
+                    clean_call_id,
+                    name,
+                    detail.as_deref(),
+                    diff.as_deref(),
+                    false,
+                ));
             } else if let Some(work) = self.work.as_mut() {
                 let fitted_diff = work.fit_last_diff(diff);
                 let mut enriched_frame_data = None;
                 if let Some(last) = work.steps.last_mut() {
                     let mut updated = false;
-                    if let Some(detail) = detail
+                    if let Some(detail) = detail.clone()
                         && last.detail.as_deref() != Some(detail.as_str())
                     {
                         last.detail = Some(detail);
                         updated = true;
                     }
-                    if let Some(fitted) = fitted_diff
+                    if let Some(fitted) = fitted_diff.clone()
                         && last.diff.as_deref() != Some(fitted.as_str())
                     {
                         last.diff = Some(fitted);
@@ -506,6 +706,19 @@ impl Reporter {
                         ));
                     }
                 }
+                if let Some(id) = clean_call_id
+                    && let Some(active) = self
+                        .active_tools
+                        .iter_mut()
+                        .find(|entry| entry.call_id.as_deref() == Some(id))
+                {
+                    if let Some(d) = detail.clone() {
+                        active.detail = Some(d);
+                    }
+                    if let Some(df) = fitted_diff.clone() {
+                        active.diff = Some(df);
+                    }
+                }
                 if let Some((tool_name, step_detail, step_diff)) = enriched_frame_data {
                     work.mark_dirty(std::time::Instant::now());
                     self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
@@ -517,7 +730,28 @@ impl Reporter {
             }
         }
         if finish_after {
-            ends.extend(self.thinking());
+            let boundary_ends = self.finish_message_boundary();
+            ends.extend(boundary_ends);
+            self.ensure_work_span();
+            self.remove_active_tool(clean_call_id);
+            self.sync_active_tool_or_thinking();
+        } else if self.state != LiveOutputState::Tool
+            && let Some(active) = clean_call_id
+                .and_then(|id| {
+                    self.active_tools
+                        .iter()
+                        .find(|entry| entry.call_id.as_deref() == Some(id))
+                        .cloned()
+                })
+                .or_else(|| self.active_tools.last().cloned())
+        {
+            self.set_state_at(
+                LiveOutputState::Tool,
+                active.name,
+                active.detail,
+                active.diff,
+                Some(active.started_at_ms),
+            );
         }
         ends
     }
@@ -532,12 +766,27 @@ impl Reporter {
     }
 
     /// A turn begins: whatever the last one left open is over.
+    #[cfg(test)]
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
+        self.turn_started_with_prior_doc(None)
+    }
+
+    pub(crate) fn turn_started_with_prior_doc(
+        &mut self,
+        prior_channel_doc_at: Option<std::time::Instant>,
+    ) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.active_message_id = None;
+        self.active_tools.clear();
         self.finish_work_span();
         self.pending_own_block_id = None;
-        self.live_sync.on_turn_started(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if prior_channel_doc_at.is_some() {
+            self.live_sync
+                .on_continuation_turn_started(now, prior_channel_doc_at);
+        } else {
+            self.live_sync.on_turn_started(now);
+        }
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
         }
@@ -545,7 +794,7 @@ impl Reporter {
             self.default_reply_placement = Some(placement);
         }
         self.ensure_work_span();
-        self.set_state(LiveOutputState::Thinking, None, None, None);
+        self.set_state_at(LiveOutputState::Thinking, None, None, None, Some(now_unix_ms()));
         ends
     }
 
@@ -558,6 +807,7 @@ impl Reporter {
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
         let ends = self.finish_text();
         self.active_message_id = None;
+        self.active_tools.clear();
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
@@ -699,8 +949,31 @@ impl Reporter {
     }
 
     /// Configures whether eligible drafts use unified single-writer `block_stream_v1`.
+    /// When the relay finishes registering mid-turn after a draft already opened (parallel
+    /// launch), upgrades any unshown eligible draft immediately so its first line streams
+    /// over `block_stream_v1` without waiting for the entire reply to close.
     pub(crate) fn set_use_block_stream(&mut self, enabled: bool) {
         self.use_block_stream = enabled;
+        if !enabled || self.shown {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && draft.block_stream.is_none()
+            && draft.attrs.targets_channel(&self.channel_id)
+            && draft.attrs.patch.is_none()
+            && draft.attrs.control.is_none()
+            && draft.attrs.attachments.is_empty()
+            && let Some(mut bs) = build_active_block_stream(
+                &draft.message_id,
+                &draft.placement,
+                draft.attrs.reply_to.as_deref(),
+            )
+        {
+            draft.streamed = false;
+            draft.streamed_edit = false;
+            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+            draft.block_stream = Some(bs);
+        }
     }
 
     pub(crate) fn has_pending_block_stream(&self) -> bool {
@@ -721,24 +994,12 @@ impl Reporter {
     pub(crate) fn take_block_stream_frames(&mut self) -> Vec<AgentInstanceClientMessage> {
         let mut frames: Vec<AgentInstanceClientMessage> =
             self.block_stream_outbox.drain(..).collect();
-        let channel_id = self.channel_id.clone();
         if let Some(draft) = self.draft.as_mut()
             && let Some(bs) = draft.block_stream.as_mut()
         {
-            if !bs.opened && !draft.text.is_empty() {
-                let chunk = piece_max(&draft.text, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                bs.sent_bytes = chunk.len();
-                bs.opened = true;
-                frames.push(AgentInstanceClientMessage::BlockStreamOpen {
-                    request_id: None,
-                    channel_id,
-                    block_id: bs.block_id.clone(),
-                    mode: bs.mode,
-                    placement: bs.placement.clone(),
-                    initial_text: Some(chunk),
-                    base_body: None,
-                });
-            } else if bs.opened && draft.text.len() > bs.sent_bytes {
+            if !bs.opened {
+                frames.extend(bs.open_frame(&self.channel_id, &draft.text));
+            } else if draft.text.len() > bs.sent_bytes {
                 let chunk =
                     piece_max(&draft.text[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
                         .to_string();
@@ -746,7 +1007,7 @@ impl Reporter {
                     bs.sent_bytes += chunk.len();
                     bs.seq += 1;
                     frames.push(AgentInstanceClientMessage::BlockStreamDelta {
-                        channel_id,
+                        channel_id: self.channel_id.clone(),
                         block_id: bs.block_id.clone(),
                         seq: bs.seq,
                         append: chunk,
@@ -755,6 +1016,55 @@ impl Reporter {
             }
         }
         frames
+    }
+
+    /// Rolls back stream progress when a `BlockStreamOpen`/`BlockStreamDelta` frame could
+    /// not be transmitted over a transiently disconnected WS, or when the WS reconnected
+    /// under a new generation, allowing the next tick to reopen cleanly with full draft text.
+    pub(crate) fn block_stream_open_dropped(&mut self, block_id: &str) {
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.block_id == block_id
+        {
+            bs.opened = false;
+            bs.sent_bytes = 0;
+            bs.seq = 0;
+            bs.ws_generation = 0;
+            bs.reopening = true;
+        }
+    }
+
+    /// Records the WS connection generation that accepted `BlockStreamOpen` for `block_id`.
+    pub(crate) fn note_block_stream_opened_generation(&mut self, block_id: &str, generation: u64) {
+        if generation == 0 {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.block_id == block_id
+        {
+            bs.ws_generation = generation;
+        }
+    }
+
+    /// If the Agent WS reconnected to a newer generation while a block stream was open,
+    /// reset stream progress so the next tick re-sends `BlockStreamOpen` with full text.
+    pub(crate) fn reset_block_stream_if_reconnected(&mut self, current_generation: u64) {
+        if current_generation == 0 {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.opened
+            && bs.ws_generation != 0
+            && bs.ws_generation != current_generation
+        {
+            bs.opened = false;
+            bs.sent_bytes = 0;
+            bs.seq = 0;
+            bs.ws_generation = 0;
+            bs.reopening = true;
+        }
     }
 
     /// Whether a frame is or may become due without anything new reported.
@@ -842,21 +1152,43 @@ impl Reporter {
         tool_detail: Option<String>,
         tool_diff: Option<String>,
     ) {
+        self.set_state_at(state, tool_name, tool_detail, tool_diff, None);
+    }
+
+    fn set_state_at(
+        &mut self,
+        state: LiveOutputState,
+        tool_name: Option<String>,
+        tool_detail: Option<String>,
+        tool_diff: Option<String>,
+        explicit_phase_since: Option<u64>,
+    ) {
         let (tool_detail, tool_diff) = if state == LiveOutputState::Tool {
             (tool_detail, tool_diff)
         } else {
             (None, None)
         };
+        let same_phase = self.state == state
+            && (state != LiveOutputState::Tool
+                || (self.tool_name == tool_name
+                    && (self.tool_detail == tool_detail
+                        || (self.tool_detail.is_none() && tool_detail.is_some()))));
+        let next_phase_since = if state == LiveOutputState::Idle {
+            None
+        } else if let Some(ts) = explicit_phase_since {
+            Some(ts)
+        } else if same_phase && self.phase_since_ms.is_some() {
+            self.phase_since_ms
+        } else {
+            Some(now_unix_ms())
+        };
         if self.state != state
             || self.tool_name != tool_name
             || self.tool_detail != tool_detail
             || self.tool_diff != tool_diff
+            || self.phase_since_ms != next_phase_since
         {
-            if state == LiveOutputState::Idle {
-                self.stretch_since_ms = None;
-            } else if self.state == LiveOutputState::Idle || self.stretch_since_ms.is_none() {
-                self.stretch_since_ms = Some(now_unix_ms());
-            }
+            self.phase_since_ms = next_phase_since;
             self.state = state;
             self.tool_name = tool_name;
             self.tool_detail = tool_detail;
@@ -1039,7 +1371,10 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft.streamed || draft.streamed_edit {
+                        if let Some(bs) = draft.block_stream.as_mut() {
+                            // The first words bypass the paced delta timer.
+                            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+                        } else if draft.streamed || draft.streamed_edit {
                             self.dirty = true;
                         }
                     }
@@ -1050,15 +1385,34 @@ impl Reporter {
                         if let ReplyEnd::Closed(ref reply) = end
                             && reply.targets_channel(&self.channel_id)
                         {
-                            self.live_sync
-                                .on_channel_say(std::time::Instant::now(), reply.final_reply);
+                            let is_prose_doc = reply.control.is_none()
+                                || reply
+                                    .control
+                                    .as_deref()
+                                    .is_some_and(MarkedControl::counts_as_doc_contribution);
+                            let yields_turn = reply.wait
+                                || reply.launch
+                                || reply
+                                    .control
+                                    .as_deref()
+                                    .is_some_and(MarkedControl::yields_turn);
+                            self.live_sync.on_channel_say(
+                                std::time::Instant::now(),
+                                reply.final_reply,
+                                is_prose_doc,
+                                yields_turn,
+                            );
                         }
                         ends.push(end);
                     }
                 }
                 SayEvent::Control(control) => {
-                    self.live_sync
-                        .on_channel_say(std::time::Instant::now(), false);
+                    self.live_sync.on_channel_say(
+                        std::time::Instant::now(),
+                        false,
+                        false,
+                        control.yields_turn(),
+                    );
                     self.ensure_work_span();
                     ends.push(ReplyEnd::Closed(
                         self.unplaced_closed(String::new(), Some(control)),
@@ -1137,22 +1491,7 @@ impl Reporter {
                     );
                 }
             } else {
-                if !bs.opened {
-                    let initial = piece_max(body, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                    bs.sent_bytes = initial.len();
-                    self.block_stream_outbox.push_back(
-                        AgentInstanceClientMessage::BlockStreamOpen {
-                            request_id: None,
-                            channel_id: self.channel_id.clone(),
-                            block_id: bs.block_id.clone(),
-                            mode: bs.mode,
-                            placement: bs.placement.clone(),
-                            initial_text: Some(initial),
-                            base_body: None,
-                        },
-                    );
-                    bs.opened = true;
-                }
+                self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, body));
                 while bs.sent_bytes < body.len() {
                     if !body.is_char_boundary(bs.sent_bytes) {
                         break;
@@ -1209,13 +1548,46 @@ impl Reporter {
                 }
             }
             self.end_reply_segment();
-            if !draft.attrs.final_reply && !body.is_empty() {
-                // A non-final reply leaves the turn running: begin the next work
-                // stretch and switch back to Thinking so watchers keep a live work
-                // row even if local text or model thinking follows before any tool.
-                self.ensure_work_span();
-                self.set_state(LiveOutputState::Thinking, None, None, None);
+        if !body.is_empty()
+            && draft.attrs.targets_channel(&self.channel_id)
+            && draft.attrs.control.is_none()
+        {
+            let resolved_anchor = match &draft.placement {
+                DraftPlacement::Edit { block_id, .. } => Some(block_id.clone()),
+                _ => {
+                    if let Some(patch_ref) = draft.attrs.patch.as_deref() {
+                        if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
+                            crate::runtime_marked_reply::resolve_known_block_id(
+                                &self.channel_id,
+                                patch_ref,
+                            )
+                            .or_else(|| self.pending_own_block_id.clone())
+                        } else {
+                            Some(
+                                crate::runtime_marked_reply::resolve_known_block_id(
+                                    &self.channel_id,
+                                    patch_ref,
+                                )
+                                .unwrap_or_else(|| patch_ref.to_string()),
+                            )
+                        }
+                    } else {
+                        self.pending_own_block_id = Some(draft.message_id.clone());
+                        Some(draft.message_id.clone())
+                    }
+                }
+            };
+            if let Some(anchor) = resolved_anchor {
+                self.anchor_message_id = Some(anchor);
             }
+        }
+        if !draft.attrs.final_reply && !body.is_empty() {
+            // A non-final reply leaves the turn running: begin the next work
+            // stretch and switch back to Thinking so watchers keep a live work
+            // row even if local text or model thinking follows before any tool.
+            self.ensure_work_span();
+            self.set_state(LiveOutputState::Thinking, None, None, None);
+        }
         }
         if body.is_empty()
             && !draft
@@ -1225,13 +1597,6 @@ impl Reporter {
                 .is_some_and(MarkedControl::allows_empty_body)
         {
             return ReplyEnd::Empty;
-        }
-        if draft.attrs.targets_channel(&self.channel_id)
-            && draft.attrs.control.is_none()
-            && !matches!(draft.placement, DraftPlacement::Edit { .. })
-            && draft.attrs.patch.is_none()
-        {
-            self.pending_own_block_id = Some(draft.message_id.clone());
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
@@ -1313,7 +1678,13 @@ impl Reporter {
                         .filter(|bs| bs.mode != BlockStreamMode::Create)
                         .map(|bs| bs.block_id.clone())
                 })
-                .or_else(|| self.anchor_message_id.clone())
+                .or_else(|| {
+                    if reply.is_some() || active_bs.is_some() {
+                        None
+                    } else {
+                        self.anchor_message_id.clone()
+                    }
+                })
         };
         let reply_message_id = if active_bs.is_some() {
             None
@@ -1366,12 +1737,13 @@ impl Reporter {
         } else {
             None
         };
+        let phase_since = if is_idle { None } else { self.phase_since_ms };
         let working_presence = Some(WorkingPresenceInput {
             block_id,
             verb: verb.to_string(),
             object,
             waiting_on: None,
-            since: if is_idle { None } else { self.stretch_since_ms },
+            since: phase_since,
         });
         LiveOutputFrame {
             channel_id: self.channel_id.clone(),
@@ -1391,6 +1763,7 @@ impl Reporter {
             },
             work_message_id,
             anchor_message_id,
+            phase_since,
             working_presence,
             reply_message_id,
             reply_to_message_id,
@@ -1478,6 +1851,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::After(target) => {
@@ -1495,6 +1870,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::Under(target) => {
@@ -1512,6 +1889,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::Append => Some(ActiveBlockStream {
@@ -1525,6 +1904,8 @@ fn build_active_block_stream(
             opened: false,
             sent_bytes: 0,
             seq: 0,
+            ws_generation: 0,
+            reopening: false,
         }),
     }
 }
@@ -1801,11 +2182,25 @@ fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PendingNonFinalContinuation {
+    pub(crate) made_tool_progress: bool,
+    pub(crate) last_channel_say_at: Option<std::time::Instant>,
+}
+
 struct Live {
     reporter: Reporter,
     /// A [`drive`] task is running for this Channel.
     driving: bool,
     last_frame: Option<tokio::time::Instant>,
+    /// Set on `turn_completed` when the runtime requested deferred handling
+    /// (`deferNonFinalContinuation: true`) and the turn ended right after a
+    /// non-final prose `⟦doc …⟧` block without yielding or finalizing.
+    pending_non_final_continuation: Option<PendingNonFinalContinuation>,
+    /// Preserves the last Channel doc timestamp across an in-turn non-final
+    /// continuation so `LiveSyncWatchdog` does not falsely reset to "nothing
+    /// written yet" on the resumed sub-turn.
+    continuation_prior_doc_at: Option<std::time::Instant>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
@@ -1872,6 +2267,38 @@ pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&
     );
 }
 
+/// Keep stream progress and the non-blocking writer enqueue under the same LIVE
+/// lock. Otherwise the timer can enqueue a delta before report enqueues its open,
+/// or a close can overtake the timer's last delta. No network I/O is awaited.
+fn enqueue_block_stream_frames(
+    reporter: &mut Reporter,
+    relay: &AgentInstanceConnectionClient,
+    frames: Vec<AgentInstanceClientMessage>,
+) -> bool {
+    let mut sent_any = false;
+    let generation = relay.connection_generation();
+    for frame in frames {
+        let (is_open, stream_block_id) = match &frame {
+            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
+                (true, Some(block_id.clone()))
+            }
+            AgentInstanceClientMessage::BlockStreamDelta { block_id, .. } => {
+                (false, Some(block_id.clone()))
+            }
+            _ => (false, None),
+        };
+        if relay.send_block_stream_frame(frame) {
+            sent_any = true;
+            if is_open && let Some(block_id) = stream_block_id {
+                reporter.note_block_stream_opened_generation(&block_id, generation);
+            }
+        } else if let Some(block_id) = stream_block_id {
+            reporter.block_stream_open_dropped(&block_id);
+        }
+    }
+    sent_any
+}
+
 /// Change what `channel_id` reports, see that its frames go out, and publish
 /// any finished work spans to the Channel activity timeline.
 fn report<T>(
@@ -1880,17 +2307,23 @@ fn report<T>(
     change: impl FnOnce(&mut Reporter) -> T,
 ) -> T {
     let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-    let (changed, committed, immediate_block_stream_frames) = {
+    let (changed, committed, wake_driver) = {
         let mut all = locked(&LIVE);
         let live = all.entry(channel_id.to_string()).or_insert_with(|| Live {
             reporter: Reporter::new(channel_id),
             driving: false,
             last_frame: None,
+            pending_non_final_continuation: None,
+            continuation_prior_doc_at: None,
         });
         live.reporter.set_use_block_stream(block_stream_enabled);
+        live.reporter
+            .reset_block_stream_if_reconnected(relay.connection_generation());
         let changed = change(&mut live.reporter);
         let committed = live.reporter.take_committed_work();
-        let immediate_block_stream_frames = live.reporter.drain_block_stream_outbox();
+        let frames = live.reporter.drain_block_stream_outbox();
+        enqueue_block_stream_frames(&mut live.reporter, relay, frames);
+        let wake_driver = live.driving && live.reporter.has_pending_block_stream();
         if live.reporter.active() && !live.driving {
             live.driving = true;
             tokio::spawn(drive(
@@ -1899,10 +2332,10 @@ fn report<T>(
                 live.last_frame,
             ));
         }
-        (changed, committed, immediate_block_stream_frames)
+        (changed, committed, wake_driver)
     };
-    for frame in immediate_block_stream_frames {
-        relay.send_block_stream_frame(frame);
+    if wake_driver {
+        relay.live_output_wanted_notify().notify_one();
     }
     for work in committed {
         publish_work_activity(relay, channel_id, work.message_id, work.activity);
@@ -1928,34 +2361,36 @@ async fn drive(
         notified.as_mut().enable();
         let wanted = relay.live_output_wanted(&channel_id);
         let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-        let (checkpoint, block_stream_frames, more_block_stream, stop) = {
+        let (checkpoint, more_block_stream, stop) = {
             let mut all = locked(&LIVE);
             let Some(live) = all.get_mut(&channel_id) else {
                 return;
             };
             live.reporter.set_use_block_stream(block_stream_enabled);
+            live.reporter
+                .reset_block_stream_if_reconnected(relay.connection_generation());
             let block_stream_frames = live.reporter.take_block_stream_frames();
+            let sent_bs = enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames);
             if let Some(frame) = live.reporter.next_frame(wanted) {
                 live.last_frame = Some(tokio::time::Instant::now());
                 if !relay.send_live_output(frame) {
                     live.reporter.frame_dropped();
                 }
-            } else if !block_stream_frames.is_empty() {
+            } else if sent_bs {
                 live.last_frame = Some(tokio::time::Instant::now());
             }
             let checkpoint = live
                 .reporter
                 .take_due_work_checkpoint(std::time::Instant::now());
-            let more_block_stream = live.reporter.has_pending_block_stream();
+            // A token arriving just after a delta must not wake a sleeping
+            // unwatched driver for every token and bypass the normal frame rate.
+            let more_block_stream = sent_bs || live.reporter.has_pending_block_stream();
             let stop = !live.reporter.active();
             if stop {
                 live.driving = false;
             }
-            (checkpoint, block_stream_frames, more_block_stream, stop)
+            (checkpoint, more_block_stream, stop)
         };
-        for frame in block_stream_frames {
-            relay.send_block_stream_frame(frame);
-        }
         if let Some(work) = checkpoint {
             publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
         }
@@ -1980,7 +2415,7 @@ async fn drive(
 /// Do not gate on `runtime_page_output::enabled(channel_id)`: the Hub advertises
 /// `page_assistant_output_v1` for every Channel so it can scan ordinary turns for
 /// inline `⟦write page:...⟧` blocks, and gating on it swallows every `⟦say⟧` reply.
-fn writes_a_page(channel_id: &str) -> bool {
+pub(crate) fn writes_a_page(channel_id: &str) -> bool {
     crate::runtime_page_co_write::answering(channel_id)
 }
 
@@ -2015,6 +2450,16 @@ pub(crate) fn thinking(
     crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
+fn report_non_final(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    change: impl FnOnce(&mut Reporter) -> Vec<ReplyEnd>,
+) {
+    let ends = report(relay, channel_id, change);
+    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
+}
+
 /// The harness started a tool with an optional sanitized target detail and file diff.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
@@ -2024,23 +2469,48 @@ pub(crate) fn tool(
     detail: Option<&str>,
     diff: Option<&str>,
 ) {
-    let ends = report(relay, channel_id, |reporter| reporter.tool(name, detail, diff));
-    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
+    report_non_final(relay, agent, channel_id, |r| {
+        r.tool_with_id(None, name, detail, diff, false)
+    });
+}
+
+struct ToolEvent<'a> {
+    call_id: Option<&'a str>,
+    name: Option<&'a str>,
+    detail: Option<&'a str>,
+    diff: Option<&'a str>,
+    finished: bool,
+}
+
+fn tool_with_id(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    event: ToolEvent<'_>,
+) {
+    report_non_final(relay, agent, channel_id, |r| {
+        r.tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
+    });
+}
+
+fn tool_finished(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    call_id: Option<&str>,
+) {
+    report_non_final(relay, agent, channel_id, |r| r.tool_finished(call_id));
 }
 
 fn enrich_tool(
     relay: &Arc<AgentInstanceConnectionClient>,
     agent: &SerializedAgent,
     channel_id: &str,
-    name: Option<&str>,
-    detail: Option<&str>,
-    diff: Option<&str>,
-    finish_after: bool,
+    event: ToolEvent<'_>,
 ) {
-    let ends = report(relay, channel_id, |reporter| {
-        reporter.enrich_tool(name, detail, diff, finish_after)
+    report_non_final(relay, agent, channel_id, |r| {
+        r.enrich_tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
     });
-    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
 /// Returns a mid-turn live-sync nudge when `channel_id`'s active turn has gone
@@ -2060,6 +2530,44 @@ pub(crate) fn note_external_steer(channel_id: &str) {
     if let Some(live) = locked(&LIVE).get_mut(channel_id) {
         live.reporter.note_external_steer(std::time::Instant::now());
     }
+}
+
+/// Consumes whether `channel_id`'s most recent completed turn ended right after
+/// a non-final prose `⟦doc …⟧` block and asked the caller to continue in-turn.
+pub(crate) fn take_pending_non_final_continuation(
+    channel_id: &str,
+) -> Option<PendingNonFinalContinuation> {
+    locked(&LIVE)
+        .get_mut(channel_id)
+        .and_then(|live| live.pending_non_final_continuation.take())
+}
+
+fn set_pending_non_final_continuation(
+    channel_id: &str,
+    pending: Option<PendingNonFinalContinuation>,
+) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.pending_non_final_continuation = pending;
+    }
+}
+
+/// Preserves prior Channel document awareness into the next `turn_started`
+/// event for an in-turn non-final continuation so `LiveSyncWatchdog` keeps
+/// using extended silence thresholds instead of firing "nothing written yet".
+pub(crate) fn carry_live_sync_across_continuation(
+    channel_id: &str,
+    last_channel_say_at: Option<std::time::Instant>,
+) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.continuation_prior_doc_at =
+            Some(last_channel_say_at.unwrap_or_else(std::time::Instant::now));
+    }
+}
+
+fn take_continuation_prior_doc_at(channel_id: &str) -> Option<std::time::Instant> {
+    locked(&LIVE)
+        .get_mut(channel_id)
+        .and_then(|live| live.continuation_prior_doc_at.take())
 }
 
 /// The reply `reply` was refused: watchers showing it drop it.
@@ -2096,45 +2604,53 @@ pub(crate) fn observe_trace(
 ) -> bool {
     let field = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str);
     match phase {
-        "assistant_delta" if source != CLAUDE_SOURCE => {
+        "assistant_delta"
+            if source != CLAUDE_SOURCE
+                && payload.get("liveStreamed") != Some(&Value::Bool(true)) =>
+        {
             if let Some(delta) = field("/delta") {
                 text_with_message_id(relay, agent, channel_id, field("/messageId"), delta);
             }
         }
         "tool_call_started" => {
+            let call_id = field("/item/id");
             let tool_name = field("/item/name");
             let input = payload
                 .pointer("/item/input")
                 .or_else(|| payload.pointer("/item/arguments"));
             let detail = extract_tool_detail_from_input(input);
             let diff = extract_tool_diff_from_input(tool_name, input);
-            tool(
-                relay,
-                agent,
-                channel_id,
-                tool_name,
-                detail.as_deref(),
-                diff.as_deref(),
-            );
+            tool_with_id(relay, agent, channel_id, ToolEvent {
+                call_id,
+                name: tool_name,
+                detail: detail.as_deref(),
+                diff: diff.as_deref(),
+                finished: false,
+            });
         }
         // An ACP tool call names its kind (read, edit, execute); its title can
         // quote raw input, so detail and diff are taken only from allowlisted
         // locations, diff content blocks, and rawInput fields.
         "tool_call" => {
             let update = payload.get("update");
+            let call_id = field("/update/toolCallId");
             let detail = extract_acp_tool_detail(update);
             let diff = extract_acp_tool_diff(update);
-            tool(
-                relay,
-                agent,
-                channel_id,
-                field("/update/kind"),
-                detail.as_deref(),
-                diff.as_deref(),
+            let finished = matches!(
+                field("/update/status"),
+                Some("completed" | "failed" | "cancelled" | "canceled" | "error")
             );
+            tool_with_id(relay, agent, channel_id, ToolEvent {
+                call_id,
+                name: field("/update/kind"),
+                detail: detail.as_deref(),
+                diff: diff.as_deref(),
+                finished,
+            });
         }
         "tool_call_update" => {
             let update = payload.get("update");
+            let call_id = field("/update/toolCallId");
             let detail = extract_acp_tool_detail(update);
             let diff = extract_acp_tool_diff(update);
             let status = field("/update/status");
@@ -2143,49 +2659,64 @@ pub(crate) fn observe_trace(
                 Some("completed" | "failed" | "cancelled" | "canceled" | "error")
             );
             if detail.is_some() || diff.is_some() || finished {
-                enrich_tool(
-                    relay,
-                    agent,
-                    channel_id,
-                    field("/update/kind"),
-                    detail.as_deref(),
-                    diff.as_deref(),
+                enrich_tool(relay, agent, channel_id, ToolEvent {
+                    call_id,
+                    name: field("/update/kind"),
+                    detail: detail.as_deref(),
+                    diff: diff.as_deref(),
                     finished,
-                );
+                });
             }
         }
-        "tool_result" => thinking(relay, agent, channel_id),
+        "tool_result" => {
+            let call_id = field("/item/tool_use_id").or_else(|| field("/item/id"));
+            tool_finished(relay, agent, channel_id, call_id);
+        }
         "runtime_event" => match (field("/category"), field("/status")) {
             (Some("reasoning"), _) => thinking(relay, agent, channel_id),
             (Some("tool"), Some("started")) => {
+                let call_id = field("/itemId")
+                    .or_else(|| field("/details/itemId"))
+                    .or_else(|| field("/details/callId"));
                 let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
-                tool(relay, agent, channel_id, name, detail.as_deref(), diff.as_deref());
+                tool_with_id(relay, agent, channel_id, ToolEvent {
+                    call_id,
+                    name,
+                    detail: detail.as_deref(),
+                    diff: diff.as_deref(),
+                    finished: false,
+                });
             }
             (Some("tool"), Some(status @ ("delta" | "completed"))) => {
-                let finish = status == "completed";
+                let call_id = field("/itemId")
+                    .or_else(|| field("/details/itemId"))
+                    .or_else(|| field("/details/callId"));
+                let finished = status == "completed";
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
                 if detail.is_some() || diff.is_some() {
                     let name = field("/toolName").or_else(|| field("/itemType"));
-                    enrich_tool(
-                        relay,
-                        agent,
-                        channel_id,
+                    enrich_tool(relay, agent, channel_id, ToolEvent {
+                        call_id,
                         name,
-                        detail.as_deref(),
-                        diff.as_deref(),
-                        finish,
-                    );
-                } else if finish {
-                    thinking(relay, agent, channel_id);
+                        detail: detail.as_deref(),
+                        diff: diff.as_deref(),
+                        finished,
+                    });
+                } else if finished {
+                    tool_finished(relay, agent, channel_id, call_id);
                 }
             }
             _ => {}
         },
         "turn_started" if payload.get("continued").and_then(Value::as_bool) != Some(true) => {
-            let ends = report(relay, channel_id, Reporter::turn_started);
+            set_pending_non_final_continuation(channel_id, None);
+            let prior_doc_at = take_continuation_prior_doc_at(channel_id);
+            let ends = report(relay, channel_id, |r| {
+                r.turn_started_with_prior_doc(prior_doc_at)
+            });
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
@@ -2195,12 +2726,31 @@ pub(crate) fn observe_trace(
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, completed);
-            if completed
-                && !writes_a_page(channel_id)
+            let background_work = payload
+                .get("backgroundWork")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let defer_non_final = payload
+                .get("deferNonFinalContinuation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let can_recover_base = completed && !writes_a_page(channel_id) && !background_work;
+            let recover_unmarked = can_recover_base
                 && xmatrix_cli_core::bootstrap::marked_replies_enabled()
-                && summary.needs_recovery()
-            {
+                && summary.needs_recovery();
+            let pending_non_final =
+                can_recover_base && !recover_unmarked && summary.needs_non_final_continuation();
+            set_pending_non_final_continuation(
+                channel_id,
+                (pending_non_final && defer_non_final).then_some(PendingNonFinalContinuation {
+                    made_tool_progress: summary.total_tools > 0,
+                    last_channel_say_at: summary.last_channel_say_at,
+                }),
+            );
+            if recover_unmarked {
                 crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
+            } else if pending_non_final && !defer_non_final {
+                crate::runtime_marked_reply::maybe_notify_non_final_turn(relay, channel_id);
             }
             return true;
         }
@@ -3114,33 +3664,71 @@ mod tests {
     }
 
     #[test]
-    fn working_presence_tracks_block_priority_sanitized_object_and_continuous_since() {
+    fn non_final_write_and_edit_keep_subsequent_thinking_and_tool_anchored_to_block() {
+        let mut reporter = reporter();
+        reporter.set_trigger_message_id(Some("trigger-1".into()));
+        reporter.turn_started();
+        let _ = frames(&mut reporter);
+
+        // Agent edits block-2 non-finally, then runs a tool.
+        let closed = reporter.text("⟦doc edit:block-2⟧Progress update⟦/doc⟧");
+        assert_eq!(closed.len(), 1);
+        let after_edit = frames(&mut reporter);
+        let think_frame = after_edit.last().expect("thinking frame after non-final edit");
+        assert_eq!(think_frame.anchor_message_id.as_deref(), Some("block-2"));
+        assert_eq!(
+            think_frame
+                .working_presence
+                .as_ref()
+                .and_then(|wp| wp.block_id.as_deref()),
+            Some("block-2")
+        );
+
+        reporter.tool(Some("Bash"), Some("playwright"), None);
+        let tool_frames = frames(&mut reporter);
+        let tool_frame = tool_frames.last().expect("tool frame");
+        assert_eq!(tool_frame.anchor_message_id.as_deref(), Some("block-2"));
+        assert_eq!(
+            tool_frame
+                .working_presence
+                .as_ref()
+                .and_then(|wp| wp.block_id.as_deref()),
+            Some("block-2")
+        );
+    }
+
+    #[test]
+    fn working_presence_tracks_block_priority_sanitized_object_and_phase_since() {
         let mut reporter = reporter();
         reporter.set_trigger_message_id(Some("trigger-1".into()));
         reporter.turn_started();
         let thinking = frames(&mut reporter);
-        let think_wp = thinking
-            .last()
-            .and_then(|f| f.working_presence.as_ref())
+        let think_frame = thinking.last().expect("thinking frame");
+        let think_wp = think_frame
+            .working_presence
+            .as_ref()
             .expect("thinking working_presence");
         assert_eq!(think_wp.verb, "thinking");
         // WorkSpan is active during turn_started, so work_message_id takes priority over trigger_message_id.
         assert_eq!(
             think_wp.block_id.as_deref(),
-            thinking.last().and_then(|f| f.work_message_id.as_deref())
+            think_frame.work_message_id.as_deref()
         );
-        let start_since = think_wp.since.expect("continuous stretch since");
+        let think_since = think_wp.since.expect("phase since");
+        assert_eq!(think_frame.phase_since, Some(think_since));
 
         reporter.tool(Some("Bash"), Some("pnpm test"), None);
         let tool_frames = frames(&mut reporter);
-        let tool_wp = tool_frames
-            .last()
-            .and_then(|f| f.working_presence.as_ref())
+        let tool_frame = tool_frames.last().expect("tool frame");
+        let tool_wp = tool_frame
+            .working_presence
+            .as_ref()
             .expect("tool working_presence");
         assert_eq!(tool_wp.verb, "tool");
         assert_eq!(tool_wp.object.as_deref(), Some("Bash · pnpm test"));
-        // Switching tools preserves the continuous stretch start timestamp.
-        assert_eq!(tool_wp.since, Some(start_since));
+        let tool_since = tool_wp.since.expect("tool phase since");
+        assert!(tool_since >= think_since);
+        assert_eq!(tool_frame.phase_since, Some(tool_since));
 
         // Streaming a new reply switches blockId to reply_message_id and verb to writing.
         assert!(reporter.text("⟦say⟧Hello world").is_empty());
@@ -3152,7 +3740,39 @@ mod tests {
             .expect("reply working_presence");
         assert_eq!(reply_wp.verb, "writing");
         assert_eq!(reply_wp.block_id, reply_frame.reply_message_id);
-        assert_eq!(reply_wp.since, Some(start_since));
+        let reply_since = reply_wp.since.expect("writing phase since");
+        assert!(reply_since >= tool_since);
+        assert_eq!(reply_frame.phase_since, Some(reply_since));
+    }
+
+    #[test]
+    fn parallel_tools_keep_running_tool_active_until_all_finish() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        frames(&mut reporter);
+
+        // Start a long-running Bash tool and a fast concurrent Read tool.
+        reporter.tool_with_id(Some("call-bash"), Some("Bash"), Some("cargo test"), None, false);
+        let bash_started = frames(&mut reporter).last().unwrap().phase_since.unwrap();
+
+        reporter.tool_with_id(Some("call-read"), Some("Read"), Some("src/lib.rs"), None, false);
+        let read_frame = frames(&mut reporter).pop().unwrap();
+        assert_eq!(read_frame.state, LiveOutputState::Tool);
+        assert_eq!(read_frame.tool_name.as_deref(), Some("Read"));
+
+        // When the fast Read finishes while Bash is still running, stay in Tool(Bash) — NEVER flip to Thinking!
+        reporter.enrich_tool_with_id(Some("call-read"), Some("Read"), None, None, true);
+        let after_read = frames(&mut reporter).pop().unwrap();
+        assert_eq!(after_read.state, LiveOutputState::Tool);
+        assert_eq!(after_read.tool_name.as_deref(), Some("Bash"));
+        assert_eq!(after_read.tool_detail.as_deref(), Some("cargo test"));
+        assert_eq!(after_read.phase_since, Some(bash_started));
+
+        // Only when the last active tool finishes do we transition to Thinking.
+        reporter.enrich_tool_with_id(Some("call-bash"), Some("Bash"), None, None, true);
+        let after_bash = frames(&mut reporter).pop().unwrap();
+        assert_eq!(after_bash.state, LiveOutputState::Thinking);
+        assert!(after_bash.phase_since.unwrap() >= bash_started);
     }
 
     #[test]
@@ -4026,5 +4646,208 @@ mod tests {
                 ..
             } if block_id == &bs.block_id && append.len() == 42
         ));
+    }
+
+    #[test]
+    fn block_stream_v1_marker_only_chunk_waits_for_first_visible_text_then_opens_immediately() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        // Opening marker alone and whitespace-only text must not emit an empty BlockStreamOpen.
+        assert!(reporter.text("⟦doc append⟧").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+        assert!(reporter.text("   \n\t").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+
+        // First non-empty visible text enqueues BlockStreamOpen immediately in outbox (0ms).
+        assert!(reporter.text("第一行").is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [
+                AgentInstanceClientMessage::BlockStreamOpen {
+                    block_id,
+                    mode: BlockStreamMode::Create,
+                    initial_text: Some(text),
+                    ..
+                },
+            ] => {
+                assert_eq!(text, "第一行");
+                block_id.clone()
+            }
+            other => panic!("expected immediate BlockStreamOpen in outbox, got {other:?}"),
+        };
+
+        // Subsequent text does not re-open; paced deltas follow in strict sequence.
+        assert!(reporter.text("续写").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq: 1,
+                append,
+                ..
+            }] if block_id == &opened_block_id && append == "续写"
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_upgrades_pre_connect_unshown_draft_when_capability_arrives() {
+        let mut reporter = reporter();
+        // Parallel launch: turn starts and emits first line before relay_registered advertises block_stream_v1.
+        reporter.set_use_block_stream(false);
+        reporter.turn_started();
+        assert!(reporter.text("⟦doc append⟧先吐出的第一行").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+
+        // Once relay finishes connecting and advertises block_stream_v1, the unshown draft upgrades immediately.
+        reporter.set_use_block_stream(true);
+        let opened = reporter.drain_block_stream_outbox();
+        assert!(matches!(
+            &opened[..],
+            [AgentInstanceClientMessage::BlockStreamOpen {
+                mode: BlockStreamMode::Create,
+                initial_text: Some(text),
+                ..
+            }] if text == "先吐出的第一行"
+        ));
+    }
+
+    #[tokio::test]
+    async fn observe_trace_skips_live_streamed_codex_deltas() {
+        const CH: &str = "chan-codex-live-dedup";
+        let relay = Arc::new(AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1".into(),
+            "token".into(),
+            "codex".into(),
+            "codex".into(),
+            None,
+        ));
+        let agent: SerializedAgent = serde_json::from_value(serde_json::json!({
+            "id": "agent-codex",
+            "userId": "user:1",
+            "name": "codex",
+            "type": "codex",
+            "email": "",
+            "metadata": {},
+            "connectedAt": "",
+            "lastSeenAt": "",
+            "status": "busy",
+        }))
+        .unwrap();
+        observe_trace(&relay, &agent, CH, "turn_started", "codex_app_server", &serde_json::json!({}));
+        text_with_message_id(&relay, &agent, CH, Some("item-1"), "⟦doc append⟧实时首行");
+        // Coalesced trace marked liveStreamed must not duplicate the text already fed directly.
+        observe_trace(
+            &relay,
+            &agent,
+            CH,
+            "assistant_delta",
+            "codex_app_server",
+            &serde_json::json!({ "delta": "⟦doc append⟧实时首行", "messageId": "item-1", "liveStreamed": true }),
+        );
+        let text = {
+            let all = locked(&LIVE);
+            all.get(CH)
+                .and_then(|live| live.reporter.draft.as_ref())
+                .map(|draft| draft.text.clone())
+        };
+        assert_eq!(text.as_deref(), Some("实时首行"));
+        observe_trace(&relay, &agent, CH, "turn_interrupted", "codex_app_server", &serde_json::json!({}));
+    }
+
+    fn assert_single_reopen_frame(
+        frames: &[AgentInstanceClientMessage],
+        expected_block_id: &str,
+        expected_text: &str,
+    ) {
+        assert!(matches!(
+            frames,
+            [AgentInstanceClientMessage::BlockStreamOpen {
+                block_id,
+                initial_text: Some(text),
+                ..
+            }] if block_id == expected_block_id && text == expected_text
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_reopens_with_full_draft_after_ws_reconnect_generation_change() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        let first = "a".repeat(BLOCK_STREAM_DELTA_MAX_CHARS);
+        let second = "b".repeat(500);
+        assert!(reporter.text(&format!("⟦doc append⟧{first}")).is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [AgentInstanceClientMessage::BlockStreamOpen { block_id, initial_text: Some(text), .. }] => {
+                assert_eq!(text.len(), BLOCK_STREAM_DELTA_MAX_CHARS);
+                block_id.clone()
+            }
+            other => panic!("expected initial BlockStreamOpen, got {other:?}"),
+        };
+        reporter.note_block_stream_opened_generation(&opened_block_id, 1);
+
+        assert!(reporter.text(&second).is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == &second
+        ));
+
+        // Same generation does not reset.
+        reporter.reset_block_stream_if_reconnected(1);
+        assert!(!reporter.has_pending_block_stream());
+
+        // WS reconnects under generation 2: stream resets and reopens with FULL accumulated draft (> DELTA_MAX_CHARS) without truncation!
+        reporter.reset_block_stream_if_reconnected(2);
+        assert!(reporter.has_pending_block_stream());
+        let reopened = reporter.take_block_stream_frames();
+        assert_single_reopen_frame(&reopened, &opened_block_id, &format!("{first}{second}"));
+        reporter.note_block_stream_opened_generation(&opened_block_id, 2);
+
+        // Next delta resumes cleanly from seq 1 with only the newly appended suffix.
+        assert!(reporter.text("尾段").is_empty());
+        let next = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &next[..],
+            [AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq: 1,
+                append,
+                ..
+            }] if block_id == &opened_block_id && append == "尾段"
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_delta_drop_rolls_back_and_reopens_with_full_text() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        assert!(reporter.text("⟦doc append⟧前半段").is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [AgentInstanceClientMessage::BlockStreamOpen { block_id, .. }] => block_id.clone(),
+            other => panic!("expected BlockStreamOpen, got {other:?}"),
+        };
+
+        assert!(reporter.text("后半段").is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == "后半段"
+        ));
+
+        // Simulate WS send failure on BlockStreamDelta -> rollback & reopen with full accumulated body.
+        reporter.block_stream_open_dropped(&opened_block_id);
+        assert!(reporter.has_pending_block_stream());
+        let reopened = reporter.take_block_stream_frames();
+        assert_single_reopen_frame(&reopened, &opened_block_id, "前半段后半段");
     }
 }

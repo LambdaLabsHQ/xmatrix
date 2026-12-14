@@ -565,9 +565,9 @@ export function verifyNornLedgerMigration(
   return { migration, report };
 }
 
-/** A holder that names an Agent this host starts: a harness by its name, or `@auto`. */
+/** A holder that names an Agent this host starts: a harness by its name, or `@auto` (optionally with `?` reuse sugar). */
 export const agentHolder = (holder: string): boolean =>
-  holder === "@auto" || (!holder.includes(":") && parseHarnessCapabilityMentions(holder).length === 1);
+  /^@auto\??$/u.test(holder) || (!holder.includes(":") && parseHarnessCapabilityMentions(holder).length === 1);
 /**
  * A holder that can only be a person: a name that is no harness and no
  * Instance address. Who that is, and whether anyone is, is known only where
@@ -757,12 +757,15 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
   const answering = ["", "", fence(request.text),
     ...(request.about === null ? [] : ["", "About:", fence(request.about)]),
     ...(request.context === null ? [] : ["", "Given:", fence(request.context)]),
-    ...(to.handedOn ? ["", "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not do again what is done."] : []),
+    ...(to.handedOn ? ["", "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not redo completed external side effects or edits, and note that results of prior `--private` connector calls appear as `[hidden — private call]` to a new Instance — re-run those read-only queries yourself as needed."] : []),
     ...delegationLines(request, to.delegation ?? null, "agent"),
     "", "The request is from a program. xMatrix posts your answer in this conversation under your name and gives it to the program.",
     // Agents that work for one another alone keep the conversation to their answers; where a person takes part, they follow the work here.
     to.withPerson ? "A person takes part in this program and reads this conversation: say here what you are doing, as you would on a task they gave you."
       : "Say nothing else in the conversation.",
+    ...(to.kept ? [
+      "When writing Memory pages: rewrite the current-status section in place. Do not append dated inspection chronologies, successive PR/Build lists, or intermediate release states (in review, TestFlight, pending).",
+    ] : []),
     "What is left for a person to do or decide goes to them as a card before you answer: `xmatrix ask @name …`, `xmatrix confirm @name …` or `xmatrix choose @name …`. Words in your answer alone ask nobody; the card's answer comes back to you here.",
     to.atWork ? "Answer it with exactly one of these. It does not end your Run: you were at work here before it came, and you go on:"
       : to.kept ? "End this turn with exactly one of these. You stay in this conversation afterwards: the program may ask you again here, and a person who writes here reaches you:"

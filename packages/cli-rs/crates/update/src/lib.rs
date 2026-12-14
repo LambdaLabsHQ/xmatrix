@@ -23,8 +23,8 @@ pub use daemon_service::{
     windows_daemon_scheduled_task_script, windows_daemon_uninstall_script,
 };
 
-pub const STABLE_CLI_RELEASE_API_URL: &str = "https://xmatrix.sh/api/cli/releases/latest";
-pub const DEV_CLI_RELEASE_API_URL: &str = "https://xmatrix.sh/api/cli/releases/dev";
+pub const STABLE_CLI_RELEASE_API_URL: &str = "https://xmatrix.page/api/cli/releases/latest";
+pub const DEV_CLI_RELEASE_API_URL: &str = "https://xmatrix.page/api/cli/releases/dev";
 
 /// The release feed a CLI of `version` follows: a beta `X.Y.Z-beta.N` follows
 /// the dev channel, a stable `X.Y.Z` the stable one, so each build updates only
@@ -994,7 +994,7 @@ const WINDOWS_DAEMON_GENERATION_ACTIVATION_PS: &str = r#"
 // Reject unsigned metadata gaps and changed bytes before invoking the candidate.
 // The manifest remains the existing release authority; this is integrity
 // validation, not an independent publisher signature.
-fn verify_cli_asset_bytes(asset: &CliReleaseAsset, bytes: &[u8]) -> error::Result<()> {
+fn expected_cli_asset_integrity(asset: &CliReleaseAsset) -> error::Result<(u64, &str)> {
     let expected = asset
         .sha256
         .as_deref()
@@ -1004,6 +1004,12 @@ fn verify_cli_asset_bytes(asset: &CliReleaseAsset, bytes: &[u8]) -> error::Resul
         .size
         .filter(|size| *size > 0)
         .ok_or_else(|| CliError::Launch("CLI release asset is missing its size".into()))?;
+    Ok((size, expected))
+}
+
+#[cfg(test)]
+fn verify_cli_asset_bytes(asset: &CliReleaseAsset, bytes: &[u8]) -> error::Result<()> {
+    let (size, expected) = expected_cli_asset_integrity(asset)?;
     if bytes.len() as u64 != size
         || !xmatrix_cli_core::hex::sha256_hex(bytes).eq_ignore_ascii_case(expected)
     {
@@ -1015,18 +1021,180 @@ fn verify_cli_asset_bytes(asset: &CliReleaseAsset, bytes: &[u8]) -> error::Resul
 }
 
 async fn download_verified_cli_asset(asset: &CliReleaseAsset, path: &Path) -> error::Result<()> {
-    download_release_asset(&asset.browser_download_url, path).await?;
-    let bytes = tokio::fs::read(path).await?;
-    if let Err(error) = verify_cli_asset_bytes(asset, &bytes) {
+    let (expected_size, expected_sha256) = expected_cli_asset_integrity(asset)?;
+    let (actual_size, actual_sha256) =
+        download_release_asset_with_digest(&asset.browser_download_url, path).await?;
+    if actual_size != expected_size || !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
         let _ = tokio::fs::remove_file(path).await;
-        return Err(error);
+        return Err(CliError::Launch(
+            "CLI release asset integrity check failed".into(),
+        ));
     }
+    Ok(())
+}
+
+struct HashingFileWriter {
+    writer: std::io::BufWriter<std::fs::File>,
+    hasher: sha2::Sha256,
+    written: u64,
+}
+
+impl HashingFileWriter {
+    fn create(path: &Path) -> std::io::Result<Self> {
+        let file = std::fs::File::create(path)?;
+        Ok(Self {
+            writer: std::io::BufWriter::with_capacity(256 * 1024, file),
+            hasher: <sha2::Sha256 as sha2::Digest>::new(),
+            written: 0,
+        })
+    }
+
+    fn finish(mut self) -> std::io::Result<(u64, String)> {
+        use sha2::Digest;
+        use std::io::Write;
+        self.writer.flush()?;
+        let digest = self.hasher.finalize();
+        Ok((self.written, xmatrix_cli_core::hex::lowercase_hex(&digest)))
+    }
+}
+
+impl std::io::Write for HashingFileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        let count = self.writer.write(buf)?;
+        self.hasher.update(&buf[..count]);
+        self.written += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+const RELEASE_DOWNLOAD_MAX_ATTEMPTS: usize = 3;
+
+fn is_retryable_download_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+async fn stream_response_chunks<W: std::io::Write>(
+    response: &mut reqwest::Response,
+    writer: &mut W,
+    write_retryable: bool,
+) -> std::result::Result<(), (CliError, bool)> {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| (CliError::from(err), true))?
+    {
+        writer
+            .write_all(&chunk)
+            .map_err(|err| (CliError::Io(err), write_retryable))?;
+    }
+    Ok(())
+}
+
+async fn download_release_asset_once(
+    client: &reqwest::Client,
+    url: &str,
+    output_path: &Path,
+) -> std::result::Result<(u64, String), (CliError, bool)> {
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .map_err(|err| (CliError::from(err), true))?;
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        return Err((
+            CliError::Http(format!("Release asset download failed with status {status}")),
+            is_retryable_download_status(status),
+        ));
+    }
+
+    let is_gzip = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|part| matches!(part.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"))
+        });
+
+    let sink = HashingFileWriter::create(output_path).map_err(|err| (CliError::Io(err), false))?;
+    let outcome: std::result::Result<(u64, String), (CliError, bool)> = if is_gzip {
+        let mut decoder = flate2::write::GzDecoder::new(sink);
+        match stream_response_chunks(&mut response, &mut decoder, true).await {
+            Ok(()) => decoder
+                .finish()
+                .and_then(HashingFileWriter::finish)
+                .map_err(|err| (CliError::Io(err), true)),
+            Err(err) => Err(err),
+        }
+    } else {
+        let mut sink = sink;
+        match stream_response_chunks(&mut response, &mut sink, false).await {
+            Ok(()) => sink.finish().map_err(|err| (CliError::Io(err), false)),
+            Err(err) => Err(err),
+        }
+    };
+
+    match outcome {
+        Ok((0, _)) => {
+            let _ = std::fs::remove_file(output_path);
+            Err((
+                CliError::Http("Release asset download was empty".into()),
+                true,
+            ))
+        }
+        Ok(result) => Ok(result),
+        Err(err) => {
+            let _ = std::fs::remove_file(output_path);
+            Err(err)
+        }
+    }
+}
+
+async fn download_release_asset_with_digest(
+    url: &str,
+    output_path: &Path,
+) -> error::Result<(u64, String)> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    let mut last_error = None;
+    for attempt in 1..=RELEASE_DOWNLOAD_MAX_ATTEMPTS {
+        match download_release_asset_once(&client, url, output_path).await {
+            Ok(result) => return Ok(result),
+            Err((err, retryable)) => {
+                last_error = Some(err);
+                if !retryable || attempt >= RELEASE_DOWNLOAD_MAX_ATTEMPTS {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(attempt as u64)).await;
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| CliError::Http("Release asset download failed".into())))
+}
+
+#[cfg(windows)]
+async fn download_release_asset(url: &str, output_path: &Path) -> error::Result<()> {
+    download_release_asset_with_digest(url, output_path).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod asset_integrity_tests {
     use super::*;
+    use std::io::Write;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn changed_or_unverifiable_assets_are_rejected_before_execution() {
@@ -1049,24 +1217,64 @@ mod asset_integrity_tests {
         asset.sha256 = Some("invalid".into());
         assert!(verify_cli_asset_bytes(&asset, bytes).is_err());
     }
-}
 
-async fn download_release_asset(url: &str, output_path: &Path) -> error::Result<()> {
-    let response = reqwest::Client::new().get(url).send().await?;
-    let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
-        return Err(CliError::Http(format!(
-            "Release asset download failed with status {status}"
-        )));
+    #[tokio::test]
+    async fn download_verified_cli_asset_streams_gzip_and_retries_transient_503() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let payload = b"xmatrix-cli-release-binary-content-repeated-0123456789".repeat(32);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&payload).unwrap();
+        let gz_bytes = encoder.finish().unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gz_for_server = gz_bytes.clone();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).await.unwrap();
+                let req_text = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+                assert!(
+                    req_text.contains("accept-encoding: gzip"),
+                    "updater should advertise Accept-Encoding: gzip; got {req_text}"
+                );
+                if attempt == 0 {
+                    stream
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        gz_for_server.len()
+                    );
+                    stream.write_all(header.as_bytes()).await.unwrap();
+                    stream.write_all(&gz_for_server).await.unwrap();
+                }
+            }
+        });
+
+        let temp_file = std::env::temp_dir().join(format!(
+            "xmatrix-update-gzip-test-{}.bin",
+            std::process::id()
+        ));
+        let asset = CliReleaseAsset {
+            name: "xmatrix-linux-x64".into(),
+            browser_download_url: format!("http://{addr}/xmatrix-linux-x64"),
+            size: Some(payload.len() as u64),
+            sha256: Some(xmatrix_cli_core::hex::sha256_hex(&payload)),
+        };
+
+        download_verified_cli_asset(&asset, &temp_file)
+            .await
+            .expect("gzip download with 503 retry should succeed");
+        server.await.unwrap();
+
+        let written = std::fs::read(&temp_file).unwrap();
+        let _ = std::fs::remove_file(&temp_file);
+        assert_eq!(written, payload);
     }
-
-    let bytes = response.bytes().await?;
-    if bytes.is_empty() {
-        return Err(CliError::Http("Release asset download was empty".into()));
-    }
-
-    tokio::fs::write(output_path, bytes).await?;
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -3531,15 +3739,15 @@ mod tests {
     fn a_cli_follows_the_channel_its_own_version_names() {
         assert_eq!(
             cli_release_api_url_for("1.0.606-beta.3"),
-            "https://xmatrix.sh/api/cli/releases/dev"
+            "https://xmatrix.page/api/cli/releases/dev"
         );
         assert_eq!(
             cli_release_api_url_for("1.1.0"),
-            "https://xmatrix.sh/api/cli/releases/latest"
+            "https://xmatrix.page/api/cli/releases/latest"
         );
         assert_eq!(
             cli_release_api_url_for("1.1.0+build.7"),
-            "https://xmatrix.sh/api/cli/releases/latest"
+            "https://xmatrix.page/api/cli/releases/latest"
         );
     }
 

@@ -51,6 +51,7 @@ struct WebContainerView: UIViewRepresentable {
     /// switching tabs never boots, reloads or rebuilds anything. A page per tab
     /// used to start the whole app again on each first visit, and iOS suspends
     /// or reclaims a hidden page, which reloaded it on the way back.
+    @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         private(set) var webView: WKWebView?
         private var bridge: NativeBridge?
@@ -62,9 +63,9 @@ struct WebContainerView: UIViewRepresentable {
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
         private let runScript: (WKWebView, String) -> Void
-        private let runScriptAsync: (WKWebView, String, @escaping () -> Void) -> Void
+        private let runScriptAsync: (WKWebView, String, @escaping @MainActor () -> Void) -> Void
         /// Runs a script that answers true or false.
-        private let askScript: (WKWebView, String, @escaping (Bool) -> Void) -> Void
+        private let askScript: (WKWebView, String, @escaping @MainActor (Bool) -> Void) -> Void
         /// Who draws the left-edge swipe under way, nil when none is.
         private var edgeSwipeDrawer: EdgeSwipeDrawer?
         /// A swipe let go before the page said whether it draws it.
@@ -87,6 +88,7 @@ struct WebContainerView: UIViewRepresentable {
         private var processTerminationDates: [Date] = []
         private let now: () -> Date
         private let isBackgrounded: () -> Bool
+        private var observers: [NotificationObserverBag] = []
 
         func attach(to containerView: UIView) {
             self.containerView = containerView
@@ -97,8 +99,8 @@ struct WebContainerView: UIViewRepresentable {
                 WKWebView(frame: .zero, configuration: $0)
             },
             runScript: ((WKWebView, String) -> Void)? = nil,
-            runScriptAsync: ((WKWebView, String, @escaping () -> Void) -> Void)? = nil,
-            askScript: @escaping (WKWebView, String, @escaping (Bool) -> Void) -> Void = { webView, script, answer in
+            runScriptAsync: ((WKWebView, String, @escaping @MainActor () -> Void) -> Void)? = nil,
+            askScript: @escaping (WKWebView, String, @escaping @MainActor (Bool) -> Void) -> Void = { webView, script, answer in
                 webView.evaluateJavaScript(script) { result, _ in answer((result as? Bool) == true) }
             },
             now: @escaping () -> Date = Date.init,
@@ -125,57 +127,76 @@ struct WebContainerView: UIViewRepresentable {
             self.now = now
             self.isBackgrounded = isBackgrounded
             super.init()
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleMobileTabSelected(_:)),
-                name: .xmatrixMobileTabSelected,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleTabBarHeightChanged),
-                name: .xmatrixMobileTabBarHeightChanged,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleDisplayCornerRadiusChanged),
-                name: .xmatrixDisplayCornerRadiusChanged,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWillEnterForeground),
-                name: UIApplication.willEnterForegroundNotification,
-                object: nil
-            )
-        }
-
-        deinit {
-            NotificationCenter.default.removeObserver(self)
-        }
-
-        @objc private func handleMobileTabSelected(_ notification: Notification) {
-            guard
-                let view = notification.userInfo?["view"] as? String,
-                let tab = MobileTabView(rawValue: view)
-            else {
-                return
-            }
-            select(tab)
+            observers = [
+                NotificationCenter.default.observeOnMainActor(
+                    name: .xmatrixMobileTabSelected,
+                    extract: { notification -> MobileTabView? in
+                        guard let view = notification.userInfo?["view"] as? String else { return nil }
+                        return MobileTabView(rawValue: view)
+                    }
+                ) { [weak self] tab in
+                    self?.select(tab)
+                },
+                NotificationCenter.default.observeOnMainActor(name: .xmatrixMobileTabBarHeightChanged) { [weak self] in
+                    self?.publishTabBarHeight()
+                },
+                NotificationCenter.default.observeOnMainActor(name: .xmatrixDisplayCornerRadiusChanged) { [weak self] in
+                    self?.publishDisplayRadius()
+                },
+                NotificationCenter.default.observeOnMainActor(name: UIApplication.willEnterForegroundNotification) { [weak self] in
+                    self?.handleWillEnterForeground()
+                },
+                NotificationCenter.default.observeOnMainActor(name: UIApplication.didEnterBackgroundNotification) { [weak self] in
+                    self?.handleDidEnterBackground()
+                },
+                NotificationCenter.default.observeThermalAndPowerState { [weak self] in
+                    self?.publishThermalState()
+                },
+            ]
         }
 
         /// iOS suspends the page in the background, and it resumes with its
         /// sockets still OPEN but dead; no web event says so reliably. Tell the
         /// page it resumed so it replaces them at once.
-        @objc func handleWillEnterForeground() {
+        func handleWillEnterForeground() {
             guard let webView else { return }
+            if loadFailureView != nil && loadRetryTimer == nil {
+                startLoadRetryTimer()
+            }
             if pendingReloadOnForeground {
                 pendingReloadOnForeground = false
                 reloadAfterProcessTermination(webView)
                 return
             }
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-resume'));")
+            publishThermalState()
+        }
+
+        /// Pause live streaming watches and offline retry timers immediately on
+        /// backgrounding so WKWebView does not wake the cellular/Wi-Fi radio.
+        private func handleDidEnterBackground() {
+            loadRetryTimer?.invalidate()
+            loadRetryTimer = nil
+            guard let webView else { return }
+            runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-suspend'));")
+        }
+
+        private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+            switch state {
+            case .nominal: return "nominal"
+            case .fair: return "fair"
+            case .serious: return "serious"
+            case .critical: return "critical"
+            @unknown default: return "nominal"
+            }
+        }
+
+        private func publishThermalState() {
+            guard let webView else { return }
+            let info = ProcessInfo.processInfo
+            let stateName = Self.thermalStateName(info.thermalState)
+            let lowPower = info.isLowPowerModeEnabled ? "true" : "false"
+            runScript(webView, "window.__xmatrixThermalState={thermalState:'\(stateName)',lowPowerMode:\(lowPower)};window.dispatchEvent(new CustomEvent('xmatrix:thermal-state',{detail:window.__xmatrixThermalState}));")
         }
 
         /// Handles iOS reclaiming WKWebView's WebContent process without wasting
@@ -207,14 +228,6 @@ struct WebContainerView: UIViewRepresentable {
                 lastRequestedURL = fallback
                 webView.load(URLRequest(url: fallback))
             }
-        }
-
-        @objc private func handleTabBarHeightChanged() {
-            publishTabBarHeight()
-        }
-
-        @objc private func handleDisplayCornerRadiusChanged() {
-            publishDisplayRadius()
         }
 
         /// The web layer reserves --app-native-tab-bar-height at the bottom of
@@ -376,16 +389,18 @@ struct WebContainerView: UIViewRepresentable {
             }()
             failureView.setOffline(offline)
             containerView.bringSubviewToFront(failureView)
-            if loadRetryTimer == nil {
-                loadRetryTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-                    self?.retryLoad()
-                }
+            if loadRetryTimer == nil && !isBackgrounded() {
+                startLoadRetryTimer()
             }
             if networkMonitor == nil {
                 let monitor = NWPathMonitor()
                 monitor.pathUpdateHandler = { [weak self] path in
                     guard path.status == .satisfied else { return }
-                    DispatchQueue.main.async { self?.retryLoad() }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            self?.retryLoad()
+                        }
+                    }
                 }
                 monitor.start(queue: .global(qos: .utility))
                 networkMonitor = monitor
@@ -399,6 +414,15 @@ struct WebContainerView: UIViewRepresentable {
             networkMonitor = nil
             loadFailureView?.removeFromSuperview()
             loadFailureView = nil
+        }
+
+        private func startLoadRetryTimer() {
+            loadRetryTimer?.invalidate()
+            loadRetryTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.retryLoad()
+                }
+            }
         }
 
         private func retryLoad() {
@@ -659,7 +683,7 @@ struct WebContainerView: UIViewRepresentable {
             let backdrop = swipeBackdrop
             swipeCover = nil
             swipeBackdrop = nil
-            let slideOff = {
+            let slideOff: @MainActor () -> Void = {
                 if wentBack { backdrop?.removeFromSuperview() }
                 let width = cover.bounds.width
                 UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
@@ -672,7 +696,11 @@ struct WebContainerView: UIViewRepresentable {
             if wentBack {
                 // Give WKWebView one display refresh (~34 ms) to paint the newly committed
                 // parent screen underneath before uncovering it, preventing a stale duplicate frame.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.034, execute: slideOff)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.034) {
+                    MainActor.assumeIsolated {
+                        slideOff()
+                    }
+                }
             } else {
                 slideOff()
             }
@@ -688,14 +716,16 @@ struct WebContainerView: UIViewRepresentable {
             syncDockVisibility(for: webView?.url ?? lastRequestedURL)
             publishTabBarHeight()
             publishDisplayRadius()
+            publishThermalState()
         }
     }
 
+    @MainActor
     final class PageCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UIScrollViewDelegate {
         weak var owner: Coordinator?
         /// Where each in-flight download is being written, keyed by download.
         private var downloadFiles: [ObjectIdentifier: URL] = [:]
-        @MainActor private lazy var attachmentPicker = NativeAttachmentPicker()
+        private lazy var attachmentPicker = NativeAttachmentPicker()
 
         init(owner: Coordinator) {
             self.owner = owner
@@ -904,22 +934,32 @@ struct WebContainerView: UIViewRepresentable {
             _ webView: WKWebView,
             runOpenPanelWith parameters: WKOpenPanelParameters,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping ([URL]?) -> Void
+            completionHandler: @escaping @MainActor ([URL]?) -> Void
         ) {
             let allowsMultiple = parameters.allowsMultipleSelection
-            let presentWithSource: (AttachmentPickerSource?) -> Void = { [weak self, weak webView] source in
-                Task { @MainActor in
-                    guard let self, let webView else {
-                        completionHandler(nil)
-                        return
-                    }
-                    self.attachmentPicker.anchorView = webView
-                    self.attachmentPicker.presentOpenPanel(
-                        source: source,
-                        allowsMultipleSelection: allowsMultiple,
-                        completionHandler: completionHandler
-                    )
+            let presentWithSource: @MainActor (AttachmentPickerSource?) -> Void = { [weak self, weak webView] source in
+                guard let self, let webView else {
+                    completionHandler(nil)
+                    return
                 }
+                self.attachmentPicker.anchorView = webView
+                self.attachmentPicker.presentOpenPanel(
+                    source: source,
+                    allowsMultipleSelection: allowsMultiple,
+                    completionHandler: { urls in
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated {
+                                completionHandler(urls)
+                            }
+                        } else {
+                            DispatchQueue.main.async {
+                                MainActor.assumeIsolated {
+                                    completionHandler(urls)
+                                }
+                            }
+                        }
+                    }
+                )
             }
             guard frame.isMainFrame,
                   AppConfiguration.isTrustedAppPage(frame.request.url),
@@ -962,7 +1002,7 @@ struct WebContainerView: UIViewRepresentable {
             requestMediaCapturePermissionFor origin: WKSecurityOrigin,
             initiatedByFrame frame: WKFrameInfo,
             type: WKMediaCaptureType,
-            decisionHandler: @escaping (WKPermissionDecision) -> Void
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
         ) {
             decisionHandler(Self.mediaCaptureDecision(
                 protocol: origin.protocol,
@@ -980,7 +1020,7 @@ struct WebContainerView: UIViewRepresentable {
             _ webView: WKWebView,
             runJavaScriptAlertPanelWithMessage message: String,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping () -> Void
+            completionHandler: @escaping @MainActor () -> Void
         ) {
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
@@ -991,7 +1031,7 @@ struct WebContainerView: UIViewRepresentable {
             _ webView: WKWebView,
             runJavaScriptConfirmPanelWithMessage message: String,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (Bool) -> Void
+            completionHandler: @escaping @MainActor (Bool) -> Void
         ) {
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
@@ -1004,7 +1044,7 @@ struct WebContainerView: UIViewRepresentable {
             runJavaScriptTextInputPanelWithPrompt prompt: String,
             defaultText: String?,
             initiatedByFrame frame: WKFrameInfo,
-            completionHandler: @escaping (String?) -> Void
+            completionHandler: @escaping @MainActor (String?) -> Void
         ) {
             let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
             alert.addTextField { field in field.text = defaultText }

@@ -3,7 +3,7 @@ import { hostnameMetadata } from "./hostname-metadata.js";
 import type { QueryResultRow } from "pg";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import {
-  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
+  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
   parseHarnessInventory, parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest, parseRoutingQuotaProbeResponse,
   QuotaProbeValidationError,
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
@@ -56,6 +56,31 @@ const REPLAY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const REPORT_REPLAY_TTL_MS = 24 * 60 * 60 * 1_000;
 const COMMAND_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const QUOTA_PROBE_WINDOW_MS = 15_000;
+
+/**
+ * Returns the exclusive upper bound for a UTF-8 `COLLATE "C"` prefix range scan
+ * (`col COLLATE "C" >= prefix AND col COLLATE "C" < upper`), or `null` when
+ * every code point in `prefix` is U+10FFFF (in which case `>= prefix` alone is
+ * exact). Because UTF-8 preserves Unicode scalar value order, incrementing the
+ * last code point below U+10FFFF (skipping UTF-16 surrogates) matches the exact
+ * semantics of `starts_with(col, prefix)` while remaining indexable under
+ * PostgreSQL `force_generic_plan` and non-C database collations.
+ */
+function utf8PrefixUpperBound(prefix: string): string | null {
+  const codePoints: number[] = [];
+  for (const ch of prefix) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined) codePoints.push(cp);
+  }
+  for (let i = codePoints.length - 1; i >= 0; i--) {
+    const cp = codePoints[i]!;
+    if (cp < 0x10ffff) {
+      const next = cp === 0xd7ff ? 0xe000 : cp + 1;
+      return `${codePoints.slice(0, i).map((value) => String.fromCodePoint(value)).join("")}${String.fromCodePoint(next)}`;
+    }
+  }
+  return null;
+}
 /**
  * A connected daemon claims a command within a second of its wake and renews a
  * held lease every 15 s. Work left unclaimed, or a lease left lapsed, this long
@@ -1277,6 +1302,8 @@ export class PostgresMachineControlRepository {
         body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) > Date.parse(harnesses.capturedAt)
           ? existingHarnesses
           : harnesses;
+      } else if (existingHarnesses) {
+        body.harnesses = existingHarnesses;
       } else {
         delete body.harnesses;
       }
@@ -1391,6 +1418,8 @@ export class PostgresMachineControlRepository {
           MACHINE_HARNESS_LOGOUT_CAPABILITY, "Update this machine's daemon before signing out harnesses from here"],
         [HARNESS_QUOTA_ACCESS_ACTIONS.includes(payload.action as never), "machine_harness_quota_access_v1",
           MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, "Update this machine's daemon before allowing it to read a harness's sign-in for its quota"],
+        [payload.action === "quota_reset", "machine_harness_quota_reset_v1",
+          MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, "Update this machine's daemon before resetting quota from here"],
         [payload.action === "check", "machine_harness_check_v1",
           MACHINE_HARNESS_CHECK_CAPABILITY, "Update this machine's daemon before checking a harness's sign-in from here"],
         [payload.action === "release", "machine_harness_release_v1",
@@ -1733,7 +1762,7 @@ export class PostgresMachineControlRepository {
     const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
     const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
     const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
-    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v14", text: `SELECT
+    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v15", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
         THEN command.payload_json || jsonb_build_object(
@@ -1760,7 +1789,8 @@ export class PostgresMachineControlRepository {
           (command.payload_json->>'action' NOT LIKE 'login%' OR $10::boolean) AND
           (command.payload_json->>'action'<>'check' OR $15::boolean) AND
           (command.payload_json->>'action' NOT LIKE 'quota_access%' OR $16::boolean) AND
-          (command.payload_json->>'action'<>'logout' OR $19::boolean)))
+          (command.payload_json->>'action'<>'logout' OR $19::boolean) AND
+          (command.payload_json->>'action'<>'quota_reset' OR $20::boolean)))
         AND (command.command_type<>'worktree_action' OR $11::boolean)
         AND (command.command_type<>'text_task' OR $12::boolean)
         AND (command.command_type<>'sleep' OR $13::boolean)
@@ -1772,7 +1802,8 @@ export class PostgresMachineControlRepository {
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_LOG_EXCERPT_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_CODEX_VOICE_CAPABILITY),
-        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY)],
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY),
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY)],
     maxRows: 5 });
     const commands = [];
     for (const row of rows) {
@@ -2092,26 +2123,184 @@ export class PostgresMachineControlRepository {
 
   /** Whether this Machine already has a live pending or leased `text_task` whose
    *  command id starts with `commandIdPrefix`. Uses `machine_daemon_commands_claim_idx`. */
+  private async queryTextTaskCommand<Row extends QueryResultRow>(
+    input: { requestId: string; ownerUserId: string; machineId: string; commandIdPrefix: string },
+    operation: string,
+    query: { name: string; text: string },
+  ): Promise<Row | undefined> {
+    const values = [
+      text(input.ownerUserId, "ownerUserId", 200),
+      text(input.machineId, "machineId", 160),
+      text(input.commandIdPrefix, "commandIdPrefix", 160),
+    ];
+    return this.database.transaction({
+      requestId: text(input.requestId, "requestId", 200),
+      operation,
+      statement: "single_read",
+    }, async (tx) => {
+      const rows = await tx.query<Row>({ name: query.name, text: query.text, values, maxRows: 1 });
+      return rows[0];
+    });
+  }
+
   async hasInFlightTextTask(input: {
     requestId: string; ownerUserId: string; machineId: string; commandIdPrefix: string;
   }): Promise<boolean> {
-    const ownerUserId = text(input.ownerUserId, "ownerUserId", 200);
-    const machineId = text(input.machineId, "machineId", 160);
+    const row = await this.queryTextTaskCommand(input, "machine-control.in-flight-text-task", {
+      name: "machine_control_in_flight_text_task_v1",
+      text: `SELECT 1 FROM data.machine_daemon_commands
+        WHERE owner_user_id=$1 AND machine_id=$2 AND status IN ('pending','leased')
+          AND command_type='text_task' AND starts_with(command_id,$3)
+          AND (expires_at IS NULL OR expires_at>clock_timestamp())
+        LIMIT 1`,
+    });
+    return row !== undefined;
+  }
+
+  /**
+   * Cross-machine watermark for a `text_task` family across all candidate
+   * `(ownerUserId, machineId)` targets in a Space. Uses `machine_daemon_commands_text_task_idx`
+   * with explicit `COLLATE "C"` prefix bounds per target in one read statement so
+   * multi-machine routing stays an O(log N) Index Only Scan under both custom and
+   * generic prepared plans.
+   */
+  async textTaskWatermark(input: {
+    requestId: string;
+    targets: ReadonlyArray<{ readonly ownerUserId: string; readonly machineId: string }>;
+    commandIdPrefix: string;
+  }): Promise<{
+    readonly hasInFlight: boolean;
+    readonly latestCompleted: { readonly commandId: string; readonly completedAtMs: number } | null;
+  }> {
     const prefix = text(input.commandIdPrefix, "commandIdPrefix", 160);
+    const prefixUpper = utf8PrefixUpperBound(prefix);
+    const seen = new Set<string>();
+    const ownerIds: string[] = [];
+    const machineIds: string[] = [];
+    for (const target of input.targets) {
+      const ownerUserId = text(target.ownerUserId, "ownerUserId", 200);
+      const machineId = text(target.machineId, "machineId", 160);
+      const key = `${ownerUserId}\0${machineId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ownerIds.push(ownerUserId);
+      machineIds.push(machineId);
+      if (ownerIds.length >= 64) break;
+    }
+    if (ownerIds.length === 0) {
+      return { hasInFlight: false, latestCompleted: null };
+    }
     return this.database.transaction({
       requestId: text(input.requestId, "requestId", 200),
-      operation: "machine-control.in-flight-text-task", statement: "single_read",
+      operation: "machine-control.text-task-watermark",
+      statement: "single_read",
     }, async (tx) => {
-      const rows = await tx.query<QueryResultRow>({
-        name: "machine_control_in_flight_text_task_v1",
-        text: `SELECT 1 FROM data.machine_daemon_commands
-          WHERE owner_user_id=$1 AND machine_id=$2 AND status IN ('pending','leased')
-            AND command_type='text_task' AND starts_with(command_id,$3)
-            AND (expires_at IS NULL OR expires_at>clock_timestamp())
-          LIMIT 1`,
-        values: [ownerUserId, machineId, prefix], maxRows: 1,
-      });
-      return rows.length > 0;
+      const rows = await tx.query<{
+        has_in_flight?: unknown;
+        latest_command_id?: unknown;
+        latest_completed_at?: Date | string | null;
+      }>(prefixUpper === null
+        ? {
+            name: "machine_control_text_task_watermark_v2_unbounded",
+            text: `WITH targets(owner_user_id, machine_id) AS (
+                SELECT * FROM unnest($1::text[], $2::text[])
+              ),
+              in_flight AS (
+                SELECT EXISTS (
+                  SELECT 1 FROM targets t
+                  CROSS JOIN LATERAL (
+                    SELECT 1 FROM data.machine_daemon_commands c
+                    WHERE c.owner_user_id = t.owner_user_id
+                      AND c.machine_id = t.machine_id
+                      AND c.status IN ('pending', 'leased')
+                      AND c.command_type = 'text_task'
+                      AND c.command_id COLLATE "C" >= $3
+                      AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                    LIMIT 1
+                  ) active
+                ) AS has_in_flight
+              ),
+              latest AS (
+                SELECT latest_per_target.command_id, latest_per_target.completed_at
+                FROM targets t
+                CROSS JOIN LATERAL (
+                  SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
+                  FROM data.machine_daemon_commands c
+                  WHERE c.owner_user_id = t.owner_user_id
+                    AND c.machine_id = t.machine_id
+                    AND c.status = 'completed'
+                    AND c.command_type = 'text_task'
+                    AND c.command_id COLLATE "C" >= $3
+                  ORDER BY c.created_at DESC
+                  LIMIT 1
+                ) latest_per_target
+                ORDER BY latest_per_target.completed_at DESC
+                LIMIT 1
+              )
+              SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
+              FROM in_flight
+              LEFT JOIN latest ON true`,
+            values: [ownerIds, machineIds, prefix],
+            maxRows: 1,
+          }
+        : {
+            name: "machine_control_text_task_watermark_v2",
+            text: `WITH targets(owner_user_id, machine_id) AS (
+                SELECT * FROM unnest($1::text[], $2::text[])
+              ),
+              in_flight AS (
+                SELECT EXISTS (
+                  SELECT 1 FROM targets t
+                  CROSS JOIN LATERAL (
+                    SELECT 1 FROM data.machine_daemon_commands c
+                    WHERE c.owner_user_id = t.owner_user_id
+                      AND c.machine_id = t.machine_id
+                      AND c.status IN ('pending', 'leased')
+                      AND c.command_type = 'text_task'
+                      AND c.command_id COLLATE "C" >= $3
+                      AND c.command_id COLLATE "C" < $4
+                      AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                    LIMIT 1
+                  ) active
+                ) AS has_in_flight
+              ),
+              latest AS (
+                SELECT latest_per_target.command_id, latest_per_target.completed_at
+                FROM targets t
+                CROSS JOIN LATERAL (
+                  SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
+                  FROM data.machine_daemon_commands c
+                  WHERE c.owner_user_id = t.owner_user_id
+                    AND c.machine_id = t.machine_id
+                    AND c.status = 'completed'
+                    AND c.command_type = 'text_task'
+                    AND c.command_id COLLATE "C" >= $3
+                    AND c.command_id COLLATE "C" < $4
+                  ORDER BY c.created_at DESC
+                  LIMIT 1
+                ) latest_per_target
+                ORDER BY latest_per_target.completed_at DESC
+                LIMIT 1
+              )
+              SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
+              FROM in_flight
+              LEFT JOIN latest ON true`,
+            values: [ownerIds, machineIds, prefix, prefixUpper],
+            maxRows: 1,
+          });
+      const row = rows[0];
+      const commandId = typeof row?.latest_command_id === "string" ? row.latest_command_id : null;
+      const completedAtMs = row?.latest_completed_at instanceof Date
+        ? row.latest_completed_at.getTime()
+        : typeof row?.latest_completed_at === "string"
+          ? Date.parse(row.latest_completed_at)
+          : 0;
+      return {
+        hasInFlight: row?.has_in_flight === true,
+        latestCompleted: commandId
+          ? { commandId, completedAtMs: Number.isFinite(completedAtMs) ? completedAtMs : 0 }
+          : null,
+      };
     });
   }
 

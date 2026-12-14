@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  environmentHeadroom, jointRanking, quotaRecoveryModel, registrationLaunchChooser,
+  environmentHeadroom, fitRoutingStateToInputBudget, jointRanking, quotaRecoveryModel, registrationLaunchChooser,
 } from "../src/registration-launch-choice.ts";
 const candidates = ['first', 'last'].map(id => ({ key: { spaceId: 'space', ownerUserId: id, machineId: id, harness: 'codex' },
   description: id, models: ['small', 'large'], workspaceReferences: ['workspace-a', 'workspace-b'], workspaces: ['a', 'b'].map(letter => ({ reference: `workspace-${letter}`, machineId: id, canonicalCwd: `/projects/${letter}`, description: `Project ${letter}` })) }));
@@ -959,6 +959,28 @@ test('an environment whose latest summons all ended without a reply goes after e
   assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
 });
 
+test('an environment that already failed an earlier attempt of the same Norn request ranks behind untripped candidates', async () => {
+  const machine = (id, harness, priorAttemptFailedAt) => ({ ...candidates[0],
+    key: { ...candidates[0].key, machineId: id, harness },
+    ...(priorAttemptFailedAt ? { priorAttemptFailedAt } : {}),
+    observations: { evaluatedAt: 'now', outstandingMachineAllocations: 0, outstandingRegistrationAllocations: 0,
+      quota: { remainingPercent: 100, assumed: true } } });
+  const failed = machine('srv', 'cursor', '2026-12-10T01:00:10.311Z');
+  const healthy = machine('srv', 'codex');
+  // Even with higher fit, the registration that broke off on epoch 0 goes behind untripped alternatives.
+  assert.deepEqual(jointRanking([failed, healthy], candidate => candidate === failed ? 1 : 1 / 3).map(item => item.candidate.key.harness),
+    ['codex', 'cursor']);
+  // When no alternative exists, the failed registration can still be retried rather than failing with registration_not_found.
+  assert.equal(jointRanking([failed], () => 1)[0].candidate, failed);
+  const chosen = await registrationLaunchChooser(async input => answer(input))({ message: '@auto', tags: {},
+    automaticHarness: true,
+    candidates: [{ ...candidates[0], ...failed, key: candidates[0].key }, { ...candidates[1], observations: healthy.observations }] });
+  assert.deepEqual(chosen.key, candidates[1].key);
+  assert.equal(chosen.parameterEvidence.placement.ranking[1].priorAttemptFailedAt, '2026-12-10T01:00:10.311Z');
+  const { parseLaunchParameterEvidence } = await import('@xmatrix/protocol');
+  assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
+});
+
 test('every environment on a machine that left the Hub\'s last command unanswered goes after every other', async () => {
   // 2026-11-20: two daemons refused every command for six hours while connected, and `@auto`
   // kept sending work to them: the harness that had just failed there, then the next one.
@@ -1237,6 +1259,14 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
       },
     ),
   };
+  const preview = await registrationLaunchChooser(() => assert.fail("no semantic decision"))({
+    candidates: [{ ...workstation, firstReplyLatencies: [
+      { model: 'gemini-4-neon-high', effort: '', ms: 100 },
+      { model: 'claude-sonnet-5-5-high', effort: '', ms: 1000 },
+    ] }],
+    tags: {}, message: 'Why?', managedWorkspace: true, automaticHarness: true, askToStart: true, preferFastReply: true,
+  });
+  assert.equal(preview.preferredModel, 'claude-sonnet-5-5-high', 'speed never overrides exhausted model quota');
   // linux-server has 86% Gemini left, no CPU/RAM/network sample (room = 0, unmeasured network).
   const server = {
     ...candidates[1],
@@ -1332,4 +1362,169 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
     quotaRecoveryModel(workstation, now, { model: '', quotaScopes: [] }),
     'claude-opus-5-5-high',
   );
+});
+
+test('scoped-only quota pace uses target model windows and fit exposes observed/configured models with symmetric instructions', async () => {
+  const { environmentQuotaPace, HARNESS_FIT_LEVELS } = await import('../src/registration-launch-choice.ts');
+  const now = Date.parse('2026-12-11T00:44:00Z');
+  const at = hours => new Date(now + hours * 3_600_000).toISOString();
+  const makeScoped = (base, harness, extra, quota) => ({
+    ...base,
+    key: { ...base.key, harness, machineId: 'linux-box' },
+    machineName: 'linux-box',
+    description: '',
+    models: [],
+    supportsNativeModel: true,
+    ...extra,
+    observations: {
+      evaluatedAt: new Date(now).toISOString(),
+      outstandingMachineAllocations: 0,
+      outstandingRegistrationAllocations: 0,
+      machineResources: { observedAt: new Date(now).toISOString(), cpuLogicalCount: 8, cpuUsagePercent: 30, memoryTotalBytes: 100, memoryAvailableBytes: 70 },
+      quota: { assumed: false, ...quota },
+    },
+  });
+  const antigravity = makeScoped(
+    candidates[0],
+    'antigravity',
+    {
+      catalogModels: ['gemini-4-neon'],
+      modelCatalog: [
+        { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
+      ],
+    },
+    {
+      remainingPercent: 30.7,
+      windows: [
+        { label: '5h', usedPercent: 8.8, resetAt: at(3), scope: 'Gemini' },
+        { label: '1w', usedPercent: 69.3, resetAt: at(45), scope: 'Gemini' },
+      ],
+    },
+  );
+  const cursor = makeScoped(
+    candidates[1],
+    'cursor',
+    {
+      modelCatalog: [
+        { model: 'default', description: 'Auto', efforts: [], names: ['Auto'], isDefault: true, quotaScopes: ['Auto'] },
+      ],
+    },
+    {
+      remainingPercent: 96.7,
+      windows: [{ label: '1mo', usedPercent: 3.3, resetAt: at(130), scope: 'Auto' }],
+    },
+  );
+
+  // 30.7% of a 1w Gemini window with 45h left is ahead of schedule (pace ~1.146 >= 1),
+  // so headroom must reflect CPU/memory (0.7) rather than raw remainingPercent (0.307).
+  assert.equal(Math.round(environmentQuotaPace(antigravity, now) * 1000) / 1000, 1.146);
+  assert.equal(Math.round(environmentHeadroom(antigravity, now) * 1000) / 1000, 0.7);
+
+  // Jev fit questions include symmetric baseline guidance and non-empty models for native-catalog harnesses.
+  const calls = [];
+  await registrationLaunchChooser(async input => { calls.push(input); return answer(input); })({
+    message: 'fix the button layout',
+    tags: {},
+    automaticHarness: true,
+    managedWorkspace: true,
+    candidates: [antigravity, cursor],
+  });
+  assert.match(HARNESS_FIT_LEVELS[0], /unfamiliar/i);
+  assert.match(calls[0].questions.fit_0.instructions, /above or below capable/i);
+  const payloadOf = key => JSON.parse(calls[0].questions[key].instructions.slice(calls[0].questions[key].instructions.indexOf('{')));
+  assert.deepEqual(payloadOf('fit_0'), { harness: 'antigravity', descriptions: [], models: ['gemini-4-neon'] });
+  assert.deepEqual(payloadOf('fit_1'), { harness: 'cursor', descriptions: [], models: ['Auto'] });
+});
+
+test('oversized launch prompts (such as 180 KiB Memory Dream trees) are bounded to Jev MAX_INPUT_BYTES while preserving head/tail signal and valid UTF-16', async () => {
+  const { MAX_INPUT_BYTES } = await import('@xmatrix/decision-model');
+  const { digestCanonicalCloneCborV1, utf8ByteLength } = await import('@xmatrix/protocol');
+  const header = 'You are running this Space\'s Memory Dream pass.\n<memory-tree>\n';
+  const entry = '- page-id-1234 | 记忆树整理测试 🚀 "quoted\\line" | r42 | 1200 chars\n';
+  const footer = '\n</memory-tree>\nTRAILING_SIGNAL_END';
+  const hugeMessage = header + entry.repeat(2_600) + footer;
+  assert.ok(utf8ByteLength(hugeMessage) > 180_000);
+
+  const calls = [];
+  const result = await registrationLaunchChooser(async input => {
+    calls.push(input);
+    return answer(input);
+  })({
+    message: hugeMessage,
+    tags: {},
+    automaticHarness: true,
+    managedWorkspace: true,
+    candidates: twoPhaseCandidates,
+  });
+
+  assert.equal(calls.length, 2, 'both environment and parameter waves succeed');
+  for (const call of calls) {
+    assert.ok(utf8ByteLength(JSON.stringify(call)) <= MAX_INPUT_BYTES, 'every Jev call stays within MAX_INPUT_BYTES');
+    assert.equal(call.state.messageTruncated, true);
+    assert.equal(call.state.message.isWellFormed(), true, 'truncation never splits UTF-16 surrogate pairs');
+    assert.ok(call.state.message.startsWith(header), 'opening instructions stay intact for Jev');
+    assert.ok(call.state.message.endsWith(footer), 'trailing context stays intact for Jev');
+    assert.match(call.state.message, /truncated for routing/u);
+  }
+  assert.equal(
+    result.parameterEvidence.inputDigest,
+    await digestCanonicalCloneCborV1(calls),
+    'evidence digest matches the exact bounded inputs Jev evaluated',
+  );
+});
+
+test('fitRoutingStateToInputBudget returns normal inputs untouched and trims channelContext before starving message budget', async () => {
+  const { MAX_INPUT_BYTES } = await import('@xmatrix/decision-model');
+  const { utf8ByteLength } = await import('@xmatrix/protocol');
+  const smallState = { message: '@auto fix layout' };
+  const smallQuestions = { workspace: { type: 'choice', instructions: 'Pick', criteria: { workspace_0: 'a', workspace_1: 'b' } } };
+  assert.equal(fitRoutingStateToInputBudget(smallState, smallQuestions), smallState);
+
+  const bulkyCriteria = Object.fromEntries(
+    Array.from({ length: 40 }, (_, i) => [`workspace_${i}`, 'x'.repeat(1_300)]),
+  );
+  const bulkyQuestions = { workspace: { type: 'choice', instructions: 'Pick workspace', criteria: bulkyCriteria } };
+  const withContext = {
+    message: 'TASK_START ' + 'detail '.repeat(2_000) + ' TASK_END',
+    channelContext: {
+      channelId: 'ch-1',
+      historyTruncated: false,
+      messages: Array.from({ length: 12 }, (_, i) => ({ sequence: i + 1, body: `history-${i}-` + 'y'.repeat(800) })),
+    },
+  };
+  const bounded = fitRoutingStateToInputBudget(withContext, bulkyQuestions, MAX_INPUT_BYTES);
+  assert.ok(utf8ByteLength(JSON.stringify({ state: bounded, questions: bulkyQuestions })) <= MAX_INPUT_BYTES);
+  assert.ok(bounded.message.length >= 2_000, 'message retains healthy routing budget even with bulky questions + channelContext');
+  assert.ok(
+    bounded.channelContextTruncated === true || bounded.channelContext?.historyTruncated === true,
+    'channelContext yields space before starving message',
+  );
+});
+
+test('fast first replies weigh observed model speed against capacity without semantic routing', async () => {
+  const choose = registrationLaunchChooser(() => assert.fail('unexpected evaluation'), () => assert.fail('unexpected context read'));
+  const ask = candidates => choose({ candidates, tags: {}, message: 'why?', sourceSequence: 1, askToStart: true,
+    automaticHarness: true, managedWorkspace: true, preferFastReply: true });
+  const [steady, fast] = twoHarnesses.map((candidate, index) => ({
+    ...candidate, supportsRepoCheckout: true,
+    observations: { machineResources: { cpuUsagePercent: 20 }, quota: { remainingPercent: 100, assumed: true } },
+    modelAliases: { small: 'native-small' },
+    firstReplyLatencies: [
+      { model: 'unauthorized', effort: '', ms: 10 },
+      { model: 'large', effort: '', ms: 5000 },
+      { model: 'native-small', effort: '', ms: index ? 900 : 2000 },
+    ],
+  }));
+  assert.deepEqual(await ask([steady, fast]), { key: fast.key, model: 'small' });
+  for (const unavailable of [{ signedOut: true }, { autoAssign: false }, { startupFailedAt: new Date().toISOString() },
+    { observations: { ...fast.observations, machineResources: { cpuUsagePercent: 99 } } }]) {
+    assert.deepEqual(await ask([steady, { ...fast, ...unavailable }]), { key: steady.key, model: 'small' });
+  }
+  const native = { ...fast, models: [], supportsNativeModel: true, supportsDefaultModelEffort: true,
+    modelCatalog: [{ model: 'native-small', description: 'fast', efforts: [{ value: 'medium' }] }],
+    firstReplyLatencies: [{ model: 'native-small', effort: 'unknown', ms: 2 }, { model: 'native-small', effort: 'medium', ms: 900 }] };
+  assert.deepEqual(await ask([native]), { key: native.key, model: '', preferredModel: 'native-small',
+    useRuntimeDefaultModel: true, effort: 'medium' });
+  assert.deepEqual(await ask([{ ...native, firstReplyLatencies: [] }]),
+    { key: native.key, model: '', useRuntimeDefaultModel: true });
 });

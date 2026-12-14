@@ -1,0 +1,2 @@
+- **Legacy `xmatrix.sh` upgrade prompts.** Shows an actionable migration banner on legacy `xmatrix.sh` pages and inside workspaces when connecting from an older client or `.sh` origin, guiding users to move to `xmatrix.page` and update their native apps and CLI.
+- **Canonical `xmatrix.page` links & install scripts.** Ensures workspace links emit the canonical `https://xmatrix.page` origin even when legacy origins are configured, and updates install scripts, onboarding docs, and download feeds to `xmatrix.page`.

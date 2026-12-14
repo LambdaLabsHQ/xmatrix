@@ -183,4 +183,33 @@ test("subject bucketing guards tag lists and compound/mixed :is() subjects with 
   const complex = bucketSubjectSelectors(".scope :is(.context > .deep-a, .deep-b)");
   assert.ok(complex?.includes(":where(.deep-a):is(.context > .deep-a, .deep-b)"));
   assert.ok(complex?.includes(":where(.deep-b):is(.context > .deep-a, .deep-b)"));
+
+  const attrs = bucketSubjectSelectors('.scope :is(.btn, [data-slot="button"]:not([data-variant="ghost"]), button:not(.app-glass))');
+  assert.ok(attrs?.includes(":where(.btn):is("));
+  assert.ok(attrs?.includes(":where([data-slot]):is("));
+  assert.ok(attrs?.includes(":where(button):is("));
+
+  const singleCompoundWhere = bucketSubjectSelectors(".scope :where(.rounded-md.border)");
+  assert.equal(singleCompoundWhere, ".scope :where(.rounded-md):where(.rounded-md.border)");
+});
+
+test("unwraps single-compound Tailwind :is(<ancestor> *) selectors to avoid Blink whole-subtree hover invalidation", () => {
+  assert.equal(
+    bucketSubjectSelectors(".group-hover\\/channel-row\\:opacity-100:is(:where(.group\\/channel-row):hover *)"),
+    ":where(.group\\/channel-row):hover .group-hover\\/channel-row\\:opacity-100",
+  );
+  assert.equal(
+    bucketSubjectSelectors(".group-data-\\[live\\]\\/pulse\\:block:is(:where(.group\\/pulse)[data-live] *)"),
+    ":where(.group\\/pulse)[data-live] .group-data-\\[live\\]\\/pulse\\:block",
+  );
+  assert.equal(
+    bucketSubjectSelectors(".a, .foo:not(:disabled):is(:where(.group):hover *)::before"),
+    ".a, :where(.group):hover .foo:not(:disabled)::before",
+  );
+
+  // Guardrails: never alter selectors with outer combinators, non-descendant combinators, :where(... *), or dual ancestor :is()
+  assert.equal(bucketSubjectSelectors(".sidebar .foo:is(:where(.group):hover *)"), null);
+  assert.equal(bucketSubjectSelectors(".foo:is(:where(.group):hover > *)"), null);
+  assert.equal(bucketSubjectSelectors(".foo:where(:where(.group):hover *)"), null);
+  assert.equal(bucketSubjectSelectors(".foo:is(:where(.a):hover *):is(:where(.b):focus *)"), null);
 });

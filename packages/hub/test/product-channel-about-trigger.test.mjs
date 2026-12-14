@@ -290,6 +290,9 @@ test("a mention-less settled block in a zero-Agent Channel asks whether to auto-
   await dispatchProductMessageLaunches({ ...base, messageId: "image-only", body: "![shot.png](attachment:1)" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, body: "@auto fix the flaky login test" }, dispatch);
   await dispatchProductMessageLaunches(base, { ...dispatch, registration: async () => ({ selectionCount: 1, prepared: [] }) });
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-note", sequence: 6 }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-quote", sequence: 6, body: "> Why?" }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-question", sequence: 6, body: "> 原文\n\n为什么？" }, dispatch);
   assert.deepEqual(asked, ["message", "follow-up"]);
   // People and Agents are read alike on sequence 1; an Agent's later messages stay unread.
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-first", senderKind: "agent" }, dispatch);
@@ -459,4 +462,100 @@ test("post-commit skips Hub system-fact message kinds and reports real causes on
   assert.equal(reported.length, 1);
   assert.equal(reported[0].exception.values[0].value, "requestId is invalid");
   assert.equal(reported[0].tags.operation, "post_commit.launch_dispatch");
+});
+
+test("XMATRIX-HUB-FY: stale or recalled invocation source during post-commit warns without Sentry or Channel failure notice", async (t) => {
+  const { MessageAuthorityError } = await import("@xmatrix/db");
+  for (const code of ["invocation_selection_stale", "invocation_source_unavailable"]) {
+    const envelopes = captureErrorReports(t);
+    const notices = [];
+    const logged = await capturingConsole(async () => {
+      const ok = await dispatchProductMessageLaunches({
+        env: {}, channelId: "channel", messageId: "m-stale",
+        body: "@claude check this", actorUserId: "owner", senderKind: "user", senderId: "owner",
+      }, {
+        registration: async () => { throw new MessageAuthorityError(code, 409, "Invocation source has changed"); },
+      }, async value => { notices.push(value); });
+      assert.equal(ok, false);
+      await sendErrorReports();
+    });
+    assert.equal(notices.length, 0, `${code} must not post a false failure notice to the Channel`);
+    assert.equal(logged.error.length, 0, `${code} must not log at error`);
+    assert.equal(logged.warn.length, 1, `${code} should log a bounded warning`);
+    assert.equal(exceptionEvents(envelopes).length, 0, `${code} must not report to Sentry`);
+  }
+});
+
+test("the same refusal for two Agents keeps two separate resend bindings", async () => {
+  const input = { env: {}, channelId: "channel", messageId: "summon",
+    senderKind: "user", senderId: "human", actorUserId: "human", body: "@one @two investigate" };
+  const notices = [];
+  const rejected = ["@one", "@two", "@one"].map(sourceMention => ({ sourceMention, code: "registration_launch_changed" }));
+  await dispatchProductMessageLaunches(input, { registration: async () => ({ selectionCount: 3, prepared: [], rejected }) },
+    async value => notices.push(value));
+  assert.deepEqual(notices.map(n => n.metadata.sourceMention), ["@one", "@two"]);
+  assert.equal(notices[0].receiptTarget, undefined);
+  assert.equal(notices[1].receiptTarget, "@two");
+});
+
+test("dispatchProductMessageLaunches skips empty registration dispatch when !directMention and hasInvocationSelections === false", async () => {
+  let regCalls = 0;
+  let newConvCalls = 0;
+  const skipped = await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-plain", sequence: 1,
+    body: "How fast is this?", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 0, prepared: [] }; },
+    newConversation: async () => { newConvCalls += 1; },
+  });
+  assert.equal(skipped, false);
+  assert.equal(regCalls, 0);
+  assert.equal(newConvCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-mention", sequence: 1,
+    body: "@claude check this", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-1" }] }; },
+  });
+  assert.equal(regCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-picker", sequence: 2,
+    body: "Ask selected agent", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: true,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-2" }] }; },
+  });
+  assert.equal(regCalls, 2);
+});
+
+test("summonFirstMessageHarness forwards scheduleBackground to append and postCommit while keeping summoned after postCommit", async () => {
+  const order = [];
+  const bg = () => {};
+  let appendOpts;
+  let postCommitArg;
+  await summonFirstMessageHarness({
+    env: {}, channelId: "channel", messageId: "first-msg",
+    actorUserId: "author", harness: "claude", scheduleBackground: bg,
+  }, {
+    append: async (_env, _channelId, _cmd, opts) => {
+      order.push("append");
+      appendOpts = opts;
+      return new Response("{}", { status: 200 });
+    },
+    postCommit: async (value) => {
+      order.push("postCommit");
+      postCommitArg = value;
+      return { refusals: [] };
+    },
+    summoned: async () => {
+      order.push("summoned");
+    },
+  });
+  assert.deepEqual(order, ["append", "postCommit", "summoned"]);
+  assert.equal(appendOpts?.scheduleBackground, bg);
+  assert.equal(postCommitArg?.scheduleBackground, bg);
 });

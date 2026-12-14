@@ -29,30 +29,32 @@ export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block [contain:layout_style] px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] hover:z-10 focus-within:z-10";
-/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph/block rhythm):
-    adjacent blocks sit ~10px apart (`pt-2 pb-0.5`) and continuations ~4px (`pt-0.5 pb-0.5`),
-    so a Channel reads as one continuous document rather than spaced-out chat bubbles. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-2 pb-0.5";
+/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph rhythm):
+    author-switch boundaries breathe slightly wider (`pt-3.5 pb-0.5`, ~16px) so Human
+    and Agent turns scan effortlessly on blank paper while same-author continuations
+    stay tight (`pt-0.5 pb-0.5`, ~4px). */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-0.5";
 export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
 /** Unified paper-style jump highlight for timeline rows.
-    Prose and folded rows receive a warm rounded walnut wash without a left
-    rail; standalone paper-card rows (`AskCard`, `SettingsCard`, `EventCard`,
-    etc.) keep the outer row transparent so there is never a square grey slab
-    or black left bar wrapping a rounded card. */
+    Prose and folded rows receive a calm rounded warm-paper wash plus a crisp
+    6px brass editorial margin dot aligned to the first line — never a square
+    grey slab, outline border, or left vertical bar. Standalone paper-card rows
+    (`AskCard`, `ProblemCard`, `SettingsCard`, `EventCard`, etc.) keep the outer
+    row transparent and carry the borderless emphasis directly on the card. */
 export const MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME =
-  "scroll-mt-20 message-jump-highlight rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] pb-2.5 -mb-2.5 [box-shadow:none] transition-[background-color] duration-200 has-[>[data-has-card-body]_.app-paper-card]:bg-transparent!";
+  "scroll-mt-20 message-jump-highlight relative rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,transparent)] pb-2.5 -mb-2.5 [box-shadow:none] transition-[background-color] duration-300 ease-out before:content-[''] before:pointer-events-none before:absolute before:top-[15px] before:left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] md:before:left-[calc(var(--app-doc-inset,1.25rem)-0.875rem)] before:size-[6px] before:rounded-full before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] has-[>[data-has-card-body]_.app-paper-card]:bg-transparent! has-[>[data-has-card-body]_.app-paper-card]:before:hidden";
 /** Applied to `.app-message-row` when a standalone card row is jump-highlighted:
-    carries the highlight directly on the card's own rounded paper surface
-    (warm inset hairline + gentle paper-tint deepening) with zero outer box
-    or left highlight rail. */
+    keeps the paper card strictly borderless (`box-shadow: none`) with a calm,
+    luminous paper-tint lift and a crisp 6px brass editorial dot poised in the
+    left paper margin beside the card's title line. */
 export const MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME =
-  "[&_.app-paper-card:not(.app-problem-card)]:[box-shadow:inset_0_0_0_1.5px_color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_46%,transparent)]! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
+  "[&_.app-paper-card]:relative [&_.app-paper-card]:[box-shadow:none]! [&_.app-paper-card]:before:content-[''] [&_.app-paper-card]:before:pointer-events-none [&_.app-paper-card]:before:absolute [&_.app-paper-card]:before:top-[19px] [&_.app-paper-card]:before:-left-3 [&_.app-paper-card]:md:before:-left-3.5 [&_.app-paper-card]:before:size-[6px] [&_.app-paper-card]:before:rounded-full [&_.app-paper-card]:before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] [&_.app-paper-card]:before:opacity-100! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_16%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_12%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =
-  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-[var(--app-doc-inset,1.25rem)] md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
+  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 md:left-[var(--app-doc-inset,1.25rem)] md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
-  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2 py-0 text-[11px] leading-[20px] shadow-xs ring-1 ring-border/60 backdrop-blur-xs max-md:backdrop-blur-none pointer-coarse:backdrop-blur-none md:flex-nowrap md:overflow-hidden [@media(hover:hover)]:h-5 [@media(hover:hover)]:[&_.app-shared-chip]:!py-0 [@media(hover:hover)]:[&_.app-shared-chip]:!text-[10px] [@media(hover:hover)]:[&_.app-shared-chip]:!leading-[16px]";
+  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2 py-0 text-[11px] leading-[20px] shadow-xs ring-1 ring-border/60 md:flex-nowrap md:overflow-hidden [@media(hover:hover)]:h-5 [@media(hover:hover)]:[&_.app-shared-chip]:!py-0 [@media(hover:hover)]:[&_.app-shared-chip]:!text-[10px] [@media(hover:hover)]:[&_.app-shared-chip]:!leading-[16px]";
 export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[20px] text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
 export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[10.5px] leading-[20px] text-muted-foreground";
@@ -62,7 +64,7 @@ export const RICH_MESSAGE_CLASS_NAME =
   `rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground ${DOCUMENT_PROSE_CONTAINER_CLASS}`;
 export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-2 whitespace-pre-wrap first:mt-0";
 
-export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row [contain:layout_style]";
+export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_54px]";
 export const UNIFIED_FLOW_ROW_CLASS_NAME =
   "relative [--app-row-min-h:54px] [--app-row-py:7.5px] [--app-channel-row-start:38px] [--app-channel-preview-start:0px] [--app-row-title-size:13.6px] [--app-row-title-weight:600] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] [--app-row-preview-box-h:17px] [&_.app-channel-agent-avatar]:opacity-80";
 export const CHANNEL_ROW_TITLE_LINE_CLASS_NAME = "app-channel-row-title-line flex min-w-0 items-baseline gap-2";

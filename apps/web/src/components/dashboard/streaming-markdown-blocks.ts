@@ -22,10 +22,13 @@ export interface StreamingMarkdownSplit {
   readonly stableOffset: number;
 }
 
+import { isAttributionMarkdownLine } from "../document/attributed-quote-model";
+
 const REFERENCE_DEF_RE = /^[ ]{0,3}\[[^\]]+\]:/m;
 const FOOTNOTE_RE = /(?:^|[^\\])\[\^/m;
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const LIST_ITEM_RE = /^[ ]{0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const BLOCKQUOTE_LINE_RE = /^[ ]{0,3}>/;
 const BLANK_LINE_RE = /^[ \t]*$/;
 const INDENTED_CONTINUATION_RE = /^(?:[ ]{2,}|\t)/;
 
@@ -76,6 +79,7 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
   const stableBlockStarts: number[] = [];
   let blockStartLine = 0;
   let blockStartedAsList = false;
+  let blockStartedAsBlockquote = false;
   let blockHasContent = false;
   let fenceChar = "";
   let fenceLen = 0;
@@ -113,6 +117,13 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
         i = next;
         continue;
       }
+      // Keep attributed blockquotes (`> quote\n\n— [label](href)`) in the same
+      // chunk so Read rendering pairs them into one warm-paper quote slip.
+      if (blockStartedAsBlockquote && isAttributionMarkdownLine(nextText)) {
+        blockStartedAsBlockquote = false;
+        i = next;
+        continue;
+      }
       const blockStart = lines[blockStartLine]!.start;
       const blockSlice = body.slice(blockStart, lines[i - 1]!.end);
       if (blockSlice.trim()) {
@@ -121,6 +132,7 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
       }
       blockStartLine = next;
       blockStartedAsList = false;
+      blockStartedAsBlockquote = false;
       blockHasContent = false;
       i = next;
       continue;
@@ -129,6 +141,7 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
     if (!blockHasContent) {
       blockHasContent = true;
       blockStartedAsList = LIST_ITEM_RE.test(text);
+      blockStartedAsBlockquote = BLOCKQUOTE_LINE_RE.test(text);
     }
 
     const fenceMatch = FENCE_OPEN_RE.exec(text);

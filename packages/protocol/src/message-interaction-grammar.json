@@ -619,6 +619,16 @@
           "type": "argument",
           "name": "name",
           "format": "launch-name"
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "argument",
+              "name": "reuse",
+              "format": "reuse-suffix"
+            }
+          ]
         }
       ]
     }
@@ -631,7 +641,8 @@
     "provider": "[a-zA-Z][a-zA-Z0-9_-]{0,79}",
     "action": "[a-z_]{1,100}",
     "connector-target": "[^\\s]*",
-    "launch-name": "[a-zA-Z][a-zA-Z0-9_-]{0,79}"
+    "launch-name": "[a-zA-Z][a-zA-Z0-9_-]{0,79}",
+    "reuse-suffix": "\\?"
   },
   "launchFields": [
     "repo",
@@ -642,6 +653,7 @@
     "harness",
     "launch",
     "parameters",
-    "goal"
+    "goal",
+    "reuse"
   ]
 }

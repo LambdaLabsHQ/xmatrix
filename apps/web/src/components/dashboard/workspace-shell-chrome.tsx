@@ -28,6 +28,7 @@ import {
   MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
+import { DreamFlowRulesButton, DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
 
 
@@ -83,7 +84,6 @@ import {
   CircleHelp,
   Hash,
   History as HistoryIcon,
-  ImagePlus,
   Layers,
   SquareArrowOutUpRight,
   Lock,
@@ -91,8 +91,6 @@ import {
   LogOut,
   MessageSquareText,
   MoreHorizontal,
-  PanelRightClose,
-  PanelRightOpen,
   FileText,
   PlugZap,
   Plus,
@@ -105,8 +103,7 @@ import {
   Waves,
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
-import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
+import { useMobileSearchGlassReveal } from "./use-mobile-search-glass";
 
 import {
   CenteredDialogShell,
@@ -185,7 +182,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
   }, [activeView]);
   return (
     <aside
-      className="app-rail relative hidden w-16 shrink-0 flex-col items-center bg-sidebar py-3 text-foreground md:flex"
+      className="app-rail relative isolate hidden w-16 shrink-0 flex-col items-center bg-sidebar py-3 text-foreground md:flex"
     >
       {/* Slack's avatar is a destination, not a menu: it takes you to your
           profile. Sign out already has its own rail button at the bottom. */}
@@ -201,6 +198,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
           of={{ kind: "user", id: profile.userId, name: profile.displayName }}
           size="md"
           showKindBadge={false}
+          glass
           className="app-rail-user-avatar"
         />
       </button>
@@ -582,10 +580,10 @@ export function TopWorkspaceBar({
   onClosePage,
   composing = false,
   onCloseComposing,
+  draftTitle,
   draftMode = "open",
   draftModeDisabled = false,
   onToggleDraftMode,
-  onAttachDraftFiles,
   channel,
   hasConversationHead = false,
   spaces,
@@ -601,6 +599,10 @@ export function TopWorkspaceBar({
   onSelectSpace,
   onClosePageConversation,
   showVoice = false,
+  onRunSpaceDream,
+  dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   searching = false,
   ghost,
   companion,
@@ -621,13 +623,21 @@ export function TopWorkspaceBar({
   onClosePageConversation?: () => void;
   /** Mount the live Codex Voice button on the mobile top bar (avoids hidden duplicates on desktop). */
   showVoice?: boolean;
+  /** Triggers a new Memory Dream pass when viewing the Space's reusable Memory Dream Flow. */
+  onRunSpaceDream?: () => void;
+  /** True while a Memory Dream trigger request is in flight. */
+  dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
+  draftTitle?: string;
   draftMode?: "open" | "closed";
   draftModeDisabled?: boolean;
   onToggleDraftMode?: () => void;
-  onAttachDraftFiles?: (files: readonly File[]) => void;
   channel: ChannelSnapshot | null;
   hasConversationHead?: boolean;
   spaces: SerializedSpace[];
@@ -648,8 +658,7 @@ export function TopWorkspaceBar({
   const [shareCopied, setShareCopied] = useState(false);
   const [mobileToast, setMobileToast] = useState<string | null>(null);
   const mobileToastTimerRef = useRef<number | null>(null);
-  const draftAttachInputRef = useRef<HTMLInputElement | null>(null);
-  const [draftAttachOwnerId] = useState(() => `mobile-draft-attach:${crypto.randomUUID()}`);
+  const headerRef = useRef<HTMLElement | null>(null);
   const showMobileToast = (text: string) => {
     setMobileToast(text);
     if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
@@ -661,20 +670,6 @@ export function TopWorkspaceBar({
   useEffect(() => () => {
     if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
   }, []);
-  const openDraftMediaPicker = () => {
-    if (!onAttachDraftFiles) return;
-    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
-      openNativeAttachmentPanel({
-        multiple: true,
-        origin: { ownerId: draftAttachOwnerId, draftRevision: 0, scope: "new-conversation" },
-        deliver: (files) => {
-          if (files && files.length > 0) onAttachDraftFiles(Array.from(files));
-        },
-      });
-      return;
-    }
-    openBrowserFileInput(draftAttachInputRef.current);
-  };
   const draftModeLabel = draftMode === "closed"
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
@@ -702,13 +697,18 @@ export function TopWorkspaceBar({
   // as its title (a paper destination hides its own heading under md).
   // A machine or an agent opened in the Agents tab has its own way back on its paper, so the bar stays the Space's.
   const tabRoot = !showBack && (DOCK_TAB_VIEWS.includes(view) || isFleetView(view));
+  useMobileSearchGlassReveal(
+    headerRef,
+    Boolean(tabRoot && onOpenSearch && !showBack && !companion && !ghost && !searching),
+    `${view}:${currentSpaceId ?? ""}`,
+  );
   const mobileTitle =
     companion && composingOpen
       ? "Ask about this page"
       : conversationOpen && channel
       ? channelTitle(channel)
       : composingOpen
-      ? "New flow"
+      ? (draftTitle?.trim() || "New flow")
       : pageOpen && page
       ? page.title
       : tabRoot
@@ -735,6 +735,7 @@ export function TopWorkspaceBar({
   return (
     <>
     <header
+      ref={headerRef}
       data-searching={searching ? "true" : undefined}
       className={cn(
         "app-topbar flex h-12 shrink-0 items-center gap-2 bg-background px-3 text-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,36rem)_minmax(0,1fr)]",
@@ -866,9 +867,35 @@ export function TopWorkspaceBar({
           aria-label="Search workspace"
           onClick={onOpenSearch}
           data-search-anchor=""
-          className="app-mobile-search-icon flex size-11 items-center justify-center text-muted-foreground sm:hidden"
+          data-tab-root-search={tabRoot ? "" : undefined}
+          className={cn(
+            "app-mobile-search-icon relative flex size-11 items-center justify-center text-muted-foreground sm:hidden",
+            tabRoot && "size-[3.25rem] overflow-visible rounded-full [margin-inline-end:calc((var(--plank-glyph,1.5rem)-3.25rem)/2)]",
+          )}
         >
-          <SearchGlyph className="size-5" />
+          {tabRoot && !ghost && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "app-mobile-search-glass pointer-events-none absolute inset-0 rounded-full",
+                "[--app-liquid-shared-surface-bg:oklch(0.985_0.004_85/0.68)]",
+                "[[data-desktop-platform=ios]_&]:[--app-liquid-shared-surface-bg:oklch(0.99_0.008_90/0.94)]",
+              )}
+            >
+              <LiquidGlassPill
+                className={cn(
+                  "size-full opacity-[var(--mobile-search-glass-reveal,0)]",
+                  "[--app-glass-edge:inset_0_1px_0_oklch(1_0_0/0.78),inset_0_0_0_1px_oklch(1_0_0/0.42),var(--app-liquid-shadow-small)]",
+                  "[--app-liquid-material:blur(10px)] [--app-liquid-vibrancy:saturate(1.6)]",
+                  "[[data-desktop-platform=ios]_&]:[--app-liquid-material:none]",
+                  "[header:not([data-search-glass=true])_&]:[--app-liquid-backdrop-filter:none]",
+                )}
+              >
+                {null}
+              </LiquidGlassPill>
+            </span>
+          )}
+          <SearchGlyph className="relative z-10 size-5" />
         </button>
       )}
       {/* Empty on a plank, where it would only push the search glyph off the content line. */}
@@ -879,6 +906,21 @@ export function TopWorkspaceBar({
         )}
       >
         {companion && <CompanionActions companion={companion} />}
+        {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+          <DreamFlowRulesButton
+            open={dreamRulesOpen}
+            variant="mobile-topbar"
+            onToggle={onToggleDreamRules}
+          />
+        )}
+        {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
+          <DreamFlowRunButton
+            channel={channel}
+            triggering={dreamTriggering}
+            variant="mobile-topbar"
+            onRun={onRunSpaceDream}
+          />
+        )}
         {!ghost && showVoice && !companion && conversationOpen && channel && (
           <CodexVoiceControl
             variant="mobile-topbar"
@@ -903,38 +945,6 @@ export function TopWorkspaceBar({
             spaceId={currentSpaceId}
             onlyWhenEngaged
           />
-        )}
-        {composingOpen && !companion && onAttachDraftFiles && (
-          <>
-            <input
-              ref={draftAttachInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              data-testid="mobile-new-conversation-file-input"
-              onChange={(event) => {
-                const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
-                event.currentTarget.value = "";
-                if (picked.length > 0) onAttachDraftFiles(picked);
-              }}
-            />
-            <button
-              type="button"
-              title="Attach photo, video, or file"
-              aria-label="Attach photo or video"
-              data-testid="mobile-new-conversation-attach"
-              data-live-block-attach-trigger="true"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                openDraftMediaPicker();
-              }}
-              className="app-mobile-draft-attach-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
-            >
-              <ImagePlus className="size-4" aria-hidden="true" />
-            </button>
-          </>
         )}
         {composingOpen && !companion && onToggleDraftMode && (
           <button
@@ -1423,10 +1433,12 @@ export function ChannelVisibilityGlyph({
 export function ChannelTitleActions({
   channel,
   shareUrl,
+  showCopyLink = true,
   onDelete,
 }: {
   channel: ChannelSnapshot;
   shareUrl: string;
+  showCopyLink?: boolean;
   onDelete?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1437,6 +1449,8 @@ export function ChannelTitleActions({
     const timeout = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timeout);
   }, [copied]);
+
+  if (!showCopyLink && !onDelete) return null;
 
   async function handleCopy() {
     try {
@@ -1450,10 +1464,12 @@ export function ChannelTitleActions({
   const copyLabel = copied ? "Copied link" : "Copy channel link";
   return (
     <>
-      <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
-        onClick={() => void handleCopy()} className={channelTitleIconClassName}>
-        {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
-      </button>
+      {showCopyLink && (
+        <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
+          onClick={() => void handleCopy()} className={channelTitleIconClassName}>
+          {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
+        </button>
+      )}
       {onDelete && (
         <button type="button" title="Delete Channel…" aria-label={`Delete #${title}…`}
           onClick={onDelete} className={cn(channelTitleIconClassName, "hover:text-destructive")}>
@@ -1473,13 +1489,15 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete,
   renaming,
   updatingVisibility,
-  onToggleMembers,
-  detailsOpen = false,
   onOpenHistory,
   shareOpen = false,
   onToggleShare,
   onOpenSearch,
   showVoice = true,
+  onRunSpaceDream,
+  dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   actions,
 }: {
   channel: ChannelSnapshot | null;
@@ -1490,15 +1508,20 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete?: () => void;
   renaming: boolean;
   updatingVisibility: boolean;
-  onToggleMembers: () => void;
-  /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
-  detailsOpen?: boolean;
   onOpenHistory?: () => void;
   shareOpen?: boolean;
   onToggleShare?: (anchor: HTMLElement) => void;
   onOpenSearch: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
+  /** Triggers a new Memory Dream pass when viewing the Space's reusable Memory Dream Flow. */
+  onRunSpaceDream?: () => void;
+  /** True while a Memory Dream trigger request is in flight. */
+  dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
 }) {
@@ -1507,7 +1530,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
     : null;
-  const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
@@ -1516,6 +1538,7 @@ export const ChannelHeader = memo(function ChannelHeader({
     channel &&
       (channel.createdBy === currentUserId || currentUserRole === "owner" || currentUserRole === "admin")
   );
+  const showTitleCopyLink = !onToggleShare;
 
   useEffect(() => {
     if (!renaming) setOptimisticName(null);
@@ -1569,11 +1592,12 @@ export const ChannelHeader = memo(function ChannelHeader({
               )
             }
             afterTitle={
-              channel ? (
+              channel && (showTitleCopyLink || onDelete) ? (
                 <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
                   <ChannelTitleActions
                     channel={channel}
                     shareUrl={absoluteChannelUrl(channel, spaces)}
+                    showCopyLink={showTitleCopyLink}
                     onDelete={onDelete}
                   />
                 </div>
@@ -1589,6 +1613,19 @@ export const ChannelHeader = memo(function ChannelHeader({
       }
       actions={
         <>
+          {channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+            <DreamFlowRulesButton
+              open={dreamRulesOpen}
+              onToggle={onToggleDreamRules}
+            />
+          )}
+          {channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
+            <DreamFlowRunButton
+              channel={channel}
+              triggering={dreamTriggering}
+              onRun={onRunSpaceDream}
+            />
+          )}
           {channel && showVoice && (
             <CodexVoiceControl
               spaceId={channel.spaceId}
@@ -1625,28 +1662,6 @@ export const ChannelHeader = memo(function ChannelHeader({
               <Share className="size-4" aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
-            aria-label="Channel details"
-            aria-expanded={detailsOpen}
-            data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
-            onClick={onToggleMembers}
-            className={cn(
-              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-              detailsOpen && "text-foreground"
-            )}
-          >
-            {detailsOpen
-              ? <PanelRightClose className="size-4" aria-hidden="true" />
-              : <PanelRightOpen className="size-4" aria-hidden="true" />}
-            {agentAttentionCount > 0 && (
-              <span
-                aria-hidden="true"
-                className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
-              />
-            )}
-          </button>
           {actions}
           {channel && (
             <button

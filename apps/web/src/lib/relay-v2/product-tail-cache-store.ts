@@ -7,16 +7,18 @@ import {
 import type { ChannelSnapshot, PageDocument, PageSummary } from "@xmatrix/protocol";
 
 const DB_NAME_PREFIX = "xmatrix-product-tail-cache";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const CHANNELS_STORE = "channels";
 const CATALOG_STORE = "catalog";
 const SPACE_CATALOGS_STORE = "space_catalogs";
 const PAGE_TREES_STORE = "page_trees";
 const PAGE_DOCS_STORE = "page_docs";
+const PAGE_REVISIONS_STORE = "page_revisions";
 const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
 const SPACE_CATALOG_LIMIT = 16;
 const PAGE_DOC_LIMIT = 40;
+const PAGE_REVISION_LIMIT = 40;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const EVICTION_CHECK_EVERY_PUTS = 25;
 const OPEN_EVICTION_DELAY_MS = 5_000;
@@ -57,8 +59,22 @@ interface ProductPageDocumentSnapshot {
   page: PageDocument;
 }
 
+interface ProductPageRevisionSnapshot {
+  key: string;
+  spaceId: string;
+  pageId: string;
+  revision: number;
+  userId: string;
+  cachedAt: number;
+  body: string;
+}
+
 function pageDocKey(spaceId: string, pageId: string): string {
   return `${spaceId}\u0000${pageId}`;
+}
+
+function pageRevisionKey(spaceId: string, pageId: string, revision: number): string {
+  return `${spaceId}\u0000${pageId}\u0000${revision}`;
 }
 
 function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
@@ -93,6 +109,17 @@ export class ProductTailCacheStore {
   private putCount = 0;
   private evictionTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private metadataByChannel: Map<string, Pick<ProductTailCacheEntry, "channelId" | "encodedBytes" | "lastAccessAt">> | null = null;
+  private readonly diskCatalogProjection = new WeakMap<ChannelSnapshot, ChannelSnapshot>();
+
+  private readonly projectCatalogChannel = (channel: ChannelSnapshot): ChannelSnapshot => {
+    let projected = this.diskCatalogProjection.get(channel);
+    if (!projected) {
+      projected = catalogChannelForDisk(channel);
+      this.diskCatalogProjection.set(channel, projected);
+    }
+    return projected;
+  };
 
   private constructor(
     private readonly db: IDBDatabase,
@@ -123,6 +150,9 @@ export class ProductTailCacheStore {
         }
         if (!db.objectStoreNames.contains(PAGE_DOCS_STORE)) {
           db.createObjectStore(PAGE_DOCS_STORE, { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains(PAGE_REVISIONS_STORE)) {
+          db.createObjectStore(PAGE_REVISIONS_STORE, { keyPath: "key" });
         }
       };
       const db = await request(openRequest);
@@ -177,20 +207,53 @@ export class ProductTailCacheStore {
           void this.delete(row.channelId);
         }
       }
+      this.metadataByChannel = new Map(
+        valid.map((entry) => [
+          entry.channelId,
+          { channelId: entry.channelId, encodedBytes: entry.encodedBytes, lastAccessAt: entry.lastAccessAt },
+        ]),
+      );
       return valid;
     } catch {
       return [];
     }
   }
 
+  hasKnownKey(channelId: string): boolean | undefined {
+    return this.metadataByChannel ? this.metadataByChannel.has(channelId) : undefined;
+  }
+
   async put(entry: ProductTailCacheEntry): Promise<void> {
+    await this.putMany([entry]);
+  }
+
+  async putMany(entries: readonly ProductTailCacheEntry[], deleteIds: readonly string[] = []): Promise<void> {
+    if (entries.length === 0 && deleteIds.length === 0) return;
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
-      tx.objectStore(CHANNELS_STORE).put(entry);
+      const store = tx.objectStore(CHANNELS_STORE);
+      for (const entry of entries) store.put(entry);
+      for (const channelId of deleteIds) store.delete(channelId);
+      if (this.metadataByChannel) {
+        for (const entry of entries) {
+          this.metadataByChannel.set(entry.channelId, {
+            channelId: entry.channelId,
+            encodedBytes: entry.encodedBytes,
+            lastAccessAt: entry.lastAccessAt,
+          });
+        }
+        for (const channelId of deleteIds) this.metadataByChannel.delete(channelId);
+      }
       await awaitTransaction(tx);
-      this.putCount += 1;
-      if (this.putCount % EVICTION_CHECK_EVERY_PUTS === 0) await this.enforceBudget();
+      if (entries.length > 0) {
+        const beforeBuckets = Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS);
+        this.putCount += entries.length;
+        if (Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS) > beforeBuckets) {
+          await this.enforceBudget();
+        }
+      }
     } catch {
+      this.metadataByChannel = null;
       // Storage pressure or a closed database: the in-memory path continues.
     }
   }
@@ -213,7 +276,7 @@ export class ProductTailCacheStore {
         key: CATALOG_KEY,
         userId: this.userId,
         cachedAt: Date.now(),
-        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(catalogChannelForDisk),
+        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(this.projectCatalogChannel),
       };
       const tx = this.db.transaction(CATALOG_STORE, "readwrite");
       tx.objectStore(CATALOG_STORE).put(snapshot);
@@ -248,7 +311,7 @@ export class ProductTailCacheStore {
         spaceId,
         userId: this.userId,
         cachedAt: Date.now(),
-        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(catalogChannelForDisk),
+        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(this.projectCatalogChannel),
       };
       const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readwrite");
       tx.objectStore(SPACE_CATALOGS_STORE).put(snapshot);
@@ -328,6 +391,49 @@ export class ProductTailCacheStore {
     }
   }
 
+  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
+  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
+    if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return null;
+    try {
+      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readonly");
+      const row = await request(tx.objectStore(PAGE_REVISIONS_STORE).get(pageRevisionKey(spaceId, pageId, revision))) as
+        ProductPageRevisionSnapshot | undefined;
+      if (!row || typeof row.body !== "string") return null;
+      const admitted = pageCacheAdmitted({
+        ownerMatch: row.userId === this.userId,
+        spaceMatch: row.spaceId === spaceId,
+        pageMatch: row.pageId === pageId && row.revision === revision,
+        knownServerRevision: revision,
+        cachedRevision: row.revision,
+      });
+      return admitted ? row.body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Write-through persistence for an immutable page revision body. */
+  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
+    if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return;
+    try {
+      const snapshot: ProductPageRevisionSnapshot = {
+        key: pageRevisionKey(spaceId, pageId, revision),
+        spaceId,
+        pageId,
+        revision,
+        userId: this.userId,
+        cachedAt: Date.now(),
+        body,
+      };
+      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readwrite");
+      tx.objectStore(PAGE_REVISIONS_STORE).put(snapshot);
+      await awaitTransaction(tx);
+      await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
   private async trimStoreByCachedAt(storeName: string, keyField: string, maxEntries: number): Promise<void> {
     const tx = this.db.transaction(storeName, "readwrite");
     const store = tx.objectStore(storeName);
@@ -348,8 +454,10 @@ export class ProductTailCacheStore {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
+      this.metadataByChannel?.delete(channelId);
       await awaitTransaction(tx);
     } catch {
+      this.metadataByChannel = null;
       // A failed durable purge keeps the gate closed; admission re-purges.
     }
   }
@@ -358,8 +466,10 @@ export class ProductTailCacheStore {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).clear();
+      this.metadataByChannel?.clear();
       await awaitTransaction(tx);
     } catch {
+      this.metadataByChannel = null;
       // Same as delete: the render gate never opens from a failed purge.
     }
   }
@@ -367,7 +477,7 @@ export class ProductTailCacheStore {
   async clearAll(): Promise<void> {
     try {
       const tx = this.db.transaction(
-        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE],
+        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE, PAGE_REVISIONS_STORE],
         "readwrite",
       );
       tx.objectStore(CHANNELS_STORE).clear();
@@ -375,11 +485,14 @@ export class ProductTailCacheStore {
       tx.objectStore(SPACE_CATALOGS_STORE).clear();
       tx.objectStore(PAGE_TREES_STORE).clear();
       tx.objectStore(PAGE_DOCS_STORE).clear();
+      tx.objectStore(PAGE_REVISIONS_STORE).clear();
+      this.metadataByChannel?.clear();
       await awaitTransaction(tx);
       if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
         window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
       }
     } catch {
+      this.metadataByChannel = null;
       // Logout/user-switch presentation is already closed in memory.
     }
   }
@@ -394,12 +507,13 @@ export class ProductTailCacheStore {
 
   private async enforceBudget(): Promise<void> {
     if (this.closed) return;
-    const entries = await this.readAll();
+    const summaries = this.metadataByChannel
+      ? Array.from(this.metadataByChannel.values())
+      : await this.readAll();
     if (this.closed) return;
-    for (const channelId of planProductTailCacheEviction(entries)) {
-      if (this.closed) return;
-      await this.delete(channelId);
-    }
+    const evictions = planProductTailCacheEviction(summaries);
+    if (evictions.length === 0 || this.closed) return;
+    await this.putMany([], evictions);
   }
 
   close(): void {

@@ -129,20 +129,150 @@ test("a conversation slides in over the list with its newest message already in 
 test.describe("desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  test("switching to a conversation shows its newest message in the frame that switches", async ({ page }) => {
-    // The focus socket stays open but its history page is delayed; the HTTP
-    // fallback answers the empty Channel while the prior rows are still held.
-    await routeHumanSocket(page, () => {});
-    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen");
-    await expect(page.locator(`[id="${NEWEST_ROW_ID}"]`)).toBeVisible();
+  async function recordReopeningGeneral(page: Page) {
     await conversationOpened(page);
     await openQuietConversation(page);
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
 
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
+  }
+
+  test("switching to a conversation shows its newest message in the frame that switches", async ({ page }) => {
+    // The focus socket stays open but its history page is delayed; the HTTP
+    // fallback answers the empty Channel while the prior rows are still held.
+    await routeHumanSocket(page, () => {});
+    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen");
+    await expect(page.locator(`[id="${NEWEST_ROW_ID}"]`)).toBeVisible();
+    await recordReopeningGeneral(page);
     await expectNewestMessageInEveryOpenFrame(page);
   });
+
+  test("a pending question in the middle of a conversation stays in view from the first frame", async ({ page }) => {
+    // The ordinary newest-message checks never exercise an opening away from
+    // the tail. Use a question far enough up that a bottom landing hides it.
+    const history = channelHistoryFixture(60, "question");
+    const question = history[24]!;
+    Object.assign(question, {
+      metadata: { kind: "xmatrix.questionnaire.v1", questions: [{ label: "Which version?" }] },
+    });
+    await routeHumanSocket(page, () => {});
+    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen", history);
+    await expect(page.getByTestId("open-redex-jump-pill")).toBeVisible();
+    await recordReopeningGeneral(page);
+    await expect(page.getByRole("heading", { name: "Which version?", exact: true })).toBeInViewport();
+    await conversationOpened(page);
+    const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+    const rowId = `message:${question.messageId}`;
+    expect(frames.some((frame) => !frame.opening)).toBe(true);
+    expect(frames.filter((frame) => frame.tops[rowId] === undefined)).toEqual([]);
+    expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
+  });
+
+  test("clicking a Flow row opens directly on the mid-document change shown in its second line", async ({ page }) => {
+    const history = channelHistoryFixture(60, "preview-jump");
+    const anchoredChange = {
+      messageId: "preview-jump-anchored",
+      channelId: E2E_CHANNEL.id,
+      sequence: 61,
+      parentMessageId: "preview-jump-10",
+      body: "Anchored mid-document update shown in line 2",
+      sentAt: new Date(Date.parse(E2E_NOW) + 61 * 60_000).toISOString(),
+      from: E2E_USER_SENDER,
+    };
+    const channels = [
+      {
+        ...E2E_CHANNEL,
+        updatedAt: anchoredChange.sentAt,
+        messageCount: 61,
+        lastMessageSequence: 61,
+        historyHeadSequence: 61,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+        lastMessage: {
+          messageId: anchoredChange.messageId,
+          sequence: anchoredChange.sequence,
+          from: anchoredChange.from,
+          bodyPreview: anchoredChange.body,
+          sentAt: anchoredChange.sentAt,
+        },
+      },
+      { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", updatedAt: E2E_NOW },
+    ];
+    await routeHumanSocket(page, () => {});
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
+    await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: [...history, anchoredChange],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    const generalRow = page.locator('[data-channel-row-id="channel-general"]');
+    await expect(generalRow.locator(".app-channel-row-preview")).toContainText(anchoredChange.body);
+
+    await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+    await clickConversationRow(page, "channel-general");
+    const targetRowId = `message:${anchoredChange.messageId}`;
+    await expect(page.locator(`[id="${targetRowId}"]`)).toBeInViewport();
+    await expect(page).not.toHaveURL(/#doc:/u);
+    await conversationOpened(page);
+    const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+    expect(frames.some((frame) => !frame.opening)).toBe(true);
+    expect(frames.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
+    expect(paintedRowMoves(frames).filter((move) => move.row === targetRowId)).toEqual([]);
+  });
+
+  for (const source of ["socket", "HTTP fallback"]) {
+    test(`a revised focus page over ${source} removes a missed deletion without blanking the conversation`, async ({ page }) => {
+      // The newest sequence stayed at five. Only the content revision tells
+      // a returning reader that the second message was removed while away.
+      const history = channelHistoryFixture(5, "revised");
+      const initial = {
+        messages: history, hasMore: false, historyHeadSequence: 5,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      };
+      const revised = {
+        ...initial,
+        messages: history.filter((row) => row.sequence !== 2).map((row) =>
+          row.sequence === 3 ? { ...row, body: "Edited while away", entityVersion: 2 } : row),
+        contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+      };
+      let returning = false;
+      const socket = await routeHumanSocket(page, (frame, reply) => {
+        if (frame.type !== "user_focus_channel" || frame.channelId !== E2E_CHANNEL.id) return;
+        // A short nonterminal page makes the socket defer to HTTP.
+        const result = !returning ? initial : source === "socket" ? revised : { ...revised, hasMore: true };
+        reply({ type: "channel_history", channelId: frame.channelId, requestId: frame.requestId, ...result });
+      });
+      await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen", history);
+      const deleted = page.locator('[id="message:revised-2"]');
+      await expect(deleted).toBeVisible();
+      await conversationOpened(page);
+      await openQuietConversation(page);
+      await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+      returning = true;
+      await fixtureJson(page, "revised-focus", "**/api/xmatrix/channels/channel-general/history**", revised);
+      await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+      await clickConversationRow(page, "channel-general");
+      await expect(page.locator('[id="message:revised-3"]')).toContainText("Edited while away");
+      await conversationOpened(page);
+      await expect(deleted).toHaveCount(0);
+      const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+      expect(frames.length).toBeGreaterThan(0);
+      expect(frames.every((frame) => frame.tops["message:revised-5"] !== undefined)).toBe(true);
+
+      // A late reply to the first focus cannot restore the deleted row.
+      // A following append at the current revision still extends the window.
+      const focus = { type: "channel_history", channelId: E2E_CHANNEL.id };
+      socket.send({ ...focus, ...initial });
+      socket.send({
+        ...focus, ...revised, unchanged: true, historyHeadSequence: 6,
+        messages: channelHistoryFixture(6, "revised").slice(5),
+      });
+      await expect(page.locator('[id="message:revised-6"]')).toBeVisible();
+      await expect(deleted).toHaveCount(0);
+      await expect(page.locator('[id="message:revised-3"]')).toContainText("Edited while away");
+    });
+  }
 
   test("a populated conversation still opening after the scroll grace keeps its rows in place", async ({ page }) => {
     let clock = Date.now();

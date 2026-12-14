@@ -5,7 +5,7 @@ const { renderToStaticMarkup } = require("react-dom/server");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { channelPreviewModel, inlinePreviewSegments } = require("./inline-preview-markdown");
-const { ChannelRowPreview } = require("./channel-row-preview");
+const { ChannelRowPreview, resolveChannelRowJumpTarget } = require("./channel-row-preview");
 const { MessageReferenceCatalogProvider } = require("./message-reference-catalog");
 
 function visible(source) {
@@ -101,4 +101,147 @@ test("the preview line keeps the author in front of the body", () => {
       bodyPreview: "```comment\ntarget: m-1\nquote: 原文\nrange: 0:2\n```\n批注正文",
     },
   }), { kind: "rich", label: "Daniel", body: "批注正文" });
+});
+
+test("flow list previews render headings, nested inline marks, code fences, and lists as rich text", () => {
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "### 问题定位：为什么...",
+      },
+    }),
+    "antigravity:1: <strong>问题定位：为什么...</strong>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "### 修复 `edit:self` 更新丢失",
+      },
+    }),
+    "antigravity:1: <strong>修复 </strong><code>edit:self</code><strong> 更新丢失</strong>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "```ts const ok = true; ```",
+      },
+    }),
+    "antigravity:1: <code>const ok = true;</code>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "- [x] **已修复** `preview`",
+      },
+    }),
+    "antigravity:1: ☑ <strong>已修复</strong> <code>preview</code>",
+  );
+});
+
+test("resolveChannelRowJumpTarget matches the exact message shown in the Flow row's second line", () => {
+  // 1. Unread @mention keeps #doc:<id> hash contract and uses attention.lastMessageId.
+  assert.deepEqual(
+    resolveChannelRowJumpTarget({
+      channel: {
+        id: "ch-1",
+        attention: {
+          channelId: "ch-1",
+          unreadAttentionCount: 1,
+          lastMessageId: "m-mention",
+          lastMessageSequence: 4,
+          primaryTriggerKind: "mention",
+          updatedAt: "2026-12-12T22:00:00Z",
+        },
+        lastMessage: {
+          messageId: "m-tail",
+          sequence: 9,
+          from: { kind: "agent", label: "codex:1" },
+          bodyPreview: "later tail",
+          sentAt: "2026-12-12T22:05:00Z",
+        },
+      },
+      hasUnreadMention: true,
+    }),
+    { messageId: "m-mention", sequence: 4, includeUrlHash: true },
+  );
+
+  // 2. Non-mention waiting attention targets attention.lastMessageId without polluting URL hash.
+  assert.deepEqual(
+    resolveChannelRowJumpTarget({
+      channel: {
+        id: "ch-2",
+        attention: {
+          channelId: "ch-2",
+          unreadAttentionCount: 1,
+          lastMessageId: "m-reply",
+          lastMessageSequence: 3,
+          primaryTriggerKind: "reply",
+          updatedAt: "2026-12-12T22:00:00Z",
+        },
+        lastMessage: {
+          messageId: "m-tail",
+          sequence: 7,
+          from: { kind: "user", label: "Daniel" },
+          bodyPreview: "tail",
+          sentAt: "2026-12-12T22:05:00Z",
+        },
+      },
+      hasUnreadMention: false,
+    }),
+    { messageId: "m-reply", sequence: 3, includeUrlHash: false },
+  );
+
+  // 3. Regular line-2 preview (including under:/after: blocks, GitHub cards, comments) jumps to lastMessage.
+  assert.deepEqual(
+    resolveChannelRowJumpTarget({
+      channel: {
+        id: "ch-3",
+        lastMessage: {
+          messageId: "m-gh-commit",
+          sequence: 12,
+          from: { kind: "app", label: "GitHub" },
+          bodyPreview: "Commit 6175d4c",
+          sentAt: "2026-12-12T22:25:00Z",
+        },
+      },
+      hasUnreadMention: false,
+    }),
+    { messageId: "m-gh-commit", sequence: 12, includeUrlHash: false },
+  );
+
+  // 4. Live working-agent summary line yields to the document's active working cursor anchor.
+  assert.equal(
+    resolveChannelRowJumpTarget({
+      channel: {
+        id: "ch-4",
+        presence: {
+          instances: new Map([
+            ["inst-1", { id: "inst-1", agentName: "codex", channelInstanceId: "2", status: "writing" }],
+          ]),
+        },
+        lastMessage: {
+          messageId: "m-old",
+          sequence: 2,
+          from: { kind: "user", label: "Daniel" },
+          bodyPreview: "older",
+          sentAt: "2026-12-12T22:00:00Z",
+        },
+      },
+      hasUnreadMention: false,
+    }),
+    undefined,
+  );
+
+  // 5. Empty Flow with no lastMessage returns undefined.
+  assert.equal(
+    resolveChannelRowJumpTarget({
+      channel: { id: "ch-5", topic: "Brand new flow" },
+      hasUnreadMention: false,
+    }),
+    undefined,
+  );
 });

@@ -71,7 +71,24 @@ export class AgentInstanceConnectionController {
   }
 
   handleFrame(ws: WebSocket, frame: string | ArrayBuffer): AgentInstanceClientMessage["type"] | undefined {
-    const input = decodeAgentInstanceConnectionInput(frame, this.socket.isConnected(ws));
+    return this.prepareFrame(ws, frame).dispatch();
+  }
+
+  /** Classify once for scheduling. A queued handshake or teardown may change
+   * the connection phase before execution, so validate again in that case. */
+  prepareFrame(ws: WebSocket, frame: string | ArrayBuffer) {
+    const connected = this.socket.isConnected(ws);
+    const input = decodeAgentInstanceConnectionInput(frame, connected);
+    return {
+      type: input.ok ? input.message.type : undefined,
+      dispatch: () => {
+        const current = this.socket.isConnected(ws);
+        return this.consumeFrame(ws, current === connected ? input : decodeAgentInstanceConnectionInput(frame, current));
+      },
+    };
+  }
+
+  private consumeFrame(ws: WebSocket, input: AgentInstanceConnectionInput) {
     const message = this.socket.consume(
       ws,
       input,

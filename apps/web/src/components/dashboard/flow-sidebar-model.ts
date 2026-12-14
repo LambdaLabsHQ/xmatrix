@@ -24,6 +24,12 @@ export interface UnifiedDesktopFlowOrderInput {
 export interface UnifiedDesktopFlowOrderResult {
   readonly orderedChannels: readonly ChannelSnapshot[];
   readonly waitingChannels: readonly ChannelSnapshot[];
+  /**
+   * Channel ID of the last pinned Flow in the pinned band when unpinned Flows
+   * follow below it, so the unified list can draw an inset hairline boundary
+   * between pinned Flows and the recency stream without extra virtual items.
+   */
+  readonly lastPinnedBoundaryChannelId: string | null;
 }
 
 export interface FlowSidebarPartitionInput {
@@ -43,16 +49,25 @@ export interface FlowSidebarPartitionResult {
   readonly foldedUnreadCount: number;
 }
 
+const channelActivityMsCache = new WeakMap<ChannelSnapshot, number>();
+
 function channelActivityMs(channel: ChannelSnapshot): number {
-  const candidates = [
-    Date.parse(channel.lastMessage?.sentAt ?? ""),
-    Date.parse(channel.updatedAt ?? ""),
-    Date.parse(channel.createdAt ?? ""),
-  ];
+  const cached = channelActivityMsCache.get(channel);
+  if (cached !== undefined) return cached;
   let best = 0;
-  for (const ts of candidates) {
+  if (channel.lastMessage?.sentAt) {
+    const ts = Date.parse(channel.lastMessage.sentAt);
     if (Number.isFinite(ts) && ts > best) best = ts;
   }
+  if (channel.updatedAt) {
+    const ts = Date.parse(channel.updatedAt);
+    if (Number.isFinite(ts) && ts > best) best = ts;
+  }
+  if (channel.createdAt) {
+    const ts = Date.parse(channel.createdAt);
+    if (Number.isFinite(ts) && ts > best) best = ts;
+  }
+  channelActivityMsCache.set(channel, best);
   return best;
 }
 
@@ -92,12 +107,22 @@ export function orderUnifiedDesktopFlowChannels(
   } = input;
 
   if (channels.length === 0) {
-    return { orderedChannels: [], waitingChannels: [] };
+    return { orderedChannels: [], waitingChannels: [], lastPinnedBoundaryChannelId: null };
   }
 
-  const byRecency = channels
-    .map((channel, index) => ({ channel, index, activityMs: channelActivityMs(channel) }))
-    .sort((a, b) => b.activityMs - a.activityMs || a.index - b.index);
+  let alreadyDescending = true;
+  let prevActivityMs = Number.POSITIVE_INFINITY;
+  const byRecency: { channel: ChannelSnapshot; index: number; activityMs: number }[] = [];
+  for (let index = 0; index < channels.length; index += 1) {
+    const channel = channels[index]!;
+    const activityMs = channelActivityMs(channel);
+    if (activityMs > prevActivityMs) alreadyDescending = false;
+    prevActivityMs = activityMs;
+    byRecency.push({ channel, index, activityMs });
+  }
+  if (!alreadyDescending) {
+    byRecency.sort((a, b) => b.activityMs - a.activityMs || a.index - b.index);
+  }
 
   const waitingChannels: ChannelSnapshot[] = [];
   const topNeedsYou: ChannelSnapshot[] = [];
@@ -128,9 +153,15 @@ export function orderUnifiedDesktopFlowChannels(
     rest.push(channel);
   }
 
+  const lastPinnedBoundaryChannelId =
+    pinned.length > 0 && rest.length > 0
+      ? pinned[pinned.length - 1]!.id
+      : null;
+
   return {
     orderedChannels: [...topNeedsYou, ...pinned, ...rest],
     waitingChannels,
+    lastPinnedBoundaryChannelId,
   };
 }
 

@@ -9,11 +9,11 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   sameValue,
-  type AgentInvocationSelection, type ChannelAttachment,
+  type ChannelAttachment,
 } from "@xmatrix/protocol";
 import {
-  selectComposerInvocation, selectComposerReference, updateComposerInvocationDraft,
-  type ComposerInvocationBinding, type ComposerInvocationDraft, type ComposerReferenceBinding,
+  updateComposerInvocationDraft,
+  type ComposerInvocationBinding, type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
 import type { DiscussionQuote } from "./selection-discussion";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -127,27 +127,11 @@ export function insertMentionIntoDraft(draft: string, cursor: number, mention: s
 
 export const patchDraft = (draft: ComposerDraft, patch: Partial<ComposerDraft>): ComposerDraft => normalizeDraft({ ...draft, ...patch });
 export const editText = (draft: ComposerDraft, text: string, cursor = text.length): ComposerDraft => normalizeDraft({ ...draft, text, cursor });
-export const selectInvocation = (draft: ComposerDraft, text: string, selected: AgentInvocationSelection, label?: string): ComposerDraft =>
-  normalizeDraft({ ...draft, text, cursor: text.length, invocationDraft: selectComposerInvocation(cloneInv(draft.invocationDraft), text, selected, label) });
-export const selectReference = (draft: ComposerDraft, text: string, selected: ComposerReferenceBinding): ComposerDraft =>
-  normalizeDraft({ ...draft, text, cursor: text.length, invocationDraft: selectComposerReference(cloneInv(draft.invocationDraft), text, selected) });
-export const applyHistoryEntry = (draft: ComposerDraft, body: string, bindings: readonly ComposerInvocationBinding[]): ComposerDraft =>
-  normalizeDraft({ ...draft, text: body, cursor: body.length, invocationDraft: { body, bindings: bindings.map((b) => structuredClone(b)) } });
 
 const applyInserted = (draft: ComposerDraft, next: { value: string; cursor: number }): ComposerDraft =>
   normalizeDraft({ ...draft, text: next.value, cursor: next.cursor, workspaceTarget: null });
 export const insertMention = (draft: ComposerDraft, mention: string): ComposerDraft =>
   applyInserted(draft, insertMentionIntoDraft(draft.text, draft.cursor, mention));
-
-export const aliasPicture = (draft: ComposerDraft, fromRef: string, toId: string): ComposerDraft =>
-  !fromRef || !toId || draft.pictureAliases[fromRef] === toId
-    ? draft : normalizeDraft({ ...draft, pictureAliases: { ...draft.pictureAliases, [fromRef]: toId } });
-
-export function resolvePictureRef(draft: ComposerDraft, ref: string): string {
-  let id = ref;
-  for (let step = 0; step < 8 && Object.prototype.hasOwnProperty.call(draft.pictureAliases, id); step += 1) id = draft.pictureAliases[id]!;
-  return id;
-}
 
 /** Clears `replyTarget` if and only if the recalled/deleted message is the reply target itself. */
 export const reconcileRecalled = (draft: ComposerDraft, messageId: string): ComposerDraft =>

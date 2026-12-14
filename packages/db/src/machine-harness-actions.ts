@@ -22,7 +22,14 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   const signedIn = result.status === "succeeded"
     && result.action === "login_finish"
     && result.login?.state === "signed_in";
-  const accountChanged = signedIn || (result.status === "succeeded" && result.action === "logout");
+  const quotaResetSucceeded = result.status === "succeeded" && result.action === "quota_reset";
+  // After redeeming (or failing to redeem, e.g. noCredit/nothingToReset) a reset credit,
+  // re-probe this harness immediately so windows and remaining reset credits stay current.
+  const quotaResetProbed = result.action === "quota_reset"
+    && (result.status === "succeeded" || result.status === "failed");
+  // Clear stored quota on a successful reset too so `mergeRoutingQuotaWindows`
+  // never clamps a newly-reset window back up to a pre-reset used percent.
+  const accountChanged = signedIn || quotaResetSucceeded || (result.status === "succeeded" && result.action === "logout");
   const folded = await foldHarnessActionInventory(tx, input);
   const detected = folded?.next
     ? detectHarnessInventoryAccountChanges(folded.previous, folded.next)
@@ -32,7 +39,7 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
     ...detected.accountChangedHarnesses,
   ])];
   const probeHarnesses = [...new Set([
-    ...(signedIn ? [result.presetId] : []),
+    ...(signedIn || quotaResetProbed ? [result.presetId] : []),
     ...detected.probeHarnesses,
   ])];
   let quotaCleared = changedHarnesses.length

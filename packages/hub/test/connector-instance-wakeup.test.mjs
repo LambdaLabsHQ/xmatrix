@@ -2,16 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as coreMbt from "@xmatrix/core-mbt";
 import * as protocol from "@xmatrix/protocol";
+import * as deploymentOrigins from "../src/deployment-origins.ts";
 import * as connectorDelivery from "../src/connector-message-delivery.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 
 // The append boundary must connect an authorized App commit to the wake
 // authority; classifier and SQL tests cannot catch a missing orchestration call.
 test("committed Connector messages wake their recipients, without interpreting provider commands", async () => {
-  const wakes = [], deliveries = [];
+  const wakes = [], deliveries = [], aboutSchedules = [];
   let rejected = false;
   const append = await loadCommonJsSourceModule(new URL("../src/product-message-append.ts", import.meta.url), name => ({
     "@xmatrix/protocol": protocol,
+    "./channel-about-schedule": { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } },
     "./connector-message-delivery": connectorDelivery,
     "./message-sender-presentation": { productMessageSenderPresentation: snapshot => snapshot },
     "./registration-launch-dispatch": { wakeRestingInstances: async (_env, input) => { wakes.push(input); } },
@@ -40,15 +42,23 @@ test("committed Connector messages wake their recipients, without interpreting p
   assert.equal((await append.dispatchProductMessageAppend({}, "channel", command)).status, 403);
   assert.equal(wakes.length, 2, "a rejected append cannot wake an Instance");
   assert.equal(deliveries.length, 4);
+  assert.equal(aboutSchedules.length, 4, "each committed non-system-notice product append schedules Channel About");
 });
+
+function loadPostCommitModule(overrides) {
+  return loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), (name) => {
+    if (name === "@xmatrix/core-mbt") return coreMbt;
+    if (name === "@xmatrix/protocol") return protocol;
+    if (name === "./deployment-origins") return deploymentOrigins;
+    return overrides(name);
+  });
+}
 
 // Stable Agent id and exact Instance id differ: using the former strands every
 // targeted receipt and also gives identity-dependent connector actions no caller.
 test("post-commit Connector dispatch uses the authenticated Instance rather than its Agent id", async () => {
   const commands = [];
-  const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
-    if (name === "@xmatrix/core-mbt") return coreMbt;
-    if (name === "@xmatrix/protocol") return protocol;
+  const postCommit = await loadPostCommitModule((name) => {
     if (name === "./connectors/registry") return { connectorForCommand: () => ({ id: "gmail",
       commands: { run: async input => { commands.push(input); } } }) };
     if (name === "./registration-launch-dispatch") return { wakeRestingInstances: async () => ({}) };
@@ -64,9 +74,7 @@ test("post-commit Connector dispatch uses the authenticated Instance rather than
 // Retired imperative control commands return the declarative refusal notice to the sender without executing.
 test("post-commit returns retired control refusal notices to the sender without executing imperative commands", async () => {
   const notices = [];
-  const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
-    if (name === "@xmatrix/core-mbt") return coreMbt;
-    if (name === "@xmatrix/protocol") return protocol;
+  const postCommit = await loadPostCommitModule((name) => {
     if (name === "./product-agent-mention-authority-adapter") return {
       dispatchProductAgentSystemNotice: async (input) => { notices.push(input.body); } };
     if (name === "./registration-launch-dispatch") return { wakeRestingInstances: async () => ({}),

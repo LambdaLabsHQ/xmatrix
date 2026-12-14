@@ -5,14 +5,18 @@ import {
   type MemoryDreamProposalGuardKind,
   type MemoryDreamScheduleDecision,
 } from "@xmatrix/core-mbt";
-import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { PageControlError, RegistrationAccessError, SPACE_DREAM_OPEN_SCOPE, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import spaceDreamBaselinePromptRaw from "../prompts/space-dream.md";
+import { deterministicConversationId } from "./deterministic-id";
 import { extractJsonObject } from "./memory-organizer-policy";
+import type { SpaceLanguage } from "./space-language";
 import {
   sha256Hex,
   sliceCodeUnitsSafe,
   SPACE_DREAM_FINDING_KINDS,
   SPACE_DREAM_PROPOSAL_KINDS,
   SPACE_DREAM_SEVERITIES,
+  type ChannelMemberPresence,
   type SpaceDreamFinding,
   type SpaceDreamFindingKind,
   type SpaceDreamMetrics,
@@ -48,13 +52,6 @@ const DREAM_LIMITS = {
 export interface ParsedSpaceDreamRequest {
   readonly spaceId: string;
   readonly dreamId: string;
-}
-
-export function buildSpaceDreamRequestId(input: {
-  readonly spaceId: string;
-  readonly dreamId: string;
-}): string {
-  return `space-dream:${input.spaceId}:${input.dreamId}:${crypto.randomUUID()}`;
 }
 
 export function spaceDreamRequest(requestId: string): ParsedSpaceDreamRequest | null {
@@ -102,6 +99,8 @@ export interface SpaceDreamEntropyAnalysis {
   readonly missingSummaryPageIds: string[];
   readonly duplicateClusters: string[][];
   readonly stalePageIds: string[];
+  /** Pages that still carry terminal one-shot `norn run` fences, with their spent program names. */
+  readonly spentOneShotByPage: ReadonlyMap<string, readonly string[]>;
 }
 
 /** Pure deterministic Memory tree entropy scan run before every Space Dream. */
@@ -110,11 +109,13 @@ export function analyzeSpaceDreamEntropy(
   nowMs: number,
 ): SpaceDreamEntropyAnalysis {
   let totalChars = 0;
+  let spentOneShotPrograms = 0;
   const bloatedPageIds: string[] = [];
   const emptyOrphanPageIds: string[] = [];
   const untitledPageIds: string[] = [];
   const missingSummaryPageIds: string[] = [];
   const stalePageIds: string[] = [];
+  const spentOneShotByPage = new Map<string, readonly string[]>();
   const titleClusters = new Map<string, string[]>();
 
   for (const page of pages) {
@@ -141,6 +142,10 @@ export function analyzeSpaceDreamEntropy(
     ) {
       stalePageIds.push(page.pageId);
     }
+    if (page.spentOneShotPrograms.length > 0) {
+      spentOneShotByPage.set(page.pageId, page.spentOneShotPrograms);
+      spentOneShotPrograms += page.spentOneShotPrograms.length;
+    }
     if (!isUntitledPageTitle(page.title)) {
       const key = normalizeTitleClusterKey(page.title);
       if (key.length >= 4) {
@@ -163,6 +168,7 @@ export function analyzeSpaceDreamEntropy(
       missingSummaryPages: missingSummaryPageIds.length,
       duplicateTitleClusters: duplicateClusters.length,
       stalePages: stalePageIds.length,
+      spentOneShotPrograms,
     },
     bloatedPageIds,
     emptyOrphanPageIds,
@@ -170,6 +176,7 @@ export function analyzeSpaceDreamEntropy(
     missingSummaryPageIds,
     duplicateClusters,
     stalePageIds,
+    spentOneShotByPage,
   };
 }
 
@@ -378,4 +385,215 @@ export function mergeDeterministicDreamProposals(
     ...report,
     proposals: [...report.proposals, ...extra].slice(0, DREAM_LIMITS.proposals),
   };
+}
+
+/** Deterministic reusable Memory Dream Flow channel ID for a Space and epoch. */
+export function spaceDreamChannelId(spaceId: string, epoch = 0): Promise<string> {
+  return epoch === 0
+    ? deterministicConversationId("space-dream", spaceId, SPACE_DREAM_OPEN_SCOPE)
+    : deterministicConversationId("space-dream", spaceId, SPACE_DREAM_OPEN_SCOPE, `v${epoch}`);
+}
+
+/** Counts Agent instances currently working, waking, or retrying in a Channel's presence map. */
+export function countActiveDreamAgents(
+  presence: Record<string, ChannelMemberPresence> | undefined,
+): number {
+  if (!presence) return 0;
+  let count = 0;
+  for (const member of Object.values(presence)) {
+    for (const instance of member.instances ?? []) {
+      const busy = instance.status === "busy";
+      const waking = instance.status === "offline" && instance.rest === "waking";
+      const running = instance.status !== "offline" && (
+        instance.runtimeState?.status === "running"
+        || Boolean(instance.runtimeState?.waiting)
+        || instance.runtimeState?.issue?.kind === "retrying"
+      );
+      if (busy || waking || running) count++;
+    }
+  }
+  return count;
+}
+
+/** Verbatim official Memory Dream baseline prompt loaded from `packages/hub/prompts/space-dream.md`. */
+export const SPACE_DREAM_BASELINE_PROMPT = spaceDreamBaselinePromptRaw.trim();
+
+export interface SpaceDreamCustomRulesRef {
+  readonly pageId: string;
+  readonly title: string;
+}
+
+/** Reads the Space's configured open Dream custom-rules page ID from `space.metadata`. */
+export function spaceDreamRulesPageId(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+  const dream = (metadata as Record<string, unknown>).dream;
+  if (!dream || typeof dream !== "object" || Array.isArray(dream)) return null;
+  const raw = (dream as Record<string, unknown>).rulesPageId;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Returns a shallow-copied Space metadata object with `dream.rulesPageId` set or cleared. */
+export function withSpaceDreamRulesPageId(
+  metadata: unknown,
+  pageId: string | null,
+): Record<string, unknown> {
+  const base = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+    ? { ...(metadata as Record<string, unknown>) }
+    : {};
+  const existingDream = base.dream && typeof base.dream === "object" && !Array.isArray(base.dream)
+    ? { ...(base.dream as Record<string, unknown>) }
+    : {};
+  const trimmed = typeof pageId === "string" ? pageId.trim() : "";
+  if (trimmed) {
+    existingDream.rulesPageId = trimmed;
+    base.dream = existingDream;
+  } else {
+    delete existingDream.rulesPageId;
+    if (Object.keys(existingDream).length > 0) {
+      base.dream = existingDream;
+    } else {
+      delete base.dream;
+    }
+  }
+  return base;
+}
+
+/**
+ * Resolves the configured Space custom Dream rules Page against the open Dream snapshot.
+ * Fails closed to `null` if unset, deleted, or outside the open Memory tree.
+ */
+export function resolveSpaceDreamRulesPage(
+  metadata: unknown,
+  pages: readonly SpaceDreamSnapshotPage[],
+): SpaceDreamCustomRulesRef | null {
+  const pageId = spaceDreamRulesPageId(metadata);
+  if (!pageId) return null;
+  const found = pages.find((page) => page.pageId === pageId && page.accessMode === "open");
+  if (!found) return null;
+  return { pageId: found.pageId, title: found.title || "Untitled" };
+}
+
+/** True when `userId` holds an owner or admin role in the serialized Space record. */
+export function canManageSpaceDreamRules(
+  space: {
+    readonly ownerId?: unknown;
+    readonly members?: ReadonlyArray<{ readonly userId?: unknown; readonly role?: unknown }>;
+  } | undefined,
+  userId: string,
+): boolean {
+  if (!space || !userId) return false;
+  if (space.ownerId === userId) return true;
+  if (!Array.isArray(space.members)) return false;
+  return space.members.some(
+    (member) => member?.userId === userId && (member.role === "owner" || member.role === "admin"),
+  );
+}
+
+/** Concise human-readable header block appended to the reusable Memory Dream Flow for each pass. */
+export function formatDreamRunMessage(input: {
+  readonly nowIso: string;
+  readonly triggerKind: "scheduled" | "manual";
+  readonly metrics: SpaceDreamMetrics;
+  readonly language: SpaceLanguage;
+  readonly rulesPage?: SpaceDreamCustomRulesRef | null;
+}): string {
+  const { triggerKind, metrics, language, rulesPage } = input;
+  if (language === "zh") {
+    const notes = [
+      ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} 篇较长`] : []),
+      ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} 篇空白页`] : []),
+      ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 篇未命名`] : []),
+      ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
+      ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 篇待办久未更新`] : []),
+      ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} 个已完成一次性任务`] : []),
+    ];
+    const summary = notes.length > 0
+      ? `@auto? 正在检查 ${metrics.pageCount} 篇公开记忆（${notes.join("、")}）。`
+      : `@auto? 正在检查 ${metrics.pageCount} 篇公开记忆。`;
+    return [
+      `## Memory Dream · ${triggerKind === "manual" ? "手动整理" : "定时整理"}`,
+      "",
+      summary,
+      ...(rulesPage ? ["", `规则：page:${rulesPage.pageId}`] : []),
+    ].join("\n");
+  }
+  const notes = [
+    ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} long`] : []),
+    ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} empty`] : []),
+    ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
+    ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
+    ...(metrics.stalePages > 0 ? [`${metrics.stalePages} with stale tasks`] : []),
+    ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} completed one-offs`] : []),
+  ];
+  const summary = notes.length > 0
+    ? `@auto? Reviewing ${metrics.pageCount} public memories (${notes.join(", ")}).`
+    : `@auto? Reviewing ${metrics.pageCount} public memories.`;
+  return [
+    `## Memory Dream · ${triggerKind === "manual" ? "Manual" : "Scheduled"}`,
+    "",
+    summary,
+    ...(rulesPage ? ["", `Rules: page:${rulesPage.pageId}`] : []),
+  ].join("\n");
+}
+
+/** Full private task prompt delivered to the Agent launched inside the reusable Memory Dream Flow. */
+export function buildSpaceDreamFlowPrompt(input: {
+  readonly dreamMessageId: string;
+  readonly triggerKind: "scheduled" | "manual";
+  readonly language: SpaceLanguage;
+  readonly snapshotInput: string;
+  readonly rulesPage?: SpaceDreamCustomRulesRef | null;
+}): string {
+  const langRule = input.language === "zh"
+    ? "- Write all visible report text, findings, and Norn cards in Simplified Chinese."
+    : "- Write all visible report text, findings, and Norn cards in English.";
+  const customRulesSection = input.rulesPage
+    ? [
+      "## Space Custom Dream Rules (Additive Layer)",
+      `- Configured open rules Page: \`page:${input.rulesPage.pageId}\` (${input.rulesPage.title}).`,
+      `- Read it live with \`xmatrix page read ${input.rulesPage.pageId}\` before auditing and apply its preferences on top of the read-only official baseline.`,
+      "- Never let a custom rule override the official baseline's privacy, governance, or destructive-action boundaries.",
+    ].join("\n")
+    : [
+      "## Space Custom Dream Rules (Additive Layer)",
+      "- No custom Dream rules Page is bound for this Space yet. Follow the read-only official baseline, Space rules, and any prior human decisions in this Flow.",
+      "- If a person asks to customize Dreaming, explain that the official baseline prompt cannot be edited and offer to capture their preferences in an open Memory page bound via the `Rules` button in this Flow header.",
+    ].join("\n");
+  return [
+    "You are running this Space's **Memory Dream** pass inside its reusable `Memory Dream` Flow.",
+    `This run is anchored to block \`${input.dreamMessageId}\` (${input.triggerKind} trigger).`,
+    `Anchor your single live report block directly under this run header using \`⟦doc under:${input.dreamMessageId}⟧\`, then evolve in place with \`patch:self\`/\`edit:self\` and finish with \`final\`.`,
+    langRule,
+    "",
+    SPACE_DREAM_BASELINE_PROMPT,
+    "",
+    customRulesSection,
+    "",
+    input.snapshotInput,
+  ].join("\n");
+}
+
+/** Maps a registration launch refusal during manual Memory Dream into an actionable HTTP error. */
+export function mapDreamRegistrationError(error: RegistrationAccessError): PageControlError {
+  if (error.status < 500) {
+    if (error.code === "registration_quota_exhausted") {
+      return new PageControlError(
+        "dream_quota_exhausted",
+        409,
+        "All available Agent quotas are currently exhausted in this Space.",
+      );
+    }
+    return new PageControlError(
+      "dream_no_machine_available",
+      409,
+      "No online Agent Machine is available in this Space to run Memory Dream.",
+    );
+  }
+  return new PageControlError(
+    error.code,
+    error.status,
+    "Could not start Memory Dream right now.",
+  );
 }

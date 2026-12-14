@@ -284,6 +284,8 @@ export type TimelineItem = {
   questionnaireState?: QuestionnaireState;
   /** Live Instances whose running turn this message's `@` interrupted. */
   interruptedInstances?: readonly import("@xmatrix/protocol").CommandResultInterrupt[];
+  /** Existing Instances reused by a `reuse:` / `@target?` summon in this message. */
+  reusedInstances?: readonly import("@xmatrix/protocol").CommandResultReusedInstance[];
   /** App connector receipts owned directly by this invocation message via `commandResult`. */
   ownedConnectorReceipts?: readonly import("@xmatrix/protocol").CommandResultConnectorReceipt[];
   /**
@@ -293,6 +295,18 @@ export type TimelineItem = {
   connectorResults?: TimelineItem[];
   /** Same-channel Norn request cards (`norn:<ref>:0`) owned by this message's `norn run` blocks and rendered inline at their waiting/traced line. */
   ownedNornCards?: TimelineItem[];
+  /**
+   * Bare GitHub PR/workflow-run fact entries explicitly referenced by this prose message's URLs
+   * and absorbed into the message so they render in place at the referencing paragraph instead of
+   * trailing at the bottom (conversation-activity-rows.ts).
+   */
+  ownedGitHubSlips?: GitHubSlipEntry[];
+  /**
+   * Connector call groups explicitly embedded (`xmatrix:connector/<provider>` / `connector:<provider>`)
+   * or receipt-URL-matched by this prose message and absorbed so they render in place at the
+   * referencing paragraph instead of trailing below (conversation-activity-rows.ts).
+   */
+  ownedConnectorGroups?: TimelineItem[];
   /**
    * Two or more consecutive connector calls by the same sender in one turn, collapsed into a
    * single expandable row (conversation-activity-rows.ts).
@@ -313,6 +327,15 @@ export type TimelineItem = {
    * no causal host block exists (prevents multi-row `worked for` stacks).
    */
   foldedWorkTraces?: TimelineItem[];
+  /**
+   * Consecutive `turn_stalled` notices for the same instance (or legacy stretch) folded
+   * into one compact status slip, ordered oldest first (conversation-activity-rows.ts).
+   */
+  foldedStalledNotices?: TimelineItem[];
+  /** The original sender scope survives system-notice face normalization. */
+  problemIdentity?: import("@xmatrix/protocol").AgentProblem;
+  problemUpdate?: import("@xmatrix/protocol").CommandResult["problem"];
+  problem?: { count: number; latest: TimelineItem; retry?: TimelineItem };
   /**
    * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
    * proof terms to this host block instead of polluting the prose stream.
@@ -377,6 +400,8 @@ export type ChannelNavItemProps = {
   readCountsBaselineReady?: boolean;
   hasUnreadMention?: boolean;
   isPinnedRoot: boolean;
+  /** True on the last pinned row in unified desktop when unpinned Flows follow it. */
+  pinnedSectionEnd?: boolean;
   /* The row passes its own Channel, so one stable handler serves every row. */
   onSelect: (channel: ChannelSnapshot) => void;
   onTogglePinned: (channel: ChannelSnapshot) => void;

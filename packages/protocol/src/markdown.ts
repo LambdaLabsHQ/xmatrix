@@ -6,11 +6,69 @@ const CJK_PROSE_BOUNDARY = /[，。！？；：、（）［］【】《》〈〉
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 type MarkdownChild = MarkdownRoot["children"][number];
+interface MarkdownPointLike {
+  readonly line?: number;
+  readonly column?: number;
+  readonly offset?: number;
+}
+interface MarkdownPositionLike {
+  readonly start?: MarkdownPointLike;
+  readonly end?: MarkdownPointLike;
+}
 interface MarkdownNodeLike {
   readonly type: string;
   readonly value?: string;
-  readonly position?: { readonly start?: { readonly offset?: number }; readonly end?: { readonly offset?: number } };
+  position?: MarkdownPositionLike;
   children?: MarkdownNodeLike[];
+}
+
+interface SourcePoint {
+  readonly line: number;
+  readonly column: number;
+  readonly offset: number;
+}
+
+function advanceSourcePoint(base: SourcePoint, text: string): SourcePoint {
+  let { line, column, offset } = base;
+  for (let i = 0; i < text.length; i++) {
+    offset += 1;
+    if (text[i] === "\n") {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column, offset };
+}
+
+function rebasePoint(point: MarkdownPointLike | undefined, base: SourcePoint): MarkdownPointLike | undefined {
+  if (!point) return undefined;
+  return {
+    ...(typeof point.line === "number" ? { line: base.line + point.line - 1 } : {}),
+    ...(typeof point.column === "number"
+      ? { column: point.line === 1 ? base.column + point.column - 1 : point.column }
+      : {}),
+    ...(typeof point.offset === "number" ? { offset: base.offset + point.offset } : {}),
+  };
+}
+
+function rebaseNodePositions(nodes: readonly MarkdownNodeLike[], base: SourcePoint | undefined): void {
+  const stack = [...nodes];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (!base) {
+      delete current.position;
+    } else if (current.position) {
+      current.position = {
+        ...(current.position.start ? { start: rebasePoint(current.position.start, base) } : {}),
+        ...(current.position.end ? { end: rebasePoint(current.position.end, base) } : {}),
+      };
+    }
+    if (Array.isArray(current.children)) {
+      for (const child of current.children) stack.push(child);
+    }
+  }
 }
 
 const GFM_MICROMARK_EXTENSIONS = [gfm()];
@@ -66,10 +124,19 @@ export function splitCjkAutolinks<TNode extends MarkdownNodeLike>(
       // formatting that the original oversized autolink swallowed.
       const before = parseInline(prefix);
       const after = parseInline(suffix);
+      const basePoint: SourcePoint | undefined = start !== undefined && end !== undefined
+        ? {
+            line: node.position?.start?.line ?? 1,
+            column: node.position?.start?.column ?? 1,
+            offset: start,
+          }
+        : undefined;
+      rebaseNodePositions(before, basePoint);
+      rebaseNodePositions(after, basePoint ? advanceSourcePoint(basePoint, prefix) : undefined);
       const index = parent.children.indexOf(node);
       parent.children.splice(index, 1, ...before, ...after);
-      for (const child of before) pending.push({ node: child, parent, source: prefix });
-      for (const child of after) pending.push({ node: child, parent, source: suffix });
+      for (const child of before) pending.push({ node: child, parent, source: basePoint ? nodeSource : prefix });
+      for (const child of after) pending.push({ node: child, parent, source: basePoint ? nodeSource : suffix });
       continue;
     }
 

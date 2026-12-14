@@ -86,7 +86,7 @@ test('test-mode keys, invalid price references, and whitespace cannot reach prod
   }
 });
 
-const connectorProviders = ['NOTION', 'X', 'SLACK', 'LINEAR', 'SENTRY', 'GITLAB', 'JIRA', 'NETLIFY', 'VERCEL', 'GOOGLE', 'BITBUCKET', 'PAGERDUTY', 'CLOUDFLARE', 'BINGWEBMASTER'];
+const connectorProviders = ['NOTION', 'SLACK', 'LINEAR', 'SENTRY', 'GITLAB', 'JIRA', 'NETLIFY', 'VERCEL', 'GOOGLE', 'BITBUCKET', 'PAGERDUTY', 'CLOUDFLARE', 'BINGWEBMASTER'];
 
 test('registered connector applications rotate complete pairs through the deployment payload', () => {
   const connectors = Object.fromEntries(connectorProviders.flatMap((provider) => [
@@ -130,6 +130,25 @@ test('Sentry Public Integration identity requires both identifiers and the canon
     assert.notEqual(rejected.status, 0);
     assert.equal(rejected.stdout, '');
     assert.ok(!rejected.stderr.includes(app.CONNECTOR_SENTRY_CLIENT_SECRET));
+  }
+});
+
+test('Google sign-in deploys as a separate pair from the Google connector', () => {
+  const login = { GOOGLE_CLIENT_ID: '123-login.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'fixture-login-secret' };
+  const connector = { CONNECTOR_GOOGLE_CLIENT_ID: '456-picker.apps.googleusercontent.com', CONNECTOR_GOOGLE_CLIENT_SECRET: 'fixture-picker-secret' };
+  for (const key of Object.keys(login)) assert.ok(workflow.includes(' ' + key + ': ${{ secrets.' + key + ' }}'));
+  for (const config of [login, { ...login, ...connector }]) {
+    const valid = run(config);
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.deepEqual(JSON.parse(valid.stdout), { ...base, ...config });
+  }
+  assertNoPartialPayload(Object.entries(login), /Invalid production Google sign-in/);
+  for (const override of [{ GOOGLE_CLIENT_ID: connector.CONNECTOR_GOOGLE_CLIENT_ID },
+    { GOOGLE_CLIENT_ID: 'bad-id' }, { GOOGLE_CLIENT_SECRET: ' fixture-login-secret' }]) {
+    const result = run({ ...login, ...connector, ...override });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.ok(!result.stderr.includes(login.GOOGLE_CLIENT_SECRET));
   }
 });
 

@@ -16,8 +16,8 @@ export interface BrowserAuthorizationRequest {
   redirectParam: string;
 }
 
-/** The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias). */
-const HUB_ORIGINS = new Set(["https://xmatrix-hub.xmatrix.sh", "https://auth.xmatrix.page"]);
+/** The Hub origins that the beta and stable Webs sign in through (legacy .sh, dedicated .page auth alias, and .page Hub). */
+const HUB_ORIGINS = new Set(["https://xmatrix-hub.xmatrix.sh", "https://auth.xmatrix.page", "https://hub.xmatrix.page"]);
 
 /** A Hub sign-in start page: on exactly the Hub's origin, or any local host in a development build. */
 export function hubSignInStartUrl(value: unknown, options: { allowLocal: boolean }): URL | null {

@@ -11,7 +11,11 @@ import {
   type OpenChannelHumanMemberIdsBySpace,
   type LiveHumanSessionSnapshot,
 } from "./human-live-presence";
-import { loadRuntimePresenceSnapshotEntries, tryLoadRuntimePresenceSnapshotEntries } from "./runtime-presence-snapshot";
+import {
+  loadRuntimePresenceSnapshotEntries,
+  tryLoadRuntimePresenceSnapshotEntries,
+  type RuntimePresenceSnapshotOptions,
+} from "./runtime-presence-snapshot";
 
 export const RELAY_RUNTIME_HUMAN_PRESENCE_PATH = "/internal/human-presence";
 
@@ -30,9 +34,10 @@ export async function tryLoadLiveHumanPresenceFromRuntime(
   runtime: { fetch(request: Request): Promise<Response> },
   requestUrl: string,
   timeoutMs: number,
+  options?: RuntimePresenceSnapshotOptions,
 ): Promise<LiveHumanSessionSnapshot[] | null> {
   const entries = await tryLoadRuntimePresenceSnapshotEntries(runtime,
-    new URL(RELAY_RUNTIME_HUMAN_PRESENCE_PATH, requestUrl), timeoutMs);
+    new URL(RELAY_RUNTIME_HUMAN_PRESENCE_PATH, requestUrl), timeoutMs, options);
   return entries === null ? null : parseHumanPresence(entries);
 }
 

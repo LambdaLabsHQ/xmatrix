@@ -135,6 +135,11 @@ test("add-on request verification trusts the fixed Google keys and exact system 
     assert.equal(run.calls[0].url, googleKeys);
     assert.equal(run.calls[0].headers.get("authorization"), null);
   }
+  const cutoverEndpoint = "https://hub.xmatrix.page/api/connectors/googlechat/events";
+  await withProvider([{ body: { keys: [jwk] } }],
+    async () => verifyGoogleChatAddonRequest(request(await idToken({ aud: cutoverEndpoint })), {
+      ...settings, endpoint: [endpoint, cutoverEndpoint],
+    }));
 });
 
 test("forged, expired, wrong-issuer/account/audience and broad audience tokens fail without disclosing claims", async () => {

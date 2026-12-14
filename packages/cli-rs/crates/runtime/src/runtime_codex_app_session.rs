@@ -794,6 +794,23 @@ impl AgentRuntimeStateTracker {
             .then(|| (channel_id.clone(), execution.execution_id.clone()))
     }
 
+    /// Whether the active turn is answering a Norn program request (`norn:*`),
+    /// which always requires an explicit action/reply and can never legitimately
+    /// finish with zero output, zero thought, and zero tool calls.
+    fn active_turn_is_norn_request(&self) -> bool {
+        self.inner.lock().ok().is_some_and(|inner| {
+            inner
+                .active_message_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("norn:"))
+                || inner.execution.as_ref().is_some_and(|exec| {
+                    exec.sources
+                        .iter()
+                        .any(|source| source.message_id.starts_with("norn:"))
+                })
+        })
+    }
+
     /// Capture the current task identity in its prompt; never infer it at send time.
     fn final_reply_instruction(&self, channel_id: Option<&str>) -> Option<String> {
         self.final_reply_instruction_for(
@@ -812,7 +829,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel. On multi-step work, post one concise progress block after your first 1–2 checks (`⟦doc edit:self⟧` or `⟦doc under:#seq⟧`) and update it in place on milestones (`⟦doc edit:self⟧` / `⟦doc patch:self⟧`, or `edit:#seq` / `patch:#seq`; `⟦status⟧` is cursor-only and never persists in the document); finish with `final` (e.g. `⟦doc edit:self final⟧`, `⟦doc edit:#seq final⟧`, or `⟦doc patch:#seq final⟧`). Bare `⟦doc⟧` without a target is rejected. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). If the live block is a bare lead-in still missing its target/objects, assume the author is still typing and stay silent (zero `⟦doc⟧` blocks, no clarifying questions); once complete, advance it on turn 1 with real substance (no empty acks), keep the Channel document current for the reader in place (`patch:self` / `edit:self` or `#seq`) as work or edits unfold, and mark `final` when complete (bare `⟦doc⟧` without a target is rejected). Check your next input's receipt list before resending; do not execute the task again to resend its reply."
             ));
         }
         Some(format!(
@@ -821,27 +838,46 @@ impl AgentRuntimeStateTracker {
     }
 
     /// A message steered into the running turn becomes one of its sources, so
-    /// the turn's execution answers for it too. Returns the final-reply line
-    /// that message's input carries, or `None` with no execution running.
+    /// the turn's execution answers for it too. Returns `(final_reply_line,
+    /// newly_added)`. If `(channel_id, message_id)` is already bound (for
+    /// example, an in-place edit of a source message mid-turn), preserves the
+    /// initially bound `(entity_version, body_hash, sequence)` so outbox
+    /// validation and DB `preservesPriorSources` stay valid, returning
+    /// `newly_added = false` so steer rollback never drops the original source.
     fn join_message_turn_source(
         &self,
         source: protocol::AgentRuntimeMessageSource,
-    ) -> Option<String> {
+    ) -> (Option<String>, bool) {
         let channel_id = source.channel_id.clone();
-        {
-            let mut inner = self.inner.lock().ok()?;
+        let added = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return (None, false);
+            };
             let now = unix_millis_now();
-            let execution = inner.execution.as_mut()?;
-            if execution.sources.len() < 100 {
-                execution.sources.push(source);
+            let Some(execution) = inner.execution.as_mut() else {
+                return (None, false);
+            };
+            let already_bound = execution.sources.iter().any(|existing| {
+                existing.channel_id == source.channel_id
+                    && existing.message_id == source.message_id
+            });
+            if already_bound {
+                false
+            } else {
+                if execution.sources.len() < 100 {
+                    execution.sources.push(source);
+                }
+                execution.source_count = execution.source_count.saturating_add(1).min(100);
+                execution.revision += 1;
+                execution.updated_at_millis = now.max(execution.started_at_millis);
+                inner.updated_at_millis = now;
+                true
             }
-            execution.source_count = execution.source_count.saturating_add(1).min(100);
-            execution.revision += 1;
-            execution.updated_at_millis = now.max(execution.started_at_millis);
-            inner.updated_at_millis = now;
+        };
+        if added {
+            self.persist();
         }
-        self.persist();
-        self.final_reply_instruction(Some(&channel_id))
+        (self.final_reply_instruction(Some(&channel_id)), added)
     }
 
     /// Undo a `join_message_turn_source` when an ACP agent rejects a mid-turn
@@ -1310,7 +1346,8 @@ impl CodexAppSession {
             match tokio_tungstenite::connect_async_with_config(
                 &ws_url,
                 Some(provider_websocket_config()),
-                false,
+                // A thread request may immediately follow the initialized notification.
+                true,
             )
             .await
             {
@@ -2949,12 +2986,22 @@ impl CodexAppSession {
                 }
                 Some("item/agentMessage/delta") if same_active_turn => {
                     if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                        let item_id = params.get("itemId").and_then(Value::as_str);
+                        // Feed live channel streaming immediately on every token (matching Claude)
+                        // instead of waiting behind the 400ms / 160-byte trace coalesce buffer.
+                        if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
+                            crate::runtime_live_output::text_with_message_id(
+                                relay,
+                                agent,
+                                channel_id,
+                                item_id,
+                                delta,
+                            );
+                        }
                         if let Some(item_id) = codex_response_item_id(params) {
                             raw_response_streamed_items.insert(item_id);
                         }
-                        let item_phase = params
-                            .get("itemId")
-                            .and_then(Value::as_str)
+                        let item_phase = item_id
                             .and_then(|item_id| message_phases.get(item_id))
                             .map(String::as_str);
                         if item_phase == Some(codex_primary_output_phase().as_str()) {
@@ -2963,10 +3010,7 @@ impl CodexAppSession {
                             progress.fallback_output.push_str(delta);
                         }
                         if progress.delta_buffer.is_empty() {
-                            progress.delta_item_id = params
-                                .get("itemId")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
+                            progress.delta_item_id = item_id.map(str::to_string);
                         }
                         progress.delta_buffer.push_str(delta);
                         if progress.delta_buffer.len() >= CODEX_TRACE_DELTA_FLUSH_BYTES
@@ -3119,6 +3163,9 @@ impl CodexAppSession {
                             serde_json::json!({
                                 "threadId": thread_id.clone(),
                                 "turnId": turn_id.clone(),
+                                "backgroundWork": runtime_state
+                                    .is_some_and(|state| state.waiting_snapshot().is_some()),
+                                "deferNonFinalContinuation": true,
                             }),
                         )
                         .await;
@@ -3344,6 +3391,7 @@ async fn send_codex_assistant_delta(
         "threadId": thread_id,
         "turnId": turn_id,
         "delta": delta,
+        "liveStreamed": true,
     });
     if let Some(message_id) = message_id {
         payload["messageId"] = serde_json::json!(message_id);

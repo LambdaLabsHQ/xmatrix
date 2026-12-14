@@ -6,7 +6,7 @@ import * as db from "@xmatrix/db";
 
 import * as serverErrorDiagnostic from "../src/server-error-diagnostic.ts";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 
 const pageSessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 
@@ -91,7 +91,7 @@ async function withMutedConsole(run) {
 // blind console.error frames whose prose/ids are scrubbed by CaptureConsole.
 test("RelayPageSession.startSummaryDue reports original exception and DB evidence without blind console.error", async (t) => {
   const dbError = Object.assign(new Error("Query read timeout"), { code: "QUERY_READ_TIMEOUT" });
-  const database = db.createAuthorityDatabase({
+  const database = createDiagnosticDatabase({
     connectionString: "postgres://fixture",
     shardId: "shard-0",
     clientFactory: () => ({

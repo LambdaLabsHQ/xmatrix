@@ -91,7 +91,7 @@ test("every socket domain requires compatibility before a Runtime Durable Object
 
   const browserUrl = new URL("https://hub.test/ws/humans");
   browserUrl.searchParams.set("x-xmatrix-client-component", "app");
-  browserUrl.searchParams.set("x-xmatrix-client-version", "0.16.698");
+  browserUrl.searchParams.set("x-xmatrix-client-version", "5.0.2");
   browserUrl.searchParams.set("x-xmatrix-client-protocol", "2");
   assert.equal(
     gate.clientCompatibilityDecisionForRequest(new Request(browserUrl)).compatible,
@@ -129,4 +129,40 @@ test("an outdated declared client is refused a session before auth work", async 
     })).status, 200, path);
     assert.deepEqual(calls, ["route", "route"], path);
   }
+});
+
+test("Hub enforces desktop minimum versions per channel while keeping mobile shells compatible", async () => {
+  const calls = [];
+  const { app, env } = appWithProtectedRoute(calls);
+  const requestApp = (version, platform) => app.request("https://hub.test/api/channels", {
+    headers: {
+      authorization: "Bearer token",
+      "x-xmatrix-client-component": "app",
+      "x-xmatrix-client-version": version,
+      "x-xmatrix-client-protocol": "2",
+      "x-xmatrix-client-platform": platform,
+    },
+  }, env);
+
+  for (const [version, expectedMin] of [
+    ["5.1.4", "5.1.5"],
+    ["5.1.6-beta.5", "5.1.6-beta.6"],
+  ]) {
+    const response = await requestApp(version, "darwin");
+    assert.equal(response.status, 426, version);
+    const body = await response.json();
+    assert.equal(body.code, "client_upgrade_required");
+    assert.equal(body.minimumVersion, expectedMin);
+  }
+  assert.deepEqual(calls, []);
+
+  for (const [version, platform] of [
+    ["5.1.5", "darwin"],
+    ["5.1.6-beta.6", "darwin"],
+    ["5.0.2", "ios"],
+  ]) {
+    const response = await requestApp(version, platform);
+    assert.equal(response.status, 200, `${platform} ${version}`);
+  }
+  assert.equal(calls.length, 3);
 });

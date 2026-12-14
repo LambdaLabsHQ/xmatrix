@@ -1466,6 +1466,12 @@ pub enum ChannelCommand {
         /// How long --wait stays, in minutes
         #[arg(long, value_name = "MINUTES", default_value_t = 60, requires = "wait")]
         timeout: u64,
+        /// Anchor the PR / workflow-run fact block directly under this work block ID
+        #[arg(long, value_name = "BLOCK_ID", conflicts_with = "after")]
+        under: Option<String>,
+        /// Anchor the PR / workflow-run fact block immediately after this block ID
+        #[arg(long, value_name = "BLOCK_ID", conflicts_with = "under")]
+        after: Option<String>,
     },
     /// Read immutable title / About revisions
     MetadataHistory {
@@ -1540,6 +1546,121 @@ pub enum ChannelCommand {
     Doc {
         #[command(subcommand)]
         command: ChannelDocCommand,
+    },
+    /// Create, reply to, or resolve passage-anchored inline comments in a channel live document
+    Comment {
+        #[command(subcommand)]
+        command: ChannelInlineCommentCommand,
+    },
+}
+
+/// Shared CLI delivery options for initiating AI crystallization across Flow comments,
+/// Page comments, and linked Page discussions.
+#[derive(Debug, Clone, clap::Args)]
+pub struct CrystallizeDeliveryArgs {
+    /// Target resolver (`@agent:instance`, `@auto`, or `self` on inline comments)
+    #[arg(long)]
+    pub to: Option<String>,
+    /// Optional guidance or focus note attached to the crystallization request
+    #[arg(long = "message", short = 'm')]
+    pub note: Option<String>,
+    /// Summon a new Agent instance if needed (automatically enabled for `@auto` / unaddressed harness)
+    #[arg(long)]
+    pub launch: bool,
+    /// Mark the crystallization trigger as waiting for a response
+    #[arg(long)]
+    pub wait: bool,
+    /// Execution reference ID if this action finishes the turn
+    #[arg(long = "final-for")]
+    pub final_for: Option<String>,
+    /// Print raw JSON response
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ChannelInlineCommentCommand {
+    /// Anchor a new inline comment on a quoted passage of a block
+    Add {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Exact passage text to highlight and anchor the comment on
+        #[arg(long)]
+        quote: String,
+        /// Target block messageId (optional when quote is unique across the channel)
+        #[arg(long)]
+        target: Option<String>,
+        /// Optional preceding text for disambiguating repeated quotes
+        #[arg(long)]
+        before: Option<String>,
+        /// Optional following text for disambiguating repeated quotes
+        #[arg(long)]
+        after: Option<String>,
+        /// Comment body markdown
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Summon newly mentioned Agents in the comment body
+        #[arg(long)]
+        launch: bool,
+        /// Mark the comment as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this comment is the final reply for the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply inside an existing inline comment thread
+    Reply {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        /// Reply body markdown
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Summon newly mentioned Agents in the reply body
+        #[arg(long)]
+        launch: bool,
+        /// Mark the reply as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this reply is the final reply for the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve (or reopen) an inline comment thread
+    Resolve {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        /// Reopen a resolved comment instead of resolving it
+        #[arg(long)]
+        reopen: bool,
+        /// Optional closing note posted inside the comment thread before resolving
+        #[arg(long = "message", short = 'm')]
+        note: Option<String>,
+        /// Execution reference ID if this action finishes the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Initiate AI crystallization on an open inline comment (sets `status: resolving` and triggers resolver)
+    Crystallize {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
@@ -2055,6 +2176,112 @@ pub enum PageCommand {
     Migration {
         #[command(subcommand)]
         command: PageMigrationCommand,
+    },
+    /// List, add, reply to, crystallize, or resolve passage-anchored inline comments on a Memory Page
+    Comment {
+        #[command(subcommand)]
+        command: PageCommentCommand,
+    },
+    /// Initiate AI crystallization for an open linked Page discussion (`linkId`)
+    Crystallize {
+        /// Page discussion link ID
+        link_id: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PageCommentCommand {
+    /// List open (or all) inline comments on a Page
+    List {
+        /// Page ID
+        page: String,
+        /// Include resolved comments
+        #[arg(long)]
+        all: bool,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Anchor a new inline comment on a quoted passage of a Page
+    Add {
+        /// Page ID
+        page: String,
+        /// Exact passage text to highlight and anchor the comment on
+        #[arg(long)]
+        quote: String,
+        /// Heading slug (`blockId`) containing the passage (auto-resolved when quote is unique)
+        #[arg(long)]
+        block: Option<String>,
+        /// Optional preceding text for disambiguating repeated quotes
+        #[arg(long)]
+        before: Option<String>,
+        /// Optional following text for disambiguating repeated quotes
+        #[arg(long)]
+        after: Option<String>,
+        /// Comment body text
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply to an existing inline comment on a Page
+    Reply {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Reply body text
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve (or reopen) an inline comment on a Page
+    Resolve {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Reopen a resolved comment instead of resolving it
+        #[arg(long)]
+        reopen: bool,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Initiate AI crystallization on an open inline comment on a Page
+    Crystallize {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Target Channel ID to dispatch the crystallization request into (optional)
+        #[arg(long)]
+        channel: Option<String>,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 

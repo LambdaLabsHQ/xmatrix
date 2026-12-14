@@ -70,6 +70,7 @@
         "controls": [],
         "notes": "Package-manager install: update through the same package manager. No verified automatic-install switch."
       },
+      "quotaReset": true,
       "latest": { "kind": "npm", "package": "@openai/codex" },
       "sources": ["https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex", "https://docs.npmjs.com/cli/commands/npm-uninstall"],
       "checkedAt": "2026-12-03"
@@ -414,8 +415,8 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@opencode/cli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://opencode.ai/install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -425,11 +426,11 @@
       "update": {
         "unix": {
           "command": "sh",
-          "args": ["-c", "case \"$(opencode --version)\" in 'opencode v'*) exec opencode upgrade ;; *) exec opencode upgrade --major ;; esac"]
+          "args": ["-c", "case \"$(opencode --version)\" in 'opencode v'*) exec opencode upgrade ;; *) if opencode upgrade --help 2>&1 | grep -q -- --major; then exec opencode upgrade --major; else opencode upgrade && exec opencode upgrade --major; fi ;; esac"]
         },
         "windows": {
           "command": "powershell",
-          "args": ["-NoProfile", "-Command", "if ((opencode --version) -like 'opencode v*') { opencode upgrade } else { opencode upgrade --major }; exit $LASTEXITCODE"]
+          "args": ["-NoProfile", "-Command", "if ((opencode --version) -like 'opencode v*') { opencode upgrade } elseif (((opencode upgrade --help 2>&1) -join \"`n\") -match '--major') { opencode upgrade --major } else { opencode upgrade; if ($LASTEXITCODE -eq 0) { opencode upgrade --major } }; exit $LASTEXITCODE"]
         }
       },
       "uninstall": {
@@ -556,8 +557,8 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@github/copilot@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://gh.io/copilot-install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -566,8 +567,8 @@
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@github/copilot@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://gh.io/copilot-install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -576,8 +577,8 @@
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "@github/copilot"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g @github/copilot || true; fi; rm -f \"$HOME/.local/bin/copilot\""]
         },
         "windows": {
           "command": "npm",
@@ -880,8 +881,8 @@
       },
       "install": {
         "unix": {
-          "command": "uv",
-          "args": ["tool", "install", "mistral-vibe"]
+          "command": "bash",
+          "args": ["-c", "curl -LsSf https://mistral.ai/vibe/install.sh | bash"]
         },
         "windows": {
           "command": "uv",
@@ -890,8 +891,8 @@
       },
       "update": {
         "unix": {
-          "command": "uv",
-          "args": ["tool", "upgrade", "mistral-vibe"]
+          "command": "bash",
+          "args": ["-c", "curl -LsSf https://mistral.ai/vibe/install.sh | bash"]
         },
         "windows": {
           "command": "uv",
@@ -1159,28 +1160,28 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://qoder.com/install | bash"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://qoder.com/install.ps1' | iex"]
         }
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://qoder.com/install | bash"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://qoder.com/install.ps1' | iex"]
         }
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "@qoder-ai/qodercli"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g @qoder-ai/qodercli || true; fi; rm -f \"$HOME/.local/bin/qodercli\" \"$HOME/.qoder/bin/qodercli\""]
         },
         "windows": {
           "command": "npm",
@@ -1578,28 +1579,28 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "sh",
+          "args": ["-c", "curl -fsSL https://app.factory.ai/cli | sh"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://app.factory.ai/cli/windows' | iex"]
         }
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "sh",
+          "args": ["-c", "curl -fsSL https://app.factory.ai/cli | sh"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://app.factory.ai/cli/windows' | iex"]
         }
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "droid"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g droid || true; fi; rm -f \"$HOME/.local/bin/droid\""]
         },
         "windows": {
           "command": "npm",

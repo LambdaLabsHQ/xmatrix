@@ -58,6 +58,7 @@ export async function dispatchProductAgentSystemNotice(input: {
   channelId: string;
   body: string;
   metadata?: Record<string, unknown>;
+  receiptTarget?: string;
   /** The message this notice answers, when a message asked for the work. */
   replyToMessageId?: string;
   append?: typeof appendChannelMessage;
@@ -65,7 +66,7 @@ export async function dispatchProductAgentSystemNotice(input: {
   const messageId = await productAgentSystemNoticeId(
     input.sourceMessageId,
     input.channelId,
-    input.body,
+    input.receiptTarget ? JSON.stringify([input.body, input.receiptTarget]) : input.body,
   );
   const noticeCommand = {
     commandId: commandId("system-notice", messageId),
@@ -138,7 +139,7 @@ export function createProductAgentMentionAuthorityPort(input: {
       });
     },
     async getChannel(channelId) {
-      const payload = await readOrLog("get-channel", () => getChannel(input.env, { channelId, principal }),
+      const payload = await readOrLog("get-channel", () => getChannel(input.env, { channelId, principal, includeQuota: false }),
         { channelId, sourceMessageId: input.sourceMessageId });
       const channel = payload?.channel as Record<string, unknown> | undefined;
       if (!channel || typeof channel.id !== "string" || typeof channel.spaceId !== "string") {
@@ -168,11 +169,12 @@ export function createProductAgentMentionAuthorityPort(input: {
       return launchHandoffSuccessor(input.env as Env, handoff);
     },
 
-    async getRebornTarget({ channelId, agentName, channelInstanceId }) {
+    async getRebornTarget({ channelId, agentName, channelInstanceId, instanceId }) {
       let payload: { target?: unknown };
       try {
         payload = await runtimeRepository(input.env).getChannelAgentRebornTarget({ requestId: crypto.randomUUID(),
-          channelId, agentName, channelInstanceId, actorUserId: input.actorUserId });
+          channelId, agentName, channelInstanceId, actorUserId: input.actorUserId,
+          ...(instanceId ? { instanceId } : {}) });
       } catch (error) {
         if (error instanceof ControlError && error.status === 404) return null;
         console.error("Product agent mention reborn target read failed", { channelId,

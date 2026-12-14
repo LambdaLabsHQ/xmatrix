@@ -24,6 +24,17 @@ export interface ChannelBlockYjsPoolCommittedEvent {
   readonly entityVersion: number;
 }
 
+export interface ChannelBlockYjsPoolRejectedEvent {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly code: string;
+  readonly message: string;
+  readonly settledRecoveryOpIds?: readonly string[];
+  readonly rejectedIncomingBody?: string;
+  readonly baseBody?: string;
+  readonly currentBody?: string;
+}
+
 export interface ChannelBlockYjsPoolOptions {
   readonly maxParked?: number;
   readonly idleTtlMs?: number;
@@ -34,6 +45,11 @@ export interface ChannelBlockYjsPoolOptions {
    * Read mode projects committed CRDT checkpoints directly from one store.
    */
   readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
+  /**
+   * Persistent observer for unicast CRDT save rejections (e.g. late `409` arriving
+   * after blur-close while `draining`) so only the initiating tab preserves its rejected draft.
+   */
+  readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
 }
 
 /**
@@ -51,6 +67,7 @@ export interface ChannelBlockYjsPoolOptions {
 export class ChannelBlockYjsPool {
   private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
   private readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
+  private readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
   private readonly store: WarmSessionLruPool<
     ChannelBlockYjsSession,
@@ -60,6 +77,7 @@ export class ChannelBlockYjsPool {
 
   constructor(options: ChannelBlockYjsPoolOptions = {}) {
     this.onSessionCommitted = options.onSessionCommitted;
+    this.onSessionRejected = options.onSessionRejected;
     this.sessionFactory = new LazyFactorySlot(
       options.createSession,
       () => import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => (input) => new ChannelBlockYjsSession(input)),
@@ -89,15 +107,31 @@ export class ChannelBlockYjsPool {
   get activeSize(): number { return this.store.activeSize; }
 
   private attachCommitForwarder(channelId: string, blockId: string, session: ChannelBlockYjsSession): void {
-    const forward = this.onSessionCommitted;
-    if (!forward || typeof session.onPersistent !== "function") return;
+    const forwardCommitted = this.onSessionCommitted;
+    const forwardRejected = this.onSessionRejected;
+    if ((!forwardCommitted && !forwardRejected) || typeof session.onPersistent !== "function") return;
     session.onPersistent((event) => {
-      if (event.type === "committed") {
-        forward({
+      if (event.type === "committed" && forwardCommitted) {
+        forwardCommitted({
           channelId,
           blockId,
           body: event.body,
           entityVersion: event.entityVersion,
+        });
+      } else if (
+        event.type === "error"
+        && forwardRejected
+        && (event.rejectedIncomingBody !== undefined || (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0))
+      ) {
+        forwardRejected({
+          channelId,
+          blockId,
+          code: event.code,
+          message: event.message,
+          ...(event.settledRecoveryOpIds ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),
+          ...(event.rejectedIncomingBody !== undefined ? { rejectedIncomingBody: event.rejectedIncomingBody } : {}),
+          ...(event.baseBody !== undefined ? { baseBody: event.baseBody } : {}),
+          ...(event.currentBody !== undefined ? { currentBody: event.currentBody } : {}),
         });
       }
     });

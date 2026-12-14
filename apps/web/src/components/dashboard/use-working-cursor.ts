@@ -5,16 +5,12 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
   workingPresenceActorKey,
-  type FaceOf,
   type LiveBlockDraftInput,
   type LiveBlockDraftRecord,
   type WorkingPresenceInput,
@@ -22,12 +18,16 @@ import {
 } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
 import type { LiveBlockDraftStore } from "./live-block-draft-state";
+import { cursorElementLookup } from "./working-cursor-elements";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
   isOffscreenNotablePresence,
   partitionWorkingCursorsByViewport,
+  resolveRecentOffscreenUpdateActor,
   type BlockVerticalBounds,
   type RecentOffscreenUpdate,
+  type RecentOffscreenUpdateRowInput,
   type WorkingCursorStore,
   type WorkingCursorViewportPartition,
 } from "./working-cursor-state";
@@ -42,6 +42,7 @@ interface WorkingCursorContextValue {
 export const WorkingCursorContext = createContext<WorkingCursorContextValue | null>(null);
 
 const NO_CURSORS: readonly WorkingPresenceRecord[] = [];
+const NO_EVICTED_AGENT_IDS: readonly string[] = [];
 const NO_LIVE_DRAFTS: readonly LiveBlockDraftRecord[] = [];
 const NO_PARTITION: WorkingCursorViewportPartition = {
   above: [],
@@ -68,6 +69,14 @@ export function useWorkingCursors(): readonly WorkingPresenceRecord[] {
   return useWorkingCursorStoreValue(
     useCallback((store: WorkingCursorStore) => store.records(), []),
     NO_CURSORS,
+  );
+}
+
+/** Agent instance IDs explicitly evicted from the focused Channel via unanchored `verb: "idle"` (e.g. moved to another Channel). */
+export function useEvictedWorkingAgentIds(): ReadonlySet<string> | readonly string[] {
+  return useWorkingCursorStoreValue<ReadonlySet<string> | readonly string[]>(
+    useCallback((store: WorkingCursorStore) => store.evictedAgentIds(), []),
+    NO_EVICTED_AGENT_IDS,
   );
 }
 
@@ -129,34 +138,14 @@ export function useReportHumanWorkingCursor(): (input: WorkingPresenceInput) => 
 const NO_RECENT_OFFSCREEN_UPDATES: readonly RecentOffscreenUpdate[] = [];
 const RECENT_OFFSCREEN_UPDATE_TTL_MS = 12_000;
 
-function escapeCssAttr(value: string): string {
-  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(value)
-    : value.replaceAll('"', '\\"');
-}
-
 export function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
-  const escaped = escapeCssAttr(blockId);
-  const el = document.getElementById(`message:${blockId}`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-card-id="${escaped}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-entry-id="${escaped}"]`);
-  return el && scrollRoot.contains(el) ? el : null;
+  return cursorElementLookup(scrollRoot, 1).block(blockId);
 }
 
-export function findCursorElement(
-  scrollRoot: HTMLElement,
-  blockId: string,
-  actorKey: string,
-): { readonly blockEl: HTMLElement | null; readonly caretEl: HTMLElement | null } {
-  const escapedActor = escapeCssAttr(actorKey);
-  const blockEl = findBlockElement(scrollRoot, blockId);
-  const caretEl = blockEl?.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
-  return {
-    blockEl,
-    caretEl: caretEl && scrollRoot.contains(caretEl) ? caretEl : null,
-  };
+export function findCursorElement(scrollRoot: HTMLElement, blockId: string, actorKey: string) {
+  const lookup = cursorElementLookup(scrollRoot, 1);
+  const blockEl = lookup.block(blockId);
+  return { blockEl, caretEl: lookup.caret(blockEl, actorKey) };
 }
 
 const SCROLL_MEASURE_MIN_INTERVAL_MS = 96;
@@ -177,62 +166,133 @@ function readCachedRowPaddingLeft(hostRow: HTMLElement, rowWidth: number, cache?
   return paddingLeft;
 }
 
+interface GlideOffset {
+  readonly dx: number;
+  readonly dy: number;
+}
+
+const ZERO_GLIDE_OFFSET: GlideOffset = { dx: 0, dy: 0 };
+
+function parseComputedTransformOffset(transform: string): GlideOffset {
+  if (!transform || transform === "none") return ZERO_GLIDE_OFFSET;
+  if (transform.startsWith("matrix3d(")) {
+    const parts = transform.slice(9, -1).split(",");
+    if (parts.length === 16) {
+      return {
+        dx: Number.parseFloat(parts[12]!) || 0,
+        dy: Number.parseFloat(parts[13]!) || 0,
+      };
+    }
+  } else if (transform.startsWith("matrix(")) {
+    const parts = transform.slice(7, -1).split(",");
+    if (parts.length === 6) {
+      return {
+        dx: Number.parseFloat(parts[4]!) || 0,
+        dy: Number.parseFloat(parts[5]!) || 0,
+      };
+    }
+  }
+  return ZERO_GLIDE_OFFSET;
+}
+
+function readActiveGlideOffset(
+  caretEl: HTMLElement | null,
+  observedAnimations?: WeakSet<Animation>,
+  onGlideSettled?: () => void,
+): GlideOffset {
+  if (!caretEl || typeof caretEl.getAnimations !== "function") {
+    return ZERO_GLIDE_OFFSET;
+  }
+  const running = caretEl.getAnimations().filter(
+    (anim) => anim.playState === "running" && !("animationName" in anim),
+  );
+  if (running.length === 0) return ZERO_GLIDE_OFFSET;
+  if (observedAnimations && onGlideSettled) {
+    for (const anim of running) {
+      if (observedAnimations.has(anim)) continue;
+      observedAnimations.add(anim);
+      void anim.finished.then(onGlideSettled, () => {});
+    }
+  }
+  return parseComputedTransformOffset(getComputedStyle(caretEl).transform);
+}
+
 /**
  * Measures the horizontal offset (px) of an actor's in-document cursor flag relative to the
  * document column's content left edge so off-viewport edge pills align with the exact X
  * position the cursor holds while on screen.
  */
 function measureBlockCursorAnchorX(
-  scrollRoot: HTMLElement,
-  blockId: string,
-  actorKey: string,
+  blockEl: HTMLElement | null,
+  caretEl: HTMLElement | null,
+  caretRect: DOMRect | undefined,
+  glideDx: number,
+  rectByElement: Map<HTMLElement, DOMRect>,
+  contentLeftByRow: Map<HTMLElement, number>,
   paddingCache?: RowPaddingCache,
 ): number | undefined {
-  const { blockEl, caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
   if (!caretEl) return undefined;
-  const hostRow = blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
-    ?? caretEl.closest<HTMLElement>(".app-message-row")
-    ?? blockEl;
+  const hostRow = blockEl?.classList.contains("app-message-row")
+    ? blockEl
+    : blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
+      ?? caretEl.closest<HTMLElement>(".app-message-row")
+      ?? blockEl;
   if (!hostRow) return undefined;
   const flagEl = caretEl.querySelector<HTMLElement>('[data-working-cursor-flag="true"]') ?? caretEl;
-  const flagRect = flagEl.getBoundingClientRect();
+  const flagRect = flagEl === caretEl && caretRect ? caretRect : flagEl.getBoundingClientRect();
   if (flagRect.width === 0 && flagRect.height === 0) return undefined;
-  const rowRect = hostRow.getBoundingClientRect();
-  const paddingLeft = readCachedRowPaddingLeft(hostRow, rowRect.width, paddingCache);
-  const contentLeft = rowRect.left + paddingLeft;
-  return Math.max(0, Math.round(flagRect.left - contentLeft));
+  let contentLeft = contentLeftByRow.get(hostRow);
+  if (contentLeft === undefined) {
+    let rowRect = rectByElement.get(hostRow);
+    if (!rowRect) {
+      rowRect = hostRow.getBoundingClientRect();
+      rectByElement.set(hostRow, rowRect);
+    }
+    const paddingLeft = readCachedRowPaddingLeft(hostRow, rowRect.width, paddingCache);
+    contentLeft = rowRect.left + paddingLeft;
+    contentLeftByRow.set(hostRow, contentLeft);
+  }
+  return Math.max(0, Math.round(flagRect.left - glideDx - contentLeft));
 }
 
-function measureActorCursorBounds(
-  scrollRoot: HTMLElement,
+function measureActorCursorRect(
+  caretEl: HTMLElement | null,
   hostRect: DOMRect,
-  blockId: string,
-  actorKey: string,
-): BlockVerticalBounds | undefined {
-  const { caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
+  glideDy = 0,
+): { bounds: BlockVerticalBounds; rect: DOMRect } | undefined {
   if (!caretEl) return undefined;
   const rect = caretEl.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return undefined;
-  return { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
+  return {
+    bounds: {
+      top: rect.top - glideDy - hostRect.top,
+      bottom: rect.bottom - glideDy - hostRect.top,
+    },
+    rect,
+  };
 }
 
 function measureBlockSide(
-  scrollRoot: HTMLElement,
+  el: HTMLElement | null,
   hostRect: DOMRect,
   blockId: string,
   indexByBlockId: ReadonlyMap<string, number>,
-  minVisibleIdx: number,
-  maxVisibleIdx: number,
+  getVisibleRange: () => { minVisibleIdx: number; maxVisibleIdx: number },
+  rectByElement?: Map<HTMLElement, DOMRect>,
   assumeUnloadedAbove = false,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
-  const el = findBlockElement(scrollRoot, blockId);
   if (el) {
-    const rect = el.getBoundingClientRect();
+    let rect = rectByElement?.get(el);
+    if (!rect) {
+      rect = el.getBoundingClientRect();
+      rectByElement?.set(el, rect);
+    }
     const bounds = { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
     if (bounds.bottom < 0) return { side: "above", bounds };
     if (bounds.top > hostRect.height) return { side: "below", bounds };
     return { side: "inView", bounds };
   }
+  const { minVisibleIdx, maxVisibleIdx } = getVisibleRange();
   const idx = indexByBlockId.get(blockId);
   if (idx !== undefined && maxVisibleIdx >= 0) {
     if (idx < minVisibleIdx) return { side: "above", bounds: { top: -100, bottom: -50 } };
@@ -259,7 +319,8 @@ function visibleRowIndexRange(
     const idx = indexByBlockId.get(rowId);
     if (idx === undefined) continue;
     const rect = node.getBoundingClientRect();
-    if (rect.bottom >= hostRect.top && rect.top <= hostRect.bottom) {
+    if (rect.top > hostRect.bottom) break;
+    if (rect.bottom >= hostRect.top) {
       if (idx < minVisibleIdx) minVisibleIdx = idx;
       if (idx > maxVisibleIdx) maxVisibleIdx = idx;
     }
@@ -283,6 +344,37 @@ function partitionSignature(part: WorkingCursorViewportPartition): string {
   ].join("\n");
 }
 
+function buildRowBlockIndex(
+  rows: readonly { id: string; messageId?: string }[],
+  blockAliases?: ReadonlyMap<string, string>,
+): Map<string, number> {
+  const indexByBlockId = new Map<string, number>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    indexByBlockId.set(row.id, i);
+    if (row.messageId) indexByBlockId.set(row.messageId, i);
+  }
+  if (blockAliases) {
+    for (const [aliasId, hostId] of blockAliases) {
+      if (indexByBlockId.has(aliasId)) continue;
+      const hostIdx = indexByBlockId.get(hostId);
+      if (hostIdx !== undefined) indexByBlockId.set(aliasId, hostIdx);
+    }
+  }
+  return indexByBlockId;
+}
+
+function sameRowBlockIndex(
+  prev: ReadonlyMap<string, number>,
+  next: ReadonlyMap<string, number>,
+): boolean {
+  if (prev.size !== next.size) return false;
+  for (const [key, value] of next) {
+    if (prev.get(key) !== value) return false;
+  }
+  return true;
+}
+
 /**
  * Measures where each active working cursor's target block sits relative to `scrollRoot`
  * (combining exact DOM bounds for mounted rows and timeline index order for Virtuoso-virtualized
@@ -304,8 +396,53 @@ export function useWorkingCursorViewportPartition(
   const blockAliases = options.blockAliases;
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
+  const rowIndexStateRef = useRef<{ map: Map<string, number>; version: number }>({
+    map: new Map(),
+    version: 0,
+  });
+  const nextIndexMap = buildRowBlockIndex(rows, blockAliases);
+  if (!sameRowBlockIndex(rowIndexStateRef.current.map, nextIndexMap)) {
+    rowIndexStateRef.current = {
+      map: nextIndexMap,
+      version: rowIndexStateRef.current.version + 1,
+    };
+  }
+  const rowIndexVersion = rowIndexStateRef.current.version;
+  const scrollScheduleRef = useRef<(() => void) | null>(null);
+  const resizeMeasureRef = useRef<(() => void) | null>(null);
+  const hasRelevantCursors = records.some(
+    (record) => isOffscreenNotablePresence(record)
+      && !(record.actor.kind === "user" && excludeUserId && record.actor.id === excludeUserId),
+  );
 
-  useIsomorphicLayoutEffect(() => {
+  // Bind scroll and ResizeObserver once per scrollRoot so incoming messages or
+  // cursor moves do not recreate ResizeObserver (which fires a redundant initial
+  // W3C observe callback even when scrollRoot's dimensions did not change).
+  useEffect(() => {
+    if (!scrollRoot || !hasRelevantCursors) return;
+    const onScroll = () => scrollScheduleRef.current?.();
+    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    let lastWidth = Math.round(scrollRoot.clientWidth);
+    let lastHeight = Math.round(scrollRoot.clientHeight);
+    const observer = typeof ResizeObserver === "function"
+      ? new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          const nextWidth = rect ? Math.round(rect.width) : Math.round(scrollRoot.clientWidth);
+          const nextHeight = rect ? Math.round(rect.height) : Math.round(scrollRoot.clientHeight);
+          if (nextWidth === lastWidth && nextHeight === lastHeight) return;
+          lastWidth = nextWidth;
+          lastHeight = nextHeight;
+          resizeMeasureRef.current?.();
+        })
+      : null;
+    observer?.observe(scrollRoot);
+    return () => {
+      scrollRoot.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, [scrollRoot, hasRelevantCursors]);
+
+  useEffect(() => {
     if (cachedScrollRootRef.current !== scrollRoot) {
       cachedScrollRootRef.current = scrollRoot;
       anchorCacheRef.current.clear();
@@ -315,62 +452,79 @@ export function useWorkingCursorViewportPartition(
         && !(record.actor.kind === "user" && excludeUserId && record.actor.id === excludeUserId),
     );
     if (!scrollRoot || relevant.length === 0) {
+      scrollScheduleRef.current = null;
+      resizeMeasureRef.current = null;
       setPartition(NO_PARTITION);
       return;
     }
 
-    const indexByBlockId = new Map<string, number>();
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i]!;
-      indexByBlockId.set(row.id, i);
-      if (row.messageId) indexByBlockId.set(row.messageId, i);
-    }
-    if (blockAliases) {
-      for (const [aliasId, hostId] of blockAliases) {
-        if (indexByBlockId.has(aliasId)) continue;
-        const hostIdx = indexByBlockId.get(hostId);
-        if (hostIdx !== undefined) indexByBlockId.set(aliasId, hostIdx);
-      }
-    }
-
-    let rafId: number | null = null;
-    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastMeasuredAt = 0;
+    const indexByBlockId = rowIndexStateRef.current.map;
+    let disposed = false;
+    let portalRetryCount = 0;
     const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
+    const observedAnimations = new WeakSet<Animation>();
+    const onGlideSettled = () => {
+      if (!disposed) scheduler.schedule();
+    };
     const measure = () => {
-      rafId = null;
-      lastMeasuredAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      scheduler.markRan();
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
       const actorBounds = new Map<string, BlockVerticalBounds>();
+      const rectByElement = new Map<HTMLElement, DOMRect>();
+      const contentLeftByRow = new Map<HTMLElement, number>();
+      const lookup = cursorElementLookup(scrollRoot, relevant.length);
       const seen = new Set<string>();
-      const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
+      // Compute mounted visible row range lazily — only if at least one cursor's
+      // target block is unmounted (virtualized offscreen).
+      let cachedVisibleRange: { minVisibleIdx: number; maxVisibleIdx: number } | null = null;
+      const getVisibleRange = () => {
+        if (cachedVisibleRange === null) {
+          cachedVisibleRange = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
+        }
+        return cachedVisibleRange;
+      };
       const anchorXByActor = new Map<string, number>();
+      let needsPortalRetry = false;
 
       for (const record of relevant) {
         if (!record.blockId) continue;
+        const blockEl = lookup.block(record.blockId);
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
           const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
           const measured = measureBlockSide(
-            scrollRoot,
+            blockEl,
             hostRect,
             record.blockId,
             indexByBlockId,
-            minVisibleIdx,
-            maxVisibleIdx,
+            getVisibleRange,
+            rectByElement,
             assumeUnloadedAbove,
           );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
         const actorKey = workingPresenceActorKey(record.actor);
-        const exactCursorBounds = measureActorCursorBounds(scrollRoot, hostRect, record.blockId, actorKey);
-        if (exactCursorBounds) actorBounds.set(actorKey, exactCursorBounds);
-        const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey, paddingCache);
+        const caretEl = lookup.caret(blockEl, actorKey);
+        const glideOffset = readActiveGlideOffset(caretEl, observedAnimations, onGlideSettled);
+        const cursorMeasured = measureActorCursorRect(caretEl, hostRect, glideOffset.dy);
+        if (cursorMeasured) actorBounds.set(actorKey, cursorMeasured.bounds);
+        const measuredX = measureBlockCursorAnchorX(
+          blockEl,
+          caretEl,
+          cursorMeasured?.rect,
+          glideOffset.dx,
+          rectByElement,
+          contentLeftByRow,
+          paddingCache,
+        );
         if (measuredX !== undefined) {
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
           anchorXByActor.set(actorKey, measuredX);
         } else {
+          if (blockEl !== null) {
+            needsPortalRetry = true;
+          }
           const cached = anchorCacheRef.current.get(actorKey);
           if (cached && cached.blockId === record.blockId) {
             anchorXByActor.set(actorKey, cached.x);
@@ -390,75 +544,44 @@ export function useWorkingCursorViewportPartition(
         }
       }
       setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
-    };
-
-    const enqueueRaf = () => {
-      if (rafId !== null) return;
-      rafId = typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(measure)
-        : (setTimeout(measure, 16) as unknown as number);
-    };
-    const schedule = () => {
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const elapsed = now - lastMeasuredAt;
-      if (elapsed >= SCROLL_MEASURE_MIN_INTERVAL_MS) {
-        if (throttleTimer !== null) {
-          clearTimeout(throttleTimer);
-          throttleTimer = null;
-        }
-        enqueueRaf();
-        return;
-      }
-      if (throttleTimer === null) {
-        throttleTimer = setTimeout(() => {
-          throttleTimer = null;
-          enqueueRaf();
-        }, SCROLL_MEASURE_MIN_INTERVAL_MS - elapsed);
+      if (needsPortalRetry && portalRetryCount < 3) {
+        portalRetryCount += 1;
+        scheduler.enqueue();
       }
     };
 
-    measure();
-    scrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(enqueueRaf) : null;
-    observer?.observe(scrollRoot);
+    const scheduler = createPostPaintScheduler(measure, SCROLL_MEASURE_MIN_INTERVAL_MS);
+    scrollScheduleRef.current = scheduler.schedule;
+    resizeMeasureRef.current = measure;
+
+    if (typeof requestAnimationFrame === "function") {
+      scheduler.enqueue();
+    } else {
+      measure();
+    }
     return () => {
-      scrollRoot.removeEventListener("scroll", schedule);
-      observer?.disconnect();
-      if (throttleTimer !== null) clearTimeout(throttleTimer);
-      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      disposed = true;
+      if (scrollScheduleRef.current === scheduler.schedule) scrollScheduleRef.current = null;
+      if (resizeMeasureRef.current === measure) resizeMeasureRef.current = null;
+      scheduler.cancel();
     };
-  }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages, blockAliases]);
+  }, [scrollRoot, rowIndexVersion, records, excludeUserId, hasOlderMessages]);
 
   return partition;
 }
 
-export interface RecentOffscreenRowSnapshot {
+export interface RecentOffscreenRowSnapshot extends RecentOffscreenUpdateRowInput {
   readonly id: string;
   readonly messageId?: string;
   readonly body: string;
   readonly editedAt?: string;
   readonly recalledAt?: string;
-  readonly own?: boolean;
   readonly isEvent?: boolean;
   readonly folded?: unknown;
-  readonly senderKind?: "user" | "agent" | "system" | "app";
-  readonly senderId?: string;
-  readonly senderInstanceId?: string;
-  readonly author: string;
-  readonly face: FaceOf;
   readonly isLiveWork?: boolean;
 }
 
-interface PendingOffscreenPulse {
-  readonly actorKey: string;
-  readonly actorKind: "agent" | "user";
-  readonly actorId: string;
-  readonly name: string;
-  readonly face: FaceOf;
-  readonly blockId: string;
-  readonly kind: "sent" | "edited";
-  readonly updatedAt: number;
-}
+type PendingOffscreenPulse = Omit<RecentOffscreenUpdate, "direction" | "anchorX">;
 
 /**
  * Tracks brief off-viewport new messages and in-place edits from other Humans or AI Agents
@@ -491,22 +614,38 @@ export function useRecentOffscreenUpdates(params: {
       setUpdates((prev) => (prev.length === 0 ? prev : NO_RECENT_OFFSCREEN_UPDATES));
       return;
     }
-    const indexByBlockId = new Map<string, number>();
-    for (let i = 0; i < currentRows.length; i += 1) {
-      const row = currentRows[i]!;
-      indexByBlockId.set(row.id, i);
-      if (row.messageId) indexByBlockId.set(row.messageId, i);
-    }
+    const indexByBlockId = buildRowBlockIndex(currentRows);
     const hostRect = root.getBoundingClientRect();
-    const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(root, hostRect, indexByBlockId);
+    const rectByElement = new Map<HTMLElement, DOMRect>();
+    const contentLeftByRow = new Map<HTMLElement, number>();
+    const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
+    let cachedVisibleRange: { minVisibleIdx: number; maxVisibleIdx: number } | null = null;
+    const getVisibleRange = () => {
+      if (cachedVisibleRange === null) {
+        cachedVisibleRange = visibleRowIndexRange(root, hostRect, indexByBlockId);
+      }
+      return cachedVisibleRange;
+    };
+    const lookup = cursorElementLookup(root, pulsesRef.current.size);
     const next: RecentOffscreenUpdate[] = [];
     for (const [key, pulse] of pulsesRef.current) {
-      const measured = measureBlockSide(root, hostRect, pulse.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+      const blockEl = lookup.block(pulse.blockId);
+      const measured = measureBlockSide(blockEl, hostRect, pulse.blockId, indexByBlockId, getVisibleRange, rectByElement);
       if (measured.side === "inView") {
         pulsesRef.current.delete(key);
         continue;
       }
-      const anchorX = measureBlockCursorAnchorX(root, pulse.blockId, pulse.actorKey) ?? 0;
+      const caretEl = lookup.caret(blockEl, pulse.actorKey);
+      const glideOffset = readActiveGlideOffset(caretEl);
+      const anchorX = measureBlockCursorAnchorX(
+        blockEl,
+        caretEl,
+        undefined,
+        glideOffset.dx,
+        rectByElement,
+        contentLeftByRow,
+        paddingCache,
+      ) ?? 0;
       next.push({ ...pulse, direction: measured.side, anchorX });
     }
     setUpdates((prev) => {
@@ -526,7 +665,7 @@ export function useRecentOffscreenUpdates(params: {
 
   useEffect(() => {
     const normalizedChannel = channelId ?? null;
-    if (seenRef.current.channelId !== normalizedChannel) {
+    if (opening || seenRef.current.channelId !== normalizedChannel) {
       seenRef.current = { channelId: normalizedChannel, initialized: false, firstRowId: undefined, byId: new Map() };
       pulsesRef.current.clear();
       setUpdates(NO_RECENT_OFFSCREEN_UPDATES);
@@ -548,7 +687,6 @@ export function useRecentOffscreenUpdates(params: {
     const oldFirstIdx = seen.firstRowId ? rows.findIndex((row) => row.id === seen.firstRowId) : -1;
     const prependedOlderCount = oldFirstIdx > 0 ? oldFirstIdx : 0;
     const now = Date.now();
-    const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
@@ -558,51 +696,46 @@ export function useRecentOffscreenUpdates(params: {
 
       // Skip rows prepended by older-history paging.
       if (!prev && i < prependedOlderCount) continue;
-      if (row.folded || row.isEvent || row.recalledAt || row.isLiveWork || row.own) continue;
-      if (row.senderKind !== "user" && row.senderKind !== "agent") continue;
-      if (row.senderKind === "user") {
-        const senderId = row.senderId?.replace(/^user:/, "");
-        if (senderId && senderId === viewerUserId) continue;
-      }
+      if (row.folded || row.isEvent || row.recalledAt || row.isLiveWork) continue;
 
       const isNew = !prev;
       const isEdited = Boolean(prev && (prev.editedAt !== row.editedAt || prev.body !== row.body));
       if (!isNew && !isEdited) continue;
 
-      const actorKind: "agent" | "user" = row.senderKind;
-      const actorId = actorKind === "agent"
-        ? (row.senderInstanceId || row.senderId || row.author)
-        : (row.senderId?.replace(/^user:/, "") || row.author);
-      const actorKey = `${actorKind}:${actorId}`;
-      pulsesRef.current.set(actorKey, {
-        actorKey,
-        actorKind,
-        actorId,
-        name: row.author,
-        face: row.face,
+      const kind: "sent" | "edited" = isEdited ? "edited" : "sent";
+      const actor = resolveRecentOffscreenUpdateActor(row, kind, currentUserIdentityId);
+      if (!actor) continue;
+      pulsesRef.current.set(actor.actorKey, {
+        ...actor,
         blockId,
-        kind: isEdited ? "edited" : "sent",
+        kind,
         updatedAt: now,
       });
     }
     seen.firstRowId = rows[0]?.id;
-    projectPulses(scrollRoot, rows);
+    // Virtuoso receives a row before it mounts it. Wait one frame to check
+    // the viewport so a visible reply never needs a temporary "below" pill.
+    // Rows still outside the virtual window use the existing index fallback.
+    if (!scrollRoot || !pulsesRef.current.size || typeof requestAnimationFrame !== "function") {
+      projectPulses(scrollRoot, rows);
+      return;
+    }
+    const frame = requestAnimationFrame(() => projectPulses(scrollRoot, rows));
+    return () => cancelAnimationFrame(frame);
   }, [channelId, opening, rows, scrollRoot, currentUserIdentityId, projectPulses]);
 
   useEffect(() => {
-    if (!scrollRoot || updates.length === 0) return;
+    if (!channelId || opening || !scrollRoot || updates.length === 0) return;
     let rafId: number | null = null;
     const schedule = () => {
       if (rafId !== null) return;
+      const flush = () => {
+        rafId = null;
+        projectPulses(scrollRoot, rows);
+      };
       rafId = typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            rafId = null;
-            projectPulses(scrollRoot, rows);
-          })
-        : (setTimeout(() => {
-            rafId = null;
-            projectPulses(scrollRoot, rows);
-          }, 16) as unknown as number);
+        ? requestAnimationFrame(flush)
+        : window.setTimeout(flush, 16);
     };
     const nextExpiryMs = Math.max(
       250,
@@ -612,12 +745,20 @@ export function useRecentOffscreenUpdates(params: {
     );
     const timer = window.setTimeout(() => projectPulses(scrollRoot, rows), nextExpiryMs);
     scrollRoot.addEventListener("scroll", schedule, { passive: true });
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    const list = scrollRoot.querySelector('[data-testid="virtuoso-item-list"]');
+    resize?.observe(scrollRoot);
+    if (list) resize?.observe(list);
     return () => {
       window.clearTimeout(timer);
+      resize?.disconnect();
       scrollRoot.removeEventListener("scroll", schedule);
-      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        else window.clearTimeout(rafId);
+      }
     };
-  }, [scrollRoot, rows, updates, projectPulses]);
+  }, [channelId, opening, scrollRoot, rows, updates, projectPulses]);
 
   return updates;
 }

@@ -15,6 +15,7 @@ import type { SelectionHastNode, SelectionHastPosition } from "./collaborative-s
  */
 
 const PLACE = /^attachment:([1-9][0-9]*)$/u;
+const CONNECTOR_EMBED_URL = /^xmatrix:connector\/[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const SAFE_URL_SCHEME = /^(?:https?|ircs?|mailto|xmpp)$/iu;
 
 /**
@@ -61,6 +62,7 @@ export function attachmentPlaceFromSrc(src: unknown): number | null {
 export function messageUrlTransform(url: string): string {
   if (PLACE.test(url)) return url;
   if (url.startsWith(GITHUB_FILE_REFERENCE_SCHEME) && parseGitHubFileReference(url)) return url;
+  if (CONNECTOR_EMBED_URL.test(url)) return url;
   const colon = url.indexOf(":");
   if (colon < 0) return url;
   const slash = url.indexOf("/");

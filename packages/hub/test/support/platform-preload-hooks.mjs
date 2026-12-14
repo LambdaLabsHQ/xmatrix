@@ -110,13 +110,21 @@ export async function resolve(specifier, context, nextResolve) {
 }
 
 // Wrangler imports the repository prompt documents as Text modules (both from
-// source under `/crates/core/prompts/` and inside prebundled test workers).
+// source under `/crates/core/prompts/` and `/packages/hub/prompts/`, and inside
+// prebundled test workers).
 // Prebundled test worker `.js`/`.mjs` files and pre-transpiled Hub sources are
 // already valid ESM; load them directly without spawning `tsx` in every worker.
 export async function load(url, context, nextLoad) {
   if (url.startsWith("file:")) {
     const pathname = fileURLToPath(url);
-    if (pathname.endsWith(".md") && (pathname.includes(`${path.sep}crates${path.sep}core${path.sep}prompts${path.sep}`) || pathname.includes("/xmatrix-hub-prebundle-") || pathname.includes("\\xmatrix-hub-prebundle-"))) {
+    if (
+      pathname.endsWith(".md") && (
+        pathname.includes(`${path.sep}crates${path.sep}core${path.sep}prompts${path.sep}`)
+        || pathname.includes(`${path.sep}packages${path.sep}hub${path.sep}prompts${path.sep}`)
+        || pathname.includes("/xmatrix-hub-prebundle-")
+        || pathname.includes("\\xmatrix-hub-prebundle-")
+      )
+    ) {
       return {
         shortCircuit: true,
         format: "module",

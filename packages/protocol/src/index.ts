@@ -1,10 +1,11 @@
+export * from "./agent-problem.js";
 export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
 export type { AgentFailureEvidence } from "./agent-failure-detail.js";
 export {
   ACTIVE_RUN_STATUS_SQL, ACTIVE_RUN_STATUSES, ADDRESSABLE_AGENT_INSTANCE_RESTS, AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA, AGENT_INSTANCE_OFFLINE_REASONS, AGENT_INSTANCE_RESTS, AGENT_PRESETS, REFUSED_AGENT_HARNESSES, AGENT_RUNTIME_ISSUE_KINDS, AGENT_RUNTIME_NOTICE_SEVERITIES, AGENT_RUNTIME_WAITING_KINDS, AGENT_STATUSES, AGENT_TURN_FAILURE_LIFECYCLE_LAYER, AGENT_TURN_FAILURE_LIFECYCLE_REASON, AGENT_TURN_FAILURE_LIFECYCLE_STATUS, AGENT_USAGE_LIMIT_LIFECYCLE_REASON, AGENT_SIGNED_OUT_LIFECYCLE_REASON, agentAvatarUrlFromMetadata, agentAccessGrant, agentAccessModes, REGISTRATION_ACCESS_ASK_CAPABILITY, agentHarnessSpec, agentLaunchExecutable, agentPresetById, agentPresetForLauncher, refusedAgentHarness, refusedAgentHarnessMessage, agentTurnFailureNoticeBody, agentUsageLimitFromError, isAccountBillingRefusalError, isHarnessCredentialRefusalError, isScopedBillingRefusalError, boundAgentTurnFailureDetail, APP_SIGN_IN_FINISH_PATH, DEFAULT_HUB_URL, deriveHumanConnectionUrl, HUB_ROUTES, isActiveRunStatus, isAddressableAgentInstance, isAgentInstanceOfflineReason, isAgentInstanceRest, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity, isAgentRuntimeWaitingKind, isAgentStatus, isAgentTurnFailureLifecycle, isAgentUsageLimitLifecycle, isChannelResidentInstance, isLiveAgentStatus, isRunStatus, isSpaceSecretAccess, isTerminalRunStatus, LIVE_AGENT_STATUS_SQL, LIVE_AGENT_STATUSES, localLlmUsage, MENTION_COMMAND_COMPLETION_SCHEMA, normalizeAgentPresetRuntime, normalizeHubUrl, formatQuotaBalance, parseLlmQuotaAccount, parseQuotaObservedAt, quotaAccountBalance, parseSecretAccessRequestCard, parseSecretRequestCard, RUN_STATUSES, SECRET_ENV_NAME_PATTERN, SECRET_ACCESS_REQUEST_MAX, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND, SPACE_SECRET_ACCESS, TERMINAL_RUN_STATUS_SQL, TERMINAL_RUN_STATUSES, WEB_PROXY_ROUTES, withMachineSpawnHarness, withRegistrationQuota, withRoute,
 } from "./authority.js";
 export type {
-  ActiveRunStatus, AgentAccessGrant, AgentAccessMode, AgentGoalStatus, AgentHarnessSpec, AgentInstanceCommand, AgentInstanceCommandMode, AgentInstanceOfflineReason, AgentInstanceRest, AgentLifecycleLayer, AgentLifecycleReason, AgentLifecycleSnapshot, AgentLifecycleStatus, AgentLifetime, AgentModelInfo, AgentModelReasoningEffort, AgentPresentationSnapshot, AgentPreset, AgentPresetBackend, AgentPresetId, RefusedAgentHarness, AgentRuntimeExecutionEvidence, AgentRuntimeIssue, AgentRuntimeIssueKind, AgentRuntimeMessageSource, AgentRuntimeNotice, AgentRuntimeNoticeSeverity, AgentRuntimeState, AgentRuntimeWaiting, AgentRuntimeWaitingKind, AgentRuntimeWorkStatus, AgentSandboxMode, AgentSkill, AgentStatus, AgentStatusChip, AnnotationTarget, AnnotationTargetKind, AppConnectorCompletionDynamicSource, AppConnectorCompletionOption, AppConnectorCompletionResponse, AppConnectorConnectionStatus, AppConnectorExecutionStatus, AppConnectorRemedy, AppConnectorProviderId, AppConnectorProviderKind, AppConnectorProviderStatus, AuthProvider, AuthResponse, AuthUser, ChannelAgentMemberPresence, ChannelAppMention, ChannelAttachment, ChannelAttentionBroadcastScope, ChannelAttentionSnapshot, ChannelAttentionSnapshotSpace, ChannelAttentionSummary, ChannelAttentionTargetKind, ChannelAttentionTriggerKind, ChannelCatalogPage, ChannelCatalogPageCounts, ChannelCatalogPageFilter, ChannelCatalogPageRow, ChannelCatalogPageView, ChannelCatalogResolveResult, ChannelCatalogSyncMetadata, ChannelHumanMemberPresence, ChannelMemberPresence, ChannelMentionReadState, ChannelMentionReadStatus, ChannelMentionReadTargetKind, ChannelMessageNotification, ChannelMessageNotificationReason, ChannelMode, ChannelProjectionCacheAuthority, ChannelProjectionCacheManifest, ChannelProjectionCacheScope, ChannelReaction, ChannelReactionActor, ChannelReplyContext, ClientNetworkSample, ClientNetworkSampleKind, ClientNetworkSampleMode, ClientNetworkSampleResult, ClientNetworkState, CommandCompletionArgumentSchema, CommandCompletionDelimiter, CommandCompletionDynamicSource, CommandCompletionSchemaNode, EvalExpression, EvalExpressionKind, EvalLanguage, LaunchTargetRepo, LaunchTargetRepoStatus, LiveAgentStatus, LlmQuotaAccount, LlmQuotaUsage, LlmUsage, MachineRequestNoticeAcceptedMessage, MachineRequestNoticeMessage, MachineRequestRememberPolicy, MessageSender, ObservabilityEvent, ObservabilityEventType, RunStatus, SecretAccessRequestCard, SecretRequestCard, SerializedAgent, SerializedAgentInstance, SerializedAppConnectorChannelState, SerializedAppConnectorChannelSubscription, SerializedAppConnectorConnection, SerializedAppConnectorExecution, SerializedChannel, SerializedChannelCreatorAgent, SerializedMachineDaemon, SerializedSpace, SerializedSpaceInvite, SerializedWorkspace, SpaceLaunchPreviewRequest, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection, SpaceLaunchTargetsResponse, SpaceMember, SpaceMemberCreationPolicy, SpaceMemberPermissions, SpaceRole, SpaceSecretAccess, SpaceSecretEntry, TerminalRunStatus, TraceAccessDuration, TraceAccessGrant, TraceAccessStatus, TraceInstanceHistoryAvailability, UpsertAppConnectorConnectionRequest, WorkspaceRef, WorkspaceVisibility,
+  ActiveRunStatus, AgentAccessGrant, AgentAccessMode, AgentGoalStatus, AgentHarnessSpec, AgentInstanceCommand, AgentInstanceCommandMode, AgentInstanceOfflineReason, AgentInstanceRest, AgentLifecycleLayer, AgentLifecycleReason, AgentLifecycleSnapshot, AgentLifecycleStatus, AgentLifetime, AgentModelInfo, AgentModelReasoningEffort, AgentPresentationSnapshot, AgentPreset, AgentPresetBackend, AgentPresetId, RefusedAgentHarness, AgentRuntimeExecutionEvidence, AgentRuntimeIssue, AgentRuntimeIssueKind, AgentRuntimeMessageSource, AgentRuntimeNotice, AgentRuntimeNoticeSeverity, AgentRuntimeState, AgentRuntimeWaiting, AgentRuntimeWaitingKind, AgentRuntimeWorkStatus, AgentSandboxMode, AgentSkill, AgentStatus, AgentStatusChip, AnnotationTarget, AnnotationTargetKind, AppConnectorCompletionDynamicSource, AppConnectorCompletionOption, AppConnectorCompletionResponse, AppConnectorConnectionStatus, AppConnectorExecutionStatus, AppConnectorRemedy, AppConnectorProviderId, AppConnectorProviderKind, AppConnectorProviderStatus, AuthProvider, AuthResponse, AuthUser, ChannelAgentMemberPresence, ChannelAppMention, ChannelAttachment, ChannelAttentionBroadcastScope, ChannelAttentionSnapshot, ChannelAttentionSnapshotSpace, ChannelAttentionSummary, ChannelAttentionTargetKind, ChannelAttentionTriggerKind, ChannelCatalogPage, ChannelCatalogPageCounts, ChannelCatalogPageFilter, ChannelCatalogPageRow, ChannelCatalogPageView, ChannelCatalogResolveResult, ChannelCatalogSyncMetadata, ChannelHumanMemberPresence, ChannelMemberPresence, ChannelMentionReadState, ChannelMentionReadStatus, ChannelMentionReadTargetKind, ChannelMessageNotification, ChannelMessageNotificationReason, ChannelMode, ChannelProjectionCacheAuthority, ChannelProjectionCacheManifest, ChannelProjectionCacheScope, ChannelReaction, ChannelReactionActor, ChannelReplyContext, ClientNetworkSample, ClientNetworkSampleKind, ClientNetworkSampleMode, ClientNetworkSampleResult, ClientNetworkState, CommandCompletionArgumentSchema, CommandCompletionDelimiter, CommandCompletionDynamicSource, CommandCompletionSchemaNode, EvalExpression, EvalExpressionKind, EvalLanguage, LaunchTargetRepo, LaunchTargetRepoStatus, LiveAgentStatus, LlmQuotaAccount, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage, MachineRequestNoticeAcceptedMessage, MachineRequestNoticeMessage, MachineRequestRememberPolicy, MessageSender, ObservabilityEvent, ObservabilityEventType, RunStatus, SecretAccessRequestCard, SecretRequestCard, SerializedAgent, SerializedAgentInstance, SerializedAppConnectorChannelState, SerializedAppConnectorChannelSubscription, SerializedAppConnectorConnection, SerializedAppConnectorExecution, SerializedChannel, SerializedChannelCreatorAgent, SerializedMachineDaemon, SerializedSpace, SerializedSpaceInvite, SerializedWorkspace, SpaceLaunchPreviewRequest, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection, SpaceLaunchTargetsResponse, SpaceMember, SpaceMemberCreationPolicy, SpaceMemberPermissions, SpaceRole, SpaceSecretAccess, SpaceSecretEntry, TerminalRunStatus, TraceAccessDuration, TraceAccessGrant, TraceAccessStatus, TraceInstanceHistoryAvailability, UpsertAppConnectorConnectionRequest, WorkspaceRef, WorkspaceVisibility,
 } from "./authority.js";
 export * from "./harness-management.js";
 export * from "./worktree-management.js";
@@ -13,6 +14,7 @@ export * from "./codex-voice.js";
 export * from "./page-co-writing.js";
 export * from "./public-share-url.js";
 export * from "./discussion-head.js";
+export * from "./message-preview.js";
 export * from "./browser-page.js";
 export * from "./conversation-name.js";
 export * from "./app-connector-manifests.js";
@@ -22,6 +24,8 @@ export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
+export * from "./superseded-block.js";
+export * from "./fresh-ink-read-state.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
 export * from "./block-stream.js";
@@ -46,13 +50,13 @@ export * from "./human-profile.js";
 export * from "./human-avatar.js";
 export * from "./agent-mention.js";
 export {
-  AUTO_LAUNCH_FIELDS, formatAutoLaunchMention, formatHandoffMention, hasRetiredAgentLaunchMention,
-  launchHarnessParameters, machineLaunchTagValue, machineMentionValue, machineTagSelects,
+  AUTO_LAUNCH_FIELDS, LAUNCH_REUSE_POLICIES, formatAutoLaunchMention, formatHandoffMention, hasRetiredAgentLaunchMention,
+  hasReuseSugarSuffix, launchHarnessParameters, launchReusePolicy, machineLaunchTagValue, machineMentionValue, machineTagSelects,
   parseAutoLaunchMentions, parseAutoLaunchTags, parseLaunchConditions, isConditionSummonText, isAutoLaunchSummonText,
   RETIRED_AGENT_LAUNCH_NOTICE,
 } from "./agent-auto-mention.js";
 export type {
-  AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags,
+  AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags, LaunchReusePolicy,
 } from "./agent-auto-mention.js";
 export * from "./operational-mention-context.js";
 export * from "./agent-stop-command.js";
@@ -88,6 +92,8 @@ export { canonicalJsonStringify } from "./relay-v2/canonical-json.js";
 
 export type {
   ChannelOpenBundle,
+  ChannelOpenBundlePageSummary,
+  ChannelOpenBundlePrivateConnectorResult,
   HumanChannelOpenBundleMessage,
   HumanClientMessage,
   HumanChannelCatalogChangedMessage,
@@ -220,8 +226,9 @@ export {
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
-  pageOutline, pageReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
-  replacePageSection,
+  pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
+  resolvePageBlockIdForHash,
+  replacePageSection, sanitizePageTitle,
   parseGitHubFileReference,
 } from "./page-markdown.js";
 export * from "./media-types.js";
@@ -247,6 +254,7 @@ export type {
   InteractionGrammarMatch, InteractionGrammarRule, InteractionGrammarTerm,
 } from "./message-interaction-grammar.js";
 export * from "./channel-control-contract.js";
+export * from "./channel-inline-comment.js";
 export * from "./message-interaction.js";
 export * from "./message-interaction-registry.js";
 export * from "./message-interaction-targets.js";
@@ -299,7 +307,11 @@ export * from "./agent-quota-retry.js";
 export * from "./quota-handoff-consistency.js";
 export * from "./stripe-accounts.js";
 export * from "./markdown.js";
-export { markdownToPageJson } from "./page-document-ast.js";
+export {
+  extractParagraphExcerptAtOffset,
+  markdownToPageJson,
+  normalizeCursorAnchorExcerpt,
+} from "./page-document-ast.js";
 export type {
   PageDocumentJsonBuildOptions,
   PageDocumentJsonNode,
@@ -319,11 +331,15 @@ export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export {
   commentAstRunMapRange,
+  commentCrystallizeTransition,
   commentPickNearestOccurrence,
   commentSlotPlacementDecision,
   crossSpaceGrantDecide,
   crossSpaceGrantEffectiveStatus,
   daemonSpawnOutcome,
+  desktopUpdaterCheckAdmission,
+  desktopUpdaterEventStep,
+  desktopUpdaterInitStep,
   instanceDeletionFence,
   pageCommentTransition,
   pagePublishGateStatus,

@@ -40,6 +40,26 @@ async function openMatrix(page: import("@playwright/test").Page) {
   return matrix;
 }
 
+test("an online Mac that reports Codex missing offers Install even when the Space has it enabled", async ({ page }) => {
+  const mac = { ...daemon, metadata: { ...daemon.metadata, platform: "macos", harnesses: { ...daemon.metadata.harnesses,
+    items: [{ id: "codex", installed: false, probeStatus: "missing", autoUpdate: "unknown" }] } } };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], machineDaemons: [mac] });
+  await fixtureJson(page, "enabled-catalog", CATALOG, catalog(["codex"]));
+  await fixtureJson(page, "harness-recent", /\/api\/xmatrix\/machine-daemons\/harness-actions\?machineId=/u, { actions: [] });
+  await fixtureJson(page, "harness-action", "**/api/xmatrix/machine-daemons/harness-actions", { controlId: CONTROL, status: "queued" });
+  await fixtureJson(page, "harness-status", "**/api/xmatrix/machine-daemons/harness-actions/*",
+    { controlId: CONTROL, presetId: "codex", action: "install", status: "running" });
+  await page.goto("/app/personal-sspaceperso/status");
+  const cell = page.getByTestId("fleet-matrix").getByRole("button", { name: "codex on Workbench: Not installed on this machine" });
+  await expect(cell).toHaveText("Install");
+  await cell.click();
+  const install = page.getByTestId("fleet-cell-editor").filter({ visible: true }).getByRole("button", { name: "Install", exact: true });
+  await expect(install).toHaveAttribute("title", "Install Codex on this machine");
+  await install.click();
+  await expect.poll(() => fixtureRequestBodies(page, "harness-action")).toEqual([
+    { machineId: MACHINE, hostId: "host-workbench", presetId: "codex", action: "install" }]);
+});
+
 test("a cell is edited in place: an installed agent is turned on from its cell", async ({ page }) => {
   const matrix = await openMatrix(page);
   const row = matrix.getByRole("row", { name: "Workbench" });

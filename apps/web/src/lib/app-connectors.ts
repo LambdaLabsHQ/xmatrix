@@ -86,9 +86,14 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
     "Check ad units, payments, alerts and policy issues without opening AdSense.",
     "Let a program on a schedule track each site's revenue next to its search traffic.",
   ],
+  googleadmob: [
+    "Read daily AdMob network and mediation earnings, impressions, eCPM, match rate and show rate by app, ad unit, format, platform or country.",
+    "Inspect apps, approval state, ad units and mediation setup without opening AdMob.",
+    "Let a program on a schedule track each mobile app's ad revenue next to Play Console and App Store Connect installs.",
+  ],
   googleanalytics: [
-    "Read sessions, users and key events by landing page, channel or country, or only organic search traffic.",
-    "Follow a page from Search Console clicks to Google Analytics sessions and conversions.",
+    "Read sessions, users, key events, and linked Search Console organic clicks/impressions/CTR by landing page, country or device.",
+    "Inspect live GA4 Data API metadata and run custom reports alongside Search Console Generative AI metrics.",
   ],
   googleads: [
     "Create paused advertising campaigns, budgets, creatives and targeting, then enable or pause them under the app permission.",
@@ -128,6 +133,7 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
   appstoreconnect: [
     "Let an agent take an uploaded build to App Review: create the version, write the listing, attach the build and submit.",
     "Hear in the channel when App Review starts, rejects or approves, or when a build finishes processing.",
+    "Receive TestFlight tester feedback and crash reports in real time, read crash logs, and drive automated fixes.",
     "Read new App Store reviews and publish replies.",
   ],
   bitbucket: [

@@ -95,8 +95,12 @@ function parseConnectorStatement(body: string, providerId?: string): { invocatio
   if (!match || (providerId !== undefined && match.arguments.provider!.toLowerCase() !== providerId.toLowerCase())) return undefined;
   const start = lineStart + match.start;
   // Parsing the whole body as Markdown is the expensive check; it runs only
-  // once the first line reads as a command.
-  if (!isOperationalMentionStart(start, nonOperationalMentionRanges(body))) return undefined;
+  // once the first line reads as a command. Only the first statement line (and
+  // any leading whitespace before it) can put the opening `@` inside a literal
+  // context; multiline JSON/GraphQL/Markdown payloads on later lines cannot
+  // quote line 1 and must not fail-close a valid command.
+  const firstLineScope = newline < 0 ? body : body.slice(0, newline);
+  if (!isOperationalMentionStart(start, nonOperationalMentionRanges(firstLineScope))) return undefined;
   const { provider, action, target, text: argumentsText } = match.arguments;
   // Past the `@`, a match offset reads `escape` characters later in the body.
   const at = (offset: number) => lineStart + (offset > match.start ? offset + escape : offset);

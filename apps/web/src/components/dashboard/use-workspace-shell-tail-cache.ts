@@ -20,6 +20,8 @@ import {
   type ProductTailCacheMessage,
 } from "@/lib/relay-v2/product-tail-cache";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
+import { createProductTailCachePersistQueue } from "@/lib/relay-v2/product-tail-cache-persist-queue";
+import { closeCachedPagePresentationStore } from "@/lib/pages/page-presentation-cache";
 import {
   openSharedWorkspaceBroadcast,
   type SharedOutgoingMessage,
@@ -84,6 +86,8 @@ export function useWorkspaceShellTailCache(deps: {
   mobileListFixture: unknown;
   channels: ChannelSnapshot[];
   channelsRef: React.MutableRefObject<ChannelSnapshot[]>;
+  getChannel?: (channelId: string) => ChannelSnapshot | undefined;
+  selectedChannelId?: string | null;
   hasAuthoritativeCatalog: boolean;
   setChannels: (updater: ChannelSnapshot[] | ((current: ChannelSnapshot[]) => ChannelSnapshot[])) => void;
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
@@ -94,7 +98,7 @@ export function useWorkspaceShellTailCache(deps: {
   relayPushConnectedRef: React.MutableRefObject<boolean>;
   relaySocketRef: React.MutableRefObject<SocketTransport | null>;
   setLoadingHistory: (value: boolean) => void;
-  clearChannelHistory: (channelId?: string) => void;
+  invalidateStaleChannelHistory: (channelId: string) => void;
   syncChannelSummaryFromHistory: (channelId: string, messages: ChannelMessage[]) => void;
   onRemoteHistoryMessages?: (
     channelId: string,
@@ -111,6 +115,8 @@ export function useWorkspaceShellTailCache(deps: {
     mobileListFixture,
     channels,
     channelsRef,
+    getChannel,
+    selectedChannelId,
     hasAuthoritativeCatalog,
     setChannels,
     outgoingMessagesRef,
@@ -121,7 +127,7 @@ export function useWorkspaceShellTailCache(deps: {
     relayPushConnectedRef,
     relaySocketRef,
     setLoadingHistory,
-    clearChannelHistory,
+    invalidateStaleChannelHistory,
     syncChannelSummaryFromHistory,
     onRemoteHistoryMessages,
     onRemoteChannelDeleted,
@@ -147,10 +153,15 @@ export function useWorkspaceShellTailCache(deps: {
     Map<string, { appliedContentRevision: number }>
   >(new Map());
   const productTailCacheGapRef = useRef<Map<string, number>>(new Map());
-  const productTailCachePersistTimersRef = useRef<Map<string, number>>(new Map());
-  const productTailCacheLastPersistAtRef = useRef<Map<string, number>>(new Map());
   const broadcastRef = useRef<SharedWorkspaceBroadcastHandle | null>(null);
   const requestedSpaceIdRef = useRef<string | null>(null);
+
+  const lookupChannel = useCallback((channelId: string): ChannelSnapshot | undefined => {
+    if (getChannel) return getChannel(channelId);
+    return channelsRef.current.find((candidate) => candidate.id === channelId);
+  }, [channelsRef, getChannel]);
+  const lookupChannelRef = useRef(lookupChannel);
+  lookupChannelRef.current = lookupChannel;
   // Presentation-only cold-start & per-Space switch catalog (disk rows shown before live catalog resolves).
   const [cachedCatalogChannels, setCachedCatalogChannels] = useState<ChannelSnapshot[]>([]);
 
@@ -205,51 +216,57 @@ export function useWorkspaceShellTailCache(deps: {
   const [productTailCacheAdmissionInput, setProductTailCacheAdmissionInput] = useState(0);
   const [productTailCacheHydrationTick, setProductTailCacheHydrationTick] = useState(0);
 
-  const flushProductTailCacheChannel = useCallback((channelId: string) => {
-    const store = productTailCacheStoreRef.current;
-    const userId = productTailCacheUserIdRef.current;
-    if (!store || !userId) return;
-    const channel = channelsRef.current.find((candidate) => candidate.id === channelId);
-    const cached = historyBook.get(channelId);
-    if (!channel || !cached) return;
-    const contentRevision = latestChannelContentRevision(channelId) ??
-      channelCatalogContentRevision(channel);
-    if (contentRevision === undefined) return;
-    const entry = buildProductTailCacheEntry({
-      userId,
-      channelId,
-      messages: cached.messages as unknown as ProductTailCacheMessage[],
-      hasOlderMessages: cached.hasOlderMessages,
-      olderPositionCursor: cached.olderPositionCursor,
-      cachedAt: Date.now(),
-      contentRevision,
-    });
-    productTailCacheLastPersistAtRef.current.set(channelId, Date.now());
-    if (entry) void store.put(entry);
-    else void store.delete(channelId);
-  }, [channelsRef, historyBook]);
+  const [persistQueue] = useState(() => createProductTailCachePersistQueue({
+    getStore: () => productTailCacheStoreRef.current,
+    buildEntry: (channelId: string) => {
+      const userId = productTailCacheUserIdRef.current;
+      if (!userId) return { ready: false, entry: null };
+      const channel = lookupChannelRef.current(channelId);
+      const cached = historyBook.get(channelId);
+      if (!channel || !cached) return { ready: false, entry: null };
+      const contentRevision = latestChannelContentRevision(channelId) ??
+        channelCatalogContentRevision(channel);
+      if (contentRevision === undefined) return { ready: false, entry: null };
+      return {
+        ready: true,
+        entry: buildProductTailCacheEntry({
+          userId,
+          channelId,
+          messages: cached.messages as unknown as ProductTailCacheMessage[],
+          hasOlderMessages: cached.hasOlderMessages,
+          olderPositionCursor: cached.olderPositionCursor,
+          cachedAt: Date.now(),
+          contentRevision,
+        }),
+      };
+    },
+    debounceMs: PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS,
+  }));
 
-  // Write-through persistence for the durable tail cache: leading-edge
-  // immediate once a real Hub contentRevision is known, then throttled at
-  // PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS so busy 100-event/sec channels
-  // never rewrite disk per message.
+  // Write-through persistence for the durable tail cache: focused channel
+  // flushes leading-edge immediately; background channels coalesce into one
+  // multi-channel IDB transaction per debounce window and flush immediately on
+  // Flow switch, tab hide, or pagehide.
   const scheduleProductTailCachePersist = useCallback((channelId: string) => {
-    if (!productTailCacheStoreRef.current) return;
-    const timers = productTailCachePersistTimersRef.current;
-    const now = Date.now();
-    const last = productTailCacheLastPersistAtRef.current.get(channelId) ?? 0;
-    const elapsed = now - last;
-    if (elapsed >= PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS && !timers.has(channelId)) {
-      flushProductTailCacheChannel(channelId);
-      return;
-    }
-    if (timers.has(channelId)) return;
-    const waitMs = Math.max(0, PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS - elapsed);
-    timers.set(channelId, window.setTimeout(() => {
-      timers.delete(channelId);
-      flushProductTailCacheChannel(channelId);
-    }, waitMs));
-  }, [flushProductTailCacheChannel]);
+    persistQueue.schedule(channelId, selectedChannelIdRef.current === channelId);
+  }, [persistQueue, selectedChannelIdRef]);
+
+  useEffect(() => () => {
+    persistQueue.flushPending();
+  }, [persistQueue, selectedChannelId]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") persistQueue.flushPending();
+    };
+    const onPageHide = () => persistQueue.flushPending();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [persistQueue]);
 
   const requestLiveChannelSnapshot = useCallback((channelId: string) => {
     if (!channelId || !broadcastRef.current) return;
@@ -290,7 +307,7 @@ export function useWorkspaceShellTailCache(deps: {
     clientMessageId?: string,
   ) => {
     if (messages.length === 0) return;
-    const channel = channelsRef.current.find((candidate) => candidate.id === channelId);
+    const channel = lookupChannel(channelId);
     const contentRevision = latestChannelContentRevision(channelId) ??
       (channel ? channelCatalogContentRevision(channel) : undefined);
     broadcastRef.current?.post({
@@ -301,29 +318,21 @@ export function useWorkspaceShellTailCache(deps: {
       ...(contentRevision !== undefined ? { contentRevision } : {}),
       ...(clientMessageId ? { clientMessageId } : {}),
     });
-  }, [channelsRef]);
+  }, [lookupChannel]);
 
   const purgeProductTailCacheChannel = useCallback((channelId?: string) => {
-    const timers = productTailCachePersistTimersRef.current;
     if (channelId === undefined) {
-      for (const timer of timers.values()) window.clearTimeout(timer);
-      timers.clear();
       productTailCacheCandidatesRef.current.clear();
       productTailCacheHydratedStampsRef.current.clear();
       productTailCacheGapRef.current.clear();
-      void productTailCacheStoreRef.current?.clear();
+      persistQueue.purge();
     } else {
-      const pendingTimer = timers.get(channelId);
-      if (pendingTimer !== undefined) {
-        window.clearTimeout(pendingTimer);
-        timers.delete(channelId);
-      }
       productTailCacheCandidatesRef.current.delete(channelId);
       productTailCacheHydratedStampsRef.current.delete(channelId);
       productTailCacheGapRef.current.delete(channelId);
-      void productTailCacheStoreRef.current?.delete(channelId);
+      persistQueue.purge(channelId);
     }
-  }, []);
+  }, [persistQueue]);
 
   // Boot: open the per-user durable store (strictly gated behind authenticated
   // catalog admission) AND open the same-origin BroadcastChannel so running
@@ -339,6 +348,7 @@ export function useWorkspaceShellTailCache(deps: {
     }
     if (previousUserId !== nextUserId) {
       clearChannelContentRevision();
+      closeCachedPagePresentationStore();
     }
     broadcastRef.current?.close();
     broadcastRef.current = null;
@@ -346,11 +356,7 @@ export function useWorkspaceShellTailCache(deps: {
     productTailCacheCandidatesRef.current = new Map();
     productTailCacheHydratedStampsRef.current = new Map();
     productTailCacheGapRef.current = new Map();
-    productTailCacheLastPersistAtRef.current = new Map();
-    for (const timer of productTailCachePersistTimersRef.current.values()) {
-      window.clearTimeout(timer);
-    }
-    productTailCachePersistTimersRef.current = new Map();
+    persistQueue.cancelTimers();
     // A pre-auth snapshot belongs to an unopened, user-partitioned store. Hide
     // it when auth resolves to another user, but retain that account's isolated
     // disk partition so an intentional multi-account switch can reuse it later.
@@ -364,7 +370,7 @@ export function useWorkspaceShellTailCache(deps: {
     const namespace = browserTailCacheNamespace(userId);
     const handleBroadcastEvent = (event: SharedWorkspaceBroadcastEvent) => {
       if (event.type === "snapshot-request") {
-        const channel = channelsRef.current.find((candidate) => candidate.id === event.channelId);
+        const channel = lookupChannelRef.current(event.channelId);
         if (!channel) return;
         const cached = historyBook.get(event.channelId);
         const messages = cached?.messages ?? [];
@@ -490,10 +496,7 @@ export function useWorkspaceShellTailCache(deps: {
     })();
     return () => {
       life.abort();
-      for (const timer of productTailCachePersistTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      productTailCachePersistTimersRef.current.clear();
+      persistQueue.cancelTimers();
       broadcastRef.current?.close();
       broadcastRef.current = null;
     };
@@ -504,6 +507,7 @@ export function useWorkspaceShellTailCache(deps: {
     historyBook,
     historyChannelIdRef,
     outgoingMessagesRef,
+    persistQueue,
     selectedChannelIdRef,
     setChannels,
     setOutgoingMessages,
@@ -513,15 +517,14 @@ export function useWorkspaceShellTailCache(deps: {
   // Close the durable store and drop any pending persist timers on true unmount
   // without interfering with account-switch clearAll() in the effect above.
   useEffect(() => {
-    const timers = productTailCachePersistTimersRef;
     const storeRef = productTailCacheStoreRef;
     return () => {
-      for (const timer of timers.current.values()) window.clearTimeout(timer);
-      timers.current.clear();
+      persistQueue.cancelTimers();
       storeRef.current?.close();
       storeRef.current = null;
+      closeCachedPagePresentationStore();
     };
-  }, []);
+  }, [persistQueue]);
 
   // Keep the pre-auth list current once the Hub catalog has arrived: the next
   // cold start paints the rows this account last saw while its session is still
@@ -557,20 +560,29 @@ export function useWorkspaceShellTailCache(deps: {
     const store = productTailCacheStoreRef.current;
     const userId = productTailCacheUserIdRef.current;
     if (!store || !userId || channels.length === 0) return;
-    for (const [channelId, stamp] of Array.from(productTailCacheHydratedStampsRef.current)) {
-      const channel = channels.find((candidate) => candidate.id === channelId);
+    const hydratedStamps = productTailCacheHydratedStampsRef.current;
+    const candidates = productTailCacheCandidatesRef.current;
+    if (hydratedStamps.size === 0 && candidates.size === 0) return;
+    let fallbackById: Map<string, ChannelSnapshot> | null = null;
+    const resolveChannel = (channelId: string): ChannelSnapshot | undefined => {
+      if (getChannel) return getChannel(channelId);
+      fallbackById ??= new Map(channels.map((candidate) => [candidate.id, candidate]));
+      return fallbackById.get(channelId);
+    };
+    for (const [channelId, stamp] of Array.from(hydratedStamps)) {
+      const channel = resolveChannel(channelId);
       const revision = channel ? channelCatalogContentRevision(channel) : undefined;
       if (
         channel &&
         revision !== undefined &&
         revision !== stamp.appliedContentRevision
       ) {
-        clearChannelHistory(channelId);
+        invalidateStaleChannelHistory(channelId);
       }
     }
     let hydrated = false;
-    for (const [channelId, entry] of Array.from(productTailCacheCandidatesRef.current)) {
-      const channel = channels.find((candidate) => candidate.id === channelId);
+    for (const [channelId, entry] of Array.from(candidates)) {
+      const channel = resolveChannel(channelId);
       if (!channel) continue;
       const admission = decideProductTailCacheAdmission(
         entry,
@@ -591,7 +603,7 @@ export function useWorkspaceShellTailCache(deps: {
       const messages = admission.entry.messages as unknown as ChannelMessage[];
       const commitHydrated = () => {
         if (historyBook.has(channelId) || productTailCacheUserIdRef.current !== userId) return false;
-        const currentChannel = channelsRef.current.find((candidate) => candidate.id === channelId);
+        const currentChannel = lookupChannelRef.current(channelId);
         const currentRevision = currentChannel ? channelCatalogContentRevision(currentChannel) : undefined;
         if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
           return false;
@@ -639,8 +651,8 @@ export function useWorkspaceShellTailCache(deps: {
     setProductTailCacheHydrationTick((current) => current + 1);
   }, [
     channels,
-    channelsRef,
-    clearChannelHistory,
+    getChannel,
+    invalidateStaleChannelHistory,
     historyBook,
     historyChannelIdRef,
     productTailCacheAdmissionInput,

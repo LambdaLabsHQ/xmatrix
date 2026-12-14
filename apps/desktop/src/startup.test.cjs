@@ -34,7 +34,7 @@ function harness() {
     startProfileRegistryWatcher: () => calls.push("watcher"),
     buildMenu() {},
     startDaemonBestEffort: async () => calls.push("daemon"),
-    configureAutoUpdates() {},
+    configureAutoUpdates: async () => null,
     powerMonitor: { on() {} },
     dropStaleRendererConnections() {},
     isTrustedSender: event => event.trusted,
@@ -87,9 +87,12 @@ test("quitting while the profile loads does not start background services", asyn
   assert.deepEqual(h.calls, ["profile-start", "bridge-registered", "window-load"]);
 });
 
-test("cold launch defers electron-updater import and exposes synchronous version in preload", () => {
-  assert.equal(/^\s*import\s+.*["']electron-updater["']/m.test(source), false);
-  assert.equal(source.includes('import("electron-updater")'), true);
+test("cold launch defers electron-updater loading via AOT CJS module and exposes synchronous version in preload", () => {
+  assert.equal(/^\s*import\s+(?!type\b).*["']electron-updater["']/m.test(source), false);
+  assert.equal(/^\s*import\s+(?!type\b).*["']\.\/updater-module["']/m.test(source), false);
+  const autoUpdaterSource = readDesktopSource("auto-updater.ts");
+  assert.equal(/^\s*import\s+(?!type\b).*["']electron-updater["']/m.test(autoUpdaterSource), false);
+  assert.equal(autoUpdaterSource.includes('require("./updater-module")'), true);
   assert.equal(source.includes("--xmatrix-app-version="), true);
   const preloadSource = readDesktopSource("preload.ts");
   assert.equal(preloadSource.includes("--xmatrix-app-version="), true);

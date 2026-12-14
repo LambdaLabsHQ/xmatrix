@@ -28,11 +28,11 @@ async function seed() {
   try {
     await client.query(`TRUNCATE
       data.space_agent_registration_access,data.channel_transfer_proposals,data.outbox,data.idempotency_keys,data.message_mutations,control.scoped_control_command_replays,
-      control.channel_space_directory,control.channel_space_routes,control.entity_space_routes,
+      control.channel_space_directory,control.channel_space_routes,control.entity_space_routes,control.public_share_routes,
       control.user_space_memberships,control.user_space_membership_routes,data.space_billing_usage,
       data.message_attachments,data.message_attachment_refs,data.trace_access_grants,
       data.app_source_relations,
-      data.message_attention,data.messages,data.instances,data.runs,data.channel_access,
+      data.delivery_cursors,data.message_attention,data.messages,data.instances,data.runs,data.channel_access,
       data.user_space_channel_view_preferences,data.channels,data.space_control_heads,
       data.space_members,data.spaces,control.space_placement,control.postgres_shards CASCADE`);
     await client.query(`INSERT INTO control.postgres_shards
@@ -451,7 +451,15 @@ integration("channel catalog pages and resolves against PostgreSQL", async () =>
     channelIds: [],
     routeToken: "c72dq68erek",
   });
-  assert.deepEqual(routeResolved.pathsByRouteToken.c72dq68erek, ["775b105d-ac07-4e2c-b966-d8bb09c702ed"]);
+  const routedId = "775b105d-ac07-4e2c-b966-d8bb09c702ed";
+  assert.deepEqual(routeResolved.pathsByRouteToken.c72dq68erek, [routedId]);
+  const mixed = await repository.resolve({
+    requestId: "mixed-resolve", spaceId: base.spaceId, principal: base.principal,
+    channelIds: [routedId, "closed-hidden"], routeToken: "c72dq68erek",
+  });
+  assert.deepEqual(mixed.pathsByRouteToken.c72dq68erek, [routedId]);
+  assert.deepEqual(mixed.pathsByChannelId[routedId], [routedId]);
+  assert.deepEqual(mixed.channels.map((channel) => channel.id), [routedId]);
 
   const ownerPage = await repository.page({
     ...base, requestId: "owner", view: "search", query: "closed hidden",
@@ -669,7 +677,7 @@ integration("startup resolve omits participants, full reads hydrate them, and AC
   const spaces = new PostgresSpaceControlRepository(db, "shard-0");
   observations.length = 0;
   const detail = await spaces.getChannel({ ...input, channelId: "root-40" });
-  assert.equal(observations.some(event => event.queryName === "channel_get_v5"), true);
+  assert.equal(observations.some(event => event.queryName === "channel_get_v7"), true);
   assert.equal(observations.some(event => event.queryName === "space_control_head_read_v1"), false);
   assert.equal(observations.some(event => event.queryName === "channel_list_member_v1"), false);
   assert.deepEqual(detail.channel.memberPresence,
@@ -872,13 +880,27 @@ integration("Channel About content revision watermarking, autoNameSettled, and d
     // Stale clear with s1.scheduleVersion does not clear s2.
     await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s1.scheduleVersion });
     assert.ok(await readChannelAboutSchedule(db, "child"));
-    // Defer with current scheduleVersion advances dueAt.
+    // Defer with current scheduleVersion advances dueAt and preserves dirtySince by default.
     await deferChannelAboutSchedule(db, {
       spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion, nextDueAt: "2026-12-07T10:00:45.000Z",
     });
-    assert.equal((await readChannelAboutSchedule(db, "child")).aboutDueAt, Date.parse("2026-12-07T10:00:45.000Z"));
+    const deferredInFlight = await readChannelAboutSchedule(db, "child");
+    assert.equal(deferredInFlight.aboutDueAt, Date.parse("2026-12-07T10:00:45.000Z"));
+    assert.equal(deferredInFlight.aboutDirtySince, Date.parse(t0));
+    // Deferring for Memory Organizer cooldown resets dirtySince so a later edit gets a fresh debounce window instead of clamping into the past.
+    await deferChannelAboutSchedule(db, {
+      spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion, nextDueAt: "2026-12-07T10:10:00.000Z",
+      resetDirtySince: true,
+    });
+    const deferredOrganizer = await readChannelAboutSchedule(db, "child");
+    assert.equal(deferredOrganizer.aboutDueAt, Date.parse("2026-12-07T10:10:00.000Z"));
+    assert.equal(deferredOrganizer.aboutDirtySince, undefined);
+    const s3 = await scheduleChannelAboutUpdate(db, {
+      spaceId: "space-a", channelId: "child", now: "2026-12-07T10:05:00.000Z", dueAt: "2026-12-07T10:05:25.000Z", maxWaitMs: 30_000,
+    });
+    assert.equal(s3.dueAt, "2026-12-07T10:05:25.000Z", "reset dirtySince gives subsequent edits a fresh debounce window");
     // Clear with current scheduleVersion clears it completely.
-    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion });
+    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s3.scheduleVersion });
     assert.equal(await readChannelAboutSchedule(db, "child"), null);
   } finally {
     await client.end();
@@ -1082,15 +1104,17 @@ integration("the attention read answers what every resolved Channel row carries,
       [attention.channelId, attention.unreadAttentionCount, attention.lastMessageId, waitingMessage.messageId]),
       [["child", 1, "older-wait", "older-wait"]]);
     assert.deepEqual(await read(), await resolved());
+    // The sequence can still be referenced after its message was deleted.
+    await client.query(`UPDATE data.messages SET deleted_at=$1 WHERE message_id='older-wait'`, [now]);
+    const afterDeletion = await read();
+    assert.equal(afterDeletion[0].attention.lastMessageId, "older-wait");
+    assert.equal(afterDeletion[0].waitingMessage, undefined);
+    assert.equal((await resolved())[0].waitingMessage, undefined);
     await client.query(`UPDATE data.instances SET rest_state='stopped' WHERE instance_id='root-00:1'`);
     assert.deepEqual(await read(), []);
     await assert.rejects(repository.attention({ requestId: crypto.randomUUID(), spaceId: "space-catalog",
       principal: { kind: "user", id: "not-a-member" } }), /Space not found/u);
-  } finally {
-    // The seed keeps read cursors; the next test starts from none.
-    await client.query(`DELETE FROM data.delivery_cursors WHERE space_id='space-catalog' AND subject_id='user:user-1'`);
-    await client.end();
-  }
+  } finally { await client.end(); }
 });
 
 async function withRecordedCatalog(run) {
@@ -1166,10 +1190,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v22");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v22");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v22");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v22");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v25");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v25");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v25");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v25");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1368,8 +1392,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v22");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v21");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v25");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v24");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
@@ -1395,6 +1419,39 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
           }
         }
       }
+    }
+  });
+});
+
+// XMATRIX-HUB-F8: a lookup for one Channel scanned the entire Space. A null
+// attention sequence still triggered a history scan for every returned row.
+integration("catalog resolve bounds Channel reads and skips messages without a waiting sequence", async () => {
+  await withRecordedCatalog(async ({ client, recording, repository }) => {
+    await client.query(`INSERT INTO data.channels
+      (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      SELECT 'unrelated-'||i,'space-catalog','Other '||i,'other-'||i,'open',
+        'rank-'||i,1,'{}',$1,$1 FROM generate_series(1,4200) i`, [now]);
+    await client.query("ANALYZE data.channels");
+    const result = await repository.resolve({
+      requestId: "bounded-resolve", spaceId: "space-catalog",
+      principal: { kind: "user", id: "owner" }, channelIds: ["child"], includeParticipants: false,
+    });
+    assert.deepEqual(result.pathsByChannelId.child, ["child"]);
+    assert.equal(result.channels[0].waitingMessage, undefined);
+    const stmt = recording.statements.find((query) => query.name.startsWith("channel_catalog_resolve_"));
+    for (const mode of ["auto", "force_generic_plan"]) {
+      await client.query(`SET plan_cache_mode = ${mode}`);
+      const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values))
+        .rows[0]["QUERY PLAN"][0].Plan;
+      const nodes = [...planNodes(plan)];
+      const channels = nodes.filter((n) => n["Relation Name"] === "channels");
+      const reads = channels.reduce((count, n) =>
+        count + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0);
+      assert.equal(reads, 1, `${mode}: one requested id read ${reads} Channel rows`);
+      const waiting = nodes.filter((n) => n["Relation Name"] === "messages" &&
+        [n["Index Cond"], n.Filter].some((expr) => expr?.includes("last_attention_sequence")));
+      assert.ok(waiting.length > 0, "expected a waiting-message lookup");
+      for (const scan of waiting) assert.equal(scan["Actual Loops"], 0, `${mode}: read a missing wait`);
     }
   });
 });

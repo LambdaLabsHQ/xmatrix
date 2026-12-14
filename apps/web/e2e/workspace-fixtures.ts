@@ -519,33 +519,25 @@ export async function expectBorderlessPaperButton(button: Locator) {
   expect(computed).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
 }
 
-/** Opens the Channel details drawer (docked on wide desktop, overlay when narrow/mobile) and returns its `.app-details` container. */
+/** Opens the Channel details drawer (always docked on wide desktop, overlay via More on mobile) and returns its `.app-details` container. */
 export async function openChannelDetails(page: Page): Promise<Locator> {
   const details = page.locator(".app-details");
-  const trigger = page.locator('button[aria-label="Channel details"]:visible, button.app-mobile-channel-more-button:visible').first();
-  await expect(trigger).toBeVisible();
-  const expanded = await trigger.getAttribute("aria-expanded");
-  if (expanded !== "true" && !(await details.isVisible())) {
-    await trigger.click();
+  if (await details.isVisible()) {
+    return details;
+  }
+  const mobileTrigger = page.locator("button.app-mobile-channel-more-button:visible").first();
+  if (await mobileTrigger.isVisible()) {
+    await mobileTrigger.click();
   }
   await expect(details).toBeVisible();
   return details;
 }
 
-/** Closes the Channel details drawer (docked or overlay) when open. */
+/** Closes the mobile Channel details overlay sheet when open (no-op on wide desktop where the right rail is permanently docked). */
 export async function closeChannelDetails(page: Page): Promise<void> {
   const back = page.getByRole("button", { name: "Back to channel" });
   if (await back.isVisible()) {
     await back.click();
     await expect(page.locator(".app-details")).not.toBeVisible();
-    return;
-  }
-  const details = page.locator(".app-details");
-  const trigger = page.locator('button[aria-label="Channel details"]:visible').first();
-  if (await details.isVisible() || (await trigger.isVisible() && await trigger.getAttribute("aria-expanded") === "true")) {
-    await expect(trigger).toBeVisible();
-    await trigger.click();
-    await expect(details).toHaveCount(0);
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
   }
 }

@@ -72,7 +72,7 @@ export type AppConnectorConnectionStatus = "configured" | "disconnected" | "erro
 export type AppConnectorProviderId =
   | "github" | "webhook" | "sentry" | "linear" | "pagerduty" | "gitlab" | "slack" | "jira" | "vercel"
   | "cloudflare" | "gcp" | "appstoreconnect" | "feishu" | "discord" | "notion" | "bitbucket" | "circleci" | "buildkite" | "stripe" | "grafana"
-  | "opsgenie" | "netlify" | "telegram" | "teams" | "googlechat" | "google" | "googlesearchconsole" | "bingwebmaster" | "googleadsense" | "googlecalendar" | "googleanalytics" | "googleads" | "googlebusinessprofile" | "googleplay" | "pagespeed" | "gmail" | "mail" | "x" | "dingtalk" | "wecom" | "openconnector" | "yandexwebmaster";
+  | "opsgenie" | "netlify" | "telegram" | "teams" | "googlechat" | "google" | "googlesearchconsole" | "bingwebmaster" | "googleadsense" | "googleadmob" | "googlecalendar" | "googleanalytics" | "googleads" | "googlebusinessprofile" | "googleplay" | "pagespeed" | "gmail" | "mail" | "x" | "dingtalk" | "wecom" | "openconnector" | "yandexwebmaster";
 export type AppConnectorProviderKind =
   | "code-host" | "docs" | "webhook" | "observability" | "issue-tracker" | "incident" | "chat" | "deploy" | "ci"
   | "billing" | "gateway";
@@ -314,6 +314,12 @@ export interface SerializedChannel {
   id: string;
   spaceId: string;
   name?: string;
+  /** Short opaque 12-char base36 id used in unified share links (`/f/<shortId>` or `/f/<slug>-<shortId>`). */
+  publicId?: string | null;
+  /** Optional custom ASCII slug chosen by a Space owner/admin for public links. */
+  publicSlug?: string | null;
+  /** Whether this open Channel is currently published to anyone with the link. */
+  published?: boolean;
   topic?: string;
   summary?: string;
   /** Who wrote `summary`, when, and how far into the conversation it reaches. */
@@ -343,6 +349,11 @@ export interface SerializedChannel {
    * Hydrated only on user-scoped channel list/read responses and pushes.
    */
   readSequence?: number;
+  /**
+   * Server-authoritative Fresh Ink read watermark for the currently
+   * authenticated human, synced across all devices via `data.delivery_cursors`.
+   */
+  freshInkReadState?: import("./fresh-ink-read-state.js").ChannelFreshInkReadState;
   /**
    * Highest message sequence each Channel member has read, keyed by the
    * durable subject identity (`user:<userId>` / `agent:<instanceId>`).
@@ -795,11 +806,20 @@ export interface LlmQuotaUsage {
  * not stop an account it keeps serving on credits, and a refusal stops one
  * whose windows look fine. Whether to spend credits is the account's setting.
  */
+export interface LlmQuotaResetCredits {
+  /** How many earned quota resets are currently available on the account. */
+  availableCount: number;
+  /** Earliest expiration instant (ISO-8601 UTC) among available reset credits that expire. */
+  nextExpiresAt?: string;
+}
+
 export interface LlmQuotaAccount {
   allowed?: boolean;
   /** `currency` (ISO 4217) says `balance` is money: a prepaid account, which
    * has no window. Without it the balance counts the provider's credit units. */
   credits?: { balance?: number; currency?: string; unlimited?: boolean };
+  /** Earned quota-reset credits available on the account (e.g. Codex `rateLimitResetCredits`). */
+  resetCredits?: LlmQuotaResetCredits;
 }
 
 /** The money a prepaid account has left, when the provider stated an amount and its currency. */
@@ -834,11 +854,21 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
     ? credits.balance : undefined;
   const currency = typeof credits?.currency === "string" && /^[A-Z]{3}$/u.test(credits.currency)
     ? credits.currency : undefined;
+  const rawReset = row.resetCredits && typeof row.resetCredits === "object" && !Array.isArray(row.resetCredits)
+    ? row.resetCredits as Record<string, unknown> : undefined;
+  const availableCount = typeof rawReset?.availableCount === "number" && Number.isSafeInteger(rawReset.availableCount)
+    && rawReset.availableCount >= 0 ? rawReset.availableCount : undefined;
+  const rawNextExpiresAt = typeof rawReset?.nextExpiresAt === "string" ? rawReset.nextExpiresAt.trim() : "";
+  const nextExpiresAt = rawNextExpiresAt && rawNextExpiresAt.length <= 40 && Number.isFinite(Date.parse(rawNextExpiresAt))
+    ? rawNextExpiresAt : undefined;
+  const resetCredits = availableCount !== undefined
+    ? { availableCount, ...(nextExpiresAt ? { nextExpiresAt } : {}) } : undefined;
   const account: LlmQuotaAccount = {
     ...(typeof row.allowed === "boolean" ? { allowed: row.allowed } : {}),
     ...(credits ? { credits: { ...(balance !== undefined ? { balance } : {}),
       ...(currency ? { currency } : {}),
       ...(credits.unlimited === true ? { unlimited: true } : {}) } } : {}),
+    ...(resetCredits ? { resetCredits } : {}),
   };
   return Object.keys(account).length ? account : undefined;
 }

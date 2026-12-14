@@ -63,7 +63,7 @@ export function ConnectorResultChip({ invocation, text, results, onOpenInternalA
   const name = `${invocation.provider}:${invocation.action}`;
   const label = text.replace(/^[@＠]/u, "");
   const face = { kind: "app" as const, id: invocation.provider, name: invocation.provider };
-  const labelContent = <ConnectorCommandLabel invocation={invocation} text={text} showIcon />;
+  const labelContent = <ConnectorCommandLabel invocation={invocation} text={text} />;
   if (!latest || !entry) {
     return <InvocationChip label={label} labelContent={labelContent} name={name} face={face} sourceAddress={text}
       subtitle="Connector call" view={{ ...invocationChipStatus("Unconfirmed", "The result could not be read."), steps: [], terminal: true }} />;

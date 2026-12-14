@@ -2,14 +2,26 @@ import { INTERACTION_CONDITION_FIELDS_SOURCE, INTERACTION_LAUNCH_FIELDS, MESSAGE
 import { isHarnessParameterId, parseHarnessParameterValues } from "./harness-parameters.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { createInstanceMentionScanner, isAbsoluteLocalPath, repoSummonReference } from "./agent-mention.js";
-import { filterOperationalMentions } from "./operational-mention-context.js";
+import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
 
-export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal";
+export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal" | "reuse";
+export type LaunchReusePolicy = "idle" | "any";
+export const LAUNCH_REUSE_POLICIES = ["idle", "any"] as const;
 export const AUTO_LAUNCH_FIELDS = INTERACTION_LAUNCH_FIELDS as readonly AutoLaunchField[];
 export type AutoLaunchTags = Partial<Record<AutoLaunchField, string>>;
 export const RETIRED_AGENT_LAUNCH_NOTICE = "The :new and :once launch suffixes are retired. Address the Agent with @auto repo:owner/repo.";
+
+/** True when a mention token ends with the ASCII `?` reuse syntactic sugar (`@auto?`, `@claude?`). */
+export function hasReuseSugarSuffix(text: string): boolean {
+  return text.endsWith("?");
+}
+
+/** Canonical reuse policy (`idle` or `any`) from parsed launch tags, if requested. */
+export function launchReusePolicy(tags: AutoLaunchTags | undefined): LaunchReusePolicy | undefined {
+  return tags?.reuse === "idle" || tags?.reuse === "any" ? tags.reuse : undefined;
+}
 
 const MACHINE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const UNNAMED_MACHINE = "Registered machine";
@@ -137,10 +149,13 @@ function validateTags(tags: AutoLaunchTags): void {
     tags.harness = preset.id;
   }
   if (tags.launch && tags.launch !== "force") throw new Error("Launch must be force.");
+  if (tags.reuse && tags.reuse !== "idle" && tags.reuse !== "any") {
+    throw new Error("Reuse must be idle or any.");
+  }
 }
 
 const PREVIEW_LAUNCH_FIELDS: ReadonlySet<string> = new Set([
-  "repo", "pwd", "machine", "model", "effort", "harness", "parameters", "goal",
+  "repo", "pwd", "machine", "model", "effort", "harness", "parameters", "goal", "reuse",
 ]);
 
 /** Validate untrusted JSON launch tags using the same rules as message mentions. */
@@ -249,9 +264,9 @@ export function isConditionSummonText(text: string): boolean {
   return CONDITION_SUMMON_TEXT.test(text);
 }
 
-/** Whether a summon lets Jev choose the harness: `@auto …` or `@machine:…`. */
+/** Whether a summon lets Jev choose the harness: `@auto …`, `@auto? …` or `@machine:…`. */
 export function isAutoLaunchSummonText(text: string): boolean {
-  return /^[@＠]auto(?![a-zA-Z0-9_-])/iu.test(text) || isConditionSummonText(text);
+  return /^[@＠]auto\??(?=\s|\(|$)/iu.test(text) || isConditionSummonText(text);
 }
 
 /**
@@ -313,25 +328,40 @@ export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchM
 
 /** Shared Auto/direct-runtime grammar. The exported name remains compatible
  * with existing consumers; malformed conditions never relax a launch. */
-export function parseAutoLaunchMentions(body: string): AutoLaunchMention[] {
+export function parseAutoLaunchMentions(
+  body: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): AutoLaunchMention[] {
   const mentions: AutoLaunchMention[] = [];
   /* `@auto[…]` was the shipped spelling and is no longer a mention at all: the
      lookahead refuses the bracket, so such a body reads as the prose it looks
      like and starts nothing. */
   const starts = [
-    ...matchInteractionGrammar("launch.address.v1", body).map(match => ({ start: match.start, name: match.arguments.name! })),
+    ...matchInteractionGrammar("launch.address.v1", body).map(match => ({
+      start: match.start,
+      end: match.end,
+      name: match.arguments.name!,
+      reuseSugar: Boolean(match.arguments.reuse),
+    })),
     ...(body.length > MESSAGE_INTERACTION_LIMITS.bodyLength ? [] : [...body.matchAll(CONDITION_SUMMON)]
-      .map(match => ({ start: match.index! + match[0].length - 1, name: undefined }))),
+      .map(match => ({ start: match.index! + match[0].length - 1, end: match.index! + match[0].length - 1, name: undefined, reuseSugar: false }))),
   ].sort((left, right) => left.start - right.start);
   let consumedUntil = 0;
-  for (const { start, name } of starts) {
+  for (const { start, end, name, reuseSugar } of starts) {
     if (start < consumedUntil) continue;
     let parsed: Omit<AutoLaunchMention, "start" | "text"> | undefined;
     if (name === undefined) parsed = parseConditionSummon(body, start);
     else {
       const harness = name.toLowerCase() === "auto" ? undefined : agentPresetForLauncher(name)?.id;
       if (name.toLowerCase() !== "auto" && !harness) continue;
-      parsed = parseLaunchConditions(body, start + name.length + 1);
+      parsed = parseLaunchConditions(body, end);
+      if (reuseSugar) {
+        if (parsed.tags.reuse !== undefined) {
+          parsed.error ??= "Each launch parameter can appear only once.";
+        } else {
+          parsed.tags.reuse = "idle";
+        }
+      }
       if (harness) {
         if (parsed.tags.harness && parsed.tags.harness !== harness) {
           parsed.error = "The harness condition conflicts with the addressed Agent.";
@@ -343,7 +373,7 @@ export function parseAutoLaunchMentions(body: string): AutoLaunchMention[] {
     mentions.push({ start, text: body.slice(start, parsed.end), ...parsed });
     consumedUntil = parsed.end;
   }
-  return filterOperationalMentions(body, mentions);
+  return filterOperationalMentions(body, mentions, excludedRanges);
 }
 
 /** Parsed configuration choices, transported separately from task prompt text. */

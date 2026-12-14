@@ -8,6 +8,12 @@ import {
 } from "@xmatrix/protocol";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import {
+  HUB_TRANSPORT_HEADER,
+  appendServerTiming,
+  fetchXMatrixHub,
+  formatHubServerTiming,
+} from "@/lib/xmatrix-server-hub";
+import {
   requestAuthorizationNeedsRefresh,
   resolveProxyAuthorization,
 } from "@/lib/xmatrix-proxy-auth";
@@ -58,17 +64,24 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
     }), { status: 426, headers: { "cache-control": "private, no-store" } });
   }
 
+  if (input.signal?.aborted) {
+    return new NextResponse(null, { status: 499 });
+  }
+
   const controller = new AbortController();
   // Product media and other large proxy downloads can exceed 15s on cold paths.
   const timeout = setTimeout(() => controller.abort(), 60_000);
+  const fetchSignal = input.signal
+    ? AbortSignal.any([controller.signal, input.signal])
+    : controller.signal;
 
   const startedAt = Date.now();
   try {
     const authorization = input.skipAuthorization
       ? undefined
-      : await getProxyAuthorization(input.authorization)
+      : await getProxyAuthorization(input.authorization, fetchSignal)
           .catch((cause) => { throw new ProxySessionRefreshError(cause); });
-    const response = await fetch(withRoute(getXMatrixHubUrl(), input.route), {
+    const hop = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), input.route), {
       method: input.method,
       headers: {
         ...(authorization ? { authorization } : {}),
@@ -78,13 +91,34 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       },
       body: input.body,
       cache: "no-store",
-      signal: controller.signal,
+      signal: fetchSignal,
     });
+    const response = hop.response;
 
+    if (input.signal?.aborted && !controller.signal.aborted) {
+      void response.body?.cancel().catch(() => undefined);
+      return new NextResponse(null, { status: 499 });
+    }
+
+    // Null-body statuses (204/205/304) must receive `null` rather than an empty
+    // ArrayBuffer; workerd warns on zero-length non-null bodies for 204 responses.
+    const isNullBodyStatus = response.status === 204 || response.status === 205 || response.status === 304;
+    if (isNullBodyStatus) {
+      void response.body?.cancel().catch(() => undefined);
+    }
     // Streaming is opt-in because some callers may rely on the historical
     // fully-buffered proxy behavior. Channel history opts in so the Hub→Web
     // and Web→browser transfers overlap instead of running serially.
-    const body = input.streamResponse ? response.body : await response.arrayBuffer();
+    const body = isNullBodyStatus
+      ? null
+      : input.streamResponse ? response.body : await response.arrayBuffer();
+    if (!isNullBodyStatus && input.streamResponse && response.body && input.signal) {
+      input.signal.addEventListener(
+        "abort",
+        () => { void response.body?.cancel().catch(() => undefined); },
+        { once: true },
+      );
+    }
     const forwardNames = input.responseHeaders ?? [
       "content-type",
       "content-length",
@@ -93,8 +127,11 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       "content-disposition",
       "cache-control",
     ];
+    const upstreamContentType = response.headers.get("content-type");
     const headers: Record<string, string> = {
-      "content-type": response.headers.get("content-type") || "application/json",
+      ...(isNullBodyStatus
+        ? (upstreamContentType ? { "content-type": upstreamContentType } : {})
+        : { "content-type": upstreamContentType || "application/json" }),
       "cache-control": response.headers.get("cache-control") || "no-store",
     };
     const upstreamEncoding = response.headers.get("content-encoding")?.trim().toLowerCase();
@@ -102,6 +139,7 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
     for (const name of forwardNames) {
       if (name === "content-type" || name === "cache-control") continue;
       if (name === "content-length") {
+        if (isNullBodyStatus) continue;
         const value = response.headers.get(name);
         if (!value) continue;
         if (body instanceof ArrayBuffer) {
@@ -114,11 +152,26 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       const value = response.headers.get(name);
       if (value) headers[name] = value;
     }
-    return new NextResponse(body, {
+    const outgoing = new NextResponse(body, {
       status: response.status,
       headers,
     });
+    outgoing.headers.set(HUB_TRANSPORT_HEADER, hop.transport);
+    appendServerTiming(
+      outgoing.headers,
+      formatHubServerTiming({
+        phase: "web-proxy",
+        totalMs: Date.now() - startedAt,
+        hubDurationMs: hop.hubDurationMs,
+        transport: hop.transport,
+        placement: hop.placement,
+      }),
+    );
+    return outgoing;
   } catch (cause) {
+    if (input.signal?.aborted && !controller.signal.aborted) {
+      return new NextResponse(null, { status: 499 });
+    }
     const failure = classifyProxyFailure({ cause, timedOut: controller.signal.aborted });
     logProxyFailure({
       route: input.route,
@@ -150,24 +203,27 @@ function byteLength(value: string | ArrayBuffer) {
   return typeof value === "string" ? new TextEncoder().encode(value).byteLength : value.byteLength;
 }
 
-export async function getProxyAuthorization(requestAuthorization?: string): Promise<string | undefined> {
+export async function getProxyAuthorization(
+  requestAuthorization?: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   const explicitAuthorization = requestAuthorization?.trim();
   if (explicitAuthorization && !requestAuthorizationNeedsRefresh(explicitAuthorization)) {
     return explicitAuthorization;
   }
 
-  const cookieAuthorization = await getCookieAuthorization();
+  const cookieAuthorization = await getCookieAuthorization(signal);
   return resolveProxyAuthorization({
     requestAuthorization: explicitAuthorization,
     cookieAuthorization,
   });
 }
 
-async function getCookieAuthorization(): Promise<string | undefined> {
-  const nativeAuthorization = await getNativeSessionCookieAuthorization();
+async function getCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
+  const nativeAuthorization = await getNativeSessionCookieAuthorization(signal);
   if (nativeAuthorization) return nativeAuthorization;
 
-  const betterAuthAuthorization = await getBetterAuthCookieAuthorization();
+  const betterAuthAuthorization = await getBetterAuthCookieAuthorization(signal);
   if (betterAuthAuthorization) return betterAuthAuthorization;
 
   // Mock-auth builds (local stack, browser e2e) have no session cookie; the
@@ -178,7 +234,7 @@ async function getCookieAuthorization(): Promise<string | undefined> {
   return undefined;
 }
 
-async function getNativeSessionCookieAuthorization(): Promise<string | undefined> {
+async function getNativeSessionCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
   const cookieStore = await cookies();
   const token = cookieStore.get(NATIVE_ACCESS_COOKIE)?.value?.trim();
   const refreshToken = cookieStore.get(NATIVE_REFRESH_COOKIE)?.value?.trim();
@@ -190,7 +246,7 @@ async function getNativeSessionCookieAuthorization(): Promise<string | undefined
     return undefined;
   }
 
-  const refreshed = await refreshNativeSession(refreshToken).catch((error) => {
+  const refreshed = await refreshNativeSession(refreshToken, signal).catch((error) => {
     if (error instanceof TransientNativeSessionRefreshError) {
       return "transient" as const;
     }
@@ -208,7 +264,7 @@ async function getNativeSessionCookieAuthorization(): Promise<string | undefined
   return `Bearer ${refreshed.token}`;
 }
 
-async function getBetterAuthCookieAuthorization(): Promise<string | undefined> {
+async function getBetterAuthCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
   const cookieStore = await cookies();
   const cookieHeader = cookieStore
     .getAll()
@@ -216,11 +272,12 @@ async function getBetterAuthCookieAuthorization(): Promise<string | undefined> {
     .join("; ");
   if (!cookieHeader) return undefined;
 
-  const response = await fetch(withRoute(getXMatrixHubUrl(), "/api/auth/token"), {
+  const { response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), "/api/auth/token"), {
     headers: {
       cookie: cookieHeader,
     },
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {

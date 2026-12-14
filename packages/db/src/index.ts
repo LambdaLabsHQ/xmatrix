@@ -86,6 +86,7 @@ export {
 export {
   PostgresChannelSharingRepository,
   type ChannelGuestRecord,
+  type ChannelPublicHistoryData,
   type ChannelReaderMeta,
   type ChannelSharingState,
 } from "./channel-sharing-control.js";
@@ -130,6 +131,10 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export {
+  PostgresDocumentSettledOpsRepository,
+  normalizeDocumentRecoveryOpIds,
+} from "./document-settled-ops.js";
 export {
   PostgresBlockEvaluationTraceRepository,
   mergeEvaluationTraceTurns,
@@ -297,8 +302,18 @@ export { PostgresRegistrationExecutionRepository } from "./agent-registration-ex
 export { firstMessageSummonId, readMessageInvocationSelections, XMATRIX_SYSTEM_AUTHOR_ID } from "./message-invocation-selections.js";
 export { PostgresRegistrationRevocationRepository, type RegistrationStopIntent } from "./agent-registration-revocation.js";
 
-export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts } from "./agent-registration-launch.js";
+export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts, ReusableMessageSelection } from "./agent-registration-launch.js";
 export { PostgresRegistrationLaunchRepository, reconcileRegistrationPreparationCancellations } from "./agent-registration-launch.js";
+export type {
+  ReusableChannelInstanceMatch,
+  ReusableInstanceCandidateRow,
+  ReusableInstanceTarget,
+} from "./reusable-channel-instance.js";
+export {
+  REUSABLE_CHANNEL_INSTANCES_SQL,
+  parseReusableInstanceRow,
+  selectReusableChannelInstance,
+} from "./reusable-channel-instance.js";
 export { PostgresFirstMessageLaunchChoiceRepository, readFirstMessageLaunchChoices, readDueFirstMessageSummons,
   FIRST_MESSAGE_SUMMON_PENDING_SQL, FIRST_MESSAGE_SUMMON_DUE_AT_SQL, type PendingFirstMessageSummon,
   type FirstMessageLaunchChooser } from "./first-message-launch-choice.js";
@@ -406,7 +421,6 @@ export type { DingTalkPreparedPathCapability } from "./dingtalk-prepared-port.js
 export { PostgresAppleBillingRepository, type AppleAccountBinding, type AppleAssignedSeat, type AppleSeatGroupState } from "./apple-billing-control.js";
 export { PostgresGooglePlayBillingRepository, type GooglePlayAccountBinding, type GooglePlayEnvironment } from "./google-play-billing-control.js";
 export { PostgresCreditPackRepository, type CreditPackPayment } from "./credit-pack-control.js";
-export { PostgresPaidCallRepository, type PaidCallReceipt } from "./paid-call-control.js";
 export {
   PostgresPushDeviceRepository, PushDeviceError, type PushDevice, type PushPlatform,
 } from "./push-devices.js";
@@ -431,8 +445,8 @@ export {
 } from "./database-failure-evidence.js";
 
 export { PostgresMessageAskRepository, readMessageAsks } from "./message-asks.js";
-export { enqueueNornEventDeliveries, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_DELIVERY_PREFIX, NORN_REMOVED_FROM_PAGE, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,
-  type NornProgramState, type NornProgramWrite, type NornRequestRow, type NornStep } from "./norn-programs.js";
+export { enqueueNornEventDeliveries, listRetirableCompletedPageNorns, markNornProgramsRetiredFromPage, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_DELIVERY_PREFIX, NORN_REMOVED_FROM_PAGE, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,
+  type NornProgramState, type NornProgramWrite, type NornRequestRow, type NornStep, type RetirableCompletedPageNorn } from "./norn-programs.js";
 export { PostgresQuotaRetryRepository, assertQuotaRetryAdmission, type QuotaRetryWork } from "./agent-quota-retry.js";
 
 export { PostgresStripeAccountRepository, type StripeAccountGrant,

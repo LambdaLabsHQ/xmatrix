@@ -11,6 +11,15 @@ import { discussionQuote, discussionTitle, type DiscussionQuote } from "../dashb
 export const OVERVIEW_PAGE_ID = "overview";
 export const OVERVIEW_TITLE = "Overview";
 
+/** The Memory Dream board's place in Memory: opened and linked as a page is, without being a document page. */
+export const DREAM_PAGE_ID = "dream";
+export const DREAM_TITLE = "Memory Dream";
+
+/** Non-document surfaces routed inside the Pages shell (`overview` and `dream`). */
+export function isVirtualPageId(pageId: string | null | undefined): boolean {
+  return pageId === OVERVIEW_PAGE_ID || pageId === DREAM_PAGE_ID;
+}
+
 /** The label over the Overview's row in the Pages list while something there is for the reader. */
 export const OVERVIEW_AWAY_LABEL = "While you were away";
 

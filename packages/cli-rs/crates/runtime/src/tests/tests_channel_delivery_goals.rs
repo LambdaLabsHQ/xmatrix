@@ -1844,10 +1844,14 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
     assert!(marked_instruction.contains(&first.execution_id));
-    assert!(marked_instruction.contains("progress block"));
+    assert!(marked_instruction.contains("Channel document"));
     assert!(marked_instruction.contains("⟦status⟧"));
-    assert!(marked_instruction.contains("⟦doc patch:#seq final⟧"));
-    assert!(marked_instruction.contains("⟦doc edit:#seq final⟧"));
+    assert!(marked_instruction.contains("patch:self"));
+    assert!(marked_instruction.contains("edit:self"));
+    assert!(marked_instruction.contains("`final`"));
+    assert!(marked_instruction.contains("still typing"));
+    assert!(marked_instruction.contains("advance it on turn 1"));
+    assert!(!marked_instruction.contains("problem diagnosis"));
     assert!(!marked_instruction.contains("xmatrix send"));
     assert!(!marked_instruction.contains("--final-for"));
     assert!(tracker.final_reply_instruction(Some("other")).is_none());
@@ -1952,6 +1956,61 @@ fn a_classified_turn_is_never_reported_as_unknown() {
         tracker.snapshot().recent_executions.last().unwrap().state,
         "unknown"
     );
+}
+
+#[test]
+fn join_message_turn_source_deduplicates_mid_turn_edits_and_preserves_original_binding() {
+    let tracker = AgentRuntimeStateTracker::new("antigravity_acp");
+    let v1 = protocol::AgentRuntimeMessageSource {
+        channel_id: "channel".into(),
+        message_id: "msg-3".into(),
+        sequence: 3,
+        entity_version: 1,
+        body_hash: "a".repeat(64),
+    };
+    let v2 = protocol::AgentRuntimeMessageSource {
+        channel_id: "channel".into(),
+        message_id: "msg-3".into(),
+        sequence: 3,
+        entity_version: 2,
+        body_hash: "b".repeat(64),
+    };
+    let msg_4 = protocol::AgentRuntimeMessageSource {
+        channel_id: "channel".into(),
+        message_id: "msg-4".into(),
+        sequence: 4,
+        entity_version: 1,
+        body_hash: "c".repeat(64),
+    };
+
+    let mut guard = tracker.begin_message_turn(Some("channel"), Some("msg-3"), 1, vec![v1.clone()]);
+    let initial_revision = tracker.snapshot().execution.as_ref().unwrap().revision;
+
+    // Editing an already-bound source mid-turn must NOT duplicate `msg-3` or
+    // mutate its originally bound entityVersion/bodyHash (which would fail
+    // outbox validation and DB `preservesPriorSources`).
+    let (instruction, added) = tracker.join_message_turn_source(v2);
+    assert!(instruction.is_some());
+    assert!(!added, "re-joining an edited bound message must not count as newly added");
+    let exec = tracker.snapshot().execution.unwrap();
+    assert_eq!(exec.revision, initial_revision);
+    assert_eq!(exec.source_count, 1);
+    assert_eq!(exec.sources, vec![v1.clone()]);
+
+    // Joining a distinct message appends monotonically and reports `added = true`.
+    let (instruction_4, added_4) = tracker.join_message_turn_source(msg_4.clone());
+    assert!(instruction_4.is_some());
+    assert!(added_4);
+    let exec_after_4 = tracker.snapshot().execution.unwrap();
+    assert_eq!(exec_after_4.source_count, 2);
+    assert_eq!(exec_after_4.sources, vec![v1.clone(), msg_4]);
+
+    // Unjoining the newly added message leaves the original bound source intact.
+    tracker.unjoin_message_turn_source("msg-4");
+    let exec_after_unjoin = tracker.snapshot().execution.unwrap();
+    assert_eq!(exec_after_unjoin.source_count, 1);
+    assert_eq!(exec_after_unjoin.sources, vec![v1]);
+    guard.finish_as("completed");
 }
 
 #[test]

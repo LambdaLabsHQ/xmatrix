@@ -10,11 +10,68 @@ const SHELL_CACHE = "xmatrix-app-shell-v1";
 const STATIC_CACHE = "xmatrix-static-assets-v1";
 const SHELL_KEY = "/app";
 const MAX_STATIC_ENTRIES = 220;
+const STATIC_RETRY_DELAY_MS = 200;
+const SW_ERROR_COOLDOWN_MS = 60 * 1000;
+const SW_ERROR_MAX_REPORTS = 5;
+const inFlightStatic = new Map();
+const swErrorSentAt = new Map();
+let swErrorReportCount = 0;
 
 const APP_SHELL_SEGMENTS = new Set([
   "activity", "admin", "agents", "apps", "automation", "channels", "local", "machines",
   "more", "pages", "profile", "projects", "search", "security", "settings", "status", "team",
 ]);
+
+function stripQueryPath(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    return parsed.pathname;
+  } catch {
+    return "";
+  }
+}
+
+async function reportSwError(kind, targetUrl) {
+  if (swErrorReportCount >= SW_ERROR_MAX_REPORTS) return;
+  if (typeof self.navigator !== "undefined" && self.navigator.onLine === false) return;
+  const path = stripQueryPath(targetUrl);
+  const key = `${kind}|${path}`;
+  const now = Date.now();
+  if (now - (swErrorSentAt.get(key) || 0) < SW_ERROR_COOLDOWN_MS) return;
+  swErrorSentAt.set(key, now);
+  swErrorReportCount += 1;
+  try {
+    if (!self.clients || typeof self.clients.matchAll !== "function") return;
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      if (typeof client.postMessage === "function") {
+        client.postMessage({ type: "SW_ERROR", kind, path });
+      }
+    }
+  } catch {
+    // Ignore client messaging failures.
+  }
+}
+
+function isCacheableBasicOk(response) {
+  return Boolean(response && response.ok && (response.status === undefined || response.status === 200) && response.type === "basic");
+}
+
+function safeCachePut(cache, key, response, event, afterWrite) {
+  if (!isCacheableBasicOk(response)) return;
+  let copy;
+  try { copy = response.clone(); } catch { return; }
+  const write = Promise.resolve(cache.put(key, copy))
+    .then(() => (afterWrite ? afterWrite() : undefined))
+    .catch(() => undefined);
+  if (event && typeof event.waitUntil === "function") event.waitUntil(write);
+}
+
+function networkErrorResponse() {
+  return typeof Response !== "undefined" && typeof Response.error === "function"
+    ? Response.error()
+    : new Response(null, { status: 503 });
+}
 
 function isAppShellPath(pathname) {
   const parts = pathname.split("/");
@@ -49,15 +106,67 @@ async function trimStaticCache(cache) {
   }
 }
 
-async function fetchAndCacheShell(cache) {
+async function fetchAndCacheShell(cache, event) {
   const fresh = await fetch(new Request(SHELL_KEY, { cache: "no-cache" }));
-  if (fresh.ok && fresh.type === "basic") {
+  if (isCacheableBasicOk(fresh)) {
     const contentType = fresh.headers.get("content-type") || "";
     if (contentType.includes("text/html")) {
-      await cache.put(SHELL_KEY, fresh.clone());
+      safeCachePut(cache, SHELL_KEY, fresh, event);
     }
   }
   return fresh;
+}
+
+async function fetchStaticWithRetry(url, mode, credentials, isAllAborted) {
+  const init = {};
+  if (mode) init.mode = mode;
+  if (credentials) init.credentials = credentials;
+  try {
+    return await fetch(url, init);
+  } catch (firstError) {
+    if (isAllAborted()) throw firstError;
+    await new Promise((resolve) => setTimeout(resolve, STATIC_RETRY_DELAY_MS));
+    if (isAllAborted()) throw firstError;
+    return fetch(url, { ...init, cache: "no-store" });
+  }
+}
+
+async function handleImmutableStatic(request, event) {
+  const cache = await caches.open(STATIC_CACHE);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  if (request.signal && request.signal.aborted) return networkErrorResponse();
+
+  const mode = request.mode === "navigate" ? "same-origin" : (request.mode || "");
+  const credentials = request.credentials || "";
+  const flightKey = `${request.url}|${mode}|${credentials}`;
+  let entry = inFlightStatic.get(flightKey);
+  const isOwner = !entry;
+  if (!entry) {
+    const signals = [request.signal];
+    const isAllAborted = () => signals.length > 0 && signals.every((s) => Boolean(s && s.aborted));
+    entry = {
+      signals,
+      promise: fetchStaticWithRetry(request.url, mode, credentials, isAllAborted)
+        .finally(() => { inFlightStatic.delete(flightKey); }),
+    };
+    inFlightStatic.set(flightKey, entry);
+  } else {
+    entry.signals.push(request.signal);
+  }
+
+  try {
+    const response = await entry.promise;
+    if (isOwner) safeCachePut(cache, request, response, event, () => trimStaticCache(cache));
+    return typeof response.clone === "function" ? response.clone() : response;
+  } catch {
+    const fallback = await cache.match(request);
+    if (fallback) return fallback;
+    if (!(request.signal && request.signal.aborted) && typeof event.waitUntil === "function") {
+      event.waitUntil(reportSwError("static_asset_fetch_failed", request.url));
+    }
+    return networkErrorResponse();
+  }
 }
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -83,16 +192,7 @@ self.addEventListener("fetch", (event) => {
 
   // Never intercept API, auth, or non-shell routes.
   if (isImmutableStaticPath(url.pathname)) {
-    event.respondWith((async () => {
-      const cache = await caches.open(STATIC_CACHE);
-      const cached = await cache.match(request);
-      if (cached) return cached;
-      const response = await fetch(request);
-      if (response.ok && response.type === "basic") {
-        event.waitUntil(cache.put(request, response.clone()).then(() => trimStaticCache(cache)));
-      }
-      return response;
-    })());
+    event.respondWith(handleImmutableStatic(request, event));
     return;
   }
 
@@ -103,19 +203,27 @@ self.addEventListener("fetch", (event) => {
       // now, never the shell an earlier visit cached; the cache stays the offline fallback.
       if (request.cache === "reload" || request.cache === "no-cache") {
         try {
-          return await fetchAndCacheShell(cache);
+          return await fetchAndCacheShell(cache, event);
         } catch {
           const fallback = await cache.match(SHELL_KEY);
           if (fallback) return fallback;
-          throw new Error("Offline and no cached app shell available");
+          if (!(request.signal && request.signal.aborted)) event.waitUntil(reportSwError("shell_navigation_failed", SHELL_KEY));
+          return networkErrorResponse();
         }
       }
       const cached = await cache.match(SHELL_KEY);
       if (cached) {
-        event.waitUntil(fetchAndCacheShell(cache).catch(() => undefined));
+        event.waitUntil(fetchAndCacheShell(cache, event).catch(() => undefined));
         return cached;
       }
-      return fetchAndCacheShell(cache);
+      try {
+        return await fetchAndCacheShell(cache, event);
+      } catch {
+        const fallback = await cache.match(SHELL_KEY);
+        if (fallback) return fallback;
+        if (!(request.signal && request.signal.aborted)) event.waitUntil(reportSwError("shell_navigation_failed", SHELL_KEY));
+        return networkErrorResponse();
+      }
     })());
   }
 });

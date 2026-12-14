@@ -10,12 +10,16 @@ import {
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
 import {
-  isAgentBinding,
   updateComposerInvocationDraft,
-  type ComposerInvocationBinding,
   type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
+import {
+  MARKDOWN_CODE_FENCE_CLOSE_RE,
+  MARKDOWN_CODE_FENCE_OPEN_RE,
+  MARKDOWN_CONTAINER_BLOCK_PREFIX_RE,
+  MARKDOWN_HEADING_BLOCK_PREFIX_RE,
+} from "./working-cursor-state";
 
 /** True when the caret sits inside a code block or inline code mark where `@` / `/` completion must stay closed. */
 export function isLiveBlockCodeSelection(state: EditorState): boolean {
@@ -31,7 +35,11 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
 
 export const LIVE_BLOCK_AUTOCOMMIT_MS = 450;
 export const LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS = 1_500;
+/** Calm settle window while focused inside an edited existing block before waking Agents (`blur`/`shortcut` wakes immediately). */
+export const LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS = 3_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 16;
+/** Coalesce selection-only (arrow-key navigation) live draft broadcasts without delaying typing. */
+export const LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS = 100;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
 export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 120;
 export const LIVE_BLOCK_CRDT_SYNC_WAIT_MS = 2_000;
@@ -327,9 +335,8 @@ export interface ActiveMentionQuery {
   readonly query: string;
 }
 
-const LINE_BLOCK_PREFIX_RE = /^[ \t]{0,3}(?:(?:>[ \t]*)+|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\][ \t]+|(?:[-*+]|\d+[.)])[ \t]+)/u;
-const CODE_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
-const HORIZONTAL_RULE_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:\n|$)/u;
+const BLOCKQUOTE_STEP_RE = /^[ \t]*>[ \t]?/u;
+const HORIZONTAL_RULE_RE = /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:\n|$)/u;
 const BACKSLASH_ESCAPE_RE = /^\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/u;
 
 function scanBalancedDelim(text: string, openIndex: number, openChar: string, closeChar: string): number {
@@ -373,7 +380,7 @@ function skipLeadingBlockSyntax(markdown: string): number {
   let r = 0;
   while (r < markdown.length) {
     const rest = markdown.slice(r);
-    const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+    const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
     if (fenceMatch) {
       r += fenceMatch[0].length;
       break;
@@ -383,9 +390,14 @@ function skipLeadingBlockSyntax(markdown: string): number {
       r += hrMatch[0].length;
       continue;
     }
-    const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
-    if (prefixMatch) {
-      r += prefixMatch[0].length;
+    const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
+    if (headingMatch) {
+      r += headingMatch[0].length;
+      break;
+    }
+    const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
+    if (containerMatch) {
+      r += containerMatch[0].length;
       continue;
     }
     break;
@@ -399,37 +411,91 @@ function walkMarkdownPlainAlignment(
   target: number,
   mode: "plainToMarkdown" | "markdownToPlain",
   inlineOnly = false,
+  recordPlainToMd?: Int32Array,
 ): number {
   const sourceLen = mode === "plainToMarkdown" ? plainText.length : markdown.length;
   const destLen = mode === "plainToMarkdown" ? markdown.length : plainText.length;
   const clamped = Math.max(0, Math.min(target, sourceLen));
-  if (clamped === 0) {
-    return mode === "plainToMarkdown" ? (inlineOnly ? 0 : Math.min(skipLeadingBlockSyntax(markdown), destLen)) : 0;
+  if (!recordPlainToMd) {
+    if (clamped === 0) {
+      return mode === "plainToMarkdown" ? (inlineOnly ? 0 : Math.min(skipLeadingBlockSyntax(markdown), destLen)) : 0;
+    }
+    if (clamped >= sourceLen) return destLen;
   }
-  if (clamped >= sourceLen) return destLen;
 
   let r = 0;
   let v = 0;
   let lineStart = !inlineOnly;
   let fenceChar = "";
   let fenceLen = 0;
+  let fenceIndent = 0;
+  let fenceBlockquoteDepth = 0;
+  let lineBlockquoteDepth = 0;
+  let lineAfterBqStart = 0;
   let inlineCodeTicks = 0;
   let linkDepth = 0;
+  let recordedV = -1;
+
+  const advanceLineBreak = (nextR: number) => {
+    lineStart = true;
+    lineBlockquoteDepth = 0;
+    lineAfterBqStart = nextR;
+  };
+
+  const recordAtCurrentV = () => {
+    if (!recordPlainToMd || v <= recordedV) return;
+    const adjusted = !inlineOnly
+      && lineStart
+      && fenceLen === 0
+      && r < markdown.length
+      && plainText.charCodeAt(v) !== 10
+      ? r + skipLeadingBlockSyntax(markdown.slice(r))
+      : r;
+    const value = Math.max(0, Math.min(adjusted, destLen));
+    for (let k = recordedV + 1; k <= v && k < recordPlainToMd.length; k += 1) {
+      recordPlainToMd[k] = value;
+    }
+    recordedV = v;
+  };
+
+  if (recordPlainToMd) {
+    recordPlainToMd[0] = inlineOnly ? 0 : Math.min(skipLeadingBlockSyntax(markdown), destLen);
+    recordedV = 0;
+  }
 
   while ((mode === "plainToMarkdown" ? v : r) < clamped && r < markdown.length && v < plainText.length) {
+    recordAtCurrentV();
     if (fenceLen > 0) {
       if (!inlineOnly && lineStart) {
-        const rest = markdown.slice(r);
-        const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\n|$)/u.exec(rest);
+        let probe = r;
+        for (let q = 0; q < fenceBlockquoteDepth; q += 1) {
+          const bq = BLOCKQUOTE_STEP_RE.exec(markdown.slice(probe));
+          if (!bq) break;
+          probe += bq[0].length;
+        }
+        const closeMatch = MARKDOWN_CODE_FENCE_CLOSE_RE.exec(markdown.slice(probe));
         if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
-          const skipEnd = r + closeMatch[0].length;
+          const skipEnd = probe + closeMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
           fenceChar = "";
           fenceLen = 0;
-          lineStart = true;
+          fenceIndent = 0;
+          fenceBlockquoteDepth = 0;
+          advanceLineBreak(r);
           continue;
         }
+        let stripped = 0;
+        while (stripped < fenceIndent && probe < markdown.length && markdown.charCodeAt(probe) === 32) {
+          probe += 1;
+          stripped += 1;
+        }
+        if (probe > r) {
+          if (mode === "markdownToPlain" && clamped < probe) break;
+          r = probe;
+        }
+        lineStart = false;
+        continue;
       }
     } else if (inlineCodeTicks > 0) {
       if (markdown.charCodeAt(r) === 96) {
@@ -446,14 +512,16 @@ function walkMarkdownPlainAlignment(
     } else {
       if (!inlineOnly && lineStart) {
         const rest = markdown.slice(r);
-        const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+        const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
         if (fenceMatch) {
           const skipEnd = r + fenceMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          fenceIndent = Math.max(0, r - lineAfterBqStart) + fenceMatch[1]!.length;
+          fenceChar = fenceMatch[2]![0]!;
+          fenceLen = fenceMatch[2]!.length;
+          fenceBlockquoteDepth = lineBlockquoteDepth;
           r = skipEnd;
-          fenceChar = fenceMatch[1]![0]!;
-          fenceLen = fenceMatch[1]!.length;
-          lineStart = true;
+          advanceLineBreak(r);
           continue;
         }
         const hrMatch = HORIZONTAL_RULE_RE.exec(rest);
@@ -461,14 +529,26 @@ function walkMarkdownPlainAlignment(
           const skipEnd = r + hrMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
-          lineStart = true;
+          advanceLineBreak(r);
           continue;
         }
-        const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
-        if (prefixMatch) {
-          const skipEnd = r + prefixMatch[0].length;
+        const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
+        if (headingMatch) {
+          const skipEnd = r + headingMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
+          lineStart = false;
+          continue;
+        }
+        const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
+        if (containerMatch) {
+          const skipEnd = r + containerMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          if (containerMatch[0].trimStart().startsWith(">")) {
+            lineBlockquoteDepth += 1;
+            lineAfterBqStart = r;
+          }
           continue;
         }
       }
@@ -518,6 +598,13 @@ function walkMarkdownPlainAlignment(
           continue;
         }
       }
+      if (ch === "\\" && markdown.charAt(r + 1) === "\n") {
+        const skipEnd = r + 1;
+        if (mode === "markdownToPlain" && clamped < skipEnd) break;
+        r = skipEnd;
+        lineStart = false;
+        continue;
+      }
       if (ch === "\\" && BACKSLASH_ESCAPE_RE.test(markdown.slice(r, r + 2))) {
         r += 1;
         lineStart = false;
@@ -531,16 +618,57 @@ function walkMarkdownPlainAlignment(
     if (mc === pc) {
       r += 1;
       v += 1;
-      lineStart = mc === 10;
+      if (mc === 10) advanceLineBreak(r);
+      else lineStart = false;
+    } else if (
+      fenceLen === 0
+      && inlineCodeTicks === 0
+      && (mc === 42 || mc === 95 || mc === 126)
+    ) {
+      r += 1;
+      lineStart = false;
     } else if ((pc === 10 || pc === 32 || pc === 9) && mc !== pc) {
       v += 1;
     } else {
       r += 1;
-      lineStart = mc === 10;
+      if (mc === 10) advanceLineBreak(r);
+      else lineStart = false;
+    }
+  }
+  if (
+    mode === "plainToMarkdown"
+    && !inlineOnly
+    && lineStart
+    && fenceLen === 0
+    && r < markdown.length
+    && plainText.charCodeAt(v) !== 10
+  ) {
+    r += skipLeadingBlockSyntax(markdown.slice(r));
+  }
+  if (mode === "markdownToPlain" && r < markdown.length && markdown.charCodeAt(r) !== 10) {
+    while (v < plainText.length && plainText.charCodeAt(v) === 10) {
+      v += 1;
     }
   }
   const result = mode === "plainToMarkdown" ? r : v;
-  return Math.max(0, Math.min(result, destLen));
+  const clampedResult = Math.max(0, Math.min(result, destLen));
+  if (recordPlainToMd) {
+    for (let k = recordedV + 1; k < recordPlainToMd.length; k += 1) {
+      recordPlainToMd[k] = k >= plainText.length ? destLen : clampedResult;
+    }
+  }
+  return clampedResult;
+}
+
+function buildPlainToMarkdownTable(markdown: string, plainText: string): Int32Array {
+  const table = new Int32Array(plainText.length + 1);
+  if (plainText.length === 0) {
+    table[0] = 0;
+    return table;
+  }
+  walkMarkdownPlainAlignment(markdown, plainText, plainText.length, "plainToMarkdown", false, table);
+  table[plainText.length] = markdown.length;
+  return table;
 }
 
 /**
@@ -1114,11 +1242,209 @@ export function remapMarkdownOffsetAcrossDiff(
 }
 
 /**
+ * Fast O(lineLen) guard for `LiveBlockEditor` selection changes: returns false
+ * whenever the current collapsed caret cannot possibly activate `@`/`＠`, `/`,
+ * `#`/`＃`, or `[[`/`【【` completion, letting arrow-key navigation bypass full-doc
+ * `markdownCursorOffsetsOf` + `useComposerCompletion().setCursor()` React re-renders.
+ */
+export function textblockMayActivateCompletion(state: EditorState): boolean {
+  const { $from, empty } = state.selection;
+  if (!empty || !$from.parent.isTextblock || $from.parent.type.spec.code) return false;
+  const offset = $from.parentOffset;
+  if (offset <= 0) return false;
+  const before = $from.parent.textBetween(0, offset, undefined, "\uFFFC");
+  // Slash command only triggers at offset 0 of the first block in the document.
+  if ($from.index(0) === 0 && before.startsWith("/")) return true;
+  if (before.includes("@") || before.includes("＠")) return true;
+  if (before.includes("[[") || before.includes("【【")) return true;
+  if (before.includes("#") || before.includes("＃")) return true;
+  return false;
+}
+
+/**
  * Serializes a ProseMirror `pageSchema` document to canonical Markdown and maps
  * ProseMirror `{ from, to, head }` selection positions to strictly valid UTF-16
  * offsets obeying `0 <= caretOffset <= markdown.length` and
  * `0 <= selectionStart <= selectionEnd <= markdown.length`.
  */
+interface CachedTablePair {
+  readonly docTable: DocTableSpan;
+  readonly mdTable: MarkdownTableSpan;
+  readonly prevPmEnd: number;
+  readonly prevMdEnd: number;
+  readonly seg: { readonly start: number; readonly end: number };
+  readonly segPlain: string;
+  readonly segMd: string;
+  segPlainToMd: Int32Array | null;
+}
+
+interface DocCursorIndex {
+  readonly markdown: string;
+  readonly fullPlain: string;
+  fullPlainToMd: Int32Array | null;
+  readonly docTables: readonly DocTableSpan[];
+  readonly mdTables: readonly MarkdownTableSpan[];
+  readonly tablePairs: readonly CachedTablePair[];
+  readonly tableTail: {
+    readonly pmStart: number;
+    readonly mdStart: number;
+    readonly seg: { readonly start: number; readonly end: number };
+    readonly segPlain: string;
+    readonly segMd: string;
+    segPlainToMd: Int32Array | null;
+  } | null;
+  readonly blockStartPos: Int32Array;
+  readonly blockPriorLen: Int32Array;
+  readonly blockHasPriorText: Uint8Array;
+  readonly blockCount: number;
+}
+
+const docCursorIndexCache = new WeakMap<DocNode, DocCursorIndex>();
+
+function getDocCursorIndex(doc: DocNode): DocCursorIndex {
+  const cached = docCursorIndexCache.get(doc);
+  if (cached) return cached;
+  const markdown = editableMarkdownOf(doc);
+  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+  const docTables = findDocTableSpans(doc);
+  const mdTables = docTables.length > 0 ? findMarkdownTableSpans(markdown) : [];
+  let tablePairs: CachedTablePair[] = [];
+  let tableTail: DocCursorIndex["tableTail"] = null;
+  if (docTables.length > 0 && mdTables.length === docTables.length) {
+    tablePairs = pairTableSpans(docTables, mdTables).map(({ docTable, mdTable, prevPmEnd, prevMdEnd }) => {
+      const seg = trimSegmentNewlines(markdown, prevMdEnd, mdTable.mdStart);
+      const segPlain = seg.start < seg.end ? doc.textBetween(prevPmEnd, docTable.pmStart, "\n\n", "\n") : "";
+      const segMd = seg.start < seg.end ? markdown.slice(seg.start, seg.end) : "";
+      return { docTable, mdTable, prevPmEnd, prevMdEnd, seg, segPlain, segMd, segPlainToMd: null };
+    });
+    const tail = tailSegmentAfterTables(docTables, mdTables, markdown);
+    tableTail = {
+      pmStart: tail.pmStart,
+      mdStart: tail.mdStart,
+      seg: tail.seg,
+      segPlain: tail.seg.start < tail.seg.end ? doc.textBetween(tail.pmStart, doc.content.size, "\n\n", "\n") : "",
+      segMd: tail.seg.start < tail.seg.end ? markdown.slice(tail.seg.start, tail.seg.end) : "",
+      segPlainToMd: null,
+    };
+  }
+  const blockCount = doc.childCount;
+  const blockStartPos = new Int32Array(blockCount);
+  const blockPriorLen = new Int32Array(blockCount);
+  const blockHasPriorText = new Uint8Array(blockCount);
+  let pos = 0;
+  let plainLen = 0;
+  let hasText = false;
+  for (let i = 0; i < blockCount; i += 1) {
+    const child = doc.child(i);
+    blockStartPos[i] = pos;
+    blockPriorLen[i] = plainLen;
+    blockHasPriorText[i] = hasText ? 1 : 0;
+    const text = child.textBetween(0, child.content.size, "\n\n", "\n");
+    if (text.length > 0) {
+      if (hasText) plainLen += 2;
+      plainLen += text.length;
+      hasText = true;
+    }
+    pos += child.nodeSize;
+  }
+  const index: DocCursorIndex = {
+    markdown,
+    fullPlain,
+    fullPlainToMd: null,
+    docTables,
+    mdTables,
+    tablePairs,
+    tableTail,
+    blockStartPos,
+    blockPriorLen,
+    blockHasPriorText,
+    blockCount,
+  };
+  docCursorIndexCache.set(doc, index);
+  return index;
+}
+
+function fastPlainOffsetAt(doc: DocNode, index: DocCursorIndex, pos: number): number {
+  if (pos <= 0 || index.blockCount === 0) return 0;
+  if (pos >= doc.content.size) return index.fullPlain.length;
+  // Binary search the top-level block containing `pos`.
+  let lo = 0;
+  let hi = index.blockCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    if (index.blockStartPos[mid]! <= pos) lo = mid;
+    else hi = mid - 1;
+  }
+  const blockPos = index.blockStartPos[lo]!;
+  const block = doc.child(lo);
+  if (pos <= blockPos) return index.blockPriorLen[lo]!;
+  const inner = Math.min(pos - blockPos - 1, block.content.size);
+  if (inner <= 0) return index.blockPriorLen[lo]!;
+  const localText = block.textBetween(0, inner, "\n\n", "\n");
+  if (localText.length === 0) return index.blockPriorLen[lo]!;
+  return index.blockPriorLen[lo]! + (index.blockHasPriorText[lo] ? 2 : 0) + localText.length;
+}
+
+function fastPlainOffsetBetween(doc: DocNode, index: DocCursorIndex, startPos: number, endPos: number): number {
+  if (endPos <= startPos) return 0;
+  const absStart = fastPlainOffsetAt(doc, index, startPos);
+  const absEnd = fastPlainOffsetAt(doc, index, endPos);
+  if (absStart === 0) return absEnd;
+  return doc.textBetween(startPos, endPos, "\n\n", "\n").length;
+}
+
+function mapDocPosWithCachedTablesToMarkdown(
+  doc: DocNode,
+  index: DocCursorIndex,
+  pos: number,
+): number {
+  const { markdown, tablePairs, tableTail } = index;
+  // Binary search first table whose `pmEnd >= pos`.
+  let lo = 0;
+  let hi = tablePairs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tablePairs[mid]!.docTable.pmEnd < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < tablePairs.length) {
+    const pair = tablePairs[lo]!;
+    const { docTable: dt, mdTable: mt, prevPmEnd, seg, segPlain, segMd } = pair;
+    if (pos < dt.pmStart) {
+      if (seg.start >= seg.end) return seg.start;
+      const segPlainPos = fastPlainOffsetBetween(doc, index, prevPmEnd, pos);
+      if (!pair.segPlainToMd) pair.segPlainToMd = buildPlainToMarkdownTable(segMd, segPlain);
+      const clamped = Math.max(0, Math.min(segPlainPos, segPlain.length));
+      return seg.start + pair.segPlainToMd[clamped]!;
+    }
+    for (let r = 0; r < dt.rows.length; r += 1) {
+      const dRow = dt.rows[r]!;
+      const mRow = mt.rows[r];
+      if (!mRow) continue;
+      for (let c = 0; c < dRow.length; c += 1) {
+        const dCell = dRow[c]!;
+        const mCell = mRow.cells[c];
+        if (!mCell) continue;
+        if (pos <= dCell.contentEnd) {
+          const clampedPos = Math.max(dCell.contentStart, Math.min(pos, dCell.contentEnd));
+          const cellPlain = dCell.node.textBetween(0, dCell.node.content.size, "\n", "\n");
+          const localPlainOffset = dCell.node.textBetween(0, clampedPos - dCell.contentStart, "\n", "\n").length;
+          const cellMd = markdown.slice(mCell.contentStart, mCell.contentEnd);
+          return mCell.contentStart + walkMarkdownPlainAlignment(cellMd, cellPlain, localPlainOffset, "plainToMarkdown", true);
+        }
+      }
+    }
+    return mt.mdEnd;
+  }
+  if (!tableTail || tableTail.seg.start >= tableTail.seg.end) {
+    return Math.min(tableTail?.mdStart ?? markdown.length, markdown.length);
+  }
+  const segPlainPos = fastPlainOffsetBetween(doc, index, tableTail.pmStart, pos);
+  if (!tableTail.segPlainToMd) tableTail.segPlainToMd = buildPlainToMarkdownTable(tableTail.segMd, tableTail.segPlain);
+  const clamped = Math.max(0, Math.min(segPlainPos, tableTail.segPlain.length));
+  return tableTail.seg.start + tableTail.segPlainToMd[clamped]!;
+}
+
 const cursorOffsetsCacheByDoc = new WeakMap<DocNode, {
   readonly from: number;
   readonly to: number;
@@ -1145,44 +1471,42 @@ export function markdownCursorOffsetsOf(
     return cached.result;
   }
 
-  const markdown = editableMarkdownOf(doc);
+  const index = getDocCursorIndex(doc);
+  const { markdown, fullPlain } = index;
   let result: MarkdownCursorOffsets;
 
-  const docTables = findDocTableSpans(doc);
-  if (docTables.length > 0) {
-    const mdTables = findMarkdownTableSpans(markdown);
-    if (mdTables.length === docTables.length) {
-      const mappedStart = mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeFrom);
-      const mappedEnd = safeTo === safeFrom
-        ? mappedStart
-        : Math.max(mappedStart, mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeTo));
-      const mappedHead = safeHead === safeFrom
-        ? mappedStart
-        : safeHead === safeTo
-          ? mappedEnd
-          : mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeHead);
-      result = {
-        markdown,
-        caretOffset: Math.max(0, Math.min(mappedHead, markdown.length)),
-        selectionStart: Math.max(0, Math.min(mappedStart, markdown.length)),
-        selectionEnd: Math.max(Math.min(mappedStart, markdown.length), Math.min(mappedEnd, markdown.length)),
-      };
-      cursorOffsetsCacheByDoc.set(doc, { from: safeFrom, to: safeTo, head: safeHead, result });
-      return result;
-    }
+  if (index.tablePairs.length > 0) {
+    const mappedStart = mapDocPosWithCachedTablesToMarkdown(doc, index, safeFrom);
+    const mappedEnd = safeTo === safeFrom
+      ? mappedStart
+      : Math.max(mappedStart, mapDocPosWithCachedTablesToMarkdown(doc, index, safeTo));
+    const mappedHead = safeHead === safeFrom
+      ? mappedStart
+      : safeHead === safeTo
+        ? mappedEnd
+        : mapDocPosWithCachedTablesToMarkdown(doc, index, safeHead);
+    result = {
+      markdown,
+      caretOffset: Math.max(0, Math.min(mappedHead, markdown.length)),
+      selectionStart: Math.max(0, Math.min(mappedStart, markdown.length)),
+      selectionEnd: Math.max(Math.min(mappedStart, markdown.length), Math.min(mappedEnd, markdown.length)),
+    };
+    cursorOffsetsCacheByDoc.set(doc, { from: safeFrom, to: safeTo, head: safeHead, result });
+    return result;
   }
 
-  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
-  const plainStart = doc.textBetween(0, safeFrom, "\n\n", "\n").length;
-  const mappedStart = mapPlainOffsetToMarkdown(markdown, fullPlain, plainStart);
+  if (!index.fullPlainToMd) index.fullPlainToMd = buildPlainToMarkdownTable(markdown, fullPlain);
+  const fullTable = index.fullPlainToMd;
+  const plainStart = fastPlainOffsetAt(doc, index, safeFrom);
+  const mappedStart = fullTable[Math.max(0, Math.min(plainStart, fullPlain.length))]!;
   const mappedEnd = safeTo === safeFrom
     ? mappedStart
-    : Math.max(mappedStart, mapPlainOffsetToMarkdown(markdown, fullPlain, doc.textBetween(0, safeTo, "\n\n", "\n").length));
+    : Math.max(mappedStart, fullTable[Math.max(0, Math.min(fastPlainOffsetAt(doc, index, safeTo), fullPlain.length))]!);
   const mappedHead = safeHead === safeFrom
     ? mappedStart
     : safeHead === safeTo
       ? mappedEnd
-      : mapPlainOffsetToMarkdown(markdown, fullPlain, doc.textBetween(0, safeHead, "\n\n", "\n").length);
+      : fullTable[Math.max(0, Math.min(fastPlainOffsetAt(doc, index, safeHead), fullPlain.length))]!;
 
   result = {
     markdown,
@@ -1262,28 +1586,18 @@ export function planReferenceBindingRewrites(
   const matchedRefs: ReferenceBindingRewrite[] = [];
   let cursor = 0;
   let canonical = "";
-  const shiftedAgentBindings: ComposerInvocationBinding[] = [];
 
   for (const binding of aligned.bindings) {
     if (binding.start < cursor || markdown.slice(binding.start, binding.end) !== binding.text) continue;
     canonical += markdown.slice(cursor, binding.start);
     cursor = binding.end;
-    if (isAgentBinding(binding)) {
-      shiftedAgentBindings.push({
-        ...structuredClone(binding),
-        start: canonical.length,
-        end: canonical.length + binding.text.length,
-      });
-      canonical += binding.text;
-    } else {
-      matchedRefs.push({
-        start: binding.start,
-        end: binding.end,
-        text: binding.text,
-        reference: binding.reference,
-      });
-      canonical += binding.reference;
-    }
+    matchedRefs.push({
+      start: binding.start,
+      end: binding.end,
+      text: binding.text,
+      reference: binding.reference,
+    });
+    canonical += binding.reference;
   }
   canonical += markdown.slice(cursor);
 
@@ -1293,9 +1607,7 @@ export function planReferenceBindingRewrites(
   return {
     rewritesDescending: [...matchedRefs].sort((a, b) => b.start - a.start),
     canonicalMarkdown: canonical,
-    nextDraft: shiftedAgentBindings.length > 0
-      ? { body: canonical, bindings: shiftedAgentBindings }
-      : undefined,
+    nextDraft: undefined,
   };
 }
 

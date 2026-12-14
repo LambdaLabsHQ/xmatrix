@@ -42,11 +42,92 @@ export function cliPathCandidates(options: CliPathOptions): string[] {
   ].filter(Boolean) as string[];
 }
 
+function isExistingDir(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function parseSemverKey(name: string): readonly [number, number, number, number] | null {
+  const trimmed = name.startsWith("v") ? name.slice(1) : name;
+  const dash = trimmed.indexOf("-");
+  const core = dash === -1 ? trimmed : trimmed.slice(0, dash);
+  const parts = core.split(".");
+  const major = Number(parts[0]);
+  if (!Number.isInteger(major) || major < 0 || !parts[0]) return null;
+  const minor = parts[1] && /^\d+$/u.test(parts[1]) ? Number(parts[1]) : 0;
+  const patch = parts[2] && /^\d+$/u.test(parts[2]) ? Number(parts[2]) : 0;
+  return [major, minor, patch, dash === -1 ? 1 : 0];
+}
+
+function sortedVersionSubdirs(root: string, pathApi: typeof path.posix | typeof path.win32): string[] {
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, full: pathApi.join(root, entry.name), key: parseSemverKey(entry.name) }))
+      .sort((left, right) => {
+        if (left.key && right.key) {
+          for (let i = 0; i < 4; i += 1) {
+            if (right.key[i]! !== left.key[i]!) return right.key[i]! - left.key[i]!;
+          }
+        } else if (left.key || right.key) {
+          return left.key ? -1 : 1;
+        }
+        return right.name.localeCompare(left.name);
+      })
+      .slice(0, 8)
+      .map((entry) => entry.full);
+  } catch {
+    return [];
+  }
+}
+
+function discoveredToolchainBinPaths(options: CliPathOptions): string[] {
+  const platform = options.platform || process.platform;
+  const pathApi = platformPath(platform);
+  const candidates: string[] = [];
+  if (platform === "win32") {
+    candidates.push(
+      pathApi.join(options.homeDir, ".volta", "bin"),
+      pathApi.join(options.homeDir, ".bun", "bin"),
+    );
+  } else {
+    candidates.push(
+      pathApi.join(options.homeDir, ".volta", "bin"),
+      pathApi.join(options.homeDir, ".local", "share", "mise", "shims"),
+      pathApi.join(options.homeDir, ".asdf", "shims"),
+      pathApi.join(options.homeDir, ".nodenv", "shims"),
+      pathApi.join(options.homeDir, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+      pathApi.join(options.homeDir, ".local", "share", "fnm", "aliases", "default", "bin"),
+      pathApi.join(options.homeDir, ".fnm", "aliases", "default", "bin"),
+      pathApi.join(options.homeDir, ".nvm", "current", "bin"),
+      ...sortedVersionSubdirs(pathApi.join(options.homeDir, ".nvm", "versions", "node"), pathApi)
+        .map((dir) => pathApi.join(dir, "bin")),
+      pathApi.join(options.homeDir, "n", "bin"),
+      pathApi.join(options.homeDir, ".npm-global", "bin"),
+      pathApi.join(options.homeDir, ".npm-packages", "bin"),
+      pathApi.join(options.homeDir, "Library", "pnpm"),
+      pathApi.join(options.homeDir, ".local", "share", "pnpm"),
+      pathApi.join(options.homeDir, ".bun", "bin"),
+      pathApi.join(options.homeDir, ".yarn", "bin"),
+      "/opt/homebrew/opt/node/bin",
+      "/usr/local/opt/node/bin",
+      "/opt/homebrew/sbin",
+      "/opt/local/bin",
+      pathApi.join(options.homeDir, ".nix-profile", "bin"),
+    );
+  }
+  return candidates.filter(isExistingDir);
+}
+
 export function defaultUserBinPaths(options: CliPathOptions): string[] {
   const platform = options.platform || process.platform;
   const pathApi = platformPath(platform);
   return [
     pathApi.join(options.homeDir, ".cargo", "bin"),
+    ...discoveredToolchainBinPaths(options),
     "/opt/homebrew/bin",
     "/usr/local/bin",
     pathApi.join(options.homeDir, ".local", "bin"),

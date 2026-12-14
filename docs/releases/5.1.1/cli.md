@@ -1,0 +1,1 @@
+- **Aligned `5.1.1` CLI bundle.** Ships alongside Desktop `5.1.1` with all `5.1.0` daemon continuity, settlement, and protocol updates, keeping Desktop-bundled and standalone CLI versions in lockstep.

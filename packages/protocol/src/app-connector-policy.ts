@@ -13,10 +13,18 @@ export function connectorPermission(value: unknown): ConnectorPermission | undef
 }
 
 /**
- * The X actions a durable executor runs after their request is consumed: an
- * upload, and an upload followed by its post. Both outlast one HTTP request,
- * and neither is ever sent twice.
+ * The X actions a durable executor runs after their request is consumed:
+ * media uploads, one-step media posts, multi-post threads, and Articles.
+ * Each may span multiple provider requests and is never sent twice.
  */
-export const X_DURABLE_ACTIONS = ["upload_video", "publish_video"] as const;
+export const X_DURABLE_ACTIONS = [
+  "upload_video",
+  "publish_video",
+  "upload_media",
+  "publish_media",
+  "thread",
+  "draft_article",
+  "publish_article",
+] as const;
 export const isXDurableAction = (providerId: string, actionId: string): boolean =>
   providerId === "x" && (X_DURABLE_ACTIONS as readonly string[]).includes(actionId);

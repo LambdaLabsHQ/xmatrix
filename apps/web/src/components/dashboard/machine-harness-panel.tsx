@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HARNESS_ACTION_SETTLE_MS, harnessCommandLabel, harnessTooOld, type AgentPreset, type HarnessAction, type HarnessActionStatus, type SerializedMachineDaemon } from "@xmatrix/protocol";
+import { HARNESS_ACTION_SETTLE_MS, harnessCommandLabel, harnessTooOld, type AgentPreset, type HarnessAction, type HarnessActionStatus, type HarnessCommand, type SerializedMachineDaemon } from "@xmatrix/protocol";
 import { Button } from "@/components/ui/button";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
@@ -143,12 +144,15 @@ export function MachineHarnessPanel({ daemon, token, spaceId, agentOn, onOpenAge
   onOperation?: (doing: string | null) => void;
 }) {
   const { user } = useAuth();
+  const paneActive = useAnimationActivity();
   const [notice, setNotice] = useState<string | null>(null);
   const userId = user?.id ?? "anonymous";
   const daemonKey = useMemo(() => xmatrixQueryKeys.domain({ userId }, "machine-daemons", []), [userId]);
   const daemons = useQuery({ queryKey: daemonKey,
-    queryFn: ({ signal }) => fetchMachineDaemons(token!, signal), enabled: Boolean(token && daemon),
-    staleTime: 15_000, refetchInterval: 15_000, refetchIntervalInBackground: false });
+    queryFn: ({ signal }) => fetchMachineDaemons(token!, signal), enabled: Boolean(token && daemon && paneActive),
+    staleTime: 15_000,
+    refetchInterval: () => paneActive && (typeof document === "undefined" || !document.hidden) ? 15_000 : false,
+    refetchIntervalInBackground: false });
   const current = daemons.data ? daemons.data.find((item) => item.id === daemon?.id) : daemon;
   const state = machineHarnessState(current, user?.id);
   const context = { token, userId, daemonKey, current, canManage: state.canManage, onNotice: setNotice };
@@ -252,6 +256,10 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
   const install = state.recipePlatform && preset.management?.install[state.recipePlatform];
   const update = state.recipePlatform && preset.management?.update[state.recipePlatform];
   const uninstall = installed && state.recipePlatform && preset.management?.uninstall[state.recipePlatform];
+  // The daemon chooses native or npm management for Codex. Its fallback recipe can misstate the action.
+  const actionTitle = (action: "install" | "update" | "uninstall", recipe: HarnessCommand) =>
+    preset.id === "codex" ? `${HARNESS_ACTION_LABELS[action]} Codex ${action === "uninstall" ? "from" : "on"} this machine`
+      : harnessCommandLabel(recipe);
   const autoSupported = harnessAutoUpdateSupported(preset);
   const autoState = item?.autoUpdate ?? "unknown";
   const cursorUpdateBlocked = preset.id === "cursor" && installed && !state.cursorUpdateReady;
@@ -278,14 +286,17 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
   const showOperation = Boolean(operation && (operation.requestedHere || busy || open || !installed
     || described?.tone === "error" || described?.tone === "warning"));
   const on = spacePending ? spacePending.on : spaceSwitch?.on;
-  const line = !installed ? (item?.probeStatus === "unsupported" ? "Not available on this machine" : null)
+  const line = !installed
+    ? (item?.probeStatus === "unsupported" ? "Not available on this machine"
+      : agent ? "Not installed on this machine" : null)
     : tooOld ? `Too old for xMatrix, which needs ${tooOld.minimumVersion} or later`
       : signedOut ? "Not signed in"
         : spaceSwitch && !on ? "Off in this Space"
         : agent ? agent.line
           // The Space asked for it and its owner has not answered: that answer is not this switch.
           : spaceSwitches.owner && spaceSwitches.ready && !spaceSwitch ? "Sharing request pending" : "Installed";
-  const attention = Boolean(tooOld) || signedOut || (installed && (spaceSwitch ? Boolean(on) : true) && agent?.state === "attention");
+  const attention = Boolean(tooOld) || signedOut || (!installed && Boolean(agent))
+    || (installed && (spaceSwitch ? Boolean(on) : true) && agent?.state === "attention");
   const name = <span className="truncate font-semibold">{preset.displayName}</span>;
   return <li data-testid="harness-row" data-harness={preset.id} className={cn("text-sm", single ? "py-0.5" : "py-2.5")}>
     <div className="flex min-w-0 items-center gap-3">
@@ -303,9 +314,9 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
           label={agent.usage.map((reading) => reading.detail).join(", ")} /></span>}
       {!installed && item?.probeStatus !== "unsupported" && <Button size="sm" variant="outline"
         disabled={!state.canManage || busy || !item || !install}
-        title={install ? harnessCommandLabel(install) : undefined} onClick={() => act("install")}>Install</Button>}
+        title={install ? actionTitle("install", install) : undefined} onClick={() => act("install")}>Install</Button>}
       {tooOld && <Button size="sm" variant="outline" disabled={!state.canManage || busy || cursorUpdateBlocked || !update}
-        title={update ? harnessCommandLabel(update) : undefined} onClick={() => act("update")}>Update</Button>}
+        title={update ? actionTitle("update", update) : undefined} onClick={() => act("update")}>Update</Button>}
       {spaceSwitch && <span className="inline-flex shrink-0 items-center" title={on ? "Turning it off stops its running work" : "Let it take work in this Space"}>
         <Switch checked={Boolean(on)} disabled={Boolean(spaceSwitches.pending)}
           label={`Enabled: ${preset.displayName}`} onChange={(next) => void spaceSwitches.set(preset, next)} />
@@ -337,9 +348,9 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
           <span className="[overflow-wrap:anywhere]">{item?.version ?? "Installed"}</span>
           {updateAvailable && <span className="text-muted-foreground">{item!.latestVersion} available</span>}
           <Button size="xs" variant="outline" disabled={!state.canManage || busy || cursorUpdateBlocked || !update}
-            title={update ? harnessCommandLabel(update) : undefined} onClick={() => act("update")}>Update</Button>
+            title={update ? actionTitle("update", update) : undefined} onClick={() => act("update")}>Update</Button>
           {uninstall && <Button size="xs" variant={armed ? "destructive" : "ghost"} disabled={!state.canManage || busy || !state.uninstallReady}
-            title={harnessCommandLabel(uninstall)} onBlur={() => setArmed(false)}
+            title={actionTitle("uninstall", uninstall)} onBlur={() => setArmed(false)}
             onClick={() => armed ? act("uninstall") : setArmed(true)}>
             {armed ? "Confirm uninstall" : "Uninstall"}</Button>}
         </div>

@@ -70,6 +70,8 @@ export interface ConnectorActionContext {
   credentials: Readonly<Record<string, string>>;
   /** True when this Hub requests Google Play's Cloud Storage read scope (`devstorage.read_only`) on OAuth connect. */
   googlePlayStorageScope?: boolean;
+  /** Builds this Space's authenticated GCP Monitoring webhook ingress URL at execution time without exposing secrets in command parameters. */
+  gcpWebhookIngressUrl?: () => string;
   /** The relay this provider's calls go through, when the deployment configures one. */
   egress?: ProviderEgress;
   /** Meters the operator-paid upstream calls (Composio) this action makes, to its Space. */
@@ -169,10 +171,16 @@ export interface ConnectorEvent {
   eventId: string;
   /**
    * Optional stable entity key for stateful external facts (e.g. Vercel deployment id,
-   * Sentry issue id, Stripe object id, App Store Connect commerce resource). When set,
-   * Channel delivery updates one fact block in place instead of appending a new log row.
+   * Sentry issue id, Stripe object id, GitHub release id, App Store Connect commerce resource).
+   * When set, Channel delivery updates one fact block in place instead of appending a new log row.
    */
   factKey?: string;
+  /**
+   * Optional monotonic lifecycle rank paired with `factKey` (e.g. created=10,
+   * prereleased=20, published=30). Out-of-order stale webhook deliveries with a
+   * lower rank never overwrite a newer state.
+   */
+  factRank?: number;
   /** Lower-case source ref a Channel subscribes to, e.g. `webhook:deploys`. */
   sourceRef: string;
   /** One of the manifest's `events.features` ids. */
@@ -183,9 +191,11 @@ export interface ConnectorEvent {
   body: string;
   /** The same message in another language a Space can choose; a Space set to it gets this instead of `body`. */
   localizedBody?: { zh?: string };
-  /** What the Web draws in place of `body` (EVENT_CARD_METADATA_KEY); `body` stays what Agents, search and notifications read. */
-  card?: EventCard;
+  /** What the Web draws in place of `body` (EVENT_CARD_METADATA_KEY); required on every ConnectorEvent so inbound bypasses are unrepresentable. `body` stays what Agents, search and notifications read. */
+  card: EventCard;
   url?: string;
+  /** Optional structured payload fields forwarded to Norn `Events` streams. */
+  data?: Record<string, unknown>;
   /**
    * The provider object the event is about, for a provider whose one delivery
    * serves several connections that may each read different things (Linear):

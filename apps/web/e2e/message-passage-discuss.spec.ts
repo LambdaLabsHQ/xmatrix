@@ -1,3 +1,4 @@
+import { dragSelectSnippet } from "./drag-select-snippet";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -410,23 +411,8 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   await expect(secondPara).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
-  await secondPara.evaluate((p) => {
-    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const idx = node.textContent?.indexOf("same line") ?? -1;
-      if (idx < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, idx + "same line".length);
-      document.getSelection()!.removeAllRanges();
-      document.getSelection()!.addRange(range);
-      return;
-    }
-  });
-  await secondPara.dispatchEvent("mouseup");
-
-  // Unified PaperPopover selection toolbar shows Comment button.
-  const popover = page.getByTestId("reduction-selection-popover");
+  await dragSelectSnippet(secondPara, "same line");
+  const popover = page.getByTestId("live-block-selection-menu");
   await expect(popover).toBeVisible();
   await expect(popover.locator("[data-action='start-reduction-request']")).toContainText("Comment");
   await popover.locator("[data-action='start-reduction-request']").click();
@@ -456,9 +442,9 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(cardBox!.y).toBeGreaterThanOrEqual(p2Box!.y + p2Box!.height - 4);
   expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(p3Box!.y + 4);
 
-  // Enter edit mode on the third paragraph: the embedded comment card stays always visible between paragraph 2 and 3.
+  // Focusing the third paragraph keeps the card between paragraphs 2 and 3.
   await thirdPara.click();
-  const editor = page.locator('[data-live-block-editor="edit"]').first();
+  const editor = page.locator('[id="message:m-dup"] [data-live-block-editor="edit"][data-live-block-focused="true"]');
   await expect(editor).toBeVisible();
   const editCard = editor.locator("[data-comment-card-id='c-second']");
   await expect(editCard).toBeVisible();
@@ -471,9 +457,10 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(editCardBox!.y).toBeGreaterThanOrEqual(editP2Box!.y + editP2Box!.height - 4);
   expect(editCardBox!.y + editCardBox!.height).toBeLessThanOrEqual(editP3Box!.y + 4);
 
-  // Exit edit mode by clicking outside: the embedded card remains always visible in read mode without clicking any pin.
+  // A persistent editor stays mounted on blur. The comment stays visible.
   await page.locator(".app-message-timeline").click({ position: { x: 8, y: 8 } });
   await expect(editor).toHaveCount(0);
+  await expect(page.locator('[id="message:m-dup"] [data-live-block-editor="edit"]')).toBeVisible();
   await expect(card).toBeVisible();
 
   // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
@@ -513,6 +500,8 @@ test("unified Comment toolbar anchors repeated passages with links across read a
 });
 
 test("optimistic inline comment and reply stay hosted in place with zero jump to message bottom while POST is in flight", async ({ page }) => {
+  // Keep the quoted list item wrapped so the card has to split a visual line.
+  await page.setViewportSize({ width: 1150, height: 900 });
   const targetBody = [
     "1. 第一条背景说明，保证列表有足够高度。",
     "2. 这里的 `card.tsx` 单文件里塞了 4 套卡片变体（新旧两套 composer + thread + 兜底），可以合并成一套统一组件。",
@@ -574,22 +563,8 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   const initialNextBox = await nextMsg.boundingBox();
   expect(initialNextBox).toBeTruthy();
 
-  await item2.evaluate((li, q) => {
-    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const idx = node.textContent?.indexOf(q) ?? -1;
-      if (idx < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, idx + q.length);
-      document.getSelection()!.removeAllRanges();
-      document.getSelection()!.addRange(range);
-      return;
-    }
-  }, quote);
-  await item2.dispatchEvent("mouseup");
-
-  const popover = page.getByTestId("reduction-selection-popover");
+  await dragSelectSnippet(item2, quote);
+  const popover = page.getByTestId("live-block-selection-menu");
   await expect(popover).toBeVisible();
   await popover.locator("[data-action='start-reduction-request']").click();
 
@@ -777,6 +752,8 @@ test("child-block inline comment replies stay in chronological order across inve
   // Existing entries must render in true chronological order: m5 -> m6 -> m7 (never inverted m5 -> m7 -> m6).
   const entryIds = async () =>
     card.locator("[data-comment-entry-id]").evaluateAll((els) => els.map((el) => el.getAttribute("data-comment-entry-id")));
+  await expect.poll(entryIds).toEqual(["m6", "m7"]);
+  await card.locator("[data-action='expand-comment-thread']").click();
   await expect.poll(entryIds).toEqual(["m5", "m6", "m7"]);
 
   // Type a follow-up reply and submit while POST is held: input clears immediately,
@@ -805,6 +782,8 @@ test("child-block inline comment replies stay in chronological order across inve
 });
 
 test("multi-line paragraph inline comment attaches directly below the highlighted visual line with horizontal anchor alignment and upward pointer", async ({ page }) => {
+  // Keep room for a visibly indented comment even with classic scrollbars.
+  await page.setViewportSize({ width: 1440, height: 900 });
   const quote = "前端状态机";
   const body = "已定位到 `apps/web/src/components/dashboard/workspace-message-timeline.tsx:1796` 的 `Loading` `earlier messages...` 渲染与加载逻辑。当前正在深入排查通道前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长阻塞的根因，并在验证修复方案后补充完整回归测试以确保不同桌面字体和视口宽度下都能稳定折行出后续行。";
   const quoteStart = body.indexOf(quote);
@@ -1100,4 +1079,118 @@ test("backtick page reference chip, underscore emphasis, and cross-bullet select
   ]);
   expect(composerBox && updatedTailBox).toBeTruthy();
   expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(updatedTailBox!.y + 4);
+});
+
+test("clicking image attachments and inline attachment:<n> pictures inside comments opens the gallery lightbox", async ({ page }) => {
+  const sampleDataUrl = "data:image/svg+xml;base64," + Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#1d4ed8"/><text x="20" y="100" fill="#ffffff" font-size="24">Shot</text></svg>`,
+  ).toString("base64");
+  const targetBody = "这是打包插件在 Chromium 里的实拍，请核对候选频道列表和输入框对齐。";
+  const quoteText = "候选频道列表";
+  const rangeAttr = `${targetBody.indexOf(quoteText)}:${targetBody.indexOf(quoteText) + quoteText.length}`;
+  const baseMs = Date.parse(E2E_NOW);
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-comment-img-target",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: targetBody,
+    },
+    {
+      messageId: "c-comment-img-root",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-comment-img-target",
+      sentAt: new Date(baseMs + 1000).toISOString(),
+      from: {
+        kind: "agent",
+        label: "codex:4",
+        name: "codex:4",
+        identityId: "agent:codex",
+        agentId: "codex",
+        userId: "e2e-user",
+        email: "",
+      },
+      body: `\`\`\`comment\ntarget: m-comment-img-target\nquote: ${quoteText}\nrange: ${rangeAttr}\n\`\`\`\n这是打包插件在 Chromium 里的实拍。`,
+      attachments: [
+        {
+          id: "att-root-1",
+          kind: "image",
+          name: "comment-shot-1.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+      ],
+    },
+    {
+      messageId: "r-comment-img-reply",
+      channelId: E2E_CHANNEL.id,
+      sequence: 3,
+      parentMessageId: "c-comment-img-root",
+      sentAt: new Date(baseMs + 2000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: "内联图测试：\n\n![inline-shot.svg](attachment:1)",
+      attachments: [
+        {
+          id: "att-inline-1",
+          kind: "image",
+          name: "inline-shot.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+        {
+          id: "att-footer-2",
+          kind: "image",
+          name: "comment-shot-2.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+      ],
+    },
+  ]);
+
+  const card = page.locator("[data-comment-card-id='c-comment-img-root']");
+  await expect(card).toBeVisible();
+
+  // Inline `attachment:1` renders once as a clickable image button (never missing alt text, never duplicated below).
+  await expect(card.locator(".message-picture-missing")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Open inline-shot.svg" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Open comment-shot-1.svg" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Open comment-shot-2.svg" })).toHaveCount(1);
+
+  // Clicking the first comment image opens ImageGalleryLightbox with all 3 comment images, download/copy actions, and prev/next navigation.
+  await card.getByRole("button", { name: "Open comment-shot-1.svg" }).click();
+  const lightbox = page.locator(".app-attachment-lightbox");
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.getByRole("dialog", { name: "comment-shot-1.svg" })).toBeVisible();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("1 / 3");
+  await expect(lightbox.getByRole("link", { name: "Download comment-shot-1.svg" })).toBeVisible();
+  await expect(lightbox.getByRole("button", { name: "Copy comment-shot-1.svg" })).toBeVisible();
+
+  await lightbox.getByRole("button", { name: "Next image" }).click();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("2 / 3");
+  await expect(lightbox.getByRole("dialog", { name: "inline-shot.svg" })).toBeVisible();
+
+  await lightbox.getByRole("button", { name: "Next image" }).click();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("3 / 3");
+  await expect(lightbox.getByRole("dialog", { name: "comment-shot-2.svg" })).toBeVisible();
+
+  // Closing via Escape leaves the comment card intact and never steals focus into the parent editor.
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(page.locator(".ProseMirror:focus")).toHaveCount(0);
+
+  // Clicking the inline attachment image directly opens the lightbox at slide 2 / 3 and closes via the close button.
+  await card.getByRole("button", { name: "Open inline-shot.svg" }).click();
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("2 / 3");
+  await lightbox.getByRole("button", { name: "Close attachment" }).click();
+  await expect(lightbox).toHaveCount(0);
 });

@@ -253,8 +253,12 @@ export function morphDockTabSign(
   if (reducedMotion()) return null;
   const bar = root.querySelector<HTMLElement>(LIVE_TOP_BAR);
   const ghost = root.querySelector<HTMLElement>(".app-dock-tab-slide-outgoing");
+  root.dataset.dockSignMorph = "true";
   const pair = readWoodSignPair(ghost, bar);
-  if (!pair || !pair.changed) return null;
+  if (!pair || !pair.changed) {
+    delete root.dataset.dockSignMorph;
+    return null;
+  }
   const duration = springDuration(slide.span * window.innerWidth, 0);
   const arrivingGlyphs = bar ? Array.from(bar.querySelectorAll<HTMLElement>(".app-mobile-search-icon")) : [];
   const leavingGlyphs = ghost ? Array.from(ghost.querySelectorAll<HTMLElement>(".app-mobile-search-icon")) : [];
@@ -264,7 +268,6 @@ export function morphDockTabSign(
     for (const g of arrivingGlyphs) out.push([g, { opacity: String(Math.max(0, 1 - GLYPH_FADE * (1 - p))) }]);
     return out;
   };
-  root.dataset.dockSignMorph = "true";
   const { animations, cleanup: stopMorph } = animateWoodSignSpring(pair, duration, slide.direction, extraPoses);
   startAfterPaint(animations);
   const cleanup = () => {

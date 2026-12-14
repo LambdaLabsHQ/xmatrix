@@ -3,7 +3,7 @@
 import { useRef, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
-import { preparePoseElements, readWoodSignPair, setUpWoodSign, woodSignPoses, type WoodSignPair } from "./mobile-wood-sign-morph";
+import { preparePoseElements, readWoodSignPair, setUpWoodSign, tearDownWoodSign, woodSignPoses, type WoodSignPair } from "./mobile-wood-sign-morph";
 import { useScreenChangeStore, type ScreenChangeStore } from "./screen-change-store";
 import { SPRING_SAMPLES, springDuration, springOffset } from "./screen-spring";
 import { whenQuiet } from "./start-after-paint";
@@ -57,7 +57,7 @@ function findParts(root: HTMLElement): Parts {
     conversationPaper: all(root, ".app-message-surface > :not(.app-composer, .app-channel-bottom-dock), .app-mobile-pushed-page"),
     band: root.querySelector<HTMLElement>(".app-list-transition-band"),
     sign,
-    leavingGlyphs: all(root, ".app-topbar:not(.app-list-transition-target) :is(.app-mobile-voice-button, .app-mobile-share-button, .app-mobile-collaborators-button, .app-mobile-draft-attach-button, .app-mobile-draft-visibility-button, .app-mobile-channel-more-button)"),
+    leavingGlyphs: all(root, ".app-topbar:not(.app-list-transition-target) :is(.app-mobile-dream-button, .app-mobile-voice-button, .app-mobile-share-button, .app-mobile-collaborators-button, .app-mobile-draft-visibility-button, .app-mobile-channel-more-button)"),
     arrivingGlyphs: target ? all(target, ".app-mobile-search-icon") : [],
     composer: root.querySelector<HTMLElement>(".app-composer"),
     composerParts: all(root, ".app-composer-shell > *"),
@@ -105,6 +105,7 @@ function setUp(parts: Parts) {
 
 function tearDown(parts: Parts) {
   const elements = new Set([...poses(parts, 0).map(([el]) => el), ...parts.conversationPaper]);
+  if (parts.sign) tearDownWoodSign(parts.sign);
   for (const el of elements) {
     for (const prop of ["transition", "will-change", "background", "flex-shrink", "min-width", "width"]) el.style.removeProperty(prop);
   }
@@ -156,7 +157,8 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
       if (!root) return null;
       stageAs(stage);
       const parts = findParts(root);
-      parts.band?.style.setProperty("background", "var(--app-panel-paper, var(--background))");
+      const headBar = Boolean(root.querySelector(".app-topbar.app-mobile-channel-detail-bar.app-mobile-channel-head-bar"));
+      parts.band?.style.setProperty("background", headBar ? "var(--app-mobile-head-paper)" : "var(--app-panel-paper, var(--background))");
       setUp(parts);
       const x = stage === "forward" ? parts.width : 0;
       const track = layTrack(parts);

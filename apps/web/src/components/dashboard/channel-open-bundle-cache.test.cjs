@@ -4,10 +4,14 @@ const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyChannelOpenBundleToCaches,
+  hasMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
+  pageReferenceSummaryQueryKey,
   readBundledAgentLaunches,
   readBundledPageEdits,
 } = require("./channel-open-bundle-cache.ts");
+const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
+const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 
 test("applyChannelOpenBundleToCaches hydrates sidecar caches and serves covered launch/page-edit reads", () => {
   const queryClient = new QueryClient();
@@ -72,4 +76,131 @@ test("applyChannelOpenBundleToCaches hydrates sidecar caches and serves covered 
   invalidateChannelOpenBundleSidecars(queryClient, "user-1", "ch-1");
   assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m1"]), undefined);
   assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"]), undefined);
+});
+
+test("applyChannelOpenBundleToCaches hydrates Memory/Diff/Summary/PrivateConnector caches and merges adjacent regions", () => {
+  const queryClient = new QueryClient();
+  const embedPageId = "11111111-1111-1111-1111-111111111111";
+  const chipPageId = "22222222-2222-2222-2222-222222222222";
+  const missingPageId = "33333333-3333-3333-3333-333333333333";
+  const pageDocV2 = {
+    pageId: embedPageId,
+    spaceId: "sp-1",
+    title: "Architecture",
+    headRevision: 2,
+    body: "# Architecture\n\n## Section\n\nUpdated body.",
+    canEdit: true,
+  };
+  const pageDocV1 = {
+    pageId: embedPageId,
+    spaceId: "sp-1",
+    title: "Architecture",
+    headRevision: 1,
+    body: "# Architecture\n\n## Section\n\nOld body.",
+    canEdit: true,
+  };
+
+  // Region 1: initial tail (messages m10, m11)
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    memoryCursorTrail: [{ pageId: embedPageId, blockId: "section", verb: "editing" }],
+    linkedPages: [{ pageId: embedPageId, blockId: "section", source: "edit" }],
+    pageSummaries: {
+      [chipPageId]: { pageId: chipPageId, title: "Spec Chip", headRevision: 4, sections: { intro: "Intro" } },
+    },
+    pageDocuments: { [embedPageId]: pageDocV2 },
+    pageRevisions: { [`${embedPageId}:1`]: pageDocV1 },
+    privateConnectorResults: {
+      m11: { status: "ok", detail: "Secret payload" },
+    },
+    agentLaunches: {
+      sourceMessageIds: ["m10", "m11"],
+      page: { launches: [{ launchId: "l10", sourceMessageId: "m10" }], hasMore: false },
+    },
+    pageEdits: {
+      spaceId: "sp-1",
+      messageIds: ["m10"],
+      edits: [{ messageId: "m10", pageId: embedPageId, title: "Architecture" }],
+    },
+  });
+
+  // Verify every layout cache hit synchronously on Frame 0.
+  assert.deepEqual(
+    queryClient.getQueryData(pageReferenceSummaryQueryKey("user-1", "sp-1", chipPageId)),
+    { pageId: chipPageId, title: "Spec Chip", headRevision: 4, sections: { intro: "Intro" } },
+  );
+  // Plain chip summary must NOT hydrate full page-document body.
+  assert.equal(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document", ["sp-1", chipPageId])),
+    undefined,
+  );
+  // Embedded page doc + both revisions (full PageDocument and revision body string) are hydrated.
+  assert.equal(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document", ["sp-1", embedPageId])),
+    pageDocV2,
+  );
+  assert.equal(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document-revision", ["sp-1", embedPageId, 1])),
+    pageDocV1,
+  );
+  assert.equal(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document-revision-body", ["sp-1", embedPageId, 1])),
+    pageDocV1.body,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(privateConnectorResultQueryKey("user-1", "ch-1", "m11")),
+    { status: "ok", detail: "Secret payload" },
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-memory-cursor-trail", ["ch-1"])),
+    { spaceId: "sp-1", entries: [{ pageId: embedPageId, blockId: "section", verb: "editing" }] },
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-page-links", ["sp-1", "ch-1"])),
+    [{ pageId: embedPageId, blockId: "section", source: "edit" }],
+  );
+
+  // hasMissingWindowLayoutDeps returns false when bundle hydrated all inline embeds + private results.
+  const tailMsgs = [
+    { channelId: "ch-1", messageId: "m10", body: `See \`page:${embedPageId}#section\` and \`page:${chipPageId}\``, from: { kind: "agent" } },
+    { channelId: "ch-1", messageId: "m11", body: "Receipt", from: { kind: "app" }, metadata: { xmatrixPrivateConnectorResultOwner: "user-1" } },
+  ];
+  assert.equal(
+    hasMissingWindowLayoutDeps({ queryClient, userId: "user-1", spaceId: "sp-1", channelId: "ch-1", messages: tailMsgs }),
+    false,
+  );
+  // Unhydrated inline embed returns true so fallback path prefetches before commit.
+  assert.equal(
+    hasMissingWindowLayoutDeps({
+      queryClient,
+      userId: "user-1",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      messages: [{ channelId: "ch-1", messageId: "m12", body: `See \`page:${missingPageId}#sec\``, from: { kind: "user" } }],
+    }),
+    true,
+  );
+
+  // Region 2: adjacent older shard (messages m8, m9) merges WITHOUT evicting Region 1!
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    agentLaunches: {
+      sourceMessageIds: ["m8", "m9"],
+      page: { launches: [{ launchId: "l8", sourceMessageId: "m8" }], hasMore: false },
+    },
+    pageEdits: {
+      spaceId: "sp-1",
+      messageIds: ["m8"],
+      edits: [{ messageId: "m8", pageId: "p-older", title: "Older" }],
+    },
+  });
+
+  const mergedLaunches = readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m8", "m10"]);
+  assert.ok(mergedLaunches, "merged regions should cover both older and tail sourceMessageIds");
+  assert.equal(mergedLaunches.launches.length, 2);
+
+  const mergedEdits = readBundledPageEdits(queryClient, "user-1", "ch-1", ["m8", "m10"]);
+  assert.equal(mergedEdits?.edits.length, 2);
 });

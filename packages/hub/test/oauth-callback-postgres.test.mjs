@@ -200,6 +200,73 @@ integration("OAuth cookie refusals retain a private, request-local diagnosis in 
   } finally { await f.close(); }
 });
 
+// HUB-G3: bare OAuth callback hits without any parameters warn without firing a
+// server exception; missing state alongside a provider code/error still reports once.
+integration("OAuth callbacks missing all parameters warn without reporting; missing state with code reports once (HUB-G3)", async t => {
+  const f = await fixture();
+  const envelopes = captureErrorReports(t);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  try {
+    for (const provider of ["google", "github"]) {
+      warnings.mock.resetCalls();
+      errors.mock.resetCalls();
+      const bare = await f.call(`/callback/${provider}`);
+      assert.equal(bare.status, 302);
+      assert.equal(bare.headers.get("location"), `${f.env.APP_URL}/login?error=state_not_found`);
+      const logged = await metrics(t, `/api/auth/callback/${provider}`, bare);
+      assert.equal(logged[0].outcome, "error");
+      assert.equal(logged.some(({ routeGroup }) => routeGroup === "session_created"), false);
+      assert.equal(errors.mock.callCount(), 0, `${provider}: bare callback must not console.error`);
+      assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[
+        "OAuth callback missing parameters",
+        {
+          oauth_provider: provider,
+          oauth_state_cookie: "missing",
+          oauth_state_present: "false",
+          oauth_code_present: "false",
+          oauth_error_present: "false",
+        },
+      ]]);
+    }
+    await sendErrorReports();
+    assert.equal(exceptionEvents(envelopes.splice(0)).length, 0, "bare callback hits must not report to Sentry");
+
+    warnings.mock.resetCalls();
+    errors.mock.resetCalls();
+    const withCode = await f.call("/callback/google?code=private-stateless-code");
+    assert.equal(withCode.status, 302);
+    assert.equal(withCode.headers.get("location"), `${f.env.APP_URL}/login?error=state_not_found`);
+    assert.equal(errors.mock.callCount(), 0, "structured report must not duplicate via console.error");
+    assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[
+      "OAuth callback missing state",
+      {
+        oauth_provider: "google",
+        oauth_state_cookie: "missing",
+        oauth_state_present: "false",
+        oauth_code_present: "true",
+        oauth_error_present: "false",
+      },
+    ]]);
+    await sendErrorReports();
+    const events = exceptionEvents(envelopes.splice(0));
+    assert.equal(events.length, 1);
+    assert.equal(events[0].exception.values[0].value, "State not found in OAuth callback");
+    assert.deepEqual(events[0].extra, {
+      oauth_provider: "google",
+      oauth_state_cookie: "missing",
+      oauth_state_present: "false",
+      oauth_code_present: "true",
+      oauth_error_present: "false",
+    });
+    assert.deepEqual(sentryEventMetadata({ context: events[0].extra }), [
+      "OAuth browser state: google · cookie=missing · state=false · code=true · error=false",
+    ]);
+    assert.equal(JSON.stringify(events[0]).includes("private-stateless-code"), false);
+    assert.equal((await f.run("SELECT count(*)::int n FROM control.auth_sessions"))[0].n, 0);
+  } finally { await f.close(); }
+});
+
 integration("GitHub private verified email signs in to one stable account; unverified matching email cannot link", async (t) => {
   const f = await fixture();
   let profile = { id: 1234, login: "github-person", name: "GitHub Person", email: null };
@@ -260,4 +327,65 @@ integration("GitHub private verified email signs in to one stable account; unver
     assert.deepEqual(await f.run("SELECT user_id FROM control.auth_accounts WHERE account_id='5678'"), [{ user_id: id }]);
     assert.equal(calls.filter(url => url.endsWith("/user/emails")).length, 4);
   } finally { mock.mock.restore(); await f.close(); }
+});
+
+// HUB-G4 / HUB-G5: Apple has no web OAuth redirect flow or client secret on this Hub.
+// Redirect starts and callbacks must fail cleanly without writing state or reporting 500s,
+// while native iOS identity-token sign-in still reaches Apple ID token verification.
+integration("Apple social sign-in refuses redirect flows and callbacks without 500s while keeping idToken sign-in (HUB-G4, HUB-G5)", async (t) => {
+  const f = await fixture();
+  const envelopes = captureErrorReports(t);
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  try {
+    for (const headers of [
+      { origin: f.env.APP_URL, "content-type": "application/json" },
+      { "content-type": "application/json" },
+    ]) {
+      const response = await createAuth(f.env).handler(new Request(`${f.env.HUB_URL}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "apple", callbackURL: `${f.env.APP_URL}/app` }),
+      }));
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), {
+        code: "APPLE_REDIRECT_NOT_SUPPORTED",
+        message: "Sign in with Apple requires an identity token from the iOS app.",
+      });
+      const logged = await metrics(t, "/api/auth/sign-in/social", response);
+      assert.equal(logged[0].routeGroup, "social_sign_in");
+      assert.equal(logged[0].status, 400);
+      assert.equal(logged[0].outcome, "error");
+    }
+
+    const linkResponse = await f.call("/link-social", { body: { provider: "apple" } });
+    assert.equal(linkResponse.status, 400);
+    assert.deepEqual(await linkResponse.json(), {
+      code: "APPLE_REDIRECT_NOT_SUPPORTED",
+      message: "Sign in with Apple requires an identity token from the iOS app.",
+    });
+
+    for (const method of ["GET", "POST"]) {
+      const callback = await createAuth(f.env).handler(new Request(`${f.env.HUB_URL}/api/auth/callback/apple`, { method }));
+      assert.equal(callback.status, 302);
+      assert.equal(callback.headers.get("location"), `${f.env.APP_URL}/login?error=oauth_provider_not_found`);
+      const logged = await metrics(t, "/api/auth/callback/apple", callback);
+      assert.equal(logged[0].outcome, "error");
+      assert.equal(logged.some(({ routeGroup }) => routeGroup === "session_created"), false);
+    }
+
+    assert.equal((await f.run("SELECT count(*)::int n FROM control.auth_verifications"))[0].n, 0);
+
+    // Native iOS Sign in with Apple passes an idToken and must still reach Apple token verification.
+    const nativeAttempt = await f.call("/sign-in/social", {
+      body: { provider: "apple", idToken: { token: "not-a-valid-jwt", nonce: "fixture-nonce" } },
+    });
+    assert.equal(nativeAttempt.status, 401);
+    assert.equal((await nativeAttempt.json()).code, "INVALID_TOKEN");
+
+    assert.equal(errors.mock.callCount(), 0, "Apple redirect refusals and callbacks must not console.error");
+    await sendErrorReports();
+    assert.equal(exceptionEvents(envelopes).length, 0, "Apple redirect refusals and callbacks must not report to Sentry");
+    assert.ok(warnings.mock.callCount() >= 1);
+  } finally { await f.close(); }
 });

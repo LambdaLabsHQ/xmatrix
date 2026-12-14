@@ -1,0 +1,3 @@
+- On the Agents page, an online machine that reports an Agent is missing now shows **Install** instead of **Ready**. Open the Agent on that machine to see what it needs.
+- Images stay visible while you save an edit, add a message at the end of a Flow or start a new Flow.
+- The app connects to the sign-in service earlier, and the download service supports compressed CLI downloads and partial Desktop updates.

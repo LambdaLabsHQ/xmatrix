@@ -94,6 +94,8 @@ test("a conversation row reads a receipt as its first action and outcome, even c
     "Merge pull request · Failed");
   assert.equal(connectorReceiptPreview("App connector command status: - Slack refused the change: missing scope"),
     "Slack refused the change: missing scope");
+  assert.equal(connectorReceiptPreview("App connector command status: • GitHub merge: failed; x. • GitHub subscription: blocked; y."),
+    "Merge pull request · Failed");
   assert.equal(connectorReceiptPreview("Mail search completed"), undefined);
 });
 

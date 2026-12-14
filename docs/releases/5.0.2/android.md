@@ -1,0 +1,1 @@
+- **Dual `xmatrix.page` and `xmatrix.sh` session trust.** Adds trusted Web bridge and native OAuth sign-in support across both `xmatrix.page` and `xmatrix.sh` (including `auth.xmatrix.page`), keeping sign-in and canonical `xmatrix.page` links seamless alongside the 5.0 native Android shell.

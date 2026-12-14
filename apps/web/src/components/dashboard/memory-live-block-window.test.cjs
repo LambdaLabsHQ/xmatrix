@@ -14,6 +14,7 @@ const {
 const {
   advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
+  createMemorySliceSaveQueue,
   extractEditedMemorySlices,
   extractMemorySectionSlice,
   formatMemorySectionForSave,
@@ -209,4 +210,70 @@ test("stripRedundantLeadingHeading removes duplicate header titles while keeping
     stripRedundantLeadingHeading("## Itinerary", "Bali plan", "Itinerary"),
     "## Itinerary",
   );
+});
+
+test("createMemorySliceSaveQueue serializes concurrent saves, coalesces intermediate drafts, and continues after earlier error", async () => {
+  const started = [];
+  const resolvers = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const queue = createMemorySliceSaveQueue((draft) => {
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    started.push(draft);
+    return new Promise((resolve, reject) => {
+      resolvers.push({
+        resolve: () => { inFlight -= 1; resolve(); },
+        reject: (err) => { inFlight -= 1; reject(err); },
+      });
+    });
+  });
+
+  const p1 = queue.enqueue("draft-1");
+  const p2 = queue.enqueue("draft-2");
+  const p3 = queue.enqueue("draft-3");
+  assert.equal(queue.busy, true);
+  assert.equal(queue.hasPending, true);
+  assert.deepEqual(started, ["draft-1"], "second and third saves must wait behind the in-flight save");
+
+  // Even if save #1 fails transiently, the latest coalesced draft ("draft-3") still executes next.
+  resolvers[0].reject(new Error("transient save 1 failure"));
+  await assert.rejects(p1, /transient save 1 failure/u);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(started, ["draft-1", "draft-3"], "intermediate draft-2 is coalesced into latest draft-3");
+  assert.equal(queue.hasPending, false);
+
+  resolvers[1].resolve();
+  await Promise.all([p2, p3]);
+  assert.equal(maxConcurrent, 1, "saves must never overlap");
+  assert.equal(queue.busy, false);
+});
+
+test("page revision React Query keys never collide between PageDocument objects and markdown string bodies (XMATRIX-WEB-1G)", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const webRoot = path.resolve(__dirname, "..", "..");
+
+  const bodyCallers = [
+    path.join(webRoot, "components/pages/page-recent-changes.tsx"),
+    path.join(webRoot, "components/pages/page-history.tsx"),
+    path.join(webRoot, "components/dashboard/memory-live-block-window.tsx"),
+  ];
+  for (const file of bodyCallers) {
+    const src = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      src,
+      /xmatrixQueryKeys\.domain\([^;]*["']page-document-revision["']/u,
+      `${path.relative(webRoot, file)} must not share the "page-document-revision" PageDocument key with string bodies`,
+    );
+  }
+
+  const recentChangesSrc = fs.readFileSync(path.join(webRoot, "components/pages/page-recent-changes.tsx"), "utf8");
+  const historySrc = fs.readFileSync(path.join(webRoot, "components/pages/page-history.tsx"), "utf8");
+  const windowSrc = fs.readFileSync(path.join(webRoot, "components/dashboard/memory-live-block-window.tsx"), "utf8");
+
+  assert.match(recentChangesSrc, /"page-document-revision-body"/u);
+  assert.match(historySrc, /"page-document-revision-body"/u);
+  assert.match(windowSrc, /pageRecentDiffBaselinePrefetchOptions\(/u);
+  assert.match(windowSrc, /typeof previousPageQuery\.data === "string"/u);
 });

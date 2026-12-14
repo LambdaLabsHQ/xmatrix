@@ -11,6 +11,7 @@ const {
   isInstanceLiveFrame,
   keepLiveInstances,
   NO_INSTANCE_LIVE,
+  resolveLivePhaseSince,
 } = require("./instance-live-state.ts");
 
 const { liveFrame: frame } = require("./instance-live-test-frame.cjs");
@@ -88,9 +89,12 @@ test("an Instance thinking or using tools reports live progress telemetry and st
   const working = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "tool", toolName: "Bash", toolDetail: "pnpm test" }]);
   const progress = instanceLiveProgress(working.instances.get("instance-1"));
   assert.deepEqual(progress, {
+    state: "tool",
     label: "Bash",
     detail: "pnpm test",
     actions: 1,
+    phaseSince: 1_001,
+    authoritativePhaseSince: false,
     since: 1_000,
     steps: [{ tool: "Bash", detail: "pnpm test", at: 1_001 }],
   });
@@ -188,12 +192,40 @@ test("a tool step learns its file diff live and clears toolDiff outside tool sta
   assert.equal(state.instances.get("instance-1").steps[0].diff, "@@ -1 +1 @@\n-old\n+new");
 });
 
-test("committing an interim block transitions an active writer back to thinking", () => {
+test("phaseSince resets on every phase/tool transition, preserves same-tool enrichment, and prefers Hub authoritative phaseSince", () => {
+  let state = applyInstanceLive(NO_INSTANCE_LIVE, frame({ seq: 1, state: "thinking", workMessageId: "work-1" }), 1_000);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.phaseSince, 1_000);
+
+  // Switching to a tool resets phaseSince while keeping workSince (since).
+  state = applyInstanceLive(state, frame({ seq: 2, state: "tool", toolName: "Bash", workMessageId: "work-1" }), 5_000);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.phaseSince, 5_000);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.since, 1_000);
+
+  // Enriching the same tool preserves phaseSince.
+  state = applyInstanceLive(state, frame({ seq: 3, state: "tool", toolName: "Bash", toolDetail: "cargo test", workMessageId: "work-1" }), 5_200);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.phaseSince, 5_000);
+
+  // Returning to Thinking resets phaseSince to the new Thinking moment (never 4+ minutes earlier).
+  state = applyInstanceLive(state, frame({ seq: 4, state: "thinking", workMessageId: "work-1" }), 270_000);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.phaseSince, 270_000);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.since, 1_000);
+
+  // Hub-stamped authoritative phaseSince wins over local arrival time and over working_presence fallback.
+  state = applyInstanceLive(state, frame({ seq: 5, state: "thinking", workMessageId: "work-1", phaseSince: 268_000 }), 271_000);
+  const authProgress = instanceLiveProgress(state.instances.get("instance-1"));
+  assert.equal(authProgress?.phaseSince, 268_000);
+  assert.equal(authProgress?.authoritativePhaseSince, true);
+  assert.equal(resolveLivePhaseSince(authProgress, { verb: "thinking", since: 1_000 }), 268_000);
+
+  // Without Hub phaseSince, resolveLivePhaseSince uses matching working_presence.since and ignores mismatched verbs.
+  const localThinking = { state: "thinking", phaseSince: 270_000, authoritativePhaseSince: false };
+  assert.equal(resolveLivePhaseSince(localThinking, { verb: "thinking", since: 208_000 }), 208_000);
+  assert.equal(resolveLivePhaseSince(localThinking, { verb: "tool", since: 1_000 }), 270_000);
+  assert.equal(resolveLivePhaseSince(undefined, { verb: "thinking", since: 208_000 }), 208_000);
+  assert.equal(resolveLivePhaseSince(undefined, { verb: "idle", since: 208_000 }), undefined);
+});
+
+test("clearLiveWork never fabricates a synthetic writing -> thinking transition on unrelated message commits", () => {
   const writing = after([{ seq: 1, state: "writing" }]);
-  const committed = clearLiveWork(writing, "reply-ack", 1_500, "instance-1");
-  const active = committed.instances.get("instance-1");
-  assert.ok(active);
-  assert.equal(active.state, "thinking");
-  assert.equal(active.anchorMessageId, "reply-ack");
-  assert.equal(instanceLiveProgress(active)?.label, "Thinking");
+  assert.equal(clearLiveWork(writing, "reply-ack", 1_500), writing);
 });

@@ -26,7 +26,9 @@ test("human push suppresses fallback polls and names the list to re-read", async
     const elsewhere = ["connector-action-approvals", "user", "channel-2"];
     const launch = ["xmatrix", "hub", "user", "space-launch-targets", "space-1"];
     const otherLaunch = ["xmatrix", "hub", "user", "space-launch-targets", "space-2"];
-    const held = [transfers, wide, pending, grant, approvals, elsewhere, launch, otherLaunch];
+    const pageComments = ["xmatrix", "hub", "user", "page-comments", "space-1", "page-1"];
+    const otherPageComments = ["xmatrix", "hub", "user", "page-comments", "space-2", "page-2"];
+    const held = [transfers, wide, pending, grant, approvals, elsewhere, launch, otherLaunch, pageComments, otherPageComments];
     // A query read again is fresh; one already invalidated does not report a second invalidation.
     const read = () => { for (const queryKey of held) client.setQueryData(queryKey, { ok: true }); };
     read();
@@ -53,6 +55,9 @@ test("human push suppresses fallback polls and names the list to re-read", async
     fetched.length = 0;
     await push.invalidateWorkspaceResources(client, { resource: "launch_targets", spaceId: "space-1" });
     assert.deepEqual(fetched, [launch]);
+    fetched.length = 0;
+    await push.invalidateWorkspaceResources(client, { resource: "page_comments", spaceId: "space-1" });
+    assert.deepEqual(fetched, [pageComments]);
 
     // Every list the Hub announces is one this client holds and re-reads on its
     // frame: a list announced with no query here would be kept current by a timer.

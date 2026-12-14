@@ -1,4 +1,4 @@
-import { blockStreamMergeAction } from "@xmatrix/core-mbt";
+import { attentionLiveFrameTargetMode, attentionResolvePhaseSince, blockStreamMergeAction } from "@xmatrix/core-mbt";
 import {
   createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
@@ -272,15 +272,22 @@ export class ChannelLiveWatches {
       }
       if (watchers.length > 0) entries.push([channelId, held.spaceId, watchers]);
     }
-    const task = (entries.length > 0
-      ? this.storage.put(LIVE_WATCHES_STORAGE_KEY, entries)
-      : this.storage.delete(LIVE_WATCHES_STORAGE_KEY))
+    const storage = this.storage;
+    const task = Promise.resolve()
+      .then(async () => {
+        if (entries.length > 0) await storage.put(LIVE_WATCHES_STORAGE_KEY, entries);
+        else await storage.delete(LIVE_WATCHES_STORAGE_KEY);
+      })
       .catch((error: unknown) => {
         console.warn("Live output watches could not be persisted", {
           errorCode: error instanceof Error ? error.name : "unknown",
         });
       });
-    this.keepAlive?.(task);
+    try {
+      this.keepAlive?.(task);
+    } catch {
+      // Inactive Durable Object contexts reject waitUntil during teardown.
+    }
   }
 }
 
@@ -304,24 +311,35 @@ export interface ChannelLiveOutputPorts {
   };
 }
 
-/** Preserves stretch start time across continuous active work; resets on entering or leaving `waiting` or `idle`. */
+/** Resolves per-phase start time via the Z3-proved attention clock law. */
 function resolveWorkingSince(
   previous: WorkingPresenceRecord | undefined,
   nextVerb: string,
+  nextObject: string | undefined,
   explicitSince: number | undefined,
   now: number,
 ): number {
-  if (explicitSince !== undefined) return explicitSince;
-  if (!previous || !isActiveWorkingPresenceVerb(previous.verb) || !isActiveWorkingPresenceVerb(nextVerb)) {
-    return now;
-  }
-  if ((previous.verb === "waiting") !== (nextVerb === "waiting")) {
-    return now;
-  }
-  return previous.since;
+  return attentionResolvePhaseSince({
+    hasPrev: previous !== undefined,
+    sameContainer: previous !== undefined,
+    prevVerb: previous?.verb ?? "idle",
+    nextVerb,
+    sameObject: previous !== undefined && previous.object === nextObject,
+    prevSince: previous?.since ?? 0,
+    ...(explicitSince !== undefined ? { explicitSince } : {}),
+    at: now,
+  });
 }
 
 /** One cell's live output: watches, per-Instance attention streams, Human presence, and forwarded frames. */
+/** Channel block & character offset where an Agent Instance last focused in a Flow. */
+export interface AgentChannelAnchor {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
+}
+
 export class ChannelLiveOutput {
   private readonly watches: ChannelLiveWatches;
   private readonly humanWorkingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
@@ -335,6 +353,8 @@ export class ChannelLiveOutput {
   private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
   /** Host Flow channel each live Agent Instance belongs to, so live Page cursors project into Flow Memory windows. */
   private readonly agentHostChannels = new Map<string, string>();
+  /** Last attended Channel block & char offset per Agent so Page visits return cleanly to the host Channel on rest/resume. */
+  private readonly agentLastChannelAnchor = new Map<string, AgentChannelAnchor>();
   private hydrating = false;
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
@@ -378,6 +398,12 @@ export class ChannelLiveOutput {
     ];
   }
 
+  /** Stop offering a writer's snapshot to new watchers without changing any reader's document. */
+  forgetBlockState(channelId: string, blockId: string): void {
+    const blocks = this.activeBlockStates.get(channelId);
+    if (blocks?.delete(blockId) && blocks.size === 0) this.activeBlockStates.delete(channelId);
+  }
+
   /**
    * Publishes a monotonic `channel_block_state` frame emitted by the single-writer
    * `ChannelBlockSession` DO: updates the in-memory late-joiner snapshot via the
@@ -389,11 +415,11 @@ export class ChannelLiveOutput {
     extraRecipients?: readonly string[],
   ): void {
     const channelBlocks = this.activeBlockStates.get(frame.channelId);
+    const existingBefore = channelBlocks?.get(frame.blockId);
+    const hadVisibleText = Boolean(existingBefore?.body && existingBefore.body.trim().length > 0);
+    let hasVisibleText = false;
     if (frame.status !== "streaming") {
-      if (channelBlocks) {
-        channelBlocks.delete(frame.blockId);
-        if (channelBlocks.size === 0) this.activeBlockStates.delete(frame.channelId);
-      }
+      this.forgetBlockState(frame.channelId, frame.blockId);
     } else {
       let target = channelBlocks;
       if (!target) {
@@ -428,20 +454,31 @@ export class ChannelLiveOutput {
               ...(frame.since !== undefined ? { since: frame.since } : existing?.since !== undefined ? { since: existing.since } : {}),
             };
             target.set(frame.blockId, snapshotFrame);
+            hasVisibleText = snapshotFrame.body!.trim().length > 0;
           }
         } else if (action === "apply_delta" && existing) {
+          const nextBody = `${existing.body ?? ""}${frame.append ?? ""}`;
           target.set(frame.blockId, {
             ...existing,
             entityVersion: frame.entityVersion,
             liveRev: frame.liveRev,
-            body: `${existing.body ?? ""}${frame.append ?? ""}`,
+            body: nextBody,
           });
+          hasVisibleText = nextBody.trim().length > 0;
         }
+      } else {
+        const raw = typeof frame.body === "string" ? frame.body : (frame.append ?? "");
+        hasVisibleText = raw.trim().length > 0;
       }
     }
     const recipients = this.mergeRecipients(this.watches.watchers(frame.channelId, now), extraRecipients);
     if (recipients.length > 0) {
-      this.broadcastToWatchers(recipients, frame);
+      // Flush immediately across cells on the first non-empty visible text of a block
+      // (avoiding wasting the fast path on an empty open shell) and on terminal transitions
+      // (persisted/abandoned), while keeping steady-state deltas coalesced.
+      const firstVisibleText = frame.status === "streaming" && !hadVisibleText && hasVisibleText;
+      const immediate = frame.status !== "streaming" || firstVisibleText;
+      this.broadcastToWatchers(recipients, frame, immediate);
     }
   }
 
@@ -554,60 +591,120 @@ export class ChannelLiveOutput {
    * single attention stream (emitting deduplicated authoritative `working_presence`
    * frames on locus/verb changes) and forwards content/telemetry as `instance_live`.
    */
-  frame(source: { instanceId: string; channelId: string; actorName?: string; activeMessageId?: string }, value: unknown, now = Date.now()): void {
+  frame(
+    source: {
+      instanceId: string;
+      channelId: string;
+      actorName?: string;
+      activeMessageId?: string;
+      /** Keep an active `verb: "waiting"` cursor when a turn-end `live_output` idle frame races with background waiting. */
+      preserveWaiting?: boolean;
+    },
+    value: unknown,
+    now = Date.now(),
+  ): void {
     const frame = parseLiveOutputFrame(value);
     if (!frame) return this.drop("invalid", now);
     if (frame.channelId !== source.channelId) return this.drop("wrongChannel", now);
     const prevLocus = this.agentStreams.get(source.instanceId)?.current();
-    const attentionAnchor = prevLocus &&
-        prevLocus.container.kind === "channel" &&
-        prevLocus.container.id === source.channelId
-      ? prevLocus.blockId
-      : undefined;
-    const rawExplicitTarget =
-      frame.workingPresence?.blockId
-      ?? frame.editMessageId
+    const lastAnchor = this.agentLastChannelAnchor.get(source.instanceId);
+    const lastChannelAnchor = lastAnchor && lastAnchor.channelId === source.channelId ? lastAnchor : undefined;
+    const prevSameChannel = prevLocus != null
+      && prevLocus.container.kind === "channel"
+      && prevLocus.container.id === source.channelId;
+    const attentionAnchor = prevSameChannel
+      ? prevLocus!.blockId
+      : lastChannelAnchor?.blockId;
+    const structuralTarget =
+      frame.editMessageId
       ?? (frame.state === "writing" && frame.replyMessageId ? frame.replyMessageId : undefined)
       ?? frame.anchorMessageId
       ?? frame.replyMessageId;
-    // Never let an ephemeral workMessageId clobber a real content block already attended in this Channel.
-    const explicitTarget =
-      rawExplicitTarget && frame.workMessageId && rawExplicitTarget === frame.workMessageId && attentionAnchor
-        ? undefined
-        : rawExplicitTarget;
-    const hasExplicitTarget = Boolean(explicitTarget || frame.replyToMessageId);
+    const wpBlockId = frame.workingPresence?.blockId;
+    const targetMode = attentionLiveFrameTargetMode({
+      hasStructuralTarget: Boolean(structuralTarget),
+      hasWorkingPresenceBlock: Boolean(wpBlockId),
+      hasAttentionAnchor: Boolean(attentionAnchor),
+      wpMatchesWorkBlock: Boolean(wpBlockId && frame.workMessageId && wpBlockId === frame.workMessageId),
+      wpMatchesActiveTrigger: Boolean(wpBlockId && source.activeMessageId && wpBlockId === source.activeMessageId),
+      isWritingFrame: frame.state === "writing",
+    });
+    const explicitTarget = targetMode === "use_explicit"
+      ? (structuralTarget ?? wpBlockId)
+      : undefined;
+    const sanitizedFrame = targetMode === "keep_attention_anchor" && frame.workingPresence
+      ? {
+          ...frame,
+          workingPresence: {
+            ...frame.workingPresence,
+            blockId: attentionAnchor,
+          },
+        }
+      : frame;
+    const hasExplicitTarget = Boolean(explicitTarget || sanitizedFrame.replyToMessageId);
     const inferredAnchor = !hasExplicitTarget
       ? (attentionAnchor ?? source.activeMessageId)
       : undefined;
-    const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
+    const effectiveFrame = inferredAnchor ? { ...sanitizedFrame, anchorMessageId: inferredAnchor } : sanitizedFrame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
-    const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? source.activeMessageId;
-    this.agentHostChannels.set(source.instanceId, source.channelId);
-    this.pushAgentAttention(
-      source.instanceId,
-      {
-        kind: "focus",
-        actor: derived.actor,
-        container: { kind: "channel", id: source.channelId },
-        ...(explicitTarget ? { blockId: explicitTarget } : {}),
-        ...(fallbackBlockId ? { fallbackBlockId } : {}),
-        ...(derived.charOffset !== undefined ? { charOffset: derived.charOffset } : {}),
-        ...(derived.charEnd !== undefined ? { charEnd: derived.charEnd } : {}),
-        verb: derived.verb,
-        ...(derived.object ? { object: derived.object } : {}),
-        ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
-        ...(frame.workingPresence?.since !== undefined ? { explicitSince: frame.workingPresence.since } : {}),
-        at: now,
-      },
+    const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? lastChannelAnchor?.blockId ?? source.activeMessageId;
+    const restoredAnchorOffsets = !prevSameChannel && !explicitTarget && lastChannelAnchor && derived.charOffset === undefined
+      ? {
+          ...(lastChannelAnchor.charOffset !== undefined ? { charOffset: lastChannelAnchor.charOffset } : {}),
+          ...(lastChannelAnchor.charEnd !== undefined ? { charEnd: lastChannelAnchor.charEnd } : {}),
+        }
+      : undefined;
+    // Never trust legacy `workingPresence.since` (older CLIs populated it with whole-turn
+    // stretch start). Only accept explicit `frame.phaseSince` when entering active work from
+    // idle/reading/unwatched state; once Hub witnesses an active phase, Hub's clock owns transitions.
+    const explicitPhaseSince = frame.phaseSince !== undefined
+      && (!prevSameChannel || prevLocus!.verb === "idle" || prevLocus!.verb === "reading")
+      ? frame.phaseSince
+      : undefined;
+    const keepWaiting = Boolean(
+      source.preserveWaiting
+      && derived.verb === "idle"
+      && prevSameChannel
+      && prevLocus?.verb === "waiting",
     );
+    this.agentHostChannels.set(source.instanceId, source.channelId);
+    const current = keepWaiting
+      ? prevLocus!
+      : this.pushAgentAttention(
+        source.instanceId,
+        {
+          kind: "focus",
+          actor: derived.actor,
+          container: { kind: "channel", id: source.channelId },
+          ...(explicitTarget ? { blockId: explicitTarget } : {}),
+          ...(fallbackBlockId ? { fallbackBlockId } : {}),
+          ...(derived.charOffset !== undefined
+            ? { charOffset: derived.charOffset }
+            : restoredAnchorOffsets?.charOffset !== undefined
+              ? { charOffset: restoredAnchorOffsets.charOffset }
+              : {}),
+          ...(derived.charEnd !== undefined
+            ? { charEnd: derived.charEnd }
+            : restoredAnchorOffsets?.charEnd !== undefined
+              ? { charEnd: restoredAnchorOffsets.charEnd }
+              : {}),
+          verb: derived.verb,
+          ...(derived.object ? { object: derived.object } : {}),
+          ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
+          ...(explicitPhaseSince !== undefined ? { explicitSince: explicitPhaseSince } : {}),
+          at: now,
+        },
+      ).current;
 
     const watchers = this.watches.watchers(source.channelId, now);
     if (watchers.length === 0) return;
+    const authoritativePhaseSince = current && isActiveWorkingPresenceVerb(current.verb) ? current.since : undefined;
     const message: HumanInstanceLiveMessage = {
       type: "instance_live",
       ...effectiveFrame,
       instanceId: source.instanceId,
       ...(source.actorName ? { actorName: source.actorName } : {}),
+      ...(authoritativePhaseSince !== undefined ? { phaseSince: authoritativePhaseSince } : {}),
     };
     this.broadcastToWatchers(watchers, message);
   }
@@ -684,6 +781,14 @@ export class ChannelLiveOutput {
     if (current === null) {
       this.agentStreams.delete(instanceId);
       this.agentHostChannels.delete(instanceId);
+      this.agentLastChannelAnchor.delete(instanceId);
+    } else if (current.container.kind === "channel" && current.blockId) {
+      this.agentLastChannelAnchor.set(instanceId, {
+        channelId: current.container.id,
+        blockId: current.blockId,
+        ...(current.charOffset !== undefined ? { charOffset: current.charOffset } : {}),
+        ...(current.charEnd !== undefined ? { charEnd: current.charEnd } : {}),
+      });
     }
     if (emitted && !this.hydrating) this.persistAgentAttention();
     return { emitted, current };
@@ -744,6 +849,8 @@ export class ChannelLiveOutput {
             actor: record.actor,
             container,
             blockId: record.blockId,
+            ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+            ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
             at: record.since,
           });
         } else {
@@ -755,6 +862,8 @@ export class ChannelLiveOutput {
             actor: record.actor,
             container,
             ...(record.blockId ? { blockId: record.blockId } : {}),
+            ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+            ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
             verb: record.verb,
             ...(record.object ? { object: record.object } : {}),
             ...(record.waitingOn ? { waitingOn: record.waitingOn } : {}),
@@ -780,18 +889,22 @@ export class ChannelLiveOutput {
       entries.push(locus);
       if (entries.length >= MAX_STORED_AGENT_ATTENTION) break;
     }
-    const write = entries.length > 0
-      ? storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries)
-      : typeof storage.delete === "function"
-        ? storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY)
-        : storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
-    const task = Promise.resolve(write)
+    const task = Promise.resolve()
+      .then(async () => {
+        if (entries.length > 0) await storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries);
+        else if (typeof storage.delete === "function") await storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY);
+        else await storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
+      })
       .catch((error: unknown) => {
         console.warn("Live agent attention could not be persisted", {
           errorCode: error instanceof Error ? error.name : "unknown",
         });
       });
-    this.ports.keepAlive?.(task);
+    try {
+      this.ports.keepAlive?.(task);
+    } catch {
+      // Inactive Durable Object contexts reject waitUntil during teardown.
+    }
   }
 
   /** Records an Agent's structured `waiting` state (never expires on Human TTL) and notifies watchers. */
@@ -888,11 +1001,44 @@ export class ChannelLiveOutput {
     return this.agentStreams.get(instanceId)?.current()?.verb;
   }
 
+  /** Returns the last attended Channel block & char offset for an Agent Instance, optionally scoped to `channelId`. */
+  agentChannelAnchor(instanceId: string, channelId?: string): AgentChannelAnchor | undefined {
+    const anchor = this.agentLastChannelAnchor.get(instanceId);
+    return anchor && (!channelId || anchor.channelId === channelId) ? anchor : undefined;
+  }
+
+  /**
+   * Seeds an initial resting cursor for a newly connected/online Agent Instance
+   * when it does not yet hold an attention locus, ensuring its cursor exists from
+   * creation rather than staying invisible until the first active tool/message frame.
+   */
+  seedAgentResting(
+    source: { instanceId: string; channelId: string; actorName?: string; blockId?: string },
+    now = Date.now(),
+  ): void {
+    this.agentHostChannels.set(source.instanceId, source.channelId);
+    if (this.agentStreams.has(source.instanceId)) return;
+    const lastAnchor = this.agentLastChannelAnchor.get(source.instanceId);
+    const matchingAnchor = lastAnchor && lastAnchor.channelId === source.channelId ? lastAnchor : undefined;
+    const blockId = matchingAnchor?.blockId ?? source.blockId;
+    if (!blockId) return;
+    this.pushAgentAttention(source.instanceId, {
+      kind: "rest",
+      actor: this.agentActorOf(source),
+      container: { kind: "channel", id: source.channelId },
+      blockId,
+      ...(matchingAnchor?.charOffset !== undefined ? { charOffset: matchingAnchor.charOffset } : {}),
+      ...(matchingAnchor?.charEnd !== undefined ? { charEnd: matchingAnchor.charEnd } : {}),
+      at: now,
+    });
+  }
+
   /**
    * Transitions an Agent's presence on idle, stop, or disconnect.
-   * When `preserveRestingTrace` is true (online Agent went idle after a turn), retains
-   * its `lastAttendedBlockId` so the cursor rests quietly on the last block it read/wrote;
-   * on disconnect/stop/eviction removes it completely.
+   * When `preserveRestingTrace` is true (online Agent went idle after a turn or
+   * interrupt), retains its `lastAttendedBlockId` (returning from a hosted Page
+   * back to its last Channel block if needed) so the cursor rests quietly on the
+   * last block it read/wrote; on disconnect/stop/eviction removes it completely.
    */
   clearAgent(
     instanceId: string,
@@ -900,12 +1046,30 @@ export class ChannelLiveOutput {
     now = Date.now(),
     options?: { preserveRestingTrace?: boolean },
   ): void {
-    this.pushAgentAttention(
-      instanceId,
-      options?.preserveRestingTrace
-        ? { kind: "rest", container: { kind: "channel", id: channelId }, at: now }
-        : { kind: "leave", container: { kind: "channel", id: channelId }, at: now },
+    if (!options?.preserveRestingTrace) {
+      this.pushAgentAttention(instanceId, { kind: "leave", container: { kind: "channel", id: channelId }, at: now });
+      return;
+    }
+    const prevLocus = this.agentStreams.get(instanceId)?.current();
+    const returningFromHostPage = Boolean(
+      prevLocus?.container.kind === "page" && this.agentHostChannels.get(instanceId) === channelId,
     );
+    const lastAnchor = this.agentLastChannelAnchor.get(instanceId);
+    const matchingAnchor = lastAnchor && lastAnchor.channelId === channelId ? lastAnchor : undefined;
+    const prevSameChannel = prevLocus?.container.kind === "channel" && prevLocus.container.id === channelId;
+    this.pushAgentAttention(instanceId, {
+      kind: "rest",
+      container: { kind: "channel", id: channelId },
+      ...(returningFromHostPage ? { allowCrossContainerReturn: true } : {}),
+      ...(!prevSameChannel && matchingAnchor
+        ? {
+            blockId: matchingAnchor.blockId,
+            ...(matchingAnchor.charOffset !== undefined ? { charOffset: matchingAnchor.charOffset } : {}),
+            ...(matchingAnchor.charEnd !== undefined ? { charEnd: matchingAnchor.charEnd } : {}),
+          }
+        : {}),
+      at: now,
+    });
   }
 
   /** Clears an Agent across whichever container its stream currently occupies (e.g. daemon stop). */
@@ -930,7 +1094,7 @@ export class ChannelLiveOutput {
     const record: WorkingPresenceRecord = {
       actor,
       verb: input.verb,
-      since: resolveWorkingSince(previous, input.verb, input.since, now),
+      since: resolveWorkingSince(previous, input.verb, active ? input.object : undefined, input.since, now),
       ...(active && input.blockId ? { blockId: input.blockId } : {}),
       ...(active && input.object ? { object: input.object } : {}),
       ...(active && input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
@@ -1148,11 +1312,23 @@ export class ChannelLiveOutput {
     channelRecords.set(key, { record, ...(expiresAt !== undefined ? { expiresAt } : {}) });
   }
 
-  private broadcastToWatchers(watchers: readonly string[], message: ChannelLiveOutputFrame): void {
+  private broadcastToWatchers(
+    watchers: readonly string[],
+    message: ChannelLiveOutputFrame,
+    immediate = false,
+  ): void {
     let encoded: string | undefined;
     for (const userId of watchers) {
-      if (this.ports.remote?.holds(userId)) this.ports.remote.deliver(userId, encoded ??= JSON.stringify(message));
-      else this.ports.deliverLocal(userId, [message]);
+      if (this.ports.remote?.holds(userId)) {
+        const wire = encoded ??= JSON.stringify(message);
+        if (immediate && this.ports.remote.deliverImmediate) {
+          this.ports.remote.deliverImmediate(userId, [wire]);
+        } else {
+          this.ports.remote.deliver(userId, wire);
+        }
+      } else {
+        this.ports.deliverLocal(userId, [message]);
+      }
     }
   }
 
@@ -1190,11 +1366,11 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
   const { channelId, seq, segmentId, state } = value;
   // A runtime may write an absent field as null.
   const [
-    append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId,
+    append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId, phaseSince,
     replyMessageId, replyToMessageId, replyAfterMessageId, replyUnderMessageId,
     editMessageId, editMode, replyAbandoned, rawWorkingPresence,
   ] = [
-    value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId, value.anchorMessageId,
+    value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId, value.anchorMessageId, value.phaseSince,
     value.replyMessageId, value.replyToMessageId, value.replyAfterMessageId, value.replyUnderMessageId,
     value.editMessageId, value.editMode, value.replyAbandoned, value.workingPresence,
   ].map((field) => field ?? undefined);
@@ -1211,6 +1387,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
         toolName, workMessageId, anchorMessageId, replyMessageId, replyToMessageId,
         replyAfterMessageId, replyUnderMessageId, editMessageId,
       ].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      !(phaseSince === undefined || (typeof phaseSince === "number" && Number.isSafeInteger(phaseSince) && phaseSince >= 0)) ||
       (replyAfterMessageId !== undefined && replyUnderMessageId !== undefined) ||
       !(editMode === undefined || (editMessageId !== undefined && (editMode === "replace" || editMode === "append"))) ||
       !(toolDetail === undefined || (state === "tool" && boundedSingleLine(toolDetail, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS))) ||
@@ -1227,6 +1404,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
     ...(toolDiff !== undefined ? { toolDiff: toolDiff as string } : {}),
     ...(workMessageId !== undefined ? { workMessageId: workMessageId as string } : {}),
     ...(anchorMessageId !== undefined ? { anchorMessageId: anchorMessageId as string } : {}),
+    ...(phaseSince !== undefined ? { phaseSince: phaseSince as number } : {}),
     ...(replyMessageId !== undefined ? { replyMessageId: replyMessageId as string } : {}),
     ...(replyToMessageId !== undefined ? { replyToMessageId: replyToMessageId as string } : {}),
     ...(replyAfterMessageId !== undefined ? { replyAfterMessageId: replyAfterMessageId as string } : {}),

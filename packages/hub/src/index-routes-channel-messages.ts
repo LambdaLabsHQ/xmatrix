@@ -35,7 +35,8 @@ import { messageMutationActor } from "./agent-run-channel-delegation";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
 import { containsRawSayMarker } from "./raw-say-marker";
 import { channelBlockSessionStub } from "./channel-block-session-sync";
-import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
+import { normalizeDocumentRecoveryOpIds } from "@xmatrix/db";
+import { postgresListSettledDocumentOpIds, postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import {
   requireAuth,
   requireAgentRunPermission,
@@ -54,11 +55,14 @@ import {
   channelMessageMoves,
   channelMessageResponse,
   channelMessageResult,
+  inferAgentRunWorkBlockId,
   scheduleChannelLiveDelivery,
+  committedEditCursorSpan,
   committedEditPostCommit,
   committedLiveRouting,
   committedWorkTarget,
 } from "./channel-messages";
+import { registerChannelInlineCommentRoutes } from "./index-routes-channel-inline-comments";
 
 type MessageRouteContext = Context<{ Bindings: Env }, "/api/channels/:channelId/messages/:messageId/*">;
 
@@ -547,6 +551,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
               ? { senderRunId: principal?.runId || attributedAgent?.runId } : {}),
             sequence: Number(committed.sequence),
             ...(body.launch === false ? { skipFirstMessageAutoStart: true } : {}),
+            ...(committed.reused !== true && body.invocationSelections === undefined
+              ? { hasInvocationSelections: false } : {}),
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
             ...(crossChannelReplyOrigin(committed.replyOrigin)
               ? { replyOrigin: crossChannelReplyOrigin(committed.replyOrigin) } : {}),
@@ -563,7 +569,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           } else c.executionCtx.waitUntil(postCommit.catch(() => undefined));
         }
         if (authUser.agentRun) {
-          recordChannelBlockAttention(c, authUser.agentRun, channelId, messageId, "writing");
+          const writtenLen = (message.body ?? "").length;
+          recordChannelBlockAttention(c, authUser.agentRun, channelId, messageId, "writing", {
+            charOffset: writtenLen,
+            charEnd: writtenLen,
+          });
         }
         return c.json({
           message: {
@@ -665,12 +675,34 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         return c.json({ error: `Subscribing to ${subscription.subject} requires an Agent Run`,
           code: "agent_run_required" }, 403);
       }
-      const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as {
+        url?: unknown;
+        underMessageId?: unknown;
+        afterMessageId?: unknown;
+        anchorMessageId?: unknown;
+      };
+      const placement = parsePlacementAnchors(
+        {
+          afterMessageId: body.afterMessageId,
+          underMessageId: body.underMessageId ?? body.anchorMessageId,
+        },
+        false,
+      );
+      if (!placement.ok) return c.json({ error: placement.error, code: "invalid_placement_anchor" }, 400);
+      const effectiveUnderMessageId = placement.underMessageId === undefined && placement.afterMessageId === undefined && run.instanceId
+        ? await inferAgentRunWorkBlockId(c.env, {
+            channelId,
+            instanceId: run.instanceId,
+            principal: { kind: "agent", id: run.agentId, agentSpaceId: run.spaceId },
+          })
+        : placement.underMessageId;
       try {
         return c.json({ ok: true, ...await subscription.subscribe(c.env, {
           spaceId: run.spaceId, channelId, ownerUserId: run.ownerUserId, url: body.url,
           subscriberInstanceId: run.instanceId,
           commandId: productCommandId(c.req.raw, subscription.command),
+          ...(effectiveUnderMessageId !== undefined ? { underMessageId: effectiveUnderMessageId } : {}),
+          ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
         }) });
       } catch (error) {
         const invalid = subscription.invalid(error);
@@ -686,12 +718,33 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const body = (await c.req.json().catch(() => ({}))) as {
       body?: string;
       baseBody?: unknown;
+      diffPreviousBody?: unknown;
+      expectedEntityVersion?: unknown;
       sourceExecutionId?: string;
       notifyAgents?: unknown;
       invocationSelections?: unknown;
+      recoveryOpIds?: unknown;
     };
     if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
       return c.json({ error: "notifyAgents must be a boolean" }, 400);
+    }
+    const expectedEntityVersion =
+      typeof body.expectedEntityVersion === "number"
+      && Number.isInteger(body.expectedEntityVersion)
+      && body.expectedEntityVersion >= 1
+        ? body.expectedEntityVersion
+        : undefined;
+    if (body.expectedEntityVersion !== undefined && expectedEntityVersion === undefined) {
+      return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
+    }
+    let recoveryOpIds: readonly string[] = [];
+    if (body.recoveryOpIds !== undefined) {
+      try {
+        recoveryOpIds = normalizeDocumentRecoveryOpIds(body.recoveryOpIds);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "recoveryOpIds is invalid";
+        return c.json({ error: message }, 400);
+      }
     }
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
@@ -711,12 +764,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       channelId,
       body: body.body,
       ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
+      ...(typeof body.diffPreviousBody === "string" ? { diffPreviousBody: body.diffPreviousBody } : {}),
+      ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
       ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
         ? { notifyAgents: true } : {}),
       ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
         ? { invocationSelections: body.invocationSelections } : {}),
+      ...(recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
       principal,
     };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));
@@ -725,7 +781,14 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (editPostCommit) {
       await scheduleBestEffortPostCommit(c, dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }));
     }
-    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
+    const committedBody = typeof result.payload.body === "string"
+      ? result.payload.body
+      : typeof body.body === "string"
+        ? body.body.trim()
+        : "";
+    const editSpan = committedEditCursorSpan(result.payload)
+      ?? { charOffset: committedBody.length, charEnd: committedBody.length };
+    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing", editSpan);
     return mutationMessageResponse(c, mutation, result.payload, {
       ...(result.payload.from ? { from: result.payload.from } : {}),
       ...(typeof result.payload.entityVersion === "number" ? { entityVersion: result.payload.entityVersion } : {}),
@@ -735,14 +798,39 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ...(Array.isArray(result.payload.attachments) ? { attachments: result.payload.attachments } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
-      body: typeof result.payload.body === "string"
-        ? result.payload.body
-        : typeof body.body === "string"
-          ? body.body.trim()
-          : "",
+      ...(Array.isArray(result.payload.settledRecoveryOpIds)
+        ? { settledRecoveryOpIds: result.payload.settledRecoveryOpIds } : {}),
+      body: committedBody,
       sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
+  }));
+  app.get("/api/channels/:channelId/messages/:messageId/settled-ops", (c) => jsonErrors(c, async () => {
+    const mutation = await messageMutationContext(c);
+    if (mutation instanceof Response) return mutation;
+    const { channelId, messageId, principal } = mutation;
+    const rawParams = c.req.queries("opIds") ?? [];
+    const expanded = rawParams
+      .flatMap((chunk) => chunk.split(","))
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    let opIds: readonly string[];
+    try {
+      opIds = normalizeDocumentRecoveryOpIds(expanded);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "opIds is invalid";
+      return c.json({ error: message }, 400);
+    }
+    const result = await channelMessageResult(() =>
+      postgresListSettledDocumentOpIds(c.env, {
+        channelId,
+        blockId: messageId,
+        principal,
+        opIds,
+      }),
+    );
+    if (!result.ok) return result.response;
+    return c.json(result.payload, 200, { "cache-control": "private, no-store" });
   }));
   app.post("/api/channels/:channelId/blocks/:blockId/yjs", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
@@ -936,4 +1024,5 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         : { recalledAt: result.payload.committedAt }),
     });
   }));
+  registerChannelInlineCommentRoutes(app);
 }

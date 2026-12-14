@@ -31,7 +31,14 @@ async function webWorkerFixture(prefix, openNextSource) {
   await mkdir(`${dir}/.open-next`);
   await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
-  for (const file of ["worker.mjs", "site-host.mjs", "release-download.mjs", "public-share-cache.mjs"]) {
+  const workerModules = [
+    "worker.mjs",
+    "site-host.mjs",
+    "release-download.mjs",
+    "public-share-cache.mjs",
+    "edge-hub-proxy.mjs",
+  ];
+  for (const file of workerModules) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
   return dir;
@@ -333,136 +340,571 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   }
 });
 
-test("Web serves R2 release downloads directly from worker with SHA-256 edge caching and falls back to OpenNext for manifests", async () => {
-  const dir = await webWorkerFixture("xmatrix-r2-edge-cache-", `export default { fetch: (request) => {
-      const path = new URL(request.url).pathname;
-      return new Response("opennext:" + path, { status: 200 });
-    } };`);
+async function withFakeReleaseEdgeCache(prefix, openNextCode, run) {
+  const dir = await webWorkerFixture(prefix, openNextCode);
   const previousCaches = globalThis.caches;
   const stored = new Map();
-  const fakeEdgeCache = {
-    async match(req) {
-      const entry = stored.get(req.url);
-      if (!entry) return undefined;
-      const range = req.headers.get("range");
-      if (range) {
-        const match = /^bytes=(\d+)-(\d+)$/u.exec(range);
-        if (!match) return undefined;
-        const start = Number(match[1]);
-        const end = Number(match[2]);
-        const slice = entry.bytes.subarray(start, end + 1);
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const entry = stored.get(req.url);
+        if (!entry) return undefined;
+        const range = req.headers.get("range");
+        if (range) {
+          const match = /^bytes=(\d+)-(\d+)$/u.exec(range);
+          if (!match) return undefined;
+          const start = Number(match[1]);
+          const end = Number(match[2]);
+          const slice = entry.bytes.subarray(start, end + 1);
+          const headers = new Headers(entry.headers);
+          headers.set("content-length", String(slice.byteLength));
+          headers.set("content-range", `bytes ${start}-${end}/${entry.bytes.byteLength}`);
+          headers.set("cf-cache-status", "HIT");
+          return new Response(slice, { status: 206, headers });
+        }
         const headers = new Headers(entry.headers);
-        headers.set("content-length", String(slice.byteLength));
-        headers.set("content-range", `bytes ${start}-${end}/${entry.bytes.byteLength}`);
         headers.set("cf-cache-status", "HIT");
-        return new Response(slice, { status: 206, headers });
-      }
-      const headers = new Headers(entry.headers);
-      headers.set("cf-cache-status", "HIT");
-      return new Response(entry.bytes, { status: 200, headers });
-    },
-    async put(req, res) {
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      stored.set(req.url, { bytes, headers: new Headers(res.headers) });
+        return new Response(entry.bytes, { status: 200, headers });
+      },
+      async put(req, res) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        stored.set(req.url, { bytes, headers: new Headers(res.headers) });
+      },
     },
   };
-  globalThis.caches = { default: fakeEdgeCache };
   try {
     const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
-    const payload = new TextEncoder().encode("0123456789");
-    const sha256 = "a".repeat(64);
-    const key = "releases/desktop-v4.9.1/xMatrix-4.9.1-arm64.dmg";
-    const pointer = JSON.stringify({
-      schemaVersion: 1,
-      component: "desktop",
-      channel: "stable",
-      releaseTag: "desktop-v4.9.1",
-      prefix: "releases/desktop-v4.9.1",
-      files: [{ name: "xMatrix-4.9.1-arm64.dmg", key, size: payload.byteLength, contentType: "application/x-apple-diskimage", sha256 }],
-    });
-    let r2BinaryGets = 0;
-    const env = {
-      ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
-      RELEASE_ASSETS: {
-        async get(objectKey, options) {
-          if (objectKey === "channels/desktop/stable.json") {
-            return { body: new Response(pointer).body, size: pointer.length, httpEtag: '"ptr"', writeHttpMetadata() {} };
-          }
-          if (objectKey !== key) return null;
-          r2BinaryGets += 1;
-          const bytes = options?.range
-            ? payload.subarray(options.range.offset, options.range.offset + options.range.length)
-            : payload;
-          return {
-            body: new Response(bytes).body,
-            size: payload.byteLength,
-            httpEtag: '"dmg-etag"',
-            writeHttpMetadata(headers) { headers.set("content-type", "application/x-apple-diskimage"); },
-          };
-        },
-      },
-    };
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
-
-    // 1. Mutable alias misses edge cache, streams directly from R2, and warms edge cache by sha256.
-    const first = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg"), env, ctx);
-    assert.equal(first.status, 200);
-    assert.equal(first.headers.get("content-length"), "10");
-    assert.equal(first.headers.get("cache-control"), "no-store");
-    assert.equal(first.headers.get("content-disposition"), 'attachment; filename="xMatrix-4.9.1-arm64.dmg"');
-    assert.equal(await first.text(), "0123456789");
-    await Promise.all(pending);
-    assert.equal(r2BinaryGets, 2); // 1 for client stream + 1 independent read to warm cache without tee()
-    const cachedKey = `https://xmatrix.sh/__release-cache/${sha256}/xMatrix-4.9.1-arm64.dmg`;
-    assert.equal(stored.get(cachedKey)?.headers.get("cache-control"), "public, max-age=31536000, immutable");
-
-    // 2. Versioned URL hits the same sha256 edge cache entry with 0 extra R2 binary reads and immutable client cache.
-    const second = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/xMatrix-4.9.1-arm64.dmg"), env, ctx);
-    assert.equal(second.status, 200);
-    assert.equal(second.headers.get("cf-cache-status"), "HIT");
-    assert.equal(second.headers.get("content-length"), "10");
-    assert.equal(second.headers.get("cache-control"), "public, max-age=31536000, immutable");
-    assert.equal(await second.text(), "0123456789");
-    assert.equal(r2BinaryGets, 2);
-
-    // 3. Range resume hits edge cache and returns 206 with exact Content-Length and Content-Range.
-    const ranged = await worker.fetch(
-      new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=2-5" } }),
-      env,
-      ctx,
-    );
-    assert.equal(ranged.status, 206);
-    assert.equal(ranged.headers.get("cf-cache-status"), "HIT");
-    assert.equal(ranged.headers.get("content-length"), "4");
-    assert.equal(ranged.headers.get("content-range"), "bytes 2-5/10");
-    assert.equal(ranged.headers.get("cache-control"), "no-store");
-    assert.equal(await ranged.text(), "2345");
-    assert.equal(r2BinaryGets, 2);
-
-    // 4. HEAD hits edge cache without reading R2 binary again; invalid Range returns 416.
-    const head = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { method: "HEAD" }), env, ctx);
-    assert.equal(head.status, 200);
-    assert.equal(head.headers.get("content-length"), "10");
-    assert.equal(await head.text(), "");
-    assert.equal(r2BinaryGets, 2);
-
-    const badRange = await worker.fetch(
-      new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=999-" } }),
-      env,
-      ctx,
-    );
-    assert.equal(badRange.status, 416);
-    assert.equal(badRange.headers.get("content-range"), "bytes */10");
-
-    // 5. Manifest routes still fall through to OpenNext.
-    const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
-    assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
+    await run({ worker, stored, pending, ctx });
   } finally {
     if (previousCaches === undefined) delete globalThis.caches;
     else globalThis.caches = previousCaches;
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function r2ObjectReply(bytes, contentType, httpEtag, range) {
+  const slice = range ? bytes.subarray(range.offset, range.offset + range.length) : bytes;
+  return {
+    body: new Response(slice).body,
+    size: bytes.byteLength,
+    httpEtag,
+    writeHttpMetadata(headers) {
+      headers.set("content-type", contentType);
+    },
+  };
+}
+
+test("Web serves R2 release downloads directly from worker with SHA-256 edge caching and falls back to OpenNext for manifests", async () => {
+  await withFakeReleaseEdgeCache(
+    "xmatrix-r2-edge-cache-",
+    `export default { fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      return new Response("opennext:" + path, { status: 200 });
+    } };`,
+    async ({ worker, stored, pending, ctx }) => {
+      const payload = new TextEncoder().encode("0123456789");
+      const sha256 = "a".repeat(64);
+      const key = "releases/desktop-v4.9.1/xMatrix-4.9.1-arm64.dmg";
+      const pointer = JSON.stringify({
+        schemaVersion: 1,
+        component: "desktop",
+        channel: "stable",
+        releaseTag: "desktop-v4.9.1",
+        prefix: "releases/desktop-v4.9.1",
+        files: [{ name: "xMatrix-4.9.1-arm64.dmg", key, size: payload.byteLength, contentType: "application/x-apple-diskimage", sha256 }],
+      });
+      let r2BinaryGets = 0;
+      const env = {
+        ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+        RELEASE_ASSETS: {
+          async get(objectKey, options) {
+            if (objectKey === "channels/desktop/stable.json") {
+              return { body: new Response(pointer).body, size: pointer.length, httpEtag: '"ptr"', writeHttpMetadata() {} };
+            }
+            if (objectKey !== key) return null;
+            r2BinaryGets += 1;
+            return r2ObjectReply(payload, "application/x-apple-diskimage", '"dmg-etag"', options?.range);
+          },
+        },
+      };
+
+      // 1. Mutable alias misses edge cache, streams directly from R2, and warms edge cache by sha256.
+      const first = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg"), env, ctx);
+      assert.equal(first.status, 200);
+      assert.equal(first.headers.get("content-length"), "10");
+      assert.equal(first.headers.get("cache-control"), "no-store");
+      assert.equal(first.headers.get("content-disposition"), 'attachment; filename="xMatrix-4.9.1-arm64.dmg"');
+      assert.equal(await first.text(), "0123456789");
+      await Promise.all(pending);
+      assert.equal(r2BinaryGets, 2); // 1 for client stream + 1 independent read to warm cache without tee()
+      const cachedKey = `https://xmatrix.sh/__release-cache/${sha256}/xMatrix-4.9.1-arm64.dmg`;
+      assert.equal(stored.get(cachedKey)?.headers.get("cache-control"), "public, max-age=31536000, immutable");
+
+      // 2. Versioned URL hits the same sha256 edge cache entry with 0 extra R2 binary reads and immutable client cache.
+      const second = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/xMatrix-4.9.1-arm64.dmg"), env, ctx);
+      assert.equal(second.status, 200);
+      assert.equal(second.headers.get("cf-cache-status"), "HIT");
+      assert.equal(second.headers.get("content-length"), "10");
+      assert.equal(second.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(await second.text(), "0123456789");
+      assert.equal(r2BinaryGets, 2);
+
+      // 3. Range resume hits edge cache and returns 206 with exact Content-Length and Content-Range.
+      const ranged = await worker.fetch(
+        new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=2-5" } }),
+        env,
+        ctx,
+      );
+      assert.equal(ranged.status, 206);
+      assert.equal(ranged.headers.get("cf-cache-status"), "HIT");
+      assert.equal(ranged.headers.get("content-length"), "4");
+      assert.equal(ranged.headers.get("content-range"), "bytes 2-5/10");
+      assert.equal(ranged.headers.get("cache-control"), "no-store");
+      assert.equal(await ranged.text(), "2345");
+      assert.equal(r2BinaryGets, 2);
+
+      // 4. HEAD hits edge cache without reading R2 binary again; invalid Range returns 416.
+      const head = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { method: "HEAD" }), env, ctx);
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-length"), "10");
+      assert.equal(await head.text(), "");
+      assert.equal(r2BinaryGets, 2);
+
+      const badRange = await worker.fetch(
+        new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=999-" } }),
+        env,
+        ctx,
+      );
+      assert.equal(badRange.status, 416);
+      assert.equal(badRange.headers.get("content-range"), "bytes */10");
+
+      // 5. Manifest routes still fall through to OpenNext.
+      const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
+      assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
+    },
+  );
+});
+
+test("Web accelerates release downloads with pointer caching, multi-range multipart/byteranges, historical blockmaps, and gzip negotiation", async () => {
+  await withFakeReleaseEdgeCache(
+    "xmatrix-r2-download-perf-",
+    `export default { fetch: () => new Response("opennext", { status: 200 }) };`,
+    async ({ worker, pending, ctx }) => {
+      const desktopPayload = new TextEncoder().encode("0123456789abcdefghijklmnopqrstuvwxyz");
+      const oldBlockmapPayload = new TextEncoder().encode("old-blockmap-bytes");
+      const betaBlockmapPayload = new TextEncoder().encode("beta-blockmap-bytes");
+      const cliRawPayload = new TextEncoder().encode("raw-cli-binary-payload-0123456789");
+      const cliGzPayload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02, 0x03, 0x04]);
+
+      let activeDesktopVersion = "5.1.5";
+      let pointerReads = 0;
+      let desktopSpanReads = 0;
+      let cliGzReads = 0;
+      const objects = new Map([
+        ["releases/desktop-v5.1.5/xMatrix-5.1.5-x64.exe", { bytes: desktopPayload, contentType: "application/vnd.microsoft.portable-executable", etag: '"exe-515"' }],
+        ["releases/desktop-v5.1.6/xMatrix-5.1.6-x64.exe", { bytes: desktopPayload, contentType: "application/vnd.microsoft.portable-executable", etag: '"exe-516"' }],
+        ["releases/desktop-v5.1.4/xMatrix-5.1.4-x64.exe.blockmap", { bytes: oldBlockmapPayload, contentType: "application/octet-stream", etag: '"bm-514"' }],
+        ["releases/desktop-v5.1.4/xmatrix-r2-manifest.json", {
+          bytes: new TextEncoder().encode(JSON.stringify({
+            schemaVersion: 1,
+            prefix: "releases/desktop-v5.1.4",
+            files: [{
+              name: "xMatrix-5.1.4-x64.exe.blockmap",
+              key: "releases/desktop-v5.1.4/xMatrix-5.1.4-x64.exe.blockmap",
+              size: oldBlockmapPayload.byteLength,
+              contentType: "application/octet-stream",
+              sha256: "b".repeat(64),
+            }],
+          })),
+          contentType: "application/json",
+          etag: '"manifest-514"',
+        }],
+        ["releases/desktop-v5.1.6-beta.1/xMatrix-5.1.6-beta.1-x64.exe.blockmap", { bytes: betaBlockmapPayload, contentType: "application/octet-stream", etag: '"bm-beta"' }],
+        ["releases/desktop-v5.1.6-beta.1/xmatrix-r2-manifest.json", {
+          bytes: new TextEncoder().encode(JSON.stringify({
+            schemaVersion: 1,
+            prefix: "releases/desktop-v5.1.6-beta.1",
+            files: [{
+              name: "xMatrix-5.1.6-beta.1-x64.exe.blockmap",
+              key: "releases/desktop-v5.1.6-beta.1/xMatrix-5.1.6-beta.1-x64.exe.blockmap",
+              size: betaBlockmapPayload.byteLength,
+              contentType: "application/octet-stream",
+              sha256: "c".repeat(64),
+            }],
+          })),
+          contentType: "application/json",
+          etag: '"manifest-beta"',
+        }],
+        ["releases/cli-v5.1.6/xmatrix-linux-x64", { bytes: cliRawPayload, contentType: "application/octet-stream", etag: '"cli-raw"' }],
+        ["releases/cli-v5.1.6/xmatrix-linux-x64.gz", { bytes: cliGzPayload, contentType: "application/gzip", etag: '"cli-gz"' }],
+      ]);
+
+      const env = {
+        ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+        RELEASE_ASSETS: {
+          async get(key, options) {
+            if (key === "channels/desktop/stable.json") {
+              pointerReads += 1;
+              const json = JSON.stringify({
+                schemaVersion: 1,
+                component: "desktop",
+                channel: "stable",
+                releaseTag: `desktop-v${activeDesktopVersion}`,
+                prefix: `releases/desktop-v${activeDesktopVersion}`,
+                files: [{
+                  name: `xMatrix-${activeDesktopVersion}-x64.exe`,
+                  key: `releases/desktop-v${activeDesktopVersion}/xMatrix-${activeDesktopVersion}-x64.exe`,
+                  size: desktopPayload.byteLength,
+                  contentType: "application/vnd.microsoft.portable-executable",
+                  sha256: activeDesktopVersion === "5.1.5" ? "1".repeat(64) : "2".repeat(64),
+                }],
+              });
+              return { body: new Response(json).body, size: json.length, httpEtag: '"ptr-desktop"', writeHttpMetadata() {} };
+            }
+            if (key === "channels/desktop/dev.json") {
+              const json = JSON.stringify({
+                schemaVersion: 1,
+                component: "desktop",
+                channel: "dev",
+                releaseTag: "desktop-v5.1.6-beta.2",
+                prefix: "releases/desktop-v5.1.6-beta.2",
+                files: [{
+                  name: "xMatrix-5.1.6-beta.2-x64.exe",
+                  key: "releases/desktop-v5.1.6-beta.2/xMatrix-5.1.6-beta.2-x64.exe",
+                  size: desktopPayload.byteLength,
+                  contentType: "application/vnd.microsoft.portable-executable",
+                  sha256: "3".repeat(64),
+                }],
+              });
+              return { body: new Response(json).body, size: json.length, httpEtag: '"ptr-dev"', writeHttpMetadata() {} };
+            }
+            if (key === "channels/cli/stable.json") {
+              const json = JSON.stringify({
+                schemaVersion: 1,
+                component: "cli",
+                channel: "stable",
+                releaseTag: "cli-v5.1.6",
+                prefix: "releases/cli-v5.1.6",
+                files: [
+                  {
+                    name: "xmatrix-linux-x64",
+                    key: "releases/cli-v5.1.6/xmatrix-linux-x64",
+                    size: cliRawPayload.byteLength,
+                    contentType: "application/octet-stream",
+                    sha256: "4".repeat(64),
+                  },
+                  {
+                    name: "xmatrix-linux-x64.gz",
+                    key: "releases/cli-v5.1.6/xmatrix-linux-x64.gz",
+                    size: cliGzPayload.byteLength,
+                    contentType: "application/gzip",
+                    sha256: "5".repeat(64),
+                  },
+                ],
+              });
+              return { body: new Response(json).body, size: json.length, httpEtag: '"ptr-cli"', writeHttpMetadata() {} };
+            }
+            const entry = objects.get(key);
+            if (!entry) return null;
+            if (key === "releases/desktop-v5.1.5/xMatrix-5.1.5-x64.exe" && options?.range) desktopSpanReads += 1;
+            if (key === "releases/cli-v5.1.6/xmatrix-linux-x64.gz") cliGzReads += 1;
+            return r2ObjectReply(entry.bytes, entry.contentType, entry.etag, options?.range);
+          },
+        },
+      };
+
+      // 1. Multi-range differential request returns RFC 9110 multipart/byteranges with coalesced span read.
+      const multiRange = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.5-x64.exe", {
+          headers: { range: "bytes=0-3, 10-14, 16-19" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(multiRange.status, 206);
+      const contentType = multiRange.headers.get("content-type") || "";
+      const boundaryMatch = /^multipart\/byteranges;\s*boundary=([^\s;]+)$/u.exec(contentType);
+      assert.ok(boundaryMatch, `Expected multipart/byteranges header, got ${contentType}`);
+      const boundary = boundaryMatch[1];
+      const multiBody = await multiRange.text();
+      assert.equal(Buffer.byteLength(multiBody), Number(multiRange.headers.get("content-length")));
+      assert.ok(multiBody.startsWith(`--${boundary}\r\n`), "first part must start directly with --boundary\\r\\n for electron-updater DataSplitter");
+      assert.ok(multiBody.includes("Content-Range: bytes 0-3/36\r\n\r\n0123\r\n"));
+      assert.ok(multiBody.includes("Content-Range: bytes 10-14/36\r\n\r\nabcde\r\n"));
+      assert.ok(multiBody.includes("Content-Range: bytes 16-19/36\r\n\r\nghij"));
+      assert.ok(multiBody.endsWith(`\r\n--${boundary}--\r\n`));
+      assert.equal(desktopSpanReads, 1, "adjacent ranges should coalesce into a single R2 span fetch");
+      assert.equal(pointerReads, 1);
+
+      // 2. Subsequent multi-range HEAD uses cached pointer (0 extra R2 pointer reads) and exact Content-Length.
+      const multiHead = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.5-x64.exe", {
+          method: "HEAD",
+          headers: { range: "bytes=10-12, 0-2" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(multiHead.status, 206);
+      assert.equal(await multiHead.text(), "");
+      assert.equal(pointerReads, 1, "channel pointer should be served from isolate cache");
+
+      // 3. Historical stable `.blockmap` resolves from sealed R2 manifest; beta `.blockmap` is refused on stable.
+      const oldBlockmap = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.4-x64.exe.blockmap"),
+        env,
+        ctx,
+      );
+      assert.equal(oldBlockmap.status, 200);
+      assert.equal(oldBlockmap.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(await oldBlockmap.text(), "old-blockmap-bytes");
+
+      const blockedBetaBlockmap = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.6-beta.1-x64.exe.blockmap"),
+        env,
+        ctx,
+      );
+      assert.equal(blockedBetaBlockmap.status, 404);
+
+      const devBetaBlockmap = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/dev/xMatrix-5.1.6-beta.1-x64.exe.blockmap"),
+        env,
+        ctx,
+      );
+      assert.equal(devBetaBlockmap.status, 200);
+      assert.equal(await devBetaBlockmap.text(), "beta-blockmap-bytes");
+
+      // 4. Stale pointer cache auto-refreshes once when a newly published versioned asset arrives.
+      activeDesktopVersion = "5.1.6";
+      const newlyPublished = await worker.fetch(
+        new Request("https://xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.6-x64.exe"),
+        env,
+        ctx,
+      );
+      assert.equal(newlyPublished.status, 200);
+      assert.equal(await newlyPublished.text(), "0123456789abcdefghijklmnopqrstuvwxyz");
+      assert.ok(pointerReads >= 2);
+
+      // 5. CLI pre-compressed `.gz` sibling negotiation serves gzip with encodeBody:"manual" (avoiding workerd double-gzip) and raw bytes otherwise.
+      const RealResponse = globalThis.Response;
+      const recordedEncodeBody = [];
+      globalThis.Response = class RecordingResponse extends RealResponse {
+        constructor(body, init) {
+          super(body, init);
+          if (new Headers(init?.headers).get("content-encoding") === "gzip") {
+            recordedEncodeBody.push(init?.encodeBody);
+          }
+        }
+      };
+      let gzFirst;
+      let gzCached;
+      try {
+        gzFirst = await worker.fetch(
+          new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+            headers: { "accept-encoding": "zstd, gzip, deflate" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(gzFirst.status, 200);
+        assert.equal(gzFirst.headers.get("content-encoding"), "gzip");
+        assert.equal(gzFirst.headers.get("vary"), "Accept-Encoding");
+        assert.equal(gzFirst.headers.get("content-disposition"), 'attachment; filename="xmatrix-linux-x64"');
+        assert.equal(gzFirst.headers.get("content-length"), String(cliGzPayload.byteLength));
+        assert.deepEqual(new Uint8Array(await gzFirst.arrayBuffer()), cliGzPayload);
+        await Promise.all(pending.splice(0));
+
+        gzCached = await worker.fetch(
+          new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+            headers: { "accept-encoding": "gzip" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(gzCached.status, 200);
+        assert.equal(gzCached.headers.get("cf-cache-status"), "HIT");
+        assert.equal(gzCached.headers.get("content-encoding"), "gzip");
+        assert.deepEqual(new Uint8Array(await gzCached.arrayBuffer()), cliGzPayload);
+        assert.equal(cliGzReads, 2); // 1 initial stream + 1 edge warm; 2nd request served from edge cache
+      } finally {
+        globalThis.Response = RealResponse;
+      }
+      assert.deepEqual(recordedEncodeBody, ["manual", "manual"]);
+
+      const rawNoGzip = await worker.fetch(
+        new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64"),
+        env,
+        ctx,
+      );
+      assert.equal(rawNoGzip.status, 200);
+      assert.equal(rawNoGzip.headers.get("content-encoding"), null);
+      assert.equal(rawNoGzip.headers.get("vary"), "Accept-Encoding");
+      assert.equal(await rawNoGzip.text(), "raw-cli-binary-payload-0123456789");
+
+      const rawRejectedGzip = await worker.fetch(
+        new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+          headers: { "accept-encoding": "gzip;q=0" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(rawRejectedGzip.status, 200);
+      assert.equal(rawRejectedGzip.headers.get("content-encoding"), null);
+      assert.equal(await rawRejectedGzip.text(), "raw-cli-binary-payload-0123456789");
+
+      const rangeNoGzip = await worker.fetch(
+        new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+          headers: { "accept-encoding": "gzip", range: "bytes=0-2" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(rangeNoGzip.status, 206);
+      assert.equal(rangeNoGzip.headers.get("content-encoding"), null);
+      assert.equal(await rangeNoGzip.text(), "raw");
+    },
+  );
+});
+
+test("Web supports immutable versioned CLI routes, CDN origin redirects, and strict download-host isolation", async () => {
+  await withFakeReleaseEdgeCache(
+    "xmatrix-r2-cdn-origin-",
+    `export default { fetch: () => new Response("opennext-app", { status: 200 }) };`,
+    async ({ worker, ctx }) => {
+      const cliBytes = new TextEncoder().encode("cli-v517-raw-binary");
+      const cliGzBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x11, 0x22, 0x33]);
+      const dmgBytes = new TextEncoder().encode("dmg-v517-payload");
+      const ymlBytes = new TextEncoder().encode("version: 5.1.7\npath: xMatrix-5.1.7-arm64.zip\n");
+      const cliManifest = JSON.stringify({
+        schemaVersion: 1,
+        component: "cli",
+        channel: "stable",
+        releaseTag: "cli-v5.1.7",
+        prefix: "releases/cli-v5.1.7",
+        files: [
+          {
+            name: "xmatrix-linux-x64",
+            key: "releases/cli-v5.1.7/xmatrix-linux-x64",
+            size: cliBytes.byteLength,
+            contentType: "application/octet-stream",
+            sha256: "1".repeat(64),
+          },
+          {
+            name: "xmatrix-linux-x64.gz",
+            key: "releases/cli-v5.1.7/xmatrix-linux-x64.gz",
+            size: cliGzBytes.byteLength,
+            contentType: "application/gzip",
+            sha256: "2".repeat(64),
+          },
+        ],
+      });
+      const desktopPointer = JSON.stringify({
+        schemaVersion: 1,
+        component: "desktop",
+        channel: "stable",
+        releaseTag: "desktop-v5.1.7",
+        prefix: "releases/desktop-v5.1.7",
+        files: [
+          {
+            name: "xMatrix-5.1.7-arm64.dmg",
+            key: "releases/desktop-v5.1.7/xMatrix-5.1.7-arm64.dmg",
+            size: dmgBytes.byteLength,
+            contentType: "application/x-apple-diskimage",
+            sha256: "3".repeat(64),
+          },
+          {
+            name: "latest-mac.yml",
+            key: "releases/desktop-v5.1.7/latest-mac.yml",
+            size: ymlBytes.byteLength,
+            contentType: "application/yaml",
+            sha256: "4".repeat(64),
+          },
+        ],
+      });
+      const env = {
+        XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+        XMATRIX_RELEASE_DOWNLOAD_ORIGIN: "https://dl.xmatrix.page",
+        XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin.xmatrix.page",
+        ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+        RELEASE_ASSETS: {
+          async get(objectKey, options) {
+            if (objectKey === "channels/cli/stable.json" || objectKey === "releases/cli-v5.1.7/xmatrix-r2-manifest.json") {
+              return { body: new Response(cliManifest).body, size: cliManifest.length, httpEtag: '"cli-m"', writeHttpMetadata() {} };
+            }
+            if (objectKey === "channels/desktop/stable.json") {
+              return { body: new Response(desktopPointer).body, size: desktopPointer.length, httpEtag: '"desk-p"', writeHttpMetadata() {} };
+            }
+            if (objectKey === "releases/cli-v5.1.7/xmatrix-linux-x64") {
+              return r2ObjectReply(cliBytes, "application/octet-stream", '"cli-raw"', options?.range);
+            }
+            if (objectKey === "releases/cli-v5.1.7/xmatrix-linux-x64.gz") {
+              return r2ObjectReply(cliGzBytes, "application/gzip", '"cli-gz"', options?.range);
+            }
+            if (objectKey === "releases/desktop-v5.1.7/xMatrix-5.1.7-arm64.dmg") {
+              return r2ObjectReply(dmgBytes, "application/x-apple-diskimage", '"dmg-raw"', options?.range);
+            }
+            if (objectKey === "releases/desktop-v5.1.7/latest-mac.yml") {
+              return r2ObjectReply(ymlBytes, "application/yaml", '"yml-raw"', options?.range);
+            }
+            return null;
+          },
+        },
+      };
+
+      // 1. Main origin redirects mutable aliases and CLI binaries to canonical immutable CDN URLs.
+      const dmgRedirect = await worker.fetch(new Request("https://xmatrix.page/api/desktop/releases/stable/latest-arm64.dmg"), env, ctx);
+      assert.equal(dmgRedirect.status, 302);
+      assert.equal(dmgRedirect.headers.get("location"), "https://dl.xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.7-arm64.dmg");
+      assert.equal(dmgRedirect.headers.get("cache-control"), "no-store");
+
+      const cliRedirect = await worker.fetch(new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64"), env, ctx);
+      assert.equal(cliRedirect.status, 302);
+      assert.equal(cliRedirect.headers.get("location"), "https://dl.xmatrix.page/api/cli/releases/v/5.1.7/xmatrix-linux-x64");
+      assert.equal(cliRedirect.headers.get("cache-control"), "no-store");
+
+      // 2. Updater metadata YAML stays unredirected (200 no-store) on main origin.
+      const ymlDirect = await worker.fetch(new Request("https://xmatrix.page/api/desktop/releases/stable/latest-mac.yml"), env, ctx);
+      assert.equal(ymlDirect.status, 200);
+      assert.equal(ymlDirect.headers.get("cache-control"), "no-store");
+      assert.match(await ymlDirect.text(), /version: 5\.1\.7/u);
+
+      // 3. Dedicated CDN pull origin serves immutable versioned CLI directly (no loop) with gzip negotiation.
+      const pullCliGz = await worker.fetch(
+        new Request("https://dl-origin.xmatrix.page/api/cli/releases/v/5.1.7/xmatrix-linux-x64", {
+          headers: { "accept-encoding": "gzip" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(pullCliGz.status, 200);
+      assert.equal(pullCliGz.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(pullCliGz.headers.get("content-encoding"), "gzip");
+      assert.equal(pullCliGz.headers.get("vary"), "Accept-Encoding");
+      assert.deepEqual(new Uint8Array(await pullCliGz.arrayBuffer()), cliGzBytes);
+
+      const pullDmg = await worker.fetch(
+        new Request("https://dl-origin.xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.7-arm64.dmg"),
+        env,
+        ctx,
+      );
+      assert.equal(pullDmg.status, 200);
+      assert.equal(pullDmg.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(await pullDmg.text(), "dmg-v517-payload");
+
+      // 4. Download / pull hosts strictly block app/auth routes with 404.
+      for (const blockedUrl of [
+        "https://dl-origin.xmatrix.page/app",
+        "https://dl-origin.xmatrix.page/login",
+        "https://dl.xmatrix.page/app",
+      ]) {
+        const blocked = await worker.fetch(new Request(blockedUrl), env, ctx);
+        assert.equal(blocked.status, 404);
+        assert.equal(blocked.headers.get("cache-control"), "no-store");
+      }
+    },
+  );
 });
 
 test("the rendered Web config runs the TLS guard before static assets", async () => {

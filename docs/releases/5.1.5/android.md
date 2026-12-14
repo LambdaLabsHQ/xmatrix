@@ -1,0 +1,2 @@
+- **Direct `xmatrix.page` launch & `hub.xmatrix.page` trust.** Switches the default Android workspace origin to `https://xmatrix.page/app`, wires `auth.xmatrix.page` into the bundled offline Web shell, and pre-trusts `hub.xmatrix.page` alongside `xmatrix-hub.xmatrix.sh` for sign-in and deep links.
+- **Release feeds on `xmatrix.page`.** Moves Android stable and dev download pointers and manifests to `xmatrix.page`.

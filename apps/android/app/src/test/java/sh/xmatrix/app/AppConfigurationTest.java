@@ -13,8 +13,8 @@ public final class AppConfigurationTest {
 
   @Test
   public void aBuildsVersionPicksTheWebItLoads() {
-    assertEquals("xmatrix.sh", STABLE);
-    assertEquals("beta.xmatrix.sh", BETA);
+    assertEquals("xmatrix.page", STABLE);
+    assertEquals("beta.xmatrix.page", BETA);
     assertEquals(BETA, AppConfiguration.webHost("1.2.0-beta.3-debug"));
     for (String version : new String[] { "1.2.0-debug", "1.2.0-rc.1", "1.2.0-beta.0", "", null }) {
       assertEquals(String.valueOf(version), STABLE, AppConfiguration.webHost(version));
@@ -82,6 +82,7 @@ public final class AppConfigurationTest {
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", 443, null, start));
     assertTrue(AppConfiguration.isHubSignInStart("https", "auth.xmatrix.page", 443, null, start));
+    assertTrue(AppConfiguration.isHubSignInStart("https", "hub.xmatrix.page", 443, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("http", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "evil.example", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "xmatrix.sh.evil.example", -1, null, start));

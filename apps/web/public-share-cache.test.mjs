@@ -96,6 +96,40 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     ),
     null,
   );
+  // After cutover to xmatrix.page, legacy xmatrix.sh hits still bypass edge cache so OpenNext serves 308.
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.sh/p/1s84ff2bfjfv"),
+      new URL("https://xmatrix.sh/p/1s84ff2bfjfv"),
+      {
+        XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+        XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
+        XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+        XMATRIX_WEB_BUILD_ID: "a".repeat(40),
+      },
+    ),
+    null,
+  );
+
+  // Query-parameter requests (such as `?preview=1`) and signed-in cookie sessions bypass edge HTML cache.
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1"),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1"),
+      BASE_ENV,
+    ),
+    null,
+  );
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv", {
+        headers: { cookie: "better-auth.session_token=abc123" },
+      }),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv"),
+      { ...BASE_ENV, XMATRIX_APP_ORIGIN: "https://xmatrix.page" },
+    ),
+    null,
+  );
 });
 
 test("strict-consistency edge cache revalidates via Hub HEAD (304 hit, browser 304, 404 immediate purge, 200 edit bust, 308 slug redirect, 500 fail-closed)", async () => {
@@ -236,4 +270,60 @@ test("strict-consistency edge cache revalidates via Hub HEAD (304 hit, browser 3
   const cookieRes = await seedCache(rawHtml, { "set-cookie": "sid=secret" });
   assert.equal(cookieRes.headers.get("x-xmatrix-public-cache"), null);
   assert.equal(edgeCache.store.size, 0);
+});
+
+test("public share revalidation prefers XMATRIX_HUB Service Binding and falls back to HTTPS on transport error", async () => {
+  const url = new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv");
+  const req = new Request(url, { method: "GET" });
+  const edgeCache = createMemoryEdgeCache();
+  const isolateCache = new Map();
+  const ctx = createCtx();
+  const rawHtml = `<!doctype html><html><head><meta name="xmatrix-public-etag" content="&quot;p1-sb&quot;"/><meta name="xmatrix-public-segment" content="roadmap-1s84ff2bfjfv"/></head><body>hi</body></html>`;
+
+  const bindingCalls = [];
+  const target = matchPublicShareCacheTarget(req, url, {
+    ...BASE_ENV,
+    XMATRIX_HUB: {
+      async fetch(headUrl, init) {
+        bindingCalls.push({ headUrl, method: init.method });
+        return new Response(null, { status: 304, headers: { "cf-placement": "remote-SIN" } });
+      },
+    },
+  });
+  await finalizeAndCachePublicShareResponse(
+    req,
+    new Response(rawHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+    target,
+    ctx,
+    { cache: edgeCache, isolateCache },
+  );
+  await ctx.flush();
+
+  const hit = await tryServeRevalidatedPublicShare(req, target, ctx, {
+    cache: edgeCache,
+    isolateCache,
+    fetch: async () => { throw new Error("should not use HTTPS when Service Binding succeeds"); },
+  });
+  assert.equal(hit?.status, 200);
+  assert.equal(bindingCalls.length, 1);
+  assert.equal(hit?.headers.get("x-xmatrix-hub-transport"), "service-binding");
+  assert.match(hit?.headers.get("server-timing") || "", /hub-hop;desc="service-binding:remote-SIN";dur=\d+/u);
+
+  // Service Binding throw falls back to HTTPS HEAD cleanly.
+  let httpsCount = 0;
+  const fallbackTarget = matchPublicShareCacheTarget(req, url, {
+    ...BASE_ENV,
+    XMATRIX_HUB: { async fetch() { throw new Error("binding transient failure"); } },
+  });
+  const fallbackHit = await tryServeRevalidatedPublicShare(req, fallbackTarget, ctx, {
+    cache: edgeCache,
+    isolateCache,
+    fetch: async () => {
+      httpsCount += 1;
+      return new Response(null, { status: 304 });
+    },
+  });
+  assert.equal(fallbackHit?.status, 200);
+  assert.equal(httpsCount, 1);
+  assert.equal(fallbackHit?.headers.get("x-xmatrix-hub-transport"), "https-fallback");
 });

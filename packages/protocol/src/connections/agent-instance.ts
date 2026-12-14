@@ -377,6 +377,8 @@ export interface LiveOutputFrame {
   workMessageId?: string;
   /** Channel block/message id this live work anchors to (e.g. a block being edited in place or trigger message), for right-rail jump-to-block navigation. */
   anchorMessageId?: string;
+  /** Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began. Hub stamps the authoritative phase clock on relayed `instance_live` frames. */
+  phaseSince?: number;
   /** Unified working-cursor presence for this Run (`{ blockId, verb, object, since }`); Hub/Web bind `actor` from `instanceId`. */
   workingPresence?: WorkingPresenceInput;
   /**

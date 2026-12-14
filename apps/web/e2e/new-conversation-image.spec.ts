@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule } from "./in-page-api-fixtures";
+import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibilityProbe } from "./image-visibility-probe";
+import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -68,6 +70,85 @@ test.describe("on a phone", () => {
     await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
     await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
   });
+
+  async function openIosNewConversation(
+    page: Page,
+    channelName: string,
+    clipboardImages: ReadonlyArray<{ name: string; mimeType: string; size: number; dataUrl: string }> = [],
+  ) {
+    await page.addInitScript((images) => {
+      const noop = () => undefined;
+      const asyncNoop = async () => undefined;
+      const updateStatus = () => ({ state: "disabled" as const, enabled: false, currentVersion: "5.0.4", updatedAt: new Date().toISOString() });
+      (window as unknown as { xmatrixDesktop?: unknown }).xmatrixDesktop = {
+        client: "ios", platform: "ios", version: "5.0.4",
+        nativeAttachmentOpenPanel: true,
+        getClipboardImages: async () => images,
+        getContext: async () => ({ client: "ios", platform: "ios", version: "5.0.4", isPackaged: true, startUrl: "https://xmatrix.sh/app" }),
+        setBadge: asyncNoop, setTitle: asyncNoop, notify: async () => true, openExternal: asyncNoop,
+        checkCliInstalled: async () => ({ installed: false }), openCliInstall: asyncNoop,
+        checkForUpdates: async () => updateStatus(), getUpdateStatus: async () => updateStatus(),
+        onUpdateStatus: () => noop, setMobileTabState: asyncNoop, onMobileTabChange: () => noop, onOpenAppLink: () => noop,
+      };
+    }, clipboardImages);
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+    await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: channelName });
+    await stubImageUpload(page);
+    await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "New flow" }).tap();
+    return page.getByTestId("new-conversation");
+  }
+
+  test("iOS native shell new conversation uses LiveBlockEditor attachment menu and uploads picked photo", async ({ page }) => {
+    const composer = await openIosNewConversation(page, "iOS Upload");
+    await expect(page.locator(".app-topbar:not([aria-hidden=true])").getByTestId("mobile-new-conversation-attach")).toHaveCount(0);
+    const attachButton = composer.getByTestId("live-block-attach-button");
+    await expect(attachButton).toBeVisible();
+    await attachButton.tap();
+
+    const photoOption = composer.getByRole("menuitem", { name: /Photo Library/u });
+    await expect(photoOption).toBeVisible();
+    const [fileChooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      photoOption.tap(),
+    ]);
+
+    const armedSource = await page.evaluate(() => (
+      (window as unknown as { __xmatrixPendingAttachmentSource?: { source?: string } | null }).__xmatrixPendingAttachmentSource?.source ?? null
+    ));
+    expect(armedSource).toBe("photos");
+
+    await fileChooser.setFiles({
+      name: "ios-picked.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(imageData, "base64"),
+    });
+    await expect.poll(() => fixtureRequests(page, "upload-bytes"))
+      .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
+    await expect(composer.locator('[data-testid="live-block-inline-image"] img[alt="ios-picked.png"]')).toBeVisible();
+  });
+
+  test("iOS native shell paste falls back to bridge.getClipboardImages in a brand-new conversation", async ({ page }) => {
+    const composer = await openIosNewConversation(page, "iOS Paste", [
+      {
+        name: "ios-pasted.png",
+        mimeType: "image/png",
+        size: 68,
+        dataUrl: `data:image/png;base64,${imageData}`,
+      },
+    ]);
+    const editor = composer.getByLabel("What should happen");
+    await editor.tap();
+    await editor.evaluate((el) => {
+      const data = new DataTransfer();
+      const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+    });
+
+    await expect.poll(() => fixtureRequests(page, "upload-bytes"))
+      .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
+    await expect(composer.locator('[data-testid="live-block-inline-image"] img[alt="ios-pasted.png"]')).toBeVisible();
+  });
 });
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -75,6 +156,7 @@ test.use(E2E_DESKTOP_CONTEXT);
 for (const mode of ["open", "closed"] as const) {
   test(`a ${mode} new conversation's image uploads as it is attached, and the message sets who sees it`, async ({ page }) => {
     const composer = await openNewConversation(page, mode);
+    await expect(composer.locator('input[type="file"]')).toHaveCount(1);
     await composer.locator('input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(imageData, "base64") });
     // The upload only makes the file exist in the Space; no conversation is made for it.
     await expect.poll(() => fixtureRequests(page, "upload-bytes"))
@@ -100,3 +182,65 @@ for (const mode of ["open", "closed"] as const) {
     expect(await fixtureRequests(page, "upload-bytes")).toHaveLength(1);
   });
 }
+
+test("sending a pasted image in a new conversation via Cmd+Enter keeps the image visible while channel creation is in flight", async ({ page }) => {
+  const bytes = Buffer.from(imageData, "base64");
+  const contentHash = createHash("sha256").update(bytes).digest("hex");
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureChannelCreate(page, "conversation-create", { ...E2E_CHANNEL, name: "Delayed create", mode: "open" }, { held: true });
+  await fixtureJson(
+    page,
+    "conversation-first-message",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    {
+      message: {
+        messageId: "m-delayed-1",
+        channelId: "echoed",
+        sequence: 1,
+        entityVersion: 1,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+        body: "![new-flow-shot.png](attachment:1)",
+        reactions: [],
+        annotations: [],
+        attachments: [{
+          id: "att-delayed-1",
+          kind: "image",
+          name: "new-flow-shot.png",
+          mimeType: "image/png",
+          size: bytes.length,
+          version: 1,
+          contentHash,
+          objectKey: `objects/${contentHash}`,
+        }],
+      },
+    },
+    { method: "POST", echoChannelId: true },
+  );
+  await stubImageUpload(page);
+
+  const composer = await startNewConversation(page);
+  await composer.locator('input[type="file"]').setInputFiles({
+    name: "new-flow-shot.png",
+    mimeType: "image/png",
+    buffer: bytes,
+  });
+  await expect.poll(() => fixtureRequests(page, "upload-bytes")).toHaveLength(1);
+  await expect(composer.locator('img[alt="new-flow-shot.png"]')).toBeVisible();
+
+  await startImageVisibilityProbe(page, { key: "new-flow-paste", alt: "new-flow-shot.png" });
+
+  await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
+  await expect.poll(() => fixtureRequests(page, "conversation-create")).toHaveLength(1);
+  // While POST /api/channels is held, the pasted image must remain visible instead of wiping to an empty draft.
+  await page.waitForTimeout(250);
+  await expect(page.locator('img[alt="new-flow-shot.png"]')).toBeVisible();
+
+  await releaseFixture(page, "conversation-create");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message")).toHaveLength(1);
+  await expect(page.locator('[id="message:m-delayed-1"] img[alt="new-flow-shot.png"]')).toBeVisible();
+  await page.waitForTimeout(200);
+
+  const probe = await stopImageVisibilityProbe(page, "new-flow-paste");
+  expectZeroFlickerImageProbe(probe);
+});

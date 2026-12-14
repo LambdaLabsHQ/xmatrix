@@ -187,7 +187,7 @@ function setupTwoLiveAgents() {
     },
     connectedAt: now,
     lastSeenAt: now,
-    clientVersion: "4.16.1",
+    clientVersion: "5.0.2",
     clientProtocolVersion: 2,
   });
   assert.equal(
@@ -400,9 +400,13 @@ test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA without workflo
 async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
   const updateCommandIds = [];
   const appendCommandIds = [];
+  const aboutSchedules = [];
   const channelMessages = await loadCommonJsSourceModule(new URL("../src/channel-messages.ts", import.meta.url), (name) => {
     if (name === "@xmatrix/db") return db;
     if (name === "@xmatrix/protocol") return protocol;
+    if (name === "./channel-about-schedule") {
+      return { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } };
+    }
     if (name === "./postgres-message-authority") {
       return {
         withPostgresMessageRequestScope: async (_env, run) => run({}),
@@ -430,7 +434,7 @@ async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
     }
     return {};
   });
-  return { upsertChannelGitHubFact: channelMessages.upsertChannelGitHubFact, updateCommandIds, appendCommandIds };
+  return { upsertChannelGitHubFact: channelMessages.upsertChannelGitHubFact, updateCommandIds, appendCommandIds, aboutSchedules };
 }
 
 test("upsertChannelGitHubFact recovers from concurrent message_exists and preserves retry commandId suffix at 200 chars", async () => {
@@ -473,6 +477,7 @@ test("upsertChannelGitHubFact recovers from concurrent message_exists and preser
   assert.ok(harness.updateCommandIds[1].length <= 200);
   assert.ok(harness.updateCommandIds[1].endsWith(":r1"), "retry suffix must not be truncated off 200-char commandIds");
   assert.notEqual(harness.updateCommandIds[1], harness.updateCommandIds[0]);
+  assert.equal(harness.aboutSchedules.length, 0, "non-terminal GitHub activity fact edit does not schedule About");
 });
 
 test("upsertChannelGitHubFact retries message_version_conflict after create race and surfaces non-retryable conflicts", async () => {
@@ -682,4 +687,23 @@ test("PR reviews and inline review comments attach as structured pending items a
   });
   assert.equal(readFact().state, "merged");
   assert.equal(readFact().pendingReviews, undefined);
+});
+
+test("GitHub failure alerts and PR event messages retry without replyToMessageId on invalid_reply_target", async () => {
+  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
+  h.setVerdict({ state: "failed", failed: ["hub"], settledAt: "2026-12-02T08:15:00Z" });
+  const baseAppend = h.dependencies.append;
+  let rejected = 0;
+  h.dependencies.append = async (env, channelId, command) => {
+    if (command.residual?.replyToMessageId) {
+      rejected += 1;
+      return Response.json({ error: "Reply target is unavailable", code: "invalid_reply_target" }, { status: 400 });
+    }
+    return baseAppend(env, channelId, command);
+  };
+  await dispatchCheckSuite(h, "d-fail-missing-parent", "completed", "eeee555000000000");
+  assert.equal(rejected, 1);
+  assert.equal(h.appended.length, 1);
+  assert.equal(h.appended[0].residual?.replyToMessageId, undefined);
+  assert.match(h.appended[0].commandId, /:no-reply$/u);
 });

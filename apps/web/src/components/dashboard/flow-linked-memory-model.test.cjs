@@ -209,3 +209,27 @@ test("resolveFlowMemoryOwnerMessageId keeps an in-place edited Agent block as ow
     "m-codex-1",
   );
 });
+
+test("keeps quoted discussion anchors in headerEntries even when prose cites the same page section", () => {
+  const result = assignFlowLinkedMemoryEntries(
+    [
+      {
+        pageId: P_FLOW,
+        blockId: "status",
+        quote: "Flow and Memory are one object.",
+        createdAt: "2026-12-08T19:17:50.000Z",
+        lastSeenAt: "2026-12-08T19:17:50.000Z",
+      },
+    ],
+    [
+      {
+        id: "m1",
+        sentAt: "2026-12-08T19:18:00.000Z",
+        body: `Let's refine page:${P_FLOW}#status.`,
+        isAgent: false,
+      },
+    ],
+  );
+  assert.deepEqual(result.headerEntries.map((entry) => entry.pageId), [P_FLOW]);
+  assert.equal(result.byMessageId.size, 0);
+});

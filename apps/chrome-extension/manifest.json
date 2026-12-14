@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "xMatrix",
-  "description": "Your xMatrix Space beside every page: discuss what you are reading with your team and Agents.",
+  "description": "Select text on any webpage to collaborate in a live document with your team and Agents — right beside what you read.",
   "version": "1.0.0",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnd35Dd0NkO2NpqbZEM1UtVjbaMnIn9MnolVpIUqviV5LG+Z9Jl4mNJ1yr2iGAelJlfKot/3u3g4OfZ5K/pEdMNb1PG4iBogrcIkBWl5gH5fRVWNlB6eMXQkVEb4SK7yCTUk90xGYeSXtiCmOr4+d72QUSVyabPf/QtewmH1BFnoFr4MvKdcHgjfhKAyX4lz2Hj69RcdsjEe35LR0qaLyiX3Wu9nXQqW59pYVn62GNimhCxcxxK5chlvND7DC/QMh2NjiQHRz9sg8lT7vbw3jzDb/FgNrsATwACr6eG1E9/XAXUqEuwjGziSHdpKK/02abRds/dW/bXLi601+7KEoTQIDAQAB",

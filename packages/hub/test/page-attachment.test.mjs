@@ -88,3 +88,51 @@ test("a Space too large for one question is asked in batches, then among each ba
   assert.equal(result.reason, "attached");
   assert.equal(pages.linked.length, 1);
 });
+
+test("image-only and summon-only messages skip Jev auto-linking completely", async () => {
+  const evaluate = async () => { throw new Error("must not be asked"); };
+  const pages = fakePages({
+    tree: [summary("p1", null, "![image.png](xmatrix:page-media/7e8316e9.png)"), summary("p2", null, "Design")],
+  });
+  for (const body of [
+    "![image.png](attachment:1)\n\n@antigravity",
+    "![image.png](attachment:1)\n\n@antigravity:1 machine:build01 model:gemini-4-neon-high",
+    "@auto machine:build01",
+  ]) {
+    const result = await attachConversationToPage({
+      env: {}, conversationId: "c", actorUserId: "u", body, pages, evaluate,
+    });
+    assert.equal(result.attachedPageId, null);
+    assert.equal(result.reason, "no_text");
+  }
+  assert.equal(pages.linked.length, 0);
+});
+
+test("auto-linking strips attachment images and summons from message and sanitizes/filters untitled candidate pages", async () => {
+  const dirtyNoSummary = summary("dirty-empty", null, "![image.png](xmatrix:page-media/7e8316e9.png)");
+  const dirtyWithSummary = {
+    ...summary("dirty-summarized", null, "![image.png](xmatrix:page-media/7e8316e9.png)"),
+    summary: { text: "Mobile header paper color", revision: 2, at: "2026-12-10T00:00:00Z" },
+  };
+  const realPage = summary("wake", null, "Agent 唤醒");
+  const pages = fakePages({ tree: [dirtyNoSummary, dirtyWithSummary, realPage] });
+  let asked;
+  const result = await attachConversationToPage({
+    env: {},
+    conversationId: "conv-2",
+    actorUserId: "u1",
+    body: "![image.png](attachment:1)\n\n普通打字没有唤醒离线 agent @antigravity:1 machine:build01 model:gemini-4-neon-high",
+    pages,
+    evaluate: async (input) => {
+      asked = input;
+      return { answers: { page: { type: "choice", choice: "p1" } } };
+    },
+  });
+  assert.equal(asked.state.message, "普通打字没有唤醒离线 agent");
+  const values = Object.values(asked.questions.page.criteria);
+  assert.ok(values.every((value) => !value.includes("xmatrix:page-media")), values.join("\n"));
+  assert.ok(values.includes("Untitled — Mobile header paper color"), values.join("\n"));
+  assert.ok(values.includes("Agent 唤醒"), values.join("\n"));
+  assert.equal(Object.keys(asked.questions.page.criteria).length, 3); // none + dirtyWithSummary + realPage
+  assert.equal(result.attachedPageId, "wake");
+});

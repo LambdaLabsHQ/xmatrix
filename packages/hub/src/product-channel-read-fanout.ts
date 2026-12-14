@@ -27,10 +27,15 @@ export interface ChannelMemberReadFanoutInput {
   actorUserId: string;
   /** Remaining attention after the acknowledgement; omitted when clear created a tombstone. */
   attention?: import("@xmatrix/protocol").ChannelAttentionSummary;
+  /** Server-authoritative Fresh Ink read watermark for the reader's devices. */
+  freshInkReadState?: import("@xmatrix/protocol").ChannelFreshInkReadState;
 }
 
 export function channelAttentionUpdatedEvent(
-  input: Pick<ChannelMemberReadFanoutInput, "actorUserId" | "attention" | "channelId" | "readSequence">,
+  input: Pick<
+    ChannelMemberReadFanoutInput,
+    "actorUserId" | "attention" | "channelId" | "readSequence" | "freshInkReadState"
+  >,
 ): ObservabilityEvent {
   return {
     id: crypto.randomUUID(),
@@ -40,6 +45,7 @@ export function channelAttentionUpdatedEvent(
     metadata: {
       readSequence: input.readSequence,
       ...(input.attention ? { attention: input.attention } : {}),
+      ...(input.freshInkReadState ? { freshInkReadState: input.freshInkReadState } : {}),
     },
     timestamp: new Date().toISOString(),
   } as ObservabilityEvent;

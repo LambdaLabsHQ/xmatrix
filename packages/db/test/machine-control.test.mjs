@@ -326,7 +326,7 @@ test("Machine list says since when an online daemon left work unanswered", async
 test("Machine claim leases queued PostgreSQL commands with exact epoch evidence", async () => {
   const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [daemon]
-    : query.name === "machine_control_claim_candidates_v14"
+    : query.name === "machine_control_claim_candidates_v15"
       ? [{ command_id: "spawn-1", command_type: "spawn", version: 1, lease_generation: null,
           payload_json: { type: "machine_spawn_agent", requestId: "spawn-1",
             spaceId: "space-1", channelId: "channel-1" } }]
@@ -348,12 +348,14 @@ test("Machine claim leases queued PostgreSQL commands with exact epoch evidence"
   });
   assert.equal(value.commands[0].payload.spaceId, "space-1");
   assert.equal(value.commands[0].leaseUntil, "2099-08-30T00:01:00.000Z");
-  const candidates = db.calls.find((call) => call.name === "machine_control_claim_candidates_v14");
+  const candidates = db.calls.find((call) => call.name === "machine_control_claim_candidates_v15");
   assert.equal(candidates.values[13], 1_000);
   assert.equal(candidates.values[14], false, "a daemon that cannot parse `check` is leased none");
   assert.equal(candidates.values[18], false, "a daemon that cannot parse `logout` is leased none");
+  assert.equal(candidates.values[19], false, "a daemon that cannot parse `quota_reset` is leased none");
   assert.match(candidates.text, /payload_json->>'action'<>'check' OR \$15::boolean/u);
   assert.match(candidates.text, /payload_json->>'action'<>'logout' OR \$19::boolean/u);
+  assert.match(candidates.text, /payload_json->>'action'<>'quota_reset' OR \$20::boolean/u);
   assert.match(candidates.text, /lease_until\+\(\$14::integer\*interval '1 millisecond'\)<=clock_timestamp\(\)/u);
   assert.match(candidates.text, /LEFT JOIN data\.agent_launches launch/u);
   assert.match(candidates.text, /'spaceId',launch\.space_id/u);
@@ -1149,6 +1151,12 @@ test("Connect preserves existing validated harness inventory and machine resourc
     harnesses: { schemaVersion: 1, capturedAt: olderAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
   }, 2);
   assert.deepEqual(stale.harnesses, existingHarnesses);
+
+  const malformed = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: newerAt, items: "nope" },
+  }, 2);
+  assert.deepEqual(malformed.harnesses, existingHarnesses);
 
   const fresher = await connectMetadataWithStoredDaemon(storedDaemon, {
     xmatrixDaemonVersion: "5.0.1-beta.3",

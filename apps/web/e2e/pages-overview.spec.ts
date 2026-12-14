@@ -64,10 +64,10 @@ const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliv
 const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago(60 * 24 * 16),
   card: { ...REQUEST.card, ref: "r0oldold", verb: "confirm", text: "Merge the font change as in the picture above?", options: [] } };
 
-async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown; machineDaemons?: unknown[] } = {}) {
+async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown; machineDaemons?: unknown[]; channels?: unknown[] } = {}) {
   await installWorkspaceStubs(browser, {
     spaces: [E2E_SPACE],
-    channels: [E2E_CHANNEL, waiting],
+    channels: (options.channels as typeof E2E_CHANNEL[] | undefined) ?? [E2E_CHANNEL, waiting],
     ...(options.machineDaemons ? { machineDaemons: options.machineDaemons } : {}),
   });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
@@ -415,6 +415,22 @@ test.describe("a briefing behind, or not yet written", () => {
     expect(h3!.y + h3!.height, "Last year docks flush at the bottom of the viewport").toBeCloseTo(scrollerBox!.y + scrollerBox!.height, 0);
     expect(h2!.y + h2!.height, "Last 30 days stacks directly above Last year").toBeCloseTo(h3!.y, 0);
     expect(h1!.y + h1!.height, "Last 7 days stacks directly above Last 30 days").toBeCloseTo(h2!.y, 0);
+    // Stacked stretch headings stay flat paper strips separated by visible 1px hairlines, without drop shadows.
+    const headingStyles = await headers.evaluateAll((els) =>
+      els.map((el) => {
+        const computed = getComputedStyle(el);
+        return {
+          boxShadow: computed.boxShadow,
+          borderTopWidth: computed.borderTopWidth,
+          borderTopColor: computed.borderTopColor,
+        };
+      }),
+    );
+    expect(headingStyles.map((s) => s.boxShadow), "stretch headings carry no drop shadow").toEqual(["none", "none", "none", "none"]);
+    expect(headingStyles.slice(1).map((s) => s.borderTopWidth), "lower stretch headings separate with a 1px paper hairline").toEqual(["1px", "1px", "1px"]);
+    for (const style of headingStyles.slice(1)) {
+      expect(style.borderTopColor, "paper hairline is visible rather than stripped to transparent").not.toBe("rgba(0, 0, 0, 0)");
+    }
     await browser.screenshot({ path: test.info().outputPath("overview-sticky-docked.png") });
 
     // Clicking a bottom-docked open heading jumps straight to its stretch instead of collapsing it off-screen.
@@ -620,5 +636,315 @@ test.describe("on a phone", () => {
     const [panelBox, statusBox] = await Promise.all([panel.boundingBox(), status.boundingBox()]);
     expect(Math.abs(panelBox!.x - statusBox!.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(panelBox!.width - statusBox!.width)).toBeLessThanOrEqual(1);
+  });
+
+  test("phone opens the reusable Memory Dream Flow directly from the Memory header and exposes Dream now in the Flow top bar", async ({ page: browser }) => {
+    const dreamChannel = {
+      ...E2E_CHANNEL,
+      id: "channel-memory-dream",
+      name: "Memory Dream",
+      metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
+    };
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
+    await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+      state: "running",
+      channelId: dreamChannel.id,
+      channelExists: true,
+      activeAgentCount: 1,
+      dream: {
+        dreamId: "dream-phone-2",
+        scope: "open",
+        state: "running",
+        triggerKind: "manual",
+        treeHash: "h1",
+        pageCount: PAGES.length,
+        metrics: { pageCount: PAGES.length, totalChars: 12000, bloatedPages: 0, emptyOrphanPages: 1, untitledPages: 0, duplicateTitleClusters: 0, stalePages: 0, missingSummaryPages: 0, spentOneShotPrograms: 0 },
+        report: null,
+        proposalStates: {},
+        errorText: null,
+        startedAt: ago(0),
+        completedAt: null,
+        updatedAt: ago(0),
+      },
+      earlier: null,
+    }, { method: "POST" });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    const dock = browser.getByRole("navigation", { name: "Primary" });
+    await dock.getByRole("button", { name: "Memory" }).tap();
+    const memoryList = browser.getByTestId("page-list");
+    const dreamEntry = memoryList.getByTestId("memory-dream-entry");
+    await expect(dreamEntry).toBeVisible();
+    await dreamEntry.tap();
+
+    // Opens the Space's reusable Memory Dream Flow directly instead of a custom static card board.
+    await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
+    await expect(browser.locator(".app-mobile-channel-detail-bar .app-mobile-bar-title")).toHaveText("Memory Dream");
+    await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
+    const runBtn = browser.getByTestId("dream-flow-run-button");
+    await expect(runBtn).toBeVisible();
+    await expect(runBtn).toHaveAccessibleName("Run Memory Dream now");
+    await expect(runBtn.locator("svg.lucide-moon-star")).toHaveCount(1);
+    await expect(runBtn.locator("svg.lucide-sparkles")).toHaveCount(0);
+
+    const rulesBtn = browser.getByTestId("dream-flow-rules-button");
+    await expect(rulesBtn).toBeVisible();
+    await expect(rulesBtn).toHaveAccessibleName("Memory Dream rules");
+
+    const topbarGeometry = await browser.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>(".app-mobile-channel-detail-bar");
+      const sign = bar?.querySelector<HTMLElement>(".app-mobile-back-sign");
+      const measure = (testId: string) => {
+        const btn = bar?.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (!bar || !sign || !btn) return null;
+        const btnRect = btn.getBoundingClientRect();
+        const signRect = sign.getBoundingClientRect();
+        const style = getComputedStyle(btn);
+        const childOverflows = Array.from(btn.querySelectorAll<Element>("*")).some((child) => {
+          const r = child.getBoundingClientRect();
+          return r.left < btnRect.left - 0.5 || r.right > btnRect.right + 0.5 || r.top < btnRect.top - 0.5 || r.bottom > btnRect.bottom + 0.5;
+        });
+        const siblings = Array.from(btn.parentElement?.children ?? []).filter(
+          (el): el is HTMLElement => el instanceof HTMLElement && el !== btn && el.checkVisibility(),
+        );
+        const overlapsSibling = siblings.some((el) => {
+          const r = el.getBoundingClientRect();
+          return Math.min(btnRect.right, r.right) - Math.max(btnRect.left, r.left) > 0.5;
+        });
+        return {
+          scrollWidth: btn.scrollWidth,
+          clientWidth: btn.clientWidth,
+          width: Math.round(btnRect.width),
+          height: Math.round(btnRect.height),
+          childOverflows,
+          overlapsSign: btnRect.left < signRect.right - 0.5,
+          overlapsSibling,
+          boxShadow: style.boxShadow,
+          backgroundColor: style.backgroundColor,
+        };
+      };
+      return {
+        run: measure("dream-flow-run-button"),
+        rules: measure("dream-flow-rules-button"),
+      };
+    });
+    for (const [name, geometry] of [["run", topbarGeometry.run], ["rules", topbarGeometry.rules]] as const) {
+      expect(geometry, `mobile Dream ${name} button geometry`).not.toBeNull();
+      expect(geometry!.scrollWidth, `mobile Dream ${name} button content does not overflow horizontally`).toBeLessThanOrEqual(geometry!.clientWidth + 1);
+      expect(geometry!.childOverflows, `mobile Dream ${name} button children stay inside its bounds`).toBe(false);
+      expect(geometry!.overlapsSign, `mobile Dream ${name} button does not overlap the wood back sign`).toBe(false);
+      expect(geometry!.overlapsSibling, `mobile Dream ${name} button does not overlap sibling topbar glyphs`).toBe(false);
+      expect(geometry!.width).toBe(40);
+      expect(geometry!.height).toBe(40);
+      expect(geometry!.boxShadow).toBe("none");
+      expect(geometry!.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    }
+
+    await runBtn.tap();
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-run")).length).toBe(1);
+  });
+});
+
+const DREAM_CHANNEL = {
+  ...E2E_CHANNEL,
+  id: "channel-memory-dream",
+  name: "Memory Dream",
+  metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
+};
+
+test.describe("Memory Dream on desktop", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+
+  test("desktop opens the reusable Memory Dream Flow from the Memory sidebar header, triggers Dream now in the Flow header, and keeps Overview free of the buried dream block", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
+    await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+      state: "running",
+      channelId: DREAM_CHANNEL.id,
+    channelExists: true,
+    activeAgentCount: 1,
+    dream: {
+      dreamId: "dream-desktop-2",
+      scope: "open",
+      state: "running",
+      triggerKind: "manual",
+      treeHash: "h-desktop",
+      pageCount: PAGES.length,
+      metrics: { pageCount: PAGES.length, totalChars: 24000, bloatedPages: 1, emptyOrphanPages: 1, untitledPages: 0, duplicateTitleClusters: 0, stalePages: 0, missingSummaryPages: 0, spentOneShotPrograms: 0 },
+      report: null,
+      proposalStates: {},
+      errorText: null,
+      startedAt: ago(0),
+      completedAt: null,
+      updatedAt: ago(0),
+    },
+    earlier: null,
+  }, { method: "POST" });
+
+  await browser.goto("/app", { waitUntil: "domcontentloaded" });
+  const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
+  const dreamEntry = sidebar.getByTestId("memory-section-header").getByTestId("memory-dream-entry");
+  await expect(dreamEntry).toBeVisible();
+
+  // Clicking Dream opens the reusable Memory Dream Flow directly without any bespoke static card wall.
+  await dreamEntry.click();
+  await expect(dreamEntry).toHaveAttribute("data-active", "true");
+  await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
+
+  const runBtn = browser.getByTestId("dream-flow-run-button");
+  await expect(runBtn).toBeVisible();
+  await expect(runBtn.locator("svg.lucide-moon-star")).toHaveCount(1);
+  await expect(runBtn.locator("svg.lucide-sparkles")).toHaveCount(0);
+  await expect(dreamEntry.locator("svg.lucide-moon-star")).toHaveCount(1);
+
+  const rulesBtn = browser.getByTestId("dream-flow-rules-button");
+  await expect(rulesBtn).toBeVisible();
+
+  const runBox = await runBtn.boundingBox();
+  expect(runBox!.y, "Dream now button sits inside the Flow header bar").toBeLessThan(120);
+
+  const readHeaderButtonStyle = async (testId: string) =>
+    browser.evaluate((id) => {
+      const btn = document.querySelector<HTMLElement>(`.app-panel-header [data-testid="${id}"]`);
+      if (!btn) return null;
+      const rect = btn.getBoundingClientRect();
+      const style = getComputedStyle(btn);
+      const siblings = Array.from(btn.parentElement?.children ?? []).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && el !== btn && el.checkVisibility(),
+      );
+      const overlapsSibling = siblings.some((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.min(rect.right, r.right) - Math.max(rect.left, r.left) > 0.5;
+      });
+      return {
+        height: Math.round(rect.height),
+        backgroundColor: style.backgroundColor,
+        boxShadow: style.boxShadow,
+        backdropFilter: style.backdropFilter,
+        borderTopWidth: style.borderTopWidth,
+        borderRadius: style.borderRadius,
+        transform: style.transform,
+        overlapsSibling,
+      };
+    }, testId);
+
+  for (const testId of ["dream-flow-run-button", "dream-flow-rules-button"] as const) {
+    const rest = await readHeaderButtonStyle(testId);
+    expect(rest, `${testId} sits inside .app-panel-header`).not.toBeNull();
+    expect(rest!.height, `${testId} matches 32px flat header controls`).toBe(32);
+    expect(rest!.backgroundColor, `${testId} rests transparent on warm paper`).toBe("rgba(0, 0, 0, 0)");
+    expect(rest!.boxShadow, `${testId} has no raised glass shadow`).toBe("none");
+    expect(rest!.backdropFilter, `${testId} has no glass backdrop blur`).toBe("none");
+    expect(rest!.borderTopWidth, `${testId} has no border chrome`).toBe("0px");
+    expect(Number.parseFloat(rest!.borderRadius), `${testId} uses rounded-md rather than capsule 999px`).toBeLessThanOrEqual(8);
+    expect(rest!.overlapsSibling, `${testId} does not overlap sibling header controls`).toBe(false);
+
+    await browser.getByTestId(testId).hover();
+    await expect.poll(async () => (await readHeaderButtonStyle(testId))?.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    const hovered = await readHeaderButtonStyle(testId);
+    expect(hovered!.boxShadow, `${testId} hover stays shadowless`).toBe("none");
+    expect(hovered!.backdropFilter, `${testId} hover stays blur-free`).toBe("none");
+    expect(hovered!.transform, `${testId} hover does not lift vertically`).toBe("none");
+  }
+
+  await runBtn.click();
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-run")).length).toBe(1);
+
+  // Opening Overview confirms Memory Dream is no longer buried at the bottom of Overview briefings.
+  await sidebar.getByTestId("page-overview-row").click();
+  await expect(browser.getByTestId("pages-overview")).toBeVisible();
+  await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
+  });
+
+  test("Memory Dream Rules popover uses flat PaperPopover paper style with zero glass blur, zero shadows, and an in-flow page picker", async ({ page: browser }) => {
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
+
+    const baseDreamResponse = {
+      state: "idle",
+      channelId: DREAM_CHANNEL.id,
+    channelExists: true,
+    activeAgentCount: 0,
+    dream: null,
+    earlier: null,
+    baselinePrompt: "# Official Baseline\nKeep open pages clean; never touch restricted pages.",
+    rulesPageId: null as string | null,
+    rulesPageTitle: null as string | null,
+    canManageRules: true,
+  };
+
+  await fixtureJson(browser, "space-dream-get", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream$/u, baseDreamResponse, {
+    method: "GET",
+  });
+  await fixtureJson(browser, "space-dream-rules-put", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/rules$/u, {
+    ...baseDreamResponse,
+    rulesPageId: "p-notes",
+    rulesPageTitle: "Notes",
+  }, {
+    method: "PUT",
+  });
+
+  await browser.goto("/app", { waitUntil: "domcontentloaded" });
+  const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
+  await sidebar.getByTestId("memory-section-header").getByTestId("memory-dream-entry").click();
+
+  const rulesBtn = browser.getByTestId("dream-flow-rules-button");
+  await expect(rulesBtn).toBeVisible();
+  const rulesBtnStyles = await rulesBtn.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { boxShadow: s.boxShadow, borderTopWidth: s.borderTopWidth };
+  });
+  expect(rulesBtnStyles.boxShadow).toBe("none");
+  expect(rulesBtnStyles.borderTopWidth).toBe("0px");
+
+  await rulesBtn.click();
+  const popover = browser.getByTestId("dream-rules-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover.getByTestId("dream-rules-create-page")).toBeVisible();
+
+  // Verify pure flat paper style: PaperPopover shell, no backdrop-filter, no shadows, no borders, no native select.
+  const popoverAudit = await popover.evaluate((root) => {
+    const rootStyle = getComputedStyle(root);
+    const baseline = root.querySelector<HTMLElement>('[data-testid="dream-baseline-section"]');
+    const custom = root.querySelector<HTMLElement>('[data-testid="dream-custom-rules-section"]');
+    const createBtn = root.querySelector<HTMLElement>('[data-testid="dream-rules-create-page"]');
+    return {
+      material: root.getAttribute("data-material"),
+      rootShadow: rootStyle.boxShadow,
+      rootBackdrop: rootStyle.backdropFilter,
+      rootBorder: rootStyle.borderTopWidth,
+      sectionCount: root.querySelectorAll("section").length,
+      nativeSelectCount: root.querySelectorAll("select").length,
+      baselineShadow: baseline ? getComputedStyle(baseline).boxShadow : null,
+      customShadow: custom ? getComputedStyle(custom).boxShadow : null,
+      createBtnShadow: createBtn ? getComputedStyle(createBtn).boxShadow : null,
+    };
+  });
+  const isZeroShadow = (value: string | null) =>
+    value === "none" || /^(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+$/u.test(value ?? "");
+  expect(popoverAudit.material, "outer surface must be PaperPopover").toBe("paper-popover");
+  expect(isZeroShadow(popoverAudit.rootShadow), `PaperPopover has zero drop shadow (got: ${popoverAudit.rootShadow})`).toBe(true);
+  expect(popoverAudit.rootBackdrop, "PaperPopover has zero backdrop-filter blur").toBe("none");
+  expect(popoverAudit.rootBorder, "PaperPopover has zero border").toBe("0px");
+  expect(popoverAudit.sectionCount, "no nested <section> glass cards").toBe(0);
+  expect(popoverAudit.nativeSelectCount, "no native <select> dropdown").toBe(0);
+  expect(isZeroShadow(popoverAudit.baselineShadow), "baseline section stays flat without drop shadow").toBe(true);
+  expect(isZeroShadow(popoverAudit.customShadow), "custom rules section stays flat without drop shadow").toBe(true);
+  expect(isZeroShadow(popoverAudit.createBtnShadow), "primary paper button is flat without shadow").toBe(true);
+
+  // Expand read-only baseline preview and ensure it stays shadowless.
+  await popover.getByTestId("dream-baseline-toggle").click();
+  const preview = popover.getByTestId("dream-baseline-preview");
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("Official Baseline");
+  await expect(preview).toHaveCSS("box-shadow", "none");
+
+  // Expand the in-flow open-page picker and link an existing page.
+  await popover.getByTestId("dream-rules-pick-page-toggle").click();
+  const picker = popover.getByTestId("dream-rules-page-picker");
+  await expect(picker).toBeVisible();
+  await picker.getByTestId("dream-rules-page-option-p-notes").click();
+
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-rules-put")).length).toBe(1);
+  await expect(popover.getByTestId("dream-rules-open-page")).toBeVisible();
+  await expect(popover.getByTestId("dream-rules-unlink")).toBeVisible();
   });
 });

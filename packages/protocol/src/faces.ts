@@ -110,8 +110,16 @@ export function faceOfSender(sender: Pick<MessageSender, "kind" | "label" | "use
   }
 }
 
-/** Whose face a page revision's author is: a person by their account, an Agent by its Instance. */
-export function faceOfPageAuthor(author: Pick<PageAuthor, "kind" | "id" | "label">): FaceOf {
-  return author.kind === "agent" ? { kind: "agent", name: author.label, id: author.id }
-    : { kind: "user", id: author.id, name: author.label };
+/** Whose face a page revision's author is: xMatrix when system-authored, an Agent by its harness or Instance, else a person by account. */
+export function faceOfPageAuthor(author: Pick<PageAuthor, "kind" | "id" | "label" | "harness" | "system">): FaceOf {
+  if (author.system) return { kind: "system", name: author.label };
+  if (author.kind === "agent") {
+    return {
+      kind: "agent",
+      name: author.label,
+      ...(author.harness ? { harness: author.harness } : {}),
+      id: author.id,
+    };
+  }
+  return { kind: "user", id: author.id, name: author.label };
 }

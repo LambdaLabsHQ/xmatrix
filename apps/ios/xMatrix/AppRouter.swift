@@ -1,5 +1,6 @@
 import Foundation
 
+@MainActor
 final class AppRouter: ObservableObject {
     @Published var pendingDeepLink: URL?
 

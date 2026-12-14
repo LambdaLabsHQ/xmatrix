@@ -27,6 +27,33 @@ pub enum MoveTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkedControl {
     Question(MarkedQuestion),
+    CommentCreate {
+        target_message_id: Option<String>,
+        quote: String,
+        before: Option<String>,
+        after: Option<String>,
+        channel: Option<String>,
+        launch: bool,
+        wait: bool,
+    },
+    CommentReply {
+        comment_id: String,
+        channel: Option<String>,
+        launch: bool,
+        wait: bool,
+    },
+    CommentResolve {
+        comment_id: String,
+        reopen: bool,
+        channel: Option<String>,
+    },
+    CommentCrystallize {
+        comment_id: String,
+        to: Option<String>,
+        channel: Option<String>,
+        launch: bool,
+        wait: bool,
+    },
     MoveMessage {
         message_id: String,
         target: MoveTarget,
@@ -71,6 +98,8 @@ pub enum MarkedControl {
     ChannelSubscribe {
         url: String,
         channel: Option<String>,
+        under: Option<String>,
+        after: Option<String>,
     },
     ChannelRename {
         channel: Option<String>,
@@ -95,11 +124,41 @@ pub enum MarkedControl {
         link_id: String,
         reopen: bool,
     },
+    PageCrystallize {
+        link_id: String,
+        to: Option<String>,
+        launch: bool,
+        wait: bool,
+    },
     PageRename {
         page_id: String,
     },
     PageDelete {
         page_id: String,
+    },
+    PageCommentCreate {
+        page_id: String,
+        quote: String,
+        block_id: Option<String>,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    PageCommentReply {
+        page_id: String,
+        comment_id: String,
+    },
+    PageCommentResolve {
+        page_id: String,
+        comment_id: String,
+        reopen: bool,
+    },
+    PageCommentCrystallize {
+        page_id: String,
+        comment_id: String,
+        to: Option<String>,
+        channel: Option<String>,
+        launch: bool,
+        wait: bool,
     },
     GoalSet,
     GoalClear,
@@ -114,6 +173,10 @@ impl MarkedControl {
         !matches!(
             self,
             Self::Question(_)
+                | Self::CommentCreate { .. }
+                | Self::CommentReply { .. }
+                | Self::PageCommentCreate { .. }
+                | Self::PageCommentReply { .. }
                 | Self::RequestAnswer { .. }
                 | Self::RequestDelegate { .. }
                 | Self::ChannelRename { .. }
@@ -123,9 +186,58 @@ impl MarkedControl {
         )
     }
 
+    /// Whether executing this control counts as a visible document contribution
+    /// (inline comments on Flow blocks or Memory Pages), so turns that respond
+    /// purely with inline comments satisfy live-sync without appending chat prose.
+    pub fn counts_as_doc_contribution(&self) -> bool {
+        matches!(
+            self,
+            Self::CommentCreate { .. }
+                | Self::CommentReply { .. }
+                | Self::CommentResolve { .. }
+                | Self::CommentCrystallize { .. }
+                | Self::PageCrystallize { .. }
+                | Self::PageCommentCreate { .. }
+                | Self::PageCommentReply { .. }
+                | Self::PageCommentResolve { .. }
+                | Self::PageCommentCrystallize { .. }
+        )
+    }
+
+    /// Whether executing this control intentionally yields the Agent's turn to
+    /// wait on a person, another Agent, an external subscription, or a
+    /// lifecycle transition (unlike housekeeping actions such as `react`,
+    /// `move`, or `page link`).
+    pub fn yields_turn(&self) -> bool {
+        match self {
+            Self::CommentCreate { launch, wait, .. }
+            | Self::CommentReply { launch, wait, .. }
+            | Self::CommentCrystallize { launch, wait, .. }
+            | Self::PageCrystallize { launch, wait, .. }
+            | Self::PageCommentCrystallize { launch, wait, .. } => *launch || *wait,
+            Self::Question(_)
+            | Self::CardSecretAdd { .. }
+            | Self::CardSecretAccess { .. }
+            | Self::CardSignIn { .. }
+            | Self::CardSettings { .. }
+            | Self::ChannelSubscribe { .. }
+            | Self::ChannelLeave { .. }
+            | Self::CollaboratorsReconcile { .. }
+            | Self::RequestAnswer { .. }
+            | Self::RequestDelegate { .. }
+            | Self::GoalClear => true,
+            _ => false,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Question(_) => "question",
+            Self::CommentCreate { .. } => "comment",
+            Self::CommentReply { .. } => "comment reply",
+            Self::CommentResolve { reopen: true, .. } => "comment reopen",
+            Self::CommentResolve { reopen: false, .. } => "comment resolve",
+            Self::CommentCrystallize { .. } => "comment crystallize",
             Self::MoveMessage { .. } => "move",
             Self::DeleteMessage { .. } => "delete",
             Self::ReactMessage { .. } => "react",
@@ -143,8 +255,14 @@ impl MarkedControl {
             Self::PageLink { .. } => "page link",
             Self::PageUnlink { .. } => "page unlink",
             Self::PageResolve { .. } => "page resolve",
+            Self::PageCrystallize { .. } => "page crystallize",
             Self::PageRename { .. } => "page rename",
             Self::PageDelete { .. } => "page delete",
+            Self::PageCommentCreate { .. } => "page comment",
+            Self::PageCommentReply { .. } => "page comment reply",
+            Self::PageCommentResolve { reopen: true, .. } => "page comment reopen",
+            Self::PageCommentResolve { reopen: false, .. } => "page comment resolve",
+            Self::PageCommentCrystallize { .. } => "page comment crystallize",
             Self::GoalSet => "goal set",
             Self::GoalClear => "goal clear",
             Self::CollaboratorsReconcile { .. } => "collaborators reconcile",
@@ -241,6 +359,145 @@ fn optional_reason(body: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// Committed result of executing a Hub-backed `MarkedControl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedControlOutcome {
+    pub summary: String,
+    pub block_id: Option<String>,
+    pub sequence: Option<u64>,
+    pub block_channel: Option<String>,
+}
+
+impl MarkedControlOutcome {
+    fn summary(summary: String) -> Self {
+        Self {
+            summary,
+            block_id: None,
+            sequence: None,
+            block_channel: None,
+        }
+    }
+
+    fn from_card(base: String, value: &Value) -> Self {
+        let block_id = value["messageId"]
+            .as_str()
+            .or_else(|| value["blockMessageId"].as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let sequence = value["sequence"].as_u64().filter(|seq| *seq > 0);
+        let address = match (&block_id, sequence) {
+            (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
+            (Some(id), None) => format!(" [{id}]"),
+            _ => String::new(),
+        };
+        Self {
+            summary: format!("{base}{address}"),
+            block_id,
+            sequence,
+            block_channel: None,
+        }
+    }
+
+    fn with_channel(mut self, channel: Option<&str>) -> Self {
+        self.block_channel = channel
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        self
+    }
+}
+
+fn insert_comment_context(
+    payload: &mut Map<String, Value>,
+    before: Option<&str>,
+    after: Option<&str>,
+) {
+    if let Some(ctx_before) = before {
+        payload.insert("contextBefore".into(), Value::String(ctx_before.to_string()));
+    }
+    if let Some(ctx_after) = after {
+        payload.insert("contextAfter".into(), Value::String(ctx_after.to_string()));
+    }
+}
+
+fn insert_comment_delivery_flags(
+    payload: &mut Map<String, Value>,
+    launch: bool,
+    wait: bool,
+    final_for: Option<&str>,
+    target_channel: &str,
+    current_channel_id: &str,
+) {
+    if launch {
+        payload.insert("launch".into(), Value::Bool(true));
+    }
+    if wait {
+        payload.insert("wait".into(), Value::Bool(true));
+    }
+    if let Some(exec_id) = final_for
+        && target_channel == current_channel_id
+    {
+        payload.insert("finalForExecutionId".into(), Value::String(exec_id.to_string()));
+    }
+}
+
+fn build_crystallize_payload(
+    to: Option<&str>,
+    channel_id: Option<&str>,
+    body: &str,
+    launch: bool,
+    wait: bool,
+    final_for: Option<&str>,
+) -> Value {
+    let mut payload = Map::new();
+    if let Some(target) = to {
+        payload.insert("to".into(), Value::String(target.to_string()));
+    }
+    if let Some(channel) = channel_id {
+        payload.insert("channelId".into(), Value::String(channel.to_string()));
+    }
+    if let Some(note) = optional_reason(body) {
+        payload.insert("note".into(), Value::String(note));
+    }
+    insert_comment_delivery_flags(&mut payload, launch, wait, final_for, "", "");
+    Value::Object(payload)
+}
+
+fn crystallize_control_outcome(
+    subject: &str,
+    answer: &Value,
+    capture_channel: bool,
+) -> MarkedControlOutcome {
+    if answer["mode"].as_str() == Some("self") {
+        let card_ref = if answer["noteReply"].is_object() {
+            &answer["noteReply"]
+        } else {
+            &answer["comment"]
+        };
+        return if card_ref.is_object() {
+            MarkedControlOutcome::from_card(format!("marked {subject} resolving (self)"), card_ref)
+        } else {
+            MarkedControlOutcome::summary(format!("marked {subject} resolving (self)"))
+        };
+    }
+    let resolver = answer["resolver"].as_str().unwrap_or("auto");
+    let card_ref = if answer["triggerMessage"].is_object() {
+        &answer["triggerMessage"]
+    } else {
+        &answer["comment"]
+    };
+    let outcome = MarkedControlOutcome::from_card(
+        format!("initiated crystallization on {subject} via @{resolver}"),
+        card_ref,
+    );
+    if capture_channel {
+        outcome.with_channel(answer["channelId"].as_str())
+    } else {
+        outcome
+    }
+}
+
 /// Executes a Hub-backed token-stream control action (`MarkedControl`) as the Run.
 /// Goal actions are handled locally by `runtime_marked_reply`.
 pub async fn execute_marked_control(
@@ -250,11 +507,183 @@ pub async fn execute_marked_control(
     author: ReplyAuthor<'_>,
     control: &MarkedControl,
     body: &str,
-) -> Result<String, String> {
+    final_for: Option<&str>,
+) -> Result<MarkedControlOutcome, String> {
     match control {
         MarkedControl::Question(question) => {
-            send_marked_question(hub_url, token, question, body).await?;
-            Ok(format!("question card for {}", question.who))
+            let receipt = send_marked_question(hub_url, token, question, body).await?;
+            let address = match (&receipt.message_id, receipt.sequence) {
+                (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
+                (Some(id), None) => format!(" [{id}]"),
+                _ => String::new(),
+            };
+            Ok(MarkedControlOutcome {
+                summary: format!("question card for {}{address}", question.who),
+                block_id: receipt.message_id,
+                sequence: receipt.sequence,
+                block_channel: None,
+            })
+        }
+        MarkedControl::CommentCreate {
+            target_message_id,
+            quote,
+            before,
+            after,
+            channel,
+            launch,
+            wait,
+        } => {
+            let text = body.trim();
+            if text.is_empty() {
+                return Err("inline comment body is required".into());
+            }
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let mut payload = Map::new();
+            payload.insert("quote".into(), Value::String(quote.clone()));
+            payload.insert("body".into(), Value::String(text.to_string()));
+            if let Some(target_id) = target_message_id.as_deref() {
+                payload.insert("targetMessageId".into(), Value::String(target_id.to_string()));
+            }
+            insert_comment_context(&mut payload, before.as_deref(), after.as_deref());
+            insert_comment_delivery_flags(
+                &mut payload,
+                *launch,
+                *wait,
+                final_for,
+                target_channel,
+                current_channel_id,
+            );
+            let route = format!("/api/channels/{}/inline-comments", enc(target_channel));
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(Value::Object(payload)),
+            )
+            .await?;
+            let preview: String = quote.chars().take(40).collect();
+            Ok(MarkedControlOutcome::from_card(
+                format!("commented on \"{preview}\""),
+                &answer["comment"],
+            ))
+        }
+        MarkedControl::CommentReply {
+            comment_id,
+            channel,
+            launch,
+            wait,
+        } => {
+            let text = body.trim();
+            if text.is_empty() {
+                return Err("inline comment reply body is required".into());
+            }
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let mut payload = Map::new();
+            payload.insert("body".into(), Value::String(text.to_string()));
+            insert_comment_delivery_flags(
+                &mut payload,
+                *launch,
+                *wait,
+                final_for,
+                target_channel,
+                current_channel_id,
+            );
+            let route = format!(
+                "/api/channels/{}/inline-comments/{}/replies",
+                enc(target_channel),
+                enc(comment_id)
+            );
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(Value::Object(payload)),
+            )
+            .await?;
+            Ok(MarkedControlOutcome::from_card(
+                format!("replied to comment {comment_id}"),
+                &answer["reply"],
+            ))
+        }
+        MarkedControl::CommentResolve {
+            comment_id,
+            reopen,
+            channel,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let mut payload = Map::new();
+            payload.insert(
+                "status".into(),
+                Value::String(if *reopen { "open" } else { "resolved" }.into()),
+            );
+            if let Some(note) = optional_reason(body) {
+                payload.insert("note".into(), Value::String(note));
+            }
+            if let Some(exec_id) = final_for
+                && target_channel == current_channel_id
+            {
+                payload.insert(
+                    "finalForExecutionId".into(),
+                    Value::String(exec_id.to_string()),
+                );
+            }
+            let route = format!(
+                "/api/channels/{}/inline-comments/{}",
+                enc(target_channel),
+                enc(comment_id)
+            );
+            let answer = send_hub_json(
+                reqwest::Method::PATCH,
+                &with_route(hub_url, &route),
+                token,
+                Some(Value::Object(payload)),
+            )
+            .await?;
+            let verb = if *reopen { "reopened" } else { "resolved" };
+            let card_ref = if answer["noteReply"].is_object() {
+                &answer["noteReply"]
+            } else {
+                &answer["comment"]
+            };
+            Ok(MarkedControlOutcome::from_card(
+                format!("{verb} comment {comment_id}"),
+                card_ref,
+            ))
+        }
+        MarkedControl::CommentCrystallize {
+            comment_id,
+            to,
+            channel,
+            launch,
+            wait,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let scoped_final = final_for.filter(|_| target_channel == current_channel_id);
+            let payload = build_crystallize_payload(
+                to.as_deref(),
+                None,
+                body,
+                *launch,
+                *wait,
+                scoped_final,
+            );
+            let route = format!(
+                "/api/channels/{}/inline-comments/{}/crystallize",
+                enc(target_channel),
+                enc(comment_id)
+            );
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(payload),
+            )
+            .await?;
+            Ok(crystallize_control_outcome(
+                &format!("comment {comment_id}"),
+                &answer,
+                false,
+            ))
         }
         MarkedControl::MoveMessage { message_id, target } => {
             let base = format!(
@@ -286,7 +715,7 @@ pub async fn execute_marked_control(
                 Some(payload),
             )
             .await?;
-            Ok(summary)
+            Ok(MarkedControlOutcome::summary(summary))
         }
         MarkedControl::DeleteMessage {
             message_id,
@@ -309,10 +738,10 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!(
+            Ok(MarkedControlOutcome::summary(format!(
                 "{} message {message_id}",
                 if *permanent { "deleted" } else { "recalled" }
-            ))
+            )))
         }
         MarkedControl::ReactMessage {
             message_id,
@@ -332,7 +761,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "emoji": emoji })),
             )
             .await?;
-            Ok(format!("reacted {emoji} on {message_id}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "reacted {emoji} on {message_id}"
+            )))
         }
         MarkedControl::RequestAnswer {
             request_ref,
@@ -349,7 +780,10 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("recorded {:?} on request {request_ref}", outcome))
+            Ok(MarkedControlOutcome::summary(format!(
+                "recorded {:?} on request {request_ref}",
+                outcome
+            )))
         }
         MarkedControl::RequestDelegate { request_ref, to } => {
             send_hub_json(
@@ -363,7 +797,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("delegated request {request_ref} to {to}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "delegated request {request_ref} to {to}"
+            )))
         }
         MarkedControl::RequestCancel { request_ref } => {
             send_hub_json(
@@ -373,14 +809,16 @@ pub async fn execute_marked_control(
                 Some(json!({ "requestRef": request_ref })),
             )
             .await?;
-            Ok(format!("cancelled request {request_ref}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "cancelled request {request_ref}"
+            )))
         }
         MarkedControl::CardSecretAdd {
             secret_ref,
             env_name,
             description,
         } => {
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
                 token,
@@ -392,10 +830,13 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("opened secret-add card for {secret_ref}"))
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened secret-add card for {secret_ref}"),
+                &answer,
+            ))
         }
         MarkedControl::CardSecretAccess { secret_refs } => {
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
                 token,
@@ -406,9 +847,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!(
-                "opened secret-access card for {}",
-                secret_refs.join(", ")
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened secret-access card for {}", secret_refs.join(", ")),
+                &answer,
             ))
         }
         MarkedControl::CardSignIn { harness, machine } => {
@@ -422,14 +863,17 @@ pub async fn execute_marked_control(
             if let Some(reason) = optional_reason(body) {
                 payload["reason"] = reason.into();
             }
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::HARNESS_SIGN_IN_REQUESTS),
                 token,
                 Some(payload),
             )
             .await?;
-            Ok(format!("opened sign-in card for {harness}"))
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened sign-in card for {harness}"),
+                &answer,
+            ))
         }
         MarkedControl::CardSettings {
             settings,
@@ -447,19 +891,24 @@ pub async fn execute_marked_control(
             if let Some(reason) = optional_reason(body) {
                 payload["reason"] = reason.into();
             }
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SETTINGS_REQUESTS),
                 token,
                 Some(payload),
             )
             .await?;
-            Ok(format!(
-                "opened settings card for {}",
-                settings.join(", ")
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened settings card for {}", settings.join(", ")),
+                &answer,
             ))
         }
-        MarkedControl::ChannelSubscribe { url, channel } => {
+        MarkedControl::ChannelSubscribe {
+            url,
+            channel,
+            under,
+            after,
+        } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
             let is_workflow =
                 url.starts_with("https://github.com/") && url.contains("/actions/runs/");
@@ -469,11 +918,12 @@ pub async fn execute_marked_control(
                 "pull-requests"
             };
             let route = format!("/api/channels/{}/{suffix}", enc(target));
+            let payload = crate::build_subscribe_payload(url, under.as_deref(), after.as_deref());
             let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
-                Some(json!({ "url": url })),
+                Some(payload),
             )
             .await?;
             if !is_workflow && answer["subscription"].as_str() != Some("subscribed") {
@@ -482,7 +932,17 @@ pub async fn execute_marked_control(
                     answer["subscription"].as_str().unwrap_or("unsubscribed")
                 ));
             }
-            Ok(format!("subscribed {url} in channel {target}"))
+            let block_note = crate::format_subscription_placement_note(&answer);
+            Ok(MarkedControlOutcome {
+                summary: format!("subscribed {url} in channel {target}{block_note}"),
+                block_id: answer["blockMessageId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string),
+                sequence: answer["sequence"].as_u64().filter(|seq| *seq > 0),
+                block_channel: None,
+            })
         }
         MarkedControl::ChannelRename { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -498,7 +958,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "name": name })),
             )
             .await?;
-            Ok(format!("renamed channel {target} to {name}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "renamed channel {target} to {name}"
+            )))
         }
         MarkedControl::ChannelJoin {
             channel,
@@ -518,7 +980,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("joined channel {channel}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "joined channel {channel}"
+            )))
         }
         MarkedControl::ChannelLeave { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -530,7 +994,9 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!("left channel {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "left channel {target}"
+            )))
         }
         MarkedControl::PageLink {
             page_id,
@@ -552,7 +1018,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("linked page {page_id} to {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "linked page {page_id} to {target}"
+            )))
         }
         MarkedControl::PageUnlink { page_id, channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -570,7 +1038,9 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!("unlinked page {page_id} from {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "unlinked page {page_id} from {target}"
+            )))
         }
         MarkedControl::PageResolve { link_id, reopen } => {
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
@@ -586,9 +1056,36 @@ pub async fn execute_marked_control(
                 Some(json!({ "resolved": !reopen })),
             )
             .await?;
-            Ok(format!(
+            Ok(MarkedControlOutcome::summary(format!(
                 "{} page discussion {link_id}",
                 if *reopen { "reopened" } else { "resolved" }
+            )))
+        }
+        MarkedControl::PageCrystallize {
+            link_id,
+            to,
+            launch,
+            wait,
+        } => {
+            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
+            let payload =
+                build_crystallize_payload(to.as_deref(), None, body, *launch, *wait, final_for);
+            let route = format!(
+                "/api/spaces/{}/page-links/{}/crystallize",
+                enc(&space_id),
+                enc(link_id),
+            );
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(payload),
+            )
+            .await?;
+            Ok(crystallize_control_outcome(
+                &format!("page discussion {link_id}"),
+                &answer,
+                true,
             ))
         }
         MarkedControl::PageRename { page_id } => {
@@ -605,7 +1102,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "title": title })),
             )
             .await?;
-            Ok(format!("renamed page {page_id} to {title}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "renamed page {page_id} to {title}"
+            )))
         }
         MarkedControl::PageDelete { page_id } => {
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
@@ -620,7 +1119,131 @@ pub async fn execute_marked_control(
             if answer["removed"].as_bool() == Some(false) {
                 return Err(format!("page {page_id} was not deleted"));
             }
-            Ok(format!("deleted page {page_id}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "deleted page {page_id}"
+            )))
+        }
+        MarkedControl::PageCommentCreate {
+            page_id,
+            quote,
+            block_id,
+            before,
+            after,
+        } => {
+            let text = body.trim();
+            if text.is_empty() {
+                return Err("page comment body is required".into());
+            }
+            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
+            let mut payload = Map::new();
+            payload.insert("quote".into(), Value::String(quote.clone()));
+            payload.insert("body".into(), Value::String(text.to_string()));
+            if let Some(block) = block_id.as_deref() {
+                payload.insert("blockId".into(), Value::String(block.to_string()));
+            }
+            insert_comment_context(&mut payload, before.as_deref(), after.as_deref());
+            let route = format!(
+                "/api/spaces/{}/pages/{}/comments",
+                enc(&space_id),
+                enc(page_id)
+            );
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(Value::Object(payload)),
+            )
+            .await?;
+            let comment_id = answer["comment"]["commentId"].as_str().unwrap_or("unknown");
+            Ok(MarkedControlOutcome::summary(format!(
+                "commented on page {page_id} (commentId={comment_id})"
+            )))
+        }
+        MarkedControl::PageCommentReply {
+            page_id,
+            comment_id,
+        } => {
+            let text = body.trim();
+            if text.is_empty() {
+                return Err("page comment reply body is required".into());
+            }
+            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
+            let route = format!(
+                "/api/spaces/{}/pages/{}/comments/{}/replies",
+                enc(&space_id),
+                enc(page_id),
+                enc(comment_id)
+            );
+            send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(json!({ "body": text })),
+            )
+            .await?;
+            Ok(MarkedControlOutcome::summary(format!(
+                "replied to page {page_id} comment {comment_id}"
+            )))
+        }
+        MarkedControl::PageCommentResolve {
+            page_id,
+            comment_id,
+            reopen,
+        } => {
+            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
+            let route = format!(
+                "/api/spaces/{}/pages/{}/comments/{}",
+                enc(&space_id),
+                enc(page_id),
+                enc(comment_id)
+            );
+            send_hub_json(
+                reqwest::Method::PATCH,
+                &with_route(hub_url, &route),
+                token,
+                Some(json!({ "status": if *reopen { "open" } else { "resolved" } })),
+            )
+            .await?;
+            let verb = if *reopen { "reopened" } else { "resolved" };
+            Ok(MarkedControlOutcome::summary(format!(
+                "{verb} page {page_id} comment {comment_id}"
+            )))
+        }
+        MarkedControl::PageCommentCrystallize {
+            page_id,
+            comment_id,
+            to,
+            channel,
+            launch,
+            wait,
+        } => {
+            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
+            let payload = build_crystallize_payload(
+                to.as_deref(),
+                channel.as_deref(),
+                body,
+                *launch,
+                *wait,
+                final_for,
+            );
+            let route = format!(
+                "/api/spaces/{}/pages/{}/comments/{}/crystallize",
+                enc(&space_id),
+                enc(page_id),
+                enc(comment_id)
+            );
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(payload),
+            )
+            .await?;
+            Ok(crystallize_control_outcome(
+                &format!("page {page_id} comment {comment_id}"),
+                &answer,
+                true,
+            ))
         }
         MarkedControl::GoalSet | MarkedControl::GoalClear => {
             Err("goal actions are handled by the runtime inbox".into())
@@ -646,7 +1269,9 @@ pub async fn execute_marked_control(
                 .as_array()
                 .map(|items| items.len())
                 .unwrap_or(0);
-            Ok(format!("reconciled collaborators ({count} action(s))"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "reconciled collaborators ({count} action(s))"
+            )))
         }
     }
 }
@@ -701,13 +1326,70 @@ mod tests {
             request_ref: "r1234567".into(),
         };
         let (deleted, reacted, cancelled) = tokio::join!(
-            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &delete_ctrl, ""),
-            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &react_ctrl, ""),
-            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &cancel_ctrl, ""),
+            execute_marked_control(
+                &hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &delete_ctrl,
+                "",
+                None
+            ),
+            execute_marked_control(
+                &hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &react_ctrl,
+                "",
+                None
+            ),
+            execute_marked_control(
+                &hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &cancel_ctrl,
+                "",
+                None
+            ),
         );
-        assert_eq!(deleted.unwrap(), "deleted message m-7");
-        assert_eq!(reacted.unwrap(), "reacted 👍 on m-7");
-        assert_eq!(cancelled.unwrap(), "cancelled request r1234567");
+        assert_eq!(deleted.unwrap().summary, "deleted message m-7");
+        assert_eq!(reacted.unwrap().summary, "reacted 👍 on m-7");
+        assert_eq!(cancelled.unwrap().summary, "cancelled request r1234567");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn card_controls_capture_committed_block_address_and_sequence() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, _body| {
+                assert!(headers.starts_with("POST /api/secret-requests "));
+                br#"{"readable":false,"messageId":"secret-request:abc","sequence":14}"#.to_vec()
+            });
+        let ctrl = MarkedControl::CardSecretAdd {
+            secret_ref: "openai".into(),
+            env_name: Some("OPENAI_API_KEY".into()),
+            description: None,
+        };
+        let outcome = execute_marked_control(
+            &hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &ctrl,
+            "Needed for tests",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome.summary,
+            "opened secret-add card for openai [#14 (secret-request:abc)]"
+        );
+        assert_eq!(outcome.block_id.as_deref(), Some("secret-request:abc"));
+        assert_eq!(outcome.sequence, Some(14));
         server.join().unwrap();
     }
 
@@ -731,9 +1413,217 @@ mod tests {
             author(),
             &collab_ctrl,
             "@claude:1 model:opus effort:high",
+            None,
         )
         .await;
-        assert_eq!(collab.unwrap(), "reconciled collaborators (0 action(s))");
+        assert_eq!(
+            collab.unwrap().summary,
+            "reconciled collaborators (0 action(s))"
+        );
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn inline_comment_controls_hit_channel_inline_comment_routes() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(3, "application/json", |headers, body| {
+                if headers.starts_with("POST /api/channels/ch-1/inline-comments ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["targetMessageId"], "m-1");
+                    assert_eq!(parsed["quote"], "selected phrase");
+                    assert_eq!(parsed["body"], "Clarify edge case");
+                    assert_eq!(parsed["finalForExecutionId"], "exec-1");
+                    return br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9}}"#.to_vec();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/inline-comments/m-9/replies ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["body"], "Updated");
+                    return br#"{"ok":true,"reply":{"messageId":"m-10","sequence":10}}"#.to_vec();
+                }
+                if headers.starts_with("PATCH /api/channels/ch-1/inline-comments/m-9 ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["status"], "resolved");
+                    assert_eq!(parsed["note"], "Done");
+                    return br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9},"noteReply":{"messageId":"m-11","sequence":11}}"#.to_vec();
+                }
+                panic!("unexpected request: {headers}");
+            });
+        let create = MarkedControl::CommentCreate {
+            target_message_id: Some("m-1".into()),
+            quote: "selected phrase".into(),
+            before: None,
+            after: None,
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let reply = MarkedControl::CommentReply {
+            comment_id: "m-9".into(),
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let resolve = MarkedControl::CommentResolve {
+            comment_id: "m-9".into(),
+            reopen: false,
+            channel: None,
+        };
+        let (c, r, s) = tokio::join!(
+            execute_marked_control(
+                &hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &create,
+                "Clarify edge case",
+                Some("exec-1")
+            ),
+            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &reply, "Updated", None),
+            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &resolve, "Done", None),
+        );
+        let c = c.unwrap();
+        assert_eq!(c.block_id.as_deref(), Some("m-9"));
+        assert_eq!(c.sequence, Some(9));
+        let r = r.unwrap();
+        assert_eq!(r.block_id.as_deref(), Some("m-10"));
+        assert_eq!(r.sequence, Some(10));
+        let s = s.unwrap();
+        assert_eq!(s.block_id.as_deref(), Some("m-11"));
+        assert_eq!(s.sequence, Some(11));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn crystallize_controls_hit_channel_page_comment_and_page_discussion_routes() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (ch_hub_url, ch_server) =
+            crate::http_fixture::spawn_barrier_server(2, "application/json", |headers, body| {
+                if headers.starts_with("POST /api/channels/ch-1/inline-comments/m-9/crystallize ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    if parsed["to"] == "self" {
+                        return br#"{"ok":true,"mode":"self","comment":{"messageId":"m-9","sequence":9,"status":"resolving"}}"#.to_vec();
+                    }
+                    assert_eq!(parsed["to"], "@claude:1");
+                    assert_eq!(parsed["note"], "Fold into architecture page");
+                    assert_eq!(parsed["finalForExecutionId"], "exec-9");
+                    return br#"{"ok":true,"mode":"delegated","resolver":"claude:1","launch":false,"comment":{"messageId":"m-9","sequence":9,"status":"resolving"},"triggerMessage":{"messageId":"m-12","sequence":12}}"#.to_vec();
+                }
+                panic!("unexpected request: {headers}");
+            });
+
+        let ch_delegated = MarkedControl::CommentCrystallize {
+            comment_id: "m-9".into(),
+            to: Some("@claude:1".into()),
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let ch_self = MarkedControl::CommentCrystallize {
+            comment_id: "m-9".into(),
+            to: Some("self".into()),
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let (d, s) = tokio::join!(
+            execute_marked_control(
+                &ch_hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &ch_delegated,
+                "Fold into architecture page",
+                Some("exec-9")
+            ),
+            execute_marked_control(&ch_hub_url, "run-token", "ch-1", author(), &ch_self, "", None),
+        );
+        let d = d.unwrap();
+        assert_eq!(d.block_id.as_deref(), Some("m-12"));
+        assert_eq!(d.sequence, Some(12));
+        assert!(d.summary.contains("@claude:1"));
+
+        let s = s.unwrap();
+        assert_eq!(s.block_id.as_deref(), Some("m-9"));
+        assert!(s.summary.contains("resolving (self)"));
+        ch_server.join().unwrap();
+
+        // Two-step page controls (`GET /page-space` -> `POST .../crystallize`) run sequentially.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let page_hub_url = format!("http://{}", listener.local_addr().unwrap());
+        let page_server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, body) = crate::http_fixture::read_request(&mut socket);
+                let payload = if headers.starts_with("GET /api/channels/ch-1/page-space ") {
+                    br#"{"spaceId":"sp-1"}"#.to_vec()
+                } else if headers
+                    .starts_with("POST /api/spaces/sp-1/pages/page-1/comments/cmt-1/crystallize ")
+                {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(parsed["to"], "@auto");
+                    assert_eq!(parsed["channelId"], "ch-2");
+                    assert_eq!(parsed["launch"], true);
+                    br#"{"ok":true,"mode":"delegated","channelId":"ch-2","resolver":"auto","launch":true,"triggerMessage":{"messageId":"m-20","sequence":20}}"#.to_vec()
+                } else if headers
+                    .starts_with("POST /api/spaces/sp-1/page-links/lnk-1/crystallize ")
+                {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(parsed["note"], "Summarize consensus");
+                    br#"{"ok":true,"linkId":"lnk-1","channelId":"ch-3","resolver":"codex:1","launch":false,"triggerMessage":{"messageId":"m-30","sequence":30}}"#.to_vec()
+                } else {
+                    panic!("unexpected request: {headers}");
+                };
+                crate::http_fixture::write_response(
+                    &mut socket,
+                    "200 OK",
+                    "application/json",
+                    &payload,
+                );
+            }
+        });
+
+        let page_cmt = MarkedControl::PageCommentCrystallize {
+            page_id: "page-1".into(),
+            comment_id: "cmt-1".into(),
+            to: Some("@auto".into()),
+            channel: Some("ch-2".into()),
+            launch: true,
+            wait: false,
+        };
+        let page_disc = MarkedControl::PageCrystallize {
+            link_id: "lnk-1".into(),
+            to: None,
+            launch: false,
+            wait: false,
+        };
+        let pc = execute_marked_control(
+            &page_hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &page_cmt,
+            "",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pc.block_id.as_deref(), Some("m-20"));
+        assert_eq!(pc.block_channel.as_deref(), Some("ch-2"));
+
+        let pd = execute_marked_control(
+            &page_hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &page_disc,
+            "Summarize consensus",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pd.block_id.as_deref(), Some("m-30"));
+        assert_eq!(pd.block_channel.as_deref(), Some("ch-3"));
+        page_server.join().unwrap();
     }
 }

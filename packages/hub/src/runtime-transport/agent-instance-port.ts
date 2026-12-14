@@ -11,6 +11,7 @@ import {
 } from "@xmatrix/protocol/connections/agent-instance";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+  computeEditCursorSpan,
   crossChannelReplyRelay,
   inferClientReleaseChannel,
   isLiveAgentStatus,
@@ -259,8 +260,11 @@ export interface AgentInstanceSocketBackend {
   ): void | Promise<void>;
   /** How the cell tells whether a connection's machine can act on what it is sent. */
   observeMachineReachability?(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void;
-  /** Publishes monotonic `channel_block_state` frames emitted by the single-writer DO to Channel watchers. */
-  observeBlockStatePublisher?(publish: (frame: import("@xmatrix/protocol").HumanChannelBlockStateMessage) => void): void;
+  /** Only content events reach watchers. Disconnect cleanup expires replay state locally. */
+  observeBlockStatePublisher?(
+    publish: (frame: import("@xmatrix/protocol").HumanChannelBlockStateMessage) => void,
+    forget: (channelId: string, blockId: string) => void,
+  ): void;
   /** Checkpoint a connection whose machine became reachable or not, at its current report count. */
   reproject?(session: Readonly<AgentInstanceRuntimeSession>): Promise<void>;
 }
@@ -270,8 +274,8 @@ export class AgentInstanceReconnectRequiredError extends Error {}
 /**
  * Pure Authority composition for `/ws/agent-instances`.
  *
- * It deliberately has no legacy fallback. Every accepted frame is serialized
- * per socket, decoded by AgentInstanceConnectionController, and then sent only
+ * It deliberately has no legacy fallback. The controller decodes every frame.
+ * Only previews and background reports may overlap. All frames go only
  * to the injected Authority port. Missing semantics fail during construction.
  */
 export class AgentInstanceRuntimeTransport {
@@ -308,6 +312,7 @@ export class AgentInstanceRuntimeTransport {
     /** Whether this cell may hold a socket of the owner an Instance authenticated under. */
     private readonly admit?: RuntimeSocketAdmit,
     private readonly liveOutput?: AgentInstanceLiveOutputHandler,
+    private readonly keepAlive?: (task: Promise<unknown>) => void,
   ) {
     this.backend = backend;
 
@@ -341,7 +346,7 @@ export class AgentInstanceRuntimeTransport {
     const port: AgentInstanceConnectionPort = {
       ...this.sockets.endpointPort(),
       connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, { type: "pong", requestId, ts: new Date().toISOString() }),
+      ping: (ws, requestId) => { this.sockets.sendOutput(ws, { type: "pong", requestId, ts: new Date().toISOString() }); },
       refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
       dispatch: (ws, message) => {
         // Trace history is retained by the exact Agent host and retrieved on
@@ -405,7 +410,15 @@ export class AgentInstanceRuntimeTransport {
     return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
   handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
-    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+    const { type, dispatch } = this.controller.prepareFrame(ws, frame);
+    // Only transient previews may overlap slow work/presence writes. Checkpoints,
+    // session changes, disconnect and all unknown frames fence both sequences.
+    const lane = type === "block_stream_open" || type === "block_stream_delta" || type === "live_output"
+      ? "preview"
+      : type === "channel_activity" || type === "presence_update"
+        ? "report"
+        : "ordered";
+    return this.sockets.ordered.run(ws, type ?? "frame", dispatch, true, lane);
   }
   liveSessions(): readonly Readonly<AgentInstanceRuntimeSession>[] {
     return Array.from(this.sockets.entries(), ([, session]) => session);
@@ -567,10 +580,14 @@ export class AgentInstanceRuntimeTransport {
             // Decouple diff push / wake from Trace = Attention: only an explicit
             // operational `@` addressing this Instance pulls its cursor here.
             if (explicitlyAddressed) {
+              const editSpan = typeof input.previousBody === "string" && input.previousBody !== message.body
+                ? computeEditCursorSpan(input.previousBody, message.body)
+                : undefined;
               options?.onAttentionDelivery?.({
                 instanceId: session.run.instanceId,
                 ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
                 blockId: message.messageId,
+                ...(editSpan ? { charOffset: editSpan.charOffset, charEnd: editSpan.charEnd } : {}),
                 source: "work_delivery",
               });
             }
@@ -594,12 +611,14 @@ export class AgentInstanceRuntimeTransport {
         agentId: session.principal.agentId,
         channelInstanceId: session.run.channelInstanceId,
       };
+      const targetedWork = wakeSubscribers !== null && wakeSubscribers.has(session.run.instanceId);
       const deliveryIntent = wakeSubscribers !== null
-        ? (wakeSubscribers.has(session.run.instanceId) ? "work" : "context")
+        ? (targetedWork ? "work" : "context")
         : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
       const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
-        agentChannelMessageRequestsInterrupt(message, recipient);
-      const steerAllowed = interruptRequested && agentChannelMessageMaySteer(message, recipient);
+        (targetedWork ? message.from.kind !== "app" : agentChannelMessageRequestsInterrupt(message, recipient));
+      const steerAllowed = interruptRequested &&
+        (targetedWork ? !messageAddressesRecipient(message.body, recipient) : agentChannelMessageMaySteer(message, recipient));
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
       const openQuestionsForSender = input.openQuestionsByInstance?.[session.run.instanceId];
@@ -731,6 +750,9 @@ export class AgentInstanceRuntimeTransport {
      * instead of answering that nothing is there. */
     awaitStarting?: boolean;
     startingWaitMs?: number;
+    /** Include `instanceId` / `switchRequestId` / `previousValue` even on immediate
+     * (non-queued) switches so self-reconfigure callers can send a scoped continuation. */
+    includeSwitchReceipt?: boolean;
   }): Promise<AgentInstanceControlSwitchOutcome> {
     const wanted = input.target.trim().toLowerCase();
     const addressed = (session: Readonly<AgentInstanceRuntimeSession>) => session.run.channelId === input.channelId &&
@@ -850,7 +872,13 @@ export class AgentInstanceRuntimeTransport {
             ...(current ? { previousValue: current } : {}),
             summary: `下一轮起用 ${confirmed}`,
           }
-        : {}),
+        : input.includeSwitchReceipt
+          ? {
+              instanceId: session.run.instanceId,
+              switchRequestId: requestId,
+              ...(current ? { previousValue: current } : {}),
+            }
+          : {}),
       ...continuation,
     };
   }
@@ -1043,13 +1071,16 @@ export class AgentInstanceRuntimeTransport {
       // Authority + Human presence path a clean websocket close would have taken.
       // Drop the live fanout entry before presence overlay so a lingering
       // socket cannot put this Instance back on the work dock.
-      void Promise.resolve(
+      const cleanup = Promise.resolve(
         this.backend.disconnected?.(session, { code: 1000, reason, wasClean: true }),
-      ).then(() => {
-        if (!agentInstanceHasLiveReplacement(this.liveSessions(), session.run.instanceId)) {
-          return this.onPresenceChange?.({ reason: "disconnect", session });
-        }
-      });
+      )
+        .then(() => {
+          if (!agentInstanceHasLiveReplacement(this.liveSessions(), session.run.instanceId)) {
+            return this.onPresenceChange?.({ reason: "disconnect", session });
+          }
+        })
+        .catch(() => undefined);
+      this.keepAlive?.(cleanup);
     }
     return found;
   }
@@ -1061,7 +1092,7 @@ export class AgentInstanceRuntimeTransport {
     );
     if (!compatibility.compatible) {
       const rejectionMessage = compatibility.error || "Client upgrade required";
-      this.sockets.send(ws, { type: "error", requestId: message.requestId, message: rejectionMessage });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: rejectionMessage });
       this.sockets.remove(ws);
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return;
@@ -1141,7 +1172,7 @@ export class AgentInstanceRuntimeTransport {
       if (!inlineJoin) {
         const rawRequestId = message.joinChannel && typeof message.joinChannel === "object" && !Array.isArray(message.joinChannel)
           ? (message.joinChannel as { requestId?: unknown }).requestId : undefined;
-        this.sockets.send(ws, {
+        this.sockets.sendOutput(ws, {
           type: "error",
           requestId: typeof rawRequestId === "string" ? rawRequestId : message.requestId,
           message: "Invalid joinChannel payload on agent_instance_connect",
@@ -1159,7 +1190,7 @@ export class AgentInstanceRuntimeTransport {
         principal = await this.backend.refresh(message.token, session);
       } catch (error) {
         if (!(error instanceof AgentInstanceReconnectRequiredError)) throw error;
-        if (this.sockets.has(ws)) this.sockets.send(ws, {
+        if (this.sockets.has(ws)) this.sockets.sendOutput(ws, {
           type: "error", requestId: message.requestId, message: error.message,
         });
         ws.close(1012, "Refresh Agent Instance connection claim");
@@ -1444,6 +1475,8 @@ type AgentAttentionDeliveryEvent = {
   instanceId: string;
   actorName?: string;
   blockId: string;
+  charOffset?: number;
+  charEnd?: number;
   source: "work_delivery";
 };
 

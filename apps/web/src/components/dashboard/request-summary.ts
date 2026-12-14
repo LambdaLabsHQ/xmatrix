@@ -5,6 +5,8 @@
  * in the chip's preview.
  */
 
+import { trimEnd } from "@xmatrix/protocol";
+
 /** About one and a half lines of a narrow timeline, in Latin letters. */
 const BUDGET = 72;
 
@@ -29,8 +31,8 @@ export function requestSummary(text: string, budget = BUDGET): string {
     if (character === " ") word = fits;
     else if (WIDE.test(character)) word = fits + 1;
   }
-  if (fits === characters.length) return lines.length > 1 ? `${first.replace(/[\s,，、:：;；]+$/u, "")} …` : first;
+  if (fits === characters.length) return lines.length > 1 ? `${trimEnd(first, " ,，、:：;；")} …` : first;
   // A sentence that fills at least a third of the chip is the better place to stop.
   const cut = sentence >= fits / 3 ? sentence : word >= fits / 2 ? word : fits;
-  return `${characters.slice(0, cut).join("").replace(/[\s,，、:：]+$/u, "")} …`;
+  return `${trimEnd(characters.slice(0, cut).join(""), " ,，、:：")} …`;
 }

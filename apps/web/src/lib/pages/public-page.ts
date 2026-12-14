@@ -7,8 +7,9 @@ import {
   type PublicPage,
   type PublicShareKind,
 } from "@xmatrix/protocol";
-import { appUrl, shareImage, siteUrl } from "../site-url";
+import { appUrl, isLegacyHost, shareImage, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
+import { fetchXMatrixHub } from "../xmatrix-server-hub";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
@@ -35,15 +36,18 @@ export function publicReaderMetadata(
 }
 
 /**
- * A non-public reader URL (`/p/…` or `/f/…`) opened at the site-only origin
- * (`xmatrix.page` / `beta.xmatrix.page`) cannot read the app's session cookie
- * or call the Hub's authenticated reader endpoint, so redirect it to the paired
- * app origin where `<SharedPageGate>` signs the reader in.
+ * A non-public reader URL (`/p/…` or `/f/…`) opened at a non-app site/legacy
+ * origin (`xmatrix.sh` / `beta.xmatrix.sh`, or a dedicated `siteOrigin`) cannot
+ * read the app's session cookie or call the Hub's authenticated reader endpoint,
+ * so redirect it to the paired app origin where `<SharedPageGate>` signs the
+ * reader in.
  */
 export function nonPublicReaderAppRedirect(requestHost: string | null | undefined, path: `/${string}`): string | null {
-  if (siteUrl.origin === appUrl.origin || !requestHost) return null;
+  if (!requestHost) return null;
   const host = requestHost.split(",")[0]?.trim().toLowerCase();
-  return host === siteUrl.host.toLowerCase() ? new URL(path, appUrl).href : null;
+  if (!host || host === appUrl.host.toLowerCase()) return null;
+  const isSiteOnly = siteUrl.origin !== appUrl.origin && host === siteUrl.host.toLowerCase();
+  return isSiteOnly || isLegacyHost(host) ? new URL(path, appUrl).href : null;
 }
 
 export type PublicPageLoaded = {
@@ -56,7 +60,10 @@ async function loadPublicDocument(route: string, label: string):
   Promise<PublicPageLoaded | null> {
   // open-next.config.ts uses a read-only static-assets incremental cache; a Next
   // fetch `revalidate` tries to write back into it and errors on every hit.
-  const response = await fetch(withRoute(serverHubUrl(), route), { cache: "no-store" });
+  const targetUrl = withRoute(serverHubUrl(), route);
+  const response = isE2eFixtureHub()
+    ? await fetch(targetUrl, { cache: "no-store" })
+    : (await fetchXMatrixHub(targetUrl, { cache: "no-store" })).response;
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`${label} unavailable (${response.status})`);
   const payload = await response.json() as { page: PublicPage; present: PublicPagePresent[] };
@@ -250,8 +257,13 @@ export function requestHost(headerList: Pick<Headers, "get">): string {
   return raw.split(",")[0]?.trim().toLowerCase() ?? "";
 }
 
+function isE2eFixtureHub(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE === "1" && process.env.XMATRIX_E2E_SERVER_HUB_URL,
+  );
+}
+
 /** The browser e2e fixture build has no Hub; its server reads a stand-in the spec serves. */
 function serverHubUrl(): string {
-  return process.env.NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE === "1" && process.env.XMATRIX_E2E_SERVER_HUB_URL
-    ? process.env.XMATRIX_E2E_SERVER_HUB_URL : getXMatrixHubUrl();
+  return isE2eFixtureHub() ? process.env.XMATRIX_E2E_SERVER_HUB_URL! : getXMatrixHubUrl();
 }

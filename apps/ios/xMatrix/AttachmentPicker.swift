@@ -5,13 +5,13 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
-enum AttachmentPickerSource: String {
+enum AttachmentPickerSource: String, Sendable {
     case photos
     case camera
     case files
 }
 
-enum AttachmentStagingError: Error, Equatable {
+enum AttachmentStagingError: Error, Equatable, Sendable {
     case capacityReached
 }
 
@@ -204,7 +204,7 @@ final class AttachmentStagingStore: @unchecked Sendable {
     }
 }
 
-struct VideoExportDecision: Equatable {
+struct VideoExportDecision: Equatable, Sendable {
     let shouldExport: Bool
     let presetName: String?
 }
@@ -272,7 +272,7 @@ enum VideoCompressionPolicy {
     }
 }
 
-private struct PendingPickJob: @unchecked Sendable {
+fileprivate struct PendingPickJob: @unchecked Sendable {
     let index: Int
     let provider: NSItemProvider
     let candidates: [String]
@@ -316,11 +316,9 @@ private final class BoundedPickRunner: @unchecked Sendable {
         }
         guard let job else { return }
         NativeAttachmentPicker.loadProviderAttachment(
-            provider: job.provider,
-            candidates: job.candidates,
+            job: job,
             candidateIndex: 0,
             inPlaceFallback: false,
-            suggestedName: job.suggestedName,
             stagingStore: stagingStore
         ) { outcome in
             switch outcome {
@@ -781,33 +779,40 @@ final class NativeAttachmentPicker: NSObject {
 
 extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
     nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        let isEmpty = results.isEmpty
+        let selectedItems = Array(results.prefix(AttachmentStagingStore.maxBatchSelection))
+        let totalCount = selectedItems.count
+        var jobs: [PendingPickJob] = []
+        jobs.reserveCapacity(totalCount)
+        var initialFailedCount = 0
+        for (index, item) in selectedItems.enumerated() {
+            let provider = item.itemProvider
+            let candidates = Self.candidateTypeIdentifiers(for: provider.registeredTypeIdentifiers)
+            guard !candidates.isEmpty else {
+                initialFailedCount += 1
+                continue
+            }
+            jobs.append(PendingPickJob(
+                index: index,
+                provider: provider,
+                candidates: candidates,
+                suggestedName: provider.suggestedName
+            ))
+        }
+        let preparedJobs = jobs
+        let preparedFailedCount = initialFailedCount
+
         Task { @MainActor [weak self] in
             picker.dismiss(animated: true)
             guard let self else { return }
-            guard !results.isEmpty else {
+            guard !isEmpty else {
                 self.finish(nil)
                 return
             }
             let stagingStore = self.store
-            let selectedItems = Array(results.prefix(AttachmentStagingStore.maxBatchSelection))
-            let totalCount = selectedItems.count
             let batch = StagedURLBatch()
-
-            var jobs: [PendingPickJob] = []
-            jobs.reserveCapacity(totalCount)
-            for (index, item) in selectedItems.enumerated() {
-                let provider = item.itemProvider
-                let candidates = Self.candidateTypeIdentifiers(for: provider.registeredTypeIdentifiers)
-                guard !candidates.isEmpty else {
-                    batch.markFailed()
-                    continue
-                }
-                jobs.append(PendingPickJob(
-                    index: index,
-                    provider: provider,
-                    candidates: candidates,
-                    suggestedName: provider.suggestedName
-                ))
+            for _ in 0..<preparedFailedCount {
+                batch.markFailed()
             }
 
             let finishBatch: @Sendable () -> Void = {
@@ -826,7 +831,7 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
                 }
             }
 
-            guard !jobs.isEmpty else {
+            guard !preparedJobs.isEmpty else {
                 finishBatch()
                 return
             }
@@ -834,7 +839,7 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
             // Cap concurrent file staging / HEIC->JPEG conversions to avoid memory spikes
             // and iOS Jetsam OOM kills on large multi-photo/video selections.
             let runner = BoundedPickRunner(
-                jobs: jobs,
+                jobs: preparedJobs,
                 stagingStore: stagingStore,
                 batch: batch,
                 onComplete: finishBatch
@@ -843,29 +848,26 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
         }
     }
 
-    enum ProviderLoadOutcome {
+    enum ProviderLoadOutcome: Sendable {
         case staged(URL)
         case capacityReached
         case failed
     }
 
-    nonisolated static func loadProviderAttachment(
-        provider: NSItemProvider,
-        candidates: [String],
+    nonisolated fileprivate static func loadProviderAttachment(
+        job: PendingPickJob,
         candidateIndex: Int,
         inPlaceFallback: Bool,
-        suggestedName: String?,
         stagingStore: AttachmentStagingStore,
         completion: @escaping @Sendable (ProviderLoadOutcome) -> Void
     ) {
+        let candidates = job.candidates
         guard candidateIndex < candidates.count else {
             if !inPlaceFallback {
                 loadProviderAttachment(
-                    provider: provider,
-                    candidates: candidates,
+                    job: job,
                     candidateIndex: 0,
                     inPlaceFallback: true,
-                    suggestedName: suggestedName,
                     stagingStore: stagingStore,
                     completion: completion
                 )
@@ -878,16 +880,15 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
         let typeIdentifier = candidates[candidateIndex]
         let tryNext: @Sendable () -> Void = {
             loadProviderAttachment(
-                provider: provider,
-                candidates: candidates,
+                job: job,
                 candidateIndex: candidateIndex + 1,
                 inPlaceFallback: inPlaceFallback,
-                suggestedName: suggestedName,
                 stagingStore: stagingStore,
                 completion: completion
             )
         }
 
+        let suggestedName = job.suggestedName
         let handleLoadedURL: @Sendable (URL?, Bool) -> Void = { url, requiresSecurityScope in
             guard let url else {
                 tryNext()
@@ -925,11 +926,11 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
         }
 
         if inPlaceFallback {
-            provider.loadInPlaceFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _, _ in
+            job.provider.loadInPlaceFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _, _ in
                 handleLoadedURL(url, true)
             }
         } else {
-            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+            job.provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 handleLoadedURL(url, false)
             }
         }

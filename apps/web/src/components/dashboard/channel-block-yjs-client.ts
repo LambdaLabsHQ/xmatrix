@@ -6,6 +6,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
+  CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   DEFAULT_HUB_URL,
   HUB_ROUTES,
@@ -80,9 +81,549 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
       ...(payload.expectedEntityVersion !== undefined
         ? { expectedEntityVersion: payload.expectedEntityVersion }
         : {}),
+      ...(payload.recoveryOpIds !== undefined
+        ? { recoveryOpIds: payload.recoveryOpIds }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);
+}
+
+function locateXmlTextOffset(
+  fragment: Y.XmlFragment,
+  flatOffset: number,
+  preferNextAtBoundary: boolean,
+): { readonly node: Y.XmlText; readonly index: number } | null {
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
+  for (let i = fragment.length - 1; i >= 0; i -= 1) {
+    const child = fragment.get(i);
+    if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+  }
+  let cursor = 0;
+  let lastText: Y.XmlText | null = null;
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      lastText = next;
+      const len = next.length;
+      // ProseMirror's flat text offset (`doc.textContent`) concatenates text nodes with NO extra
+      // separator between paragraphs (#123-1), so advance `cursor` by exact `len` (never `len + 1`).
+      const inRange = preferNextAtBoundary
+        ? flatOffset < cursor + len
+        : flatOffset <= cursor + len;
+      if (inRange) {
+        return { node: next, index: Math.max(0, flatOffset - cursor) };
+      }
+      cursor += len;
+    } else if (next instanceof Y.XmlElement) {
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        const child = next.get(i);
+        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+      }
+    }
+  }
+  return lastText ? { node: lastText, index: lastText.length } : null;
+}
+
+type YjsMarkIdTuple = readonly [number, number];
+type YjsFormatChangeTuple = readonly [
+  number,
+  number,
+  number,
+  string,
+  unknown,
+  unknown,
+  YjsMarkIdTuple | null,
+];
+type YjsElementAttrChangeTuple = readonly [
+  number,
+  number,
+  string,
+  boolean,
+  unknown,
+  boolean,
+  unknown,
+  YjsMarkIdTuple | null,
+];
+type YjsDeletedTextSliceTuple = readonly [
+  number,
+  number,
+  number,
+  string,
+  Record<string, unknown> | null,
+];
+type YjsSerializedTextRun = readonly [
+  string,
+  Record<string, unknown> | null,
+  number,
+  number,
+  Record<string, YjsMarkIdTuple> | null,
+  number | null,
+  YjsMarkIdTuple | null,
+  YjsMarkIdTuple | null,
+  (readonly [string, unknown])?,
+];
+type YjsSerializedAttrEntry = readonly [
+  number,
+  number,
+  boolean,
+  unknown,
+  YjsMarkIdTuple | null,
+  YjsMarkIdTuple | null,
+];
+type YjsSerializedXmlNode =
+  | {
+      readonly t: "del";
+      readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
+    }
+  | {
+      readonly t: "text";
+      readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
+      readonly runs: readonly YjsSerializedTextRun[];
+    }
+  | {
+      readonly t: "el";
+      readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
+      readonly name: string;
+      readonly attrs: Record<string, unknown> | null;
+      readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
+      readonly attrHistory: Record<string, readonly YjsSerializedAttrEntry[]>;
+      readonly children: readonly YjsSerializedXmlNode[];
+    };
+type YjsDeletedChildTuple = readonly [
+  number,
+  number,
+  number,
+  number,
+  YjsSerializedXmlNode,
+];
+
+type YjsRawListItem = {
+  readonly right: YjsRawListItem | null;
+  readonly left?: YjsRawListItem | null;
+  readonly origin?: { readonly client: number; readonly clock: number } | null;
+  readonly rightOrigin?: { readonly client: number; readonly clock: number } | null;
+  readonly id: { readonly client: number; readonly clock: number };
+  readonly length: number;
+  readonly deleted: boolean;
+  readonly countable: boolean;
+  readonly content?: {
+    readonly str?: string;
+    readonly key?: string;
+    readonly value?: unknown;
+    readonly type?: unknown;
+    readonly arr?: readonly unknown[];
+  };
+};
+
+/**
+ * Computes exact per-character formatting deltas (`formatChanges`), per-`Y.XmlElement`
+ * attribute deltas (`attrChanges`), same-client deleted text slices (`deletedTextSlices`),
+ * AND same-client deleted structural subtrees (`deletedChildren`) produced by the active
+ * Yjs transaction BEFORE Yjs garbage-collects deleted items at transaction end (#173..#179).
+ */
+function collectTransactionRecoveryDeltas(
+  docClientId: number,
+  fragment: Y.XmlFragment,
+  createdRange: readonly [number, number, number] | undefined,
+  deletedIds: ReadonlyArray<readonly [number, number, number]>,
+): {
+  readonly formatChanges: YjsFormatChangeTuple[];
+  readonly attrChanges: YjsElementAttrChangeTuple[];
+  readonly deletedTextSlices: YjsDeletedTextSliceTuple[];
+  readonly deletedChildren: YjsDeletedChildTuple[];
+} {
+  const formatChanges: YjsFormatChangeTuple[] = [];
+  const attrChanges: YjsElementAttrChangeTuple[] = [];
+  const deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
+  const deletedChildren: YjsDeletedChildTuple[] = [];
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [fragment];
+  const createdEnd = createdRange ? createdRange[1] + createdRange[2] : 0;
+  const isItemCreated = (id: { readonly client: number; readonly clock: number }): boolean =>
+    createdRange !== undefined
+    && id.client === createdRange[0]
+    && id.clock >= createdRange[1]
+    && id.clock < createdEnd;
+  const isItemDeletedInTx = (
+    deleted: boolean,
+    id: { readonly client: number; readonly clock: number },
+  ): boolean =>
+    deleted
+    && deletedIds.some(([dc, dk, dl]) => dc === id.client && id.clock >= dk && id.clock < dk + dl);
+  const wasLiveBeforeTx = (item: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean }): boolean =>
+    !isItemCreated(item.id) && (!item.deleted || isItemDeletedInTx(item.deleted, item.id));
+
+  const serializeDeletedSubtree = (
+    node: Y.XmlElement | Y.XmlText,
+    rootItem: YjsRawListItem,
+  ): { readonly spec: YjsSerializedXmlNode; readonly maxLocalClock: number } => {
+    const toMarkTuple = (id?: { readonly client: number; readonly clock: number } | null): YjsMarkIdTuple | null =>
+      id ? [id.client, id.clock] : null;
+    let maxLocalClock = rootItem.id.client === docClientId ? rootItem.id.clock : -1;
+    const trackLocal = (id: { readonly client: number; readonly clock: number }, len = 1): void => {
+      if (id.client === docClientId) {
+        const end = id.clock + Math.max(1, len) - 1;
+        if (end > maxLocalClock) maxLocalClock = end;
+      }
+    };
+    const build = (
+      n: Y.XmlElement | Y.XmlText,
+      nodeId: YjsMarkIdTuple,
+      nodeOrigin: YjsMarkIdTuple | null,
+      nodeRightOrigin: YjsMarkIdTuple | null,
+    ): YjsSerializedXmlNode => {
+      if (n instanceof Y.XmlText) {
+        const runs: YjsSerializedTextRun[] = [];
+        const attrs: Record<string, unknown> = {};
+        const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
+        let cur = (n as unknown as { _start: YjsRawListItem | null })._start;
+        while (cur) {
+          if (!isItemCreated(cur.id)) {
+            const orig = toMarkTuple(cur.origin);
+            const rOrig = toMarkTuple(cur.rightOrigin);
+            if (wasLiveBeforeTx(cur)) {
+              if (!cur.countable && typeof cur.content?.key === "string") {
+                trackLocal(cur.id, cur.length);
+                if (cur.content.value === null) {
+                  delete attrs[cur.content.key];
+                  delete attrMarkIds[cur.content.key];
+                } else {
+                  attrs[cur.content.key] = cur.content.value;
+                  attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
+                }
+                runs.push([
+                  "",
+                  null,
+                  cur.id.client,
+                  cur.id.clock,
+                  null,
+                  cur.length,
+                  orig,
+                  rOrig,
+                  [cur.content.key, cur.content.value],
+                ]);
+              } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
+                trackLocal(cur.id, cur.length);
+                const keys = Object.keys(attrs);
+                runs.push([
+                  cur.content.str,
+                  keys.length > 0 ? { ...attrs } : null,
+                  cur.id.client,
+                  cur.id.clock,
+                  keys.length > 0 ? { ...attrMarkIds } : null,
+                  null,
+                  orig,
+                  rOrig,
+                ]);
+              } else if (cur.length > 0) {
+                runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+              }
+            } else if (cur.length > 0) {
+              // Preserve pre-tx-2 deleted/GC'd anchor items with exact Yjs origin/rightOrigin (#185, #187)!
+              runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+            }
+          }
+          cur = cur.right;
+        }
+        return { t: "text", id: nodeId, origin: nodeOrigin, rightOrigin: nodeRightOrigin, runs };
+      }
+      const attrsObj: Record<string, unknown> = {};
+      const attrMarksObj: Record<string, YjsMarkIdTuple> = {};
+      const attrHistoryObj: Record<string, YjsSerializedAttrEntry[]> = {};
+      const rawMap = (n as unknown as { _map?: Map<string, YjsRawListItem> })._map;
+      if (rawMap) {
+        for (const [key, head] of rawMap.entries()) {
+          const chain: YjsSerializedAttrEntry[] = [];
+          let foundLive = false;
+          let cur: YjsRawListItem | null = head;
+          while (cur) {
+            if (!isItemCreated(cur.id)) {
+              trackLocal(cur.id, 1);
+              const live = wasLiveBeforeTx(cur);
+              const hasVal = live && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+              const val = hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null;
+              if (hasVal && !foundLive) {
+                attrsObj[key] = val;
+                attrMarksObj[key] = [cur.id.client, cur.id.clock];
+                foundLive = true;
+              }
+              chain.push([
+                cur.id.client,
+                cur.id.clock,
+                !live,
+                val,
+                toMarkTuple(cur.origin),
+                toMarkTuple(cur.rightOrigin),
+              ]);
+            }
+            cur = cur.left ?? null;
+          }
+          if (chain.length > 0) {
+            chain.reverse();
+            attrHistoryObj[key] = chain;
+          }
+        }
+      }
+      const children: YjsSerializedXmlNode[] = [];
+      let childCur = (n as unknown as { _start: YjsRawListItem | null })._start;
+      while (childCur) {
+        if (!isItemCreated(childCur.id)) {
+          const orig = toMarkTuple(childCur.origin);
+          const rOrig = toMarkTuple(childCur.rightOrigin);
+          if (childCur.countable && wasLiveBeforeTx(childCur)) {
+            const child = childCur.content?.type;
+            if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+              trackLocal(childCur.id, 1);
+              children.push(build(child, [childCur.id.client, childCur.id.clock], orig, rOrig));
+            }
+          } else {
+            children.push({ t: "del", id: [childCur.id.client, childCur.id.clock], origin: orig, rightOrigin: rOrig });
+          }
+        }
+        childCur = childCur.right;
+      }
+      const hasAttrs = Object.keys(attrsObj).length > 0;
+      return {
+        t: "el",
+        id: nodeId,
+        origin: nodeOrigin,
+        rightOrigin: nodeRightOrigin,
+        name: n.nodeName,
+        attrs: hasAttrs ? attrsObj : null,
+        attrMarkIds: hasAttrs ? attrMarksObj : null,
+        attrHistory: attrHistoryObj,
+        children,
+      };
+    };
+    return {
+      spec: build(node, [rootItem.id.client, rootItem.id.clock], toMarkTuple(rootItem.origin), toMarkTuple(rootItem.rightOrigin)),
+      maxLocalClock,
+    };
+  };
+
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      const beforeAttrs: Record<string, unknown> = {};
+      const beforeAttrMarkIds: Record<string, YjsMarkIdTuple> = {};
+      const afterAttrs: Record<string, unknown> = {};
+      let cur = (next as unknown as { _start: YjsRawListItem | null })._start;
+      while (cur) {
+        const item = cur;
+        const isCreated = isItemCreated(item.id);
+        const isDeletedInTx = isItemDeletedInTx(item.deleted, item.id);
+        if (!item.countable && typeof item.content?.key === "string") {
+          const key = item.content.key;
+          const val = item.content.value;
+          if (!isCreated && (!item.deleted || isDeletedInTx)) {
+            if (val === null) {
+              delete beforeAttrs[key];
+              delete beforeAttrMarkIds[key];
+            } else {
+              beforeAttrs[key] = val;
+              beforeAttrMarkIds[key] = [item.id.client, item.id.clock];
+            }
+          }
+          if (!item.deleted) {
+            if (val === null) delete afterAttrs[key];
+            else afterAttrs[key] = val;
+          }
+        } else if (item.countable && !isCreated && item.length > 0) {
+          if (!item.deleted) {
+            const keys = new Set<string>([...Object.keys(beforeAttrs), ...Object.keys(afterAttrs)]);
+            for (const key of keys) {
+              const bVal = key in beforeAttrs ? beforeAttrs[key] : null;
+              const aVal = key in afterAttrs ? afterAttrs[key] : null;
+              if (JSON.stringify(bVal) !== JSON.stringify(aVal)) {
+                formatChanges.push([
+                  item.id.client,
+                  item.id.clock,
+                  item.length,
+                  key,
+                  aVal,
+                  bVal,
+                  beforeAttrMarkIds[key] ?? null,
+                ]);
+              }
+            }
+          } else if (isDeletedInTx && item.id.client === docClientId && typeof item.content?.str === "string" && item.content.str.length > 0) {
+            const attrKeys = Object.keys(beforeAttrs);
+            deletedTextSlices.push([
+              item.id.client,
+              item.id.clock,
+              item.length,
+              item.content.str,
+              attrKeys.length > 0 ? { ...beforeAttrs } : null,
+            ]);
+          }
+        }
+        cur = item.right;
+      }
+    } else {
+      if (next instanceof Y.XmlElement) {
+        const elRaw = next as unknown as {
+          _item?: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean } | null;
+          _map?: Map<string, YjsRawListItem>;
+        };
+        const elItem = elRaw._item;
+        if (elItem && !elItem.deleted && !isItemCreated(elItem.id) && elRaw._map) {
+          for (const [key, head] of elRaw._map.entries()) {
+            const afterPresent = !head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0;
+            const afterVal = afterPresent ? head.content!.arr![head.content!.arr!.length - 1] : null;
+            let beforePresent = false;
+            let beforeVal: unknown = null;
+            let beforeMarkId: YjsMarkIdTuple | null = null;
+            let cur: YjsRawListItem | null = head;
+            while (cur) {
+              if (wasLiveBeforeTx(cur)) {
+                if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
+                  beforePresent = true;
+                  beforeVal = cur.content.arr[cur.content.arr.length - 1];
+                  beforeMarkId = [cur.id.client, cur.id.clock];
+                }
+                break;
+              }
+              cur = cur.left ?? null;
+            }
+            if (beforePresent !== afterPresent || JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+              attrChanges.push([
+                elItem.id.client,
+                elItem.id.clock,
+                key,
+                afterPresent,
+                afterVal,
+                beforePresent,
+                beforeVal,
+                beforeMarkId,
+              ]);
+            }
+          }
+        }
+      }
+      // Walk container `_start` so we capture BOTH live children (for recursive inspection) AND
+      // children deleted in THIS transaction (e.g. a paragraph created in an earlier tx of the
+      // same merged frame that was wiped out by a whole-doc replacement, #179)!
+      const liveChildrenToVisit: Array<Y.XmlElement | Y.XmlText> = [];
+      let childCur = (next as unknown as { _start: YjsRawListItem | null })._start;
+      while (childCur) {
+        if (childCur.countable) {
+          const child = childCur.content?.type;
+          if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+            if (!childCur.deleted) {
+              liveChildrenToVisit.push(child);
+            } else if (!isItemCreated(childCur.id) && isItemDeletedInTx(childCur.deleted, childCur.id)) {
+              const { spec, maxLocalClock } = serializeDeletedSubtree(child, childCur);
+              if (maxLocalClock >= 0) {
+                deletedChildren.push([childCur.id.client, childCur.id.clock, docClientId, maxLocalClock, spec]);
+              }
+            }
+          }
+        }
+        childCur = childCur.right;
+      }
+      for (let i = liveChildrenToVisit.length - 1; i >= 0; i -= 1) {
+        stack.push(liveChildrenToVisit[i]!);
+      }
+    }
+  }
+  return { formatChanges, attrChanges, deletedTextSlices, deletedChildren };
+}
+
+/**
+ * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
+ * inserted text, exact deleted CRDT item ranges (`tr.deleteSet`), per-character
+ * format deltas (`formatChanges`), `Y.XmlElement` attribute deltas (`attrChanges`),
+ * and local deleted text/subtree snapshots inside the SAME `Y.Doc`
+ * (`Y.Map("xmatrix_recovery_ops")`). Call inside the same `doc.transact((tr) => ...)`
+ * as the edit so all changes and `recoveryOpId` travel atomically in ONE single
+ * Yjs `SYNC` frame (#118-1, #152, #173, #175, #177, #179)!
+ */
+export function recordYjsRecoveryOp(
+  doc: Y.Doc,
+  fragment: Y.XmlFragment,
+  opId: string,
+  fromOffset: number,
+  toOffset: number,
+  text: string,
+  transaction?: Y.Transaction | null,
+): boolean {
+  if (!opId) return false;
+  const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
+  const deletedIds: Array<[number, number, number]> = [];
+  let createdRange: [number, number, number] | undefined;
+  let formatChanges: YjsFormatChangeTuple[] = [];
+  let attrChanges: YjsElementAttrChangeTuple[] = [];
+  let deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
+  let deletedChildren: YjsDeletedChildTuple[] = [];
+  if (activeTx) {
+    if (activeTx.deleteSet?.clients) {
+      activeTx.deleteSet.clients.forEach((items, client) => {
+        for (const item of items) {
+          if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+        }
+      });
+    }
+    const startClock = activeTx.beforeState?.get(doc.clientID) ?? 0;
+    const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+    if (endClock > startClock) {
+      createdRange = [doc.clientID, startClock, endClock - startClock];
+    }
+    const deltas = collectTransactionRecoveryDeltas(doc.clientID, fragment, createdRange, deletedIds);
+    formatChanges = deltas.formatChanges;
+    attrChanges = deltas.attrChanges;
+    deletedTextSlices = deltas.deletedTextSlices;
+    deletedChildren = deltas.deletedChildren;
+  }
+  const extraDeltas = {
+    ...(createdRange ? { createdRange } : {}),
+    ...(formatChanges.length > 0 ? { formatChanges } : {}),
+    ...(attrChanges.length > 0 ? { attrChanges } : {}),
+    ...(deletedTextSlices.length > 0 ? { deletedTextSlices } : {}),
+    ...(deletedChildren.length > 0 ? { deletedChildren } : {}),
+  };
+  const hasTextSpan = text.length > 0 && toOffset > fromOffset;
+  if (!hasTextSpan) {
+    // Structural-only, pure format-removal, or element-attribute-only recovery (#163, #173, #175):
+    if (!createdRange && formatChanges.length === 0 && attrChanges.length === 0) return false;
+    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+      text: "",
+      deletedIds,
+      ...extraDeltas,
+    });
+    return true;
+  }
+  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
+  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
+  if (!startLoc || !endLoc) return false;
+  const startRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
+  );
+  const endRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
+  );
+  doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+    startRel: Array.from(startRel),
+    endRel: Array.from(endRel),
+    text,
+    deletedIds,
+    ...extraDeltas,
+  });
+  return true;
+}
+
+/** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
+export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
+  const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+  if (!map.has(opId)) return;
+  doc.transact(() => {
+    map.set(opId, { revoked: true });
+  }, ySyncPluginKey);
 }
 
 /** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
@@ -618,6 +1159,7 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: true });
           this.closeNow();
         } else if (notice.type === "error") {
+          for (const listener of this.persistentListeners) listener(notice);
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {

@@ -2,12 +2,15 @@ import { NextResponse } from "next/server";
 import { HUB_ROUTES, type AuthResponse, withRoute } from "@xmatrix/protocol";
 import { accessTokenNeedsRefresh } from "@/lib/auth-session-policy";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
+import { fetchXMatrixHub } from "@/lib/xmatrix-server-hub";
 import {
   NATIVE_ACCESS_COOKIE,
+  NATIVE_PROFILE_COOKIE,
   NATIVE_PROVIDER_COOKIE,
   NATIVE_REFRESH_COOKIE,
   TransientNativeSessionRefreshError,
   clearNativeSessionCookies,
+  decodeNativeSessionProfileForToken,
   isCompleteAuthResponse,
   isTransientHubStatus,
   refreshNativeSession,
@@ -16,32 +19,54 @@ import {
 } from "@/lib/native-session";
 
 export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const forceRefresh = url.searchParams.get("forceRefresh") === "1" || url.searchParams.get("verify") === "1";
   const cookies = parseCookieHeader(request.headers.get("cookie"));
   const accessToken = cookies.get(NATIVE_ACCESS_COOKIE);
   const refreshToken = cookies.get(NATIVE_REFRESH_COOKIE);
   const authProvider = normalizeAuthProvider(cookies.get(NATIVE_PROVIDER_COOKIE));
+  const rawProfile = cookies.get(NATIVE_PROFILE_COOKIE);
 
   if (!refreshToken) {
     return NextResponse.json({ session: null });
   }
 
   try {
-    // Skip the doomed GET /api/auth/me round trip when the cached access JWT is
-    // already expired or within its refresh window; refresh straight away instead.
-    const current = accessToken && !accessTokenNeedsRefresh(accessToken)
+    if (!forceRefresh && accessToken && !accessTokenNeedsRefresh(accessToken)) {
+      const cachedProfile = decodeNativeSessionProfileForToken(rawProfile, accessToken);
+      if (cachedProfile) {
+        return NextResponse.json({
+          session: sessionResponse({
+            token: accessToken,
+            refreshToken,
+            authProvider,
+            user: cachedProfile.user,
+            hubUrl: cachedProfile.hubUrl,
+            relayUrl: cachedProfile.relayUrl,
+          }),
+        }, { headers: { "cache-control": "private, no-store" } });
+      }
+    }
+
+    // Skip the doomed GET /api/auth/me round trip when forcing a refresh after a 401
+    // or when the cached access JWT is already expired / within its refresh window.
+    const current = !forceRefresh && accessToken && !accessTokenNeedsRefresh(accessToken)
       ? await loadUserFromAccessToken(accessToken)
       : null;
     if (current && accessToken) {
-      return NextResponse.json({
-        session: sessionResponse({
-          token: accessToken,
-          refreshToken,
-          authProvider,
-          user: current.user,
-          hubUrl: current.hubUrl,
-          relayUrl: current.relayUrl,
-        }),
-      });
+      const hydrated: AuthResponse = {
+        token: accessToken,
+        refreshToken,
+        authProvider,
+        user: current.user,
+        hubUrl: current.hubUrl,
+        relayUrl: current.relayUrl,
+      };
+      const response = NextResponse.json({
+        session: sessionResponse(hydrated),
+      }, { headers: { "cache-control": "private, no-store" } });
+      setNativeSessionCookies(response.cookies, hydrated);
+      return response;
     }
 
     const refreshed = await refreshNativeSession(refreshToken);
@@ -99,12 +124,12 @@ function sessionResponse(payload: AuthResponse) {
 async function loadUserFromAccessToken(token: string): Promise<Omit<AuthResponse, "token" | "refreshToken" | "authProvider"> | null> {
   let response: Response;
   try {
-    response = await fetch(withRoute(getXMatrixHubUrl(), HUB_ROUTES.me), {
+    ({ response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), HUB_ROUTES.me), {
       headers: {
         authorization: `Bearer ${token}`,
       },
       cache: "no-store",
-    });
+    }));
   } catch {
     throw new TransientNativeSessionRefreshError("Native session verification is temporarily unavailable");
   }

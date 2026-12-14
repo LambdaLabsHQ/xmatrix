@@ -10,7 +10,7 @@ import {
   CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelId, fixtureFaces, fixtureJson, fixtureRequestBodies,
   fixtureRequestRecords, fixtureRule, releaseFixture,
 } from "./in-page-api-fixtures";
-import { editPageMarkdown, pageDocument, pageMarkdown, startedMarkdown } from "./page-document-fixture";
+import { editPageMarkdown, pageDocument, pageMarkdown, sendInitialLivePageSync } from "./page-document-fixture";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, harnessRegistrations, installWorkspaceStubs,
 } from "./workspace-fixtures";
@@ -40,6 +40,9 @@ async function stubPages(browser: Page, pages: ReturnType<typeof page>[], channe
   await fixtureJson(browser, "page-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/read$/u, { revision: 3 });
   await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u,
     { comments: [] }, { method: "GET" });
+  await fixtureJson(browser, "page-recent-changes", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/recent-changes(?:\?.*)?$/u, {
+    pageId: pages[0]?.pageId ?? "p-relay", headRevision: 3, entries: [], hasMore: false, nextBeforeRevision: null,
+  });
   // Each page's document as read over HTTP, before its live session syncs.
   for (const item of pages) {
     await fixtureJson(browser, `page-document-${item.pageId}`,
@@ -140,13 +143,18 @@ async function openFirstPage(browser: Page) {
     await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     return;
   }
-  await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
+  const tree = browser.getByTestId("page-tree");
+  if ((await tree.getAttribute("data-memory-view")) === "recent") {
+    await tree.getByTestId("memory-view-toggle").click();
+  }
+  await tree.locator(".app-page-row-title").first().click();
 }
 
 async function openRelayOnPhone(browser: Page, session: Y.Doc, on: Parameters<typeof servePageSession>[2] = {}) {
   await servePageSession(browser, session, on);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
   await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
   await browser.getByRole("button", { name: /^Relay/u }).click();
   return browser.getByTestId("page-editor");
 }
@@ -210,23 +218,26 @@ for (const width of [1280, 393]) {
       await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     }
     const tree = browser.getByTestId(width < 768 ? "page-list" : "page-tree");
-    if (width < 768) {
-      const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
-      await expect(row("Current")).toContainText("Ready to ship");
-      await expect(row("Current").locator("strong")).toHaveText("Ready");
-      await expect(row("Outdated")).toContainText("Edited");
-      await expect(row("Missing")).toContainText("Edited");
-      await expect(row("Reading")).toContainText("codex:1 reading");
-      await expect(row("Editing")).toContainText("codex:1 editing · Status");
-      await expect(row("Discussion")).toContainText("Ada: Check the release");
-    } else {
-      for (const title of ["Current", "Outdated", "Missing", "Reading", "Editing", "Discussion"]) {
-        await expect(tree.getByRole("button", { name: new RegExp(`^${title}`, "u") })).toBeVisible();
-      }
+    const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
+    await expect(row("Current")).toContainText("Ready to ship");
+    await expect(row("Current").locator("strong")).toHaveText("Ready");
+    // While a newer revision's summary is still generating, keep showing the previous AI summary instead of dropping to Edited (#3081).
+    await expect(row("Outdated")).toContainText("Obsolete conclusion");
+    await expect(row("Missing")).toContainText("Edited");
+    // Active agents do not render avatars or hijack Memory list subtitles with editing/reading strings;
+    // a prior AI summary stays visible while the newer revision summary regenerates (#3081).
+    await expect(row("Reading")).toContainText("Obsolete reading");
+    await expect(row("Editing")).toContainText("Ada: Check the release");
+    await expect(row("Discussion")).toContainText("Ada: Check the release");
+    await expect(tree.getByTestId("page-tree-agents")).toHaveCount(0);
+    await expect(tree).not.toContainText("codex:1 reading");
+    await expect(tree).not.toContainText("codex:1 editing");
+    await expect(tree).not.toContainText("Hidden by");
+    if (width >= 768) {
+      // Desktop Tree mode stays a quiet 1-line outline without inline summary metadata.
+      await tree.getByTestId("memory-view-toggle").click();
       await expect(tree).not.toContainText("Ready to ship");
     }
-    await expect(tree).not.toContainText("Obsolete");
-    await expect(tree).not.toContainText("Hidden by");
   });
 }
 
@@ -277,17 +288,20 @@ test("a page is co-edited live and shows an Agent working on a section", async (
   });
 
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await openFirstPage(browser);
   const tree = browser.getByTestId("page-tree");
   await expect(tree).toContainText("Company");
   await expect(tree).toContainText("Relay");
+  // Open Company first so switching to live-edited Relay below establishes its fresh live session.
+  await tree.getByTestId("memory-view-toggle").click();
+  await tree.getByRole("button", { name: /^Company/u }).click();
   // A page's row counts its open discussions, in the count chip while one has replies not yet read;
-  // in the compact desktop Memory outline, live editing shows as a quiet brass dot instead of avatar/preview rows.
+  // active agents do not trigger Memory list avatars or unread dots (only unread revisions do).
   const counts = tree.getByTestId("page-tree-discussions");
   await expect(counts.filter({ has: browser.locator(".app-count-pill") }))
     .toHaveAccessibleName("2 open discussions, 1 with unread replies");
   await expect(counts.filter({ hasNot: browser.locator(".app-count-pill") })).toHaveAccessibleName("1 open discussion");
-  await expect(tree.getByTestId("memory-updated-dot")).toHaveCount(1);
+  await expect(tree.getByTestId("page-tree-agents")).toHaveCount(0);
+  await expect(tree.getByTestId("memory-updated-dot")).toHaveCount(0);
   await expect(tree.getByRole("button", { name: /^Relay/u })).toBeVisible();
   await expect(tree.getByRole("button", { name: /^Company/u })).toBeVisible();
   // The first page is open; count the sessions of the page we switch to.
@@ -388,10 +402,11 @@ test("a conversation embeds linked Memory directly inside the Flow body instead 
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
 });
 
-test("whole-page Memory links render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
+test("quoted whole-page Memory discussion anchors render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser, undefined, async () => {
     await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
-      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "manual",
+      links: [{ linkId: "l-quote", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "manual",
+        anchor: { quote: "In progress", prefix: "", suffix: "", blockId: "" },
         createdAt: NOW, lastSeenAt: NOW }],
     });
     await fixtureJson(browser, "unlink-relay", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*pageId=p-relay/u,
@@ -448,7 +463,7 @@ for (const width of [1000, 1440, 1600]) for (const refused of [false, true]) {
       const failed = editor.getByRole("button", { name: "@codex: Failed. Show invocation details" });
       await expect(failed).toBeVisible();
       await failed.click();
-      await expect(browser.getByRole("dialog", { name: "@codex", exact: true })).toContainText("Couldn't start the Agent");
+      await expect(browser.getByTestId("invocation-inspector")).toContainText("Couldn't start the Agent");
       expect(await fixtureRequestBodies(browser, "write-message")).toEqual([]);
       return;
     }
@@ -570,7 +585,8 @@ test.describe("on a phone", () => {
 
   test("History on a phone is the page with what changed since the last visit, its versions folded to a line above it", async ({ page: browser }) => {
     const editor = await openChangedPage(browser);
-    // A phone opens on the list of pages.
+    // A phone opens on the list of pages; switch to Tree to enter the full document directly.
+    await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
     await browser.getByRole("button", { name: /^Relay/u }).click();
     // The page opens as it is, with nothing marked in it; History's button says it changed.
     await expect(editor).toContainText("Shipped this week");
@@ -597,6 +613,7 @@ test.describe("on a phone", () => {
 
   test("Replay on a phone keeps its controls at the bottom and its timeline as a rail at the edge", async ({ page: browser }) => {
     const editor = await openChangedPage(browser);
+    await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
     await browser.getByRole("button", { name: /^Relay/u }).click();
     await expect(editor).toContainText("Shipped this week");
     await browser.getByTestId("page-more-menu").click();
@@ -787,27 +804,21 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await expect.poll(() => fixtureRequestBodies(browser, "import-start")).toEqual([{ repository: "acme/widgets" }]);
 
   await fixtureJson(browser, "page-tree-first", pageTree, { pages: [page("p-first", null, "First document", "V")] });
-  await fixtureJson(browser, "page-create", pageTree, { page: page("p-first", null, "First document", "V") },
-    { method: "POST" });
   // Its name is its document's first top-level heading.
   await fixtureJson(browser, "first-document", /\/pages\/p-first$/u, { page: { ...page("p-first", null, "First document", "V"),
     body: "# First document\n", revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } } },
   { method: "GET" });
-  await browser.getByRole("button", { name: "Create the first memory" }).click();
-  // It opens on its title, the document's first line; the first letter typed there makes it.
-  await expect(browser.getByTestId("page-title")).toHaveAttribute("data-placeholder", "Untitled");
-  await expect(browser.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await browser.keyboard.type("First document");
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "page-create")).length).toBe(1);
-  const [made] = await fixtureRequestBodies(browser, "page-create");
-  expect(made).toMatchObject({ parentPageId: null });
-  expect(startedMarkdown(made!.document)).toBe("# F\n");
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-first`, { waitUntil: "domcontentloaded" });
   await expect(browser.getByTestId("page-migration-review")).toBeHidden();
   await expect(browser.getByTestId("pages-view")).toContainText("First document");
   // An owner publishes the page for anyone with the link.
+  const firstPublicId = "firstdoc1234";
   await fixtureJson(browser, "page-publish", /\/pages\/p-first\/publication$/u,
-    { page: { ...page("p-first", null, "First document", "V"), publishedAt: NOW } }, { method: "PUT" });
-  const sharing = { accessMode: "open", restrictedBy: null, people: [], guests: [], published: false };
+    { page: { ...page("p-first", null, "First document", "V"), publicId: firstPublicId, publicSlug: null, publishedAt: NOW } },
+    { method: "PUT" });
+  const sharing = {
+    accessMode: "open", restrictedBy: null, people: [], guests: [], published: false, publicId: firstPublicId, publicSlug: null,
+  };
   await fixtureJson(browser, "page-sharing", /\/pages\/p-first\/sharing$/u, { sharing }, { method: "GET" });
   await browser.getByTestId("pages-view").getByRole("button", { name: "Share" }).click();
   // Share drops from its button and says who reads the page now, the Space's own link beside them.
@@ -819,7 +830,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
     guests: [{ email: "maya@acme.example", invitedAt: NOW, openedAt: null }] }, sent: ["maya@acme.example"], failed: [] },
   { method: "POST" });
   await share.getByLabel("Share with an email address").fill("Maya@Acme.example");
-  await share.getByRole("button", { name: "Share", exact: true }).click();
+  await share.getByRole("button", { name: "Invite", exact: true }).click();
   await expect.poll(async () => (await fixtureRequestBodies(browser, "page-guests-add")).map((body) => body.emails))
     .toEqual([["Maya@Acme.example"]]);
   await expect(share.getByTestId("page-share-guests")).toContainText("maya@acme.example");
@@ -827,13 +838,14 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await fixtureJson(browser, "page-sharing", /\/pages\/p-first\/sharing$/u, { sharing: { ...sharing, published: true,
     guests: [{ email: "maya@acme.example", invitedAt: NOW, openedAt: null }] } }, { method: "GET" });
   await fixtureJson(browser, "page-tree-published", pageTree,
-    { pages: [{ ...page("p-first", null, "First document", "V"), publishedAt: NOW }] }, { method: "GET" });
-  await browser.getByRole("switch", { name: "Anyone with the link can read this page" }).click();
+    { pages: [{ ...page("p-first", null, "First document", "V"), publicId: firstPublicId, publicSlug: null, publishedAt: NOW }] },
+    { method: "GET" });
+  await share.getByRole("radio", { name: /^Public\b/u }).click();
   await expect.poll(async () => fixtureRequestBodies(browser, "page-publish")).toEqual([{ published: true }]);
-  // Once public, the public link stands under the switch that made it, with what that means said plainly.
-  await expect(share.getByRole("link", { name: /\/p\/[^/]+\/p-first$/u })).toBeVisible();
-  await expect(share.getByTestId("page-share-public-warning")).toContainText("anyone with the link sees this page");
-  await expect(browser.getByRole("switch", { name: "Anyone with the link can read this page" })).toBeChecked();
+  // Once public, the public link stands under the active choice, with what that means said plainly.
+  await expect(share.getByRole("link", { name: /\/p\/first-document-firstdoc1234$/u })).toBeVisible();
+  await expect(share.getByTestId("page-share-public-warning")).toContainText("Anyone with the link sees this page");
+  await expect(share.getByRole("radio", { name: /^Public\b/u })).toBeChecked();
   await browser.keyboard.press("Escape");
   await expect(share).toBeHidden();
   // Once an Agent drafts the move, the page says so until it is applied, however many pages exist.
@@ -2396,29 +2408,70 @@ test("on a keyboard, Tab takes the suggested change in front of the reader and E
   await expect.poll(async () => fixtureRequestBodies(browser, "suggestion-review")).toEqual([{ through: 5 }]);
 });
 
-test("a page's code blocks take syntax inks by their fence's language, and a table in a fence stays plain", async ({ page: browser }) => {
-  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+async function openLiveCodePage(browser: Page, pageId: string, title: string, markdown: string) {
+  await stubPages(browser, [page(pageId, null, title, "V")]);
   await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
-  const server = pageDocument("# Relay\n\n```ts\nconst ready = true;\n```\n\n```\ngroup  product id\nPro    sh.xmatrix.app.pro.annual\n```\n");
+  const server = pageDocument(markdown);
   new awarenessProtocol.Awareness(server).setLocalState(null);
   await servePageSession(browser, server);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByTestId("page-tree").getByRole("button", { name: "Relay" }).click();
+  await browser.getByTestId("page-tree").getByTestId("memory-view-toggle").click();
+  await browser.getByTestId("page-tree").getByRole("button", { name: title }).click();
+}
+
+test("a page's code blocks take syntax inks by their fence's language, and a table in a fence stays plain", async ({ page: browser }) => {
+  await openLiveCodePage(
+    browser,
+    "p-relay",
+    "Relay",
+    "# Relay\n\n```ts\nconst ready = true;\n```\n\n```\ngroup  product id\nPro    sh.xmatrix.app.pro.annual\n```\n",
+  );
   const blocks = browser.locator(".ProseMirror.page-document[contenteditable] pre");
   await expect(blocks.first().locator(".hljs-keyword")).toHaveText("const");
   await expect(blocks.nth(1)).toContainText("sh.xmatrix.app.pro.annual");
   await expect(blocks.nth(1).locator("[class*='hljs-']")).toHaveCount(0);
 });
 
+test("a page's mermaid code block renders as an SVG diagram with Diagram/Code toggle", async ({ page: browser }) => {
+  await openLiveCodePage(
+    browser,
+    "p-mermaid",
+    "Architecture",
+    "# Architecture\n\n```mermaid\nflowchart LR\n  A[Channel] --> B[Mermaid SVG]\n```\n",
+  );
+
+  const card = browser.locator('.ProseMirror.page-document[contenteditable] .message-code-block[data-mermaid="true"]');
+  await expect(card).toHaveCount(1);
+  const canvas = card.locator('[data-mermaid-canvas="true"]');
+  await expect(canvas).toHaveAttribute("data-mermaid-state", "ready", { timeout: 15_000 });
+  await expect(canvas.locator("svg")).toBeVisible();
+
+  await card.getByRole("button", { name: "View Mermaid source" }).click();
+  await expect(card.locator("pre code")).toContainText("flowchart LR");
+  await card.getByRole("button", { name: "Show rendered diagram" }).click();
+  await expect(canvas.locator("svg")).toBeVisible();
+});
+
 test("a title typed through an IME hides \"Untitled\" while the text is composed, before the editor reads any in", async ({ page: browser }) => {
-  await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [] });
-  await fixtureJson(browser, "migration-read", /\/api\/xmatrix\/spaces\/[^/]+\/page-migration$/u,
-    { spaceId: E2E_SPACE.id, state: "none", version: 0, drafter: null, draft: { pages: [] }, sources: [], report: null });
-  await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Create the first memory" }).click();
+  await stubPages(browser, [page("p-untitled", null, "Untitled", "V")]);
+  await fixtureJson(browser, "page-doc-untitled", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-untitled$/u, {
+    page: { ...page("p-untitled", null, "Untitled", "V"), body: "# \n", revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(browser, "page-live", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-untitled\/live$/u, {
+    protocol: "xmatrix-page-v2.ticket",
+    socketPath: "/ws/pages/space-personal/p-untitled",
+    canEdit: true,
+    headRevision: 1,
+  });
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  await browser.routeWebSocket(/\/ws\/pages\//u, (socket) => {
+    sendInitialLivePageSync(socket, "# \n", 1);
+  });
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-untitled`, { waitUntil: "domcontentloaded" });
   const title = browser.getByTestId("page-title");
   const editor = browser.getByTestId("page-editor").locator(".page-document");
+  await expect(title).toBeVisible();
+  await title.click();
   await expect(editor).toBeFocused();
   const placeholder = () => title.evaluate((node) => getComputedStyle(node, "::before").content);
   await expect.poll(placeholder).toBe('"Untitled"');

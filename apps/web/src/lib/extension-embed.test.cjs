@@ -129,6 +129,59 @@ test("the page beside the panel is a web page, its content left to the Agent, an
   ]), [{ path: "/app/s1/channels/c1", title: "One", href: "https://a.example/" }]);
 });
 
+test("a web address is included by default even without a usable title", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const stop = embed.subscribeEmbedPage(() => undefined);
+  const path = "/app/s1/channels/c1";
+  for (const [i, label] of [{}, { title: null }, { title: 42 }, { title: "" }, { title: "   " }].entries()) {
+    const href = `https://example.test/${i}`;
+    win.dispatch({ source: win.parent, origin: EXTENSION,
+      data: { protocol: "xmatrix-embed/1", type: "page", href, ...label } });
+    assert.deepEqual(embed.embedBrowserPage(), { title: "", href });
+    assert.deepEqual(embed.parseEmbedRecent([{ ...label, href, path }]), [{ title: "", href, path }]);
+    assert.deepEqual(embed.parseEmbedBoundTabs([{ ...label, href, tabId: 17 }]), [{ title: "", href, tabId: 17 }]);
+  }
+  stop();
+});
+
+test("long page titles preserve the new address, related tabs and approval prompts without weakening validation", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const prefix = "文".repeat(298);
+  const title = prefix + "📷 and more";
+  const clipped = prefix + "…";
+  const href = "https://example.test/second?q=1#part";
+  const path = "/app/s1/channels/c1";
+  const send = (type, data) => win.dispatch({ source: win.parent, origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type, ...data } });
+  const stop = embed.subscribeEmbedPage(() => undefined);
+  send("page", { title: "First", href: "https://example.test/first" });
+  send("page", { title, href });
+  assert.deepEqual(embed.embedBrowserPage(), { title: clipped, href });
+  assert.deepEqual(embed.parseEmbedRecent([{ title, href, path }]), [{ title: clipped, href, path }]);
+  assert.deepEqual(embed.parseEmbedBoundTabs([{ title, href, tabId: 17 }]), [{ title: clipped, href, tabId: 17 }]);
+  assert.equal(embed.parseEmbedStartConversation({ id: "1", body: "why?", label: title, href }).label, clipped);
+  const approvals = [];
+  const stopApprovals = embed.subscribeEmbedBrowserReadApprovals((approval) => approvals.push(approval));
+  const prompt = { title, href, agentName: "codex", requestId: "req-1" };
+  send("browser-read-approve", prompt);
+  send("browser-read-approve", { ...prompt, requestId: "req-2", title: null });
+  send("browser-read-approve", { ...prompt, agentName: title });
+  send("browser-read-approve", { ...prompt, href: "chrome://settings" });
+  stopApprovals();
+  assert.deepEqual(approvals, [{ ...prompt, title: clipped }, { ...prompt, requestId: "req-2", title: "" }]);
+  embed.leaveOutEmbedBrowserPage();
+  send("page", { title: title + "!", href });
+  assert.equal(embed.embedBrowserPage(), null);
+  embed.restoreEmbedBrowserPage();
+  assert.equal(embed.embedBrowserPage().href, href);
+  for (const invalid of [null, "chrome://settings", href + "a".repeat(2000)]) {
+    send("page", { title, href });
+    send("page", { title, href: invalid });
+    assert.equal(embed.embedRawBrowserPage(), null);
+  }
+  stop();
+});
+
 // `xmatrix browse`: the Hub's request goes to the panel only, and the panel's approval prompts are checked.
 test("an Agent's page read goes to the side panel, and its approval prompt must name a web page", (t) => {
   const { win, embed } = load(t, EXTENSION);
@@ -239,13 +292,57 @@ test("the person can leave the page beside the panel off, until they move to ano
   assert.deepEqual(embed.embedBrowserPage(), { title: "One", href: "https://a.example/one" });
   embed.leaveOutEmbedBrowserPage();
   assert.equal(embed.embedBrowserPage(), null);
+  assert.deepEqual(embed.embedRawBrowserPage(), { title: "One", href: "https://a.example/one" });
   show("https://a.example/two", "Two");
   assert.deepEqual(embed.embedBrowserPage(), { title: "Two", href: "https://a.example/two" });
   show("https://a.example/one", "One");
   assert.equal(embed.embedBrowserPage(), null);
-  assert.ok(changes >= 3);
+  embed.restoreEmbedBrowserPage();
+  assert.deepEqual(embed.embedBrowserPage(), { title: "One", href: "https://a.example/one" });
+  assert.ok(changes >= 4);
   unsubscribe();
   stop();
+});
+
+test("bound tabs validate, deduplicate, and announce detach/attach actions to the extension host", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  let received = null;
+  const stop = embed.subscribeEmbedBoundTabs((update) => { received = update; });
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "bound-tabs",
+      channelId: "ch-42",
+      tabs: [
+        { tabId: 7, title: "Stripe Docs", href: "https://stripe.com/docs", current: true, active: true },
+        { tabId: 7, title: "Duplicate", href: "https://stripe.com/dup" },
+        { tabId: 9, title: "Bad scheme", href: "javascript:alert(1)" },
+        { tabId: 12, title: "Pricing", href: "https://stripe.com/pricing" },
+      ],
+    },
+  });
+  stop();
+  assert.deepEqual(received, {
+    channelId: "ch-42",
+    tabs: [
+      { tabId: 7, title: "Stripe Docs", href: "https://stripe.com/docs", current: true, active: true },
+      { tabId: 12, title: "Pricing", href: "https://stripe.com/pricing" },
+    ],
+  });
+
+  embed.announceEmbedDetachTab(12);
+  assert.deepEqual(win.parent.posted.at(-1)?.message, { protocol: "xmatrix-embed/1", type: "detach-tab", tabId: 12 });
+
+  embed.announceEmbedAttachCurrentTab({ spaceId: "sp-1", channelId: "ch-42", title: "Compare pricing" });
+  assert.deepEqual(win.parent.posted.at(-1)?.message, {
+    protocol: "xmatrix-embed/1",
+    type: "attach-current-tab",
+    spaceId: "sp-1",
+    channelId: "ch-42",
+    title: "Compare pricing",
+  });
 });
 
 // A question asked in the box on a page is shown in the panel as sending at once (Daniel 2026-11-24: too slow).
@@ -349,4 +446,108 @@ test("start-conversation and minimize validate extension embed messages", (t) =>
     origin: EXTENSION,
     message: { protocol: "xmatrix-embed/1", type: "minimize" },
   });
+});
+
+test("stage-quote, early-input, and focus handoff enforce extension origin and payload bounds", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const staged = [];
+  let unstaged = 0;
+  let cleared = 0;
+  const earlyTexts = [];
+  let focusRequests = 0;
+  const stopStage = embed.subscribeEmbedStageQuote({
+    onStage: (q) => staged.push(q),
+    onUnstage: () => { unstaged += 1; },
+    onHostSelectionCleared: () => { cleared += 1; },
+  });
+  const stopEarly = embed.subscribeEmbedEarlyInput((input) => earlyTexts.push(input.text));
+  const stopFocus = embed.subscribeEmbedFocusComposer(() => { focusRequests += 1; });
+
+  // Hostile webpage origin or non-parent source cannot inject stage-quote or early input.
+  win.dispatch({
+    source: win.parent,
+    origin: "https://evil.example",
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 1, text: "Injected", label: "Evil", href: "https://evil.example" },
+  });
+  win.dispatch({
+    source: {},
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 2, text: "Spoofed", label: "Evil", href: "https://evil.example" },
+  });
+  // Non-http(s) hrefs and empty text are rejected; oversized HTML is dropped cleanly.
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 3, text: "Valid", label: "Doc", href: "javascript:alert(1)" },
+  });
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 4, text: "   ", label: "Doc", href: "https://a.example/p" },
+  });
+  assert.equal(staged.length, 0);
+
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "stage-quote",
+      id: 5,
+      text: "  Quoted passage  ",
+      label: "Article",
+      href: "https://a.example/article",
+      html: "<b>Quoted passage</b>",
+    },
+  });
+  assert.deepEqual(staged, [{
+    id: 5,
+    text: "Quoted passage",
+    label: "Article",
+    href: "https://a.example/article",
+    html: "<b>Quoted passage</b>",
+  }]);
+
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "stage-quote",
+      id: 6,
+      text: "No html when oversized",
+      label: "",
+      href: "https://a.example/article",
+      html: "x".repeat(70_000),
+    },
+  });
+  assert.equal(staged[1].html, undefined);
+  assert.equal(staged[1].label, "a.example");
+
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "host-selection-cleared" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "unstage-quote" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "seed-early-input", text: "你好" } });
+  win.dispatch({ source: win.parent, origin: "https://evil.example", data: { protocol: "xmatrix-embed/1", type: "seed-early-input", text: "bad" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "focus-composer" } });
+  assert.equal(cleared, 1);
+  assert.equal(unstaged, 1);
+  assert.deepEqual(earlyTexts, ["你好"]);
+  assert.equal(focusRequests, 1);
+
+  embed.announceEmbedQuoteState("staged");
+  embed.announceEmbedEngaged();
+  embed.announceEmbedContentHeight(284.2);
+  embed.announceEmbedComposerReady(true);
+  embed.announceEmbedComposerFocused();
+  assert.deepEqual(win.parent.posted.slice(-5).map((p) => p.message), [
+    { protocol: "xmatrix-embed/1", type: "quote-state", state: "staged" },
+    { protocol: "xmatrix-embed/1", type: "engaged" },
+    { protocol: "xmatrix-embed/1", type: "content-height", height: 285 },
+    { protocol: "xmatrix-embed/1", type: "composer-ready", ready: true },
+    { protocol: "xmatrix-embed/1", type: "composer-focused" },
+  ]);
+
+  stopStage();
+  stopEarly();
+  stopFocus();
 });

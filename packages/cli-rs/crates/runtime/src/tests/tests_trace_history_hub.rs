@@ -35,11 +35,12 @@ async fn trace_fixture_hub(
                 peers: Vec::new(),
                 hub_version: None,
                 hub_release_channel: None,
-                hub_capabilities: Some(vec!["channel_activity".into()]),
+                hub_capabilities: Some(vec!["channel_activity".into(), "block_stream_v1".into()]),
             },
         )
         .await;
         let mut poll = tokio::time::interval(Duration::from_millis(50));
+        let mut next_block_sequence: u64 = 6;
         loop {
             tokio::select! {
                 _ = poll.tick() => {
@@ -84,6 +85,23 @@ async fn trace_fixture_hub(
                             }
                             let pong = serde_json::json!({"type":"pong", "requestId":value["requestId"], "ts":"2026-10-03T23:00:00Z"});
                             if socket.send(tokio_tungstenite::tungstenite::Message::Text(pong.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        } else if value["type"] == "block_stream_close" {
+                            let seq = next_block_sequence;
+                            next_block_sequence += 1;
+                            let reply = serde_json::json!({
+                                "type": "block_stream_result",
+                                "requestId": value["requestId"],
+                                "channelId": value["channelId"],
+                                "blockId": value["blockId"],
+                                "action": "close",
+                                "ok": true,
+                                "sequence": seq,
+                                "entityVersion": 1,
+                                "body": value["finalBody"],
+                            });
+                            if socket.send(tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into())).await.is_err() {
                                 break;
                             }
                         } else if value["type"] == "unregister" {

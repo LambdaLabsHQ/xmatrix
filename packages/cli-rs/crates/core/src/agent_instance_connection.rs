@@ -994,6 +994,9 @@ impl AgentInstanceConnectionClient {
         }
 
         io.install(write, read, generation_id)?;
+        // Wake any live-output / block-stream driver that was waiting for the
+        // relay socket to finish connecting during parallel launch.
+        self.live_output_notify.notify_waiters();
 
         Ok(registration)
     }
@@ -1845,6 +1848,11 @@ impl AgentInstanceConnectionClient {
             .read()
             .map(|capabilities| capabilities.iter().any(|value| value == frame_type))
             .unwrap_or(false)
+    }
+
+    /// Monotonic connection generation incremented on every new authenticated WS session.
+    pub fn connection_generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Sends one ordered `block_stream_{open,delta,abort}` frame on the Agent WS

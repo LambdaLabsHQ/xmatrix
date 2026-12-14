@@ -217,6 +217,10 @@ function shared({ minify, release, hubUrl }) {
     define: {
       "process.env.NODE_ENV": '"production"',
       "process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID": JSON.stringify(release),
+      "process.env.NEXT_PUBLIC_APP_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_SITE_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_SHARE_SITE_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_AUTH_BASE_URL": JSON.stringify(hubUrl || "https://auth.xmatrix.page"),
       ...(hubUrl ? { "process.env.NEXT_PUBLIC_XMATRIX_HUB_URL": JSON.stringify(hubUrl) } : {}),
       "process.env": "{}",
     },
@@ -311,9 +315,8 @@ const ASK_PAGE = `<!doctype html>
   <link rel="stylesheet" href="ask.css">
   <script src="document.js"></script>
   <style>
-    /* Only the capsule and its shadow sit on the page: the App's paper behind the composer would show as a pale
-       box over the page's text around it. In a frame the glass cannot blur the page behind it, so the capsule
-       carries the paper itself (Daniel 2026-11-23: the box is the input alone). Keep the composer in normal flow
+    /* The sheet owns its paper background. Leave the frame transparent around it
+       so the underlying page stays visible. Keep the composer in normal flow
        so the frame measures its height directly without an async ResizeObserver stage loop.
        #xmatrix-ask-box guarantees higher specificity than globals.css's :root:not(.dark) .xmatrix-app .app-composer. */
     #xmatrix-ask-box,
@@ -328,15 +331,11 @@ const ASK_PAGE = `<!doctype html>
       padding: 0 !important;
       pointer-events: auto !important;
     }
-    #xmatrix-ask-box .xmatrix-app .app-composer-box {
-      --app-liquid-surface-bg: var(--background) !important;
-      --app-liquid-shared-surface-bg: var(--background) !important;
-    }
     @keyframes ask-card-morph {
       0% {
         height: var(--ask-morph-start-h, 3.25rem);
-        border-radius: 26px;
-        background-color: var(--background);
+        border-radius: 12px;
+        background-color: var(--app-panel-paper);
       }
       100% {
         height: var(--ask-morph-end-h, 30.5rem);
@@ -387,6 +386,9 @@ const ASK_PAGE = `<!doctype html>
   </style>
 </head>
 <body class="site-canvas antialiased" style="margin: 0; background: transparent; overflow: hidden">
+  <textarea id="ask-input" class="sr-only" aria-label="Type your message" tabindex="-1" autocomplete="off"></textarea>
+  <script src="../src/ask-input.js"></script>
+  <div id="ask-root"></div>
   <script type="module" src="ask.js"></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { agentFaceUrl, staticFace, XMATRIX_FACE_URL } = require("@xmatrix/protocol");
 const { test } = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
@@ -149,4 +150,40 @@ test("buildPageCollaborators enriches live Agent rows with instanceId and conver
   assert.equal(rows[0].instanceId, "inst-claude-42");
   assert.equal(rows[0].conversationId, "conv-42");
   assert.equal(rows[0].color, "#ea580c");
+});
+
+test("buildPageCollaborators resolves delegated agent harness faces and system housekeeping faces without colliding with the owner", () => {
+  const rows = buildPageCollaborators({
+    present: [],
+    presentFace: (state) => ({ kind: "user", id: state.user?.id ?? "", name: state.user?.name ?? "" }),
+    awarenessUpdates: [
+      {
+        revision: 12,
+        createdAt: "2026-12-12T20:00:00Z",
+        authors: [{ kind: "agent", id: "memory-organizer:codex", label: "Memory Organizer (codex)", harness: "codex", ownerUserId: "u-daniel" }],
+      },
+      {
+        revision: 11,
+        createdAt: "2026-12-12T19:00:00Z",
+        authors: [{ kind: "user", id: "system:norn-auto-retire", label: "Norn auto-retire", ownerUserId: "u-daniel", system: true }],
+      },
+    ],
+    members: [],
+    currentUser: { id: "u-daniel", name: "Daniel" },
+  });
+
+  const organizer = rows.find((row) => row.name === "Memory Organizer (codex)");
+  assert.ok(organizer);
+  assert.deepEqual(organizer.face, {
+    kind: "agent",
+    name: "Memory Organizer (codex)",
+    harness: "codex",
+    id: "memory-organizer:codex",
+  });
+  assert.equal(staticFace(organizer.face)?.imageUrl, agentFaceUrl("codex"));
+
+  const systemRow = rows.find((row) => row.name === "Norn auto-retire");
+  assert.ok(systemRow);
+  assert.deepEqual(systemRow.face, { kind: "system", name: "Norn auto-retire" });
+  assert.equal(staticFace(systemRow.face)?.imageUrl, XMATRIX_FACE_URL);
 });

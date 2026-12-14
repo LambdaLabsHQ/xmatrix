@@ -1,10 +1,12 @@
 import type { StoredPageBlock } from "@xmatrix/db";
+import { memoryPageWriteBudgetDecision } from "@xmatrix/core-mbt";
 import {
   PAGE_AGENT_INK_MS, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE,
-  isDuplicatedFullPageCorruption, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
+  PAGE_WRITE_BUDGET,
+  isDuplicatedFullPageCorruption, measurePageWriteBudget, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
-  parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
+  parsePageCoWriteReply, type PageCoWriteRequest, type PageEditCursorAnchor, type PageEditResult,
   utf8ByteLength,
 } from "@xmatrix/protocol";
 import {
@@ -69,6 +71,12 @@ export interface PageSessionPrincipal {
   kind: "user" | "agent";
   id: string;
   label: string;
+  /** Optional harness/preset id for agent principals (e.g. "codex", "claude") so faces resolve without a live Run. */
+  harness?: string;
+  /** True when xMatrix writes a housekeeping edit under a member's authority (e.g. Norn auto-retire). */
+  system?: true;
+  /** Distinct synthetic author id recorded on system-authored revisions so they never collide with the authorizing user. */
+  authorId?: string;
   application?: import("@xmatrix/protocol").ExternalAppSource;
   runProof?: { runId: string; instanceId: string; executionKey: string };
   ownerUserId?: string;
@@ -90,7 +98,7 @@ export interface PageCommitInput {
   /** Committed markdown prior to this edit, for diffing newly added `@` mentions and changes. */
   previousBody?: string;
   conversationIds: string[];
-  coAuthors: Array<{ kind: "user" | "agent"; id: string; label: string; ownerUserId?: string }>;
+  coAuthors: Array<{ kind: "user" | "agent"; id: string; label: string; ownerUserId?: string; harness?: string; system?: true }>;
   blockIds: string[];
   /** True only when `norn 1 facts` blocks changed between base and committed body; prose-only edits omit this. */
   factsChanged?: boolean;
@@ -98,6 +106,8 @@ export interface PageCommitInput {
   notifyAgents?: boolean;
   /** True when the commit originated from a live Yjs WebSocket turn (not an HTTP submitEdit). */
   fromLiveSocket?: boolean;
+  /** Commit-time Channel cursor anchor for an Agent's page edit, when captured. */
+  cursorAnchor?: PageEditCursorAnchor | null;
 }
 
 export class PageSessionConflict extends Error {
@@ -126,6 +136,32 @@ export class PageSessionProgramGuardError extends Error {
   constructor(readonly violations: readonly NornEditGuardViolation[]) {
     super(formatProgramGuardMessage(violations));
   }
+}
+
+/** Agent edit blocked by the Memory write-budget ratchet (Z3 `memory_page_write_budget_decision`). */
+export class PageSessionBloatGrowthError extends Error {
+  readonly code = "page_bloat_growth_blocked" as const;
+  constructor(readonly detail: {
+    readonly sectionId?: string;
+    readonly sectionTitle?: string;
+    readonly beforeChars: number;
+    readonly afterChars: number;
+    readonly pageBeforeChars: number;
+    readonly pageAfterChars: number;
+  }) {
+    const section = detail.sectionTitle
+      ? `section "${detail.sectionTitle}" ${detail.beforeChars}→${detail.afterChars} prose chars`
+      : `page ${detail.pageBeforeChars}→${detail.pageAfterChars} prose chars`;
+    super(
+      `Memory write budget blocked agent growth (${section}). Rewrite the overweight section in place to current truth only, or split into a child page; shrink/flat edits always pass.`,
+    );
+  }
+}
+
+/** Agents and Layer-2 Memory Organizer (which may commit as `kind: "user"`) hit the write budget. */
+function principalSubjectToWriteBudget(principal: PageSessionPrincipal): boolean {
+  if (principal.kind === "agent") return true;
+  return typeof principal.label === "string" && principal.label.startsWith("Memory Organizer");
 }
 
 /** An editor whose edits are not committed yet, with the sequence of their latest edit. */
@@ -468,7 +504,10 @@ export class PageSession {
   private ended = false;
   private readonly blockShards = new PageBlockShardStore();
   private shardingActive = false;
+  private shardsInSync = true;
   private staleShardIdsToClean: string[] = [];
+  private persisting: Promise<void> | null = null;
+  private persistPending = false;
 
   constructor(private readonly ports: PageSessionPorts) {
     // Awareness expires stale states on a 3 s interval, and a pending timer
@@ -480,7 +519,8 @@ export class PageSession {
       this.version++;
       if (origin === "load") return;
       if (origin !== "external-block" && this.shardingActive) {
-        this.blockShards.syncFromWholeMarkdown(this.markdown(), origin);
+        const synced = this.blockShards.syncFromWholeMarkdown(this.markdown(), origin);
+        this.shardsInSync = synced !== null;
       }
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
@@ -494,7 +534,13 @@ export class PageSession {
       const human = typeof origin === "string" && this.connections.get(origin)?.principal.kind === "user";
       for (const [id, writer] of this.coWriters) if (origin !== id) writer.othersEdited(human);
       if (human) this.ports.wakeCoWriters?.();
-      if (origin !== "external-block") void this.persist();
+      if (origin !== "external-block") {
+        void this.persist().catch((error: unknown) => {
+          console.warn("page session persist failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     });
     this.awareness.on("update", ({ added, updated, removed }: {
       added: number[]; updated: number[]; removed: number[];
@@ -629,12 +675,15 @@ export class PageSession {
       }
       const live = this.markdown();
       if (live !== this.blockShards.reassembleMarkdown()) {
-        this.blockShards.syncFromWholeMarkdown(live, "post-commit");
+        this.shardsInSync = this.blockShards.syncFromWholeMarkdown(live, "post-commit") !== null;
+      } else {
+        this.shardsInSync = true;
       }
     } else if (storageMode === "legacy" && this.shardingActive) {
       this.staleShardIdsToClean.push(...this.blockShards.blockOrder);
       this.blockShards.destroy();
       this.shardingActive = false;
+      this.shardsInSync = true;
     }
   }
   /** The live document, as markdown. */
@@ -764,6 +813,11 @@ export class PageSession {
         this.editSeq = persisted.editSeq;
         for (const editor of persisted.editors) this.editors.set(principalKey(editor.principal), editor);
         for (const agent of persisted.agents ?? []) {
+          const user = agent.state.user as { kind?: unknown } | undefined;
+          if (user?.kind !== "agent") {
+            needsPersist = true;
+            continue;
+          }
           if (Date.now() - agent.at < AGENT_REST_MS) this.resting.set(agent.clientId, agent);
         }
         for (const seen of persisted.coWriters ?? []) {
@@ -835,7 +889,51 @@ export class PageSession {
     });
   }
 
+  /**
+   * Wait for any in-flight coalesced DO storage persistence to finish, and retry once
+   * if an earlier fire-and-forget persist failed transiently leaving `persistPending` true.
+   */
+  async flushPersist(): Promise<void> {
+    while (this.persisting) {
+      await this.persisting;
+    }
+    if (this.persistPending && this.base && !this.ended) {
+      await this.persist();
+    }
+  }
+
+  private async drainPersist(): Promise<void> {
+    while (this.persistPending && this.base && !this.ended) {
+      this.persistPending = false;
+      try {
+        await this.persistOnce();
+      } catch (error) {
+        this.persistPending = true;
+        throw error;
+      }
+    }
+  }
+
   private async persist(): Promise<void> {
+    if (!this.base || this.ended) return;
+    this.persistPending = true;
+    while (this.persisting) {
+      await this.persisting;
+      if (!this.persistPending || !this.base || this.ended) return;
+    }
+    const active = this.drainPersist();
+    const settled = active.catch(() => undefined);
+    this.persisting = settled;
+    try {
+      await active;
+    } finally {
+      if (this.persisting === settled) {
+        this.persisting = null;
+      }
+    }
+  }
+
+  private async persistOnce(): Promise<void> {
     if (!this.base || this.ended) return;
     const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
     const baseBodyBytes = new TextEncoder().encode(this.base.body);
@@ -868,7 +966,7 @@ export class PageSession {
       ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length } : {}),
     };
     if (this.shardingActive) {
-      const shardDelta = this.blockShards.takePersistDelta();
+      const shardSnapshot = this.blockShards.peekPersistDelta();
       await this.ports.persist(
         {
           base: baseSummary,
@@ -881,19 +979,23 @@ export class PageSession {
           outputs: this.outputReceipts.snapshot(),
           coWriters: [...this.seenCoWriters.values()],
           shardMode: "blocks",
-          blockManifest: shardDelta.manifest,
+          blockManifest: shardSnapshot.delta.manifest,
         },
-        shardDelta,
+        shardSnapshot.delta,
         docChunks,
         baseBodyChunks,
       );
+      this.blockShards.ackPersistDelta(shardSnapshot);
       return;
     }
-    const cleanupDelta: BlockShardPersistDelta | undefined = this.staleShardIdsToClean.length > 0
+    const pendingCleanupIds = this.staleShardIdsToClean.length > 0
+      ? [...this.staleShardIdsToClean]
+      : [];
+    const cleanupDelta: BlockShardPersistDelta | undefined = pendingCleanupIds.length > 0
       ? {
           manifest: { order: [], meta: {} },
           dirtyShards: [],
-          removedBlockIds: this.staleShardIdsToClean.splice(0),
+          removedBlockIds: pendingCleanupIds,
         }
       : undefined;
     await this.ports.persist(
@@ -912,6 +1014,10 @@ export class PageSession {
       docChunks,
       baseBodyChunks,
     );
+    if (pendingCleanupIds.length > 0) {
+      const cleaned = new Set(pendingCleanupIds);
+      this.staleShardIdsToClean = this.staleShardIdsToClean.filter((id) => !cleaned.has(id));
+    }
   }
 
   private noteCoWriterRead(principal: PageSessionPrincipal, markdown: string, shouldPersist = true): void {
@@ -928,7 +1034,13 @@ export class PageSession {
       if (oldest === undefined) break;
       this.seenCoWriters.delete(oldest);
     }
-    if (shouldPersist) void this.persist();
+    if (shouldPersist) {
+      void this.persist().catch((error: unknown) => {
+        console.warn("page session co-writer persist failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
 
   private hasHumanConnections(): boolean {
@@ -1230,8 +1342,10 @@ export class PageSession {
         this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
         return null;
       }
-      this.setHead(head);
+      // Phase 3: Only advance `this.base` AFTER retry commit succeeds so a transient commit failure
+      // never leaves `this.base` ahead of `this.fragment` (which would wipe external edits on retry!).
       result = await this.ports.commit(author, input(head, committedBody));
+      this.setHead(head);
       this.adopt(snapshot, committedBody, "server");
     }
     this.setHead({
@@ -1297,7 +1411,8 @@ export class PageSession {
         const resolvedCursor = cursor ?? (!restingCursor ? pageFragmentBlockCursor(this.fragment, "") : null);
         const at = resolvedCursor ? Y.relativePositionToJSON(resolvedCursor) : null;
         this.agentAwareness(principal, { user: { id: principal.id, name: principal.label, color: pageAuthorColor(principal),
-          kind: principal.kind, conversationId: principal.conversationId ?? null }, activity, since,
+          kind: principal.kind, ...(principal.harness ? { harness: principal.harness } : {}),
+          conversationId: principal.conversationId ?? null }, activity, since,
         ...(stalled ? { stalled: true } : {}),
         ...(at ? { cursor: { anchor: at, head: at } } : {}), ...(say ? { say } : {}), ...(undoable ? { undo: true } : {}),
         wrote: wrote.map((change) => ({ from: Y.relativePositionToJSON(change.from), to: Y.relativePositionToJSON(change.to),
@@ -1335,6 +1450,7 @@ export class PageSession {
   }
 
   private agentAwareness(principal: PageSessionPrincipal, state: Record<string, unknown> | null): void {
+    if (principal.kind !== "agent") return;
     const clientId = agentClientId(principalKey(principal));
     if (state) {
       const now = Date.now();
@@ -1382,6 +1498,7 @@ export class PageSession {
         name: principal.label,
         color: pageAuthorColor(principal),
         kind: principal.kind,
+        ...(principal.harness ? { harness: principal.harness } : {}),
         conversationId: principal.conversationId ?? null,
       },
       activity,
@@ -1430,6 +1547,7 @@ export class PageSession {
    */
   submitEdit(principal: PageSessionPrincipal, input: {
     baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
+    cursorAnchor?: PageEditCursorAnchor | null;
   }): Promise<PageEditResult> {
     return this.serial(async () => {
       if (!this.base) throw new Error("page session is not loaded");
@@ -1449,7 +1567,9 @@ export class PageSession {
         const head = this.canonical(loaded);
         const live = this.markdown();
         const merged = mergePageText(this.base.body, live, head.body);
-        this.adopt(live, merged.ok ? canonicalPageMarkdown(merged.text) : head.body, "server");
+        // Phase 3: Never wipe uncommitted live human edits with `head.body` on overlap; keep `live`
+        // when merge fails and pass `this.base.body` as `from` so concurrent typing is preserved!
+        this.adopt(this.base.body, merged.ok ? canonicalPageMarkdown(merged.text) : live, "server");
         this.setHead(head);
       }
       if (this.healDuplicatedLiveDoc("submit_edit")) {
@@ -1479,6 +1599,48 @@ export class PageSession {
         });
         if (violations.length) throw new PageSessionProgramGuardError(violations);
       }
+      let hygieneWarnings: string[] | undefined;
+      if (principalSubjectToWriteBudget(principal)) {
+        const measured = measurePageWriteBudget(current, target);
+        const budget = memoryPageWriteBudgetDecision({
+          principalIsAgent: true,
+          pageNetGrew: measured.pageNetGrew,
+          pageAfterOverHard: measured.pageAfterOverHard,
+          pageGrowthSignificant: measured.pageGrowthSignificant,
+          sectionHardGrowth: measured.sectionHardGrowth,
+          softWarn: measured.softWarn,
+        });
+        if (budget === "block_growth") {
+          throw new PageSessionBloatGrowthError({
+            ...(measured.hardSection
+              ? {
+                sectionId: measured.hardSection.id,
+                sectionTitle: measured.hardSection.title,
+                beforeChars: measured.hardSection.before,
+                afterChars: measured.hardSection.after,
+              }
+              : {
+                beforeChars: measured.beforePageChars,
+                afterChars: measured.afterPageChars,
+              }),
+            pageBeforeChars: measured.beforePageChars,
+            pageAfterChars: measured.afterPageChars,
+          });
+        }
+        if (budget === "allow_with_warning") {
+          hygieneWarnings = [];
+          for (const section of measured.softSections) {
+            hygieneWarnings.push(
+              `Section "${section.title}" is ${section.chars} prose chars (soft budget ${PAGE_WRITE_BUDGET.sectionSoft}); rewrite in place instead of appending.`,
+            );
+          }
+          if (measured.pageNetGrew && measured.afterPageChars > PAGE_WRITE_BUDGET.pageSoft) {
+            hygieneWarnings.push(
+              `Page is ${measured.afterPageChars} prose chars (soft budget ${PAGE_WRITE_BUDGET.pageSoft}); keep current truth only.`,
+            );
+          }
+        }
+      }
       const key = principalKey(principal);
       const conversationId = principal.conversationId ?? input.conversationIds[0] ?? null;
       // The repository commits the edit first; that is where it is authorized.
@@ -1488,6 +1650,7 @@ export class PageSession {
         conversationIds: input.conversationIds, coAuthors: [],
         blockIds: pageChangedBlocks(current, target).filter((id) => id),
         fromLiveSocket: false,
+        ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
         ...(input.notifyAgents !== undefined ? { notifyAgents: input.notifyAgents } : {}),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}) });
       // The repository decides what the edit became. A suggestion (the page turned suggest-only
@@ -1496,7 +1659,8 @@ export class PageSession {
       if (result.kind === "suggestion") {
         this.setHead({ ...this.base, agentSuggestOnly: result.agentSuggestOnly });
         this.ports.broadcast(encodeNotice({ type: "suggestion", revision: result.revision, author: principal.label }));
-        return { ...result, removedSections: [], scheduleProblems: [] } as PageEditResult;
+        return { ...result, removedSections: [], scheduleProblems: [],
+          ...(hygieneWarnings?.length ? { hygieneWarnings } : {}) } as PageEditResult;
       }
       this.setHead({
         ...this.base,
@@ -1509,17 +1673,26 @@ export class PageSession {
       const live = this.markdown();
       const into = live === current ? target : canonicalPageMarkdown(mergePageWords(current, live, target, "ours").text);
       const clientId = agentClientId(key);
-      const user = { id: principal.id, name: principal.label, color: pageAuthorColor(principal), kind: principal.kind, conversationId };
       // Whole, in one transaction: edits people make meanwhile can never shift its positions, and no reader
       // ever sees a part of it the head does not hold. It is written under the editor's awareness id, so
       // readers see whose text it is, and what it changed stays marked in its colour while fresh.
       const change = authoredAs(this.doc, clientId, () => setPageFragmentMarkdown(this.fragment, into, `agent:${key}`));
       this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
-      const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
-      const from = change.from ? Y.relativePositionToJSON(change.from) : null;
-      this.agentAwareness(principal, { user, activity: "editing", block: change.block,
-        ...(at ? { cursor: { anchor: at, head: at } } : {}),
-        ...(from && at ? { wrote: [{ from, to: at, at: Date.now() }] } : {}) });
+      if (principal.kind === "agent") {
+        const user = {
+          id: principal.id,
+          name: principal.label,
+          color: pageAuthorColor(principal),
+          kind: principal.kind,
+          ...(principal.harness ? { harness: principal.harness } : {}),
+          conversationId,
+        };
+        const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
+        const from = change.from ? Y.relativePositionToJSON(change.from) : null;
+        this.agentAwareness(principal, { user, activity: "editing", block: change.block,
+          ...(at ? { cursor: { anchor: at, head: at } } : {}),
+          ...(from && at ? { wrote: [{ from, to: at, at: Date.now() }] } : {}) });
+      }
       this.settle();
       const writerKey = coWriterRunKey(principal);
       if (writerKey && this.seenCoWriters.has(writerKey)) this.noteCoWriterRead(principal, this.markdown(), false);
@@ -1530,6 +1703,7 @@ export class PageSession {
       const catalog = hasNorn ? await loadSpaceCatalog() : undefined;
       return { ...result, removedSections: pageRemovedSections(current, target),
         ...(merge.overlaps > 0 ? { mergedConflicts: merge.overlaps } : {}),
+        ...(hygieneWarnings?.length ? { hygieneWarnings } : {}),
         scheduleProblems: [...pageSchedules(target).flatMap((line) => line.status === "done"
           ? [] : [{ source: line.source, problem: SCHEDULE_LINE_PROBLEM }]), ...nornProgramProblems(target, catalog)] } as PageEditResult;
     });
@@ -1542,6 +1716,14 @@ export class PageSession {
   applyExternalBlockEdit(input: ExternalBlockEditInput): Promise<ExternalBlockEditOutcome> {
     return this.serial(async () => {
       if (!this.base || !this.shardingActive) return { applied: false, reason: "unknown_block" };
+      if (!this.shardsInSync) {
+        const resynced = this.blockShards.syncFromWholeMarkdown(this.markdown(), "external-block-sync");
+        if (resynced === null) {
+          // Fail closed (Phase 3): never project stale shard reassembly over live un-roundtrippable edits!
+          return { applied: false, reason: "shards_out_of_sync" };
+        }
+        this.shardsInSync = true;
+      }
       const hadPendingEdits = this.hasPendingEdits;
       const outcome = this.blockShards.applyExternalBlockEdit(input);
       if (!outcome.applied || outcome.wholeMarkdown === undefined) return outcome;

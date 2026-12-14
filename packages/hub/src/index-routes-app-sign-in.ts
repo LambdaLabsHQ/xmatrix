@@ -101,7 +101,8 @@ export function registerAppSignInRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!(response instanceof Response)) return failureResponse(requestFailure(response));
     if (!response.ok) return new Response(response.body, { status: response.status, headers: response.headers });
     const session = await response.json() as Record<string, unknown>;
-    return c.json({ ...session, hubUrl: hubOrigin(c.req.raw), relayUrl: deriveHumanConnectionUrl(c.req.url) },
+    const canonicalHub = hubOrigin(c.req.raw, c.env);
+    return c.json({ ...session, hubUrl: canonicalHub, relayUrl: deriveHumanConnectionUrl(canonicalHub) },
       200, { "cache-control": "no-store" });
   });
 }

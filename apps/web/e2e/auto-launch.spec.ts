@@ -108,8 +108,8 @@ test("a summon in the draft is drawn as its chip and wraps with the text, which 
   await expectDraft(input, "@auto repo:owner/xmatrix model:test-model effort:high\n\n@codex repo:owner/xmatrix");
   const chips = input.locator(".app-mention-chip[data-mention]");
   await expect(chips.filter({ hasText: "@auto repo:owner/xmatrix model:test-model effort:high" })).toHaveCount(1);
-  // Draft mentions reuse the exact viewing-state highlight without an extra avatar lead.
-  await expect(input.locator(".app-composer-chip-lead, .app-mention-chip-avatar, .app-mention-chip-avatar-face")).toHaveCount(0);
+  // Draft mentions render a leading avatar seamlessly joined to each viewing-state highlight.
+  await expect(input.locator(".app-composer-chip-lead .app-mention-chip-avatar-face")).toHaveCount(2);
   await expect(chips.filter({ hasText: "@codex repo:owner/xmatrix" })).toHaveCount(1);
   // Each wrapped line of the summon carries its own piece of the pill.
   const lines = await chips.first().evaluate(node => new Set([...node.getClientRects()].map(rect => Math.round(rect.top))).size);
@@ -156,9 +156,14 @@ for (const [name, body, expected] of [
     await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
       { message: { id: "source-id" } }, { method: "POST" });
     const input = page.locator('[data-live-block-editor="insert"]').first();
+    // Exercise an explicit send before the idle save can post just the prose.
+    await expectDraft(input, "");
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
     await input.fill(body);
     await input.press("Escape");
     await input.press("ControlOrMeta+Enter");
+    await page.clock.resume();
     await expect.poll(async () => (await fixtureRequestBodies(page, "source")).length).toBe(1);
     expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(expected);
   });
@@ -201,41 +206,39 @@ test.describe("mobile launch syntax", () => {
 });
 
 
-test("new syntax completes from registrations without legacy Profiles or live instances", async ({ page }) => {
-  // Override only this catalog. Reinstalling the entire workspace on a live
-  // page temporarily lets the broad Space rule answer a pending page-tree read.
-  await fixtureRule(page, { id: "launch-targets", pattern: "**/api/xmatrix/spaces/*/launch-targets**",
-    responder: { kind: "launchTargets", repos: [{ value: "owner/registered-repo" }], workspaces: [
-      { canonicalCwd: "/work/registered", ownerUserId: "e2e-user", machineId: "registered-machine", hostName: "registered-host" }] } });
-  const registration = {
-    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "registered-machine", harness: "codex" },
-    displayName: "Codex", ownerName: "Owner", machineName: "Registered Mac", version: 1,
-    state: "enabled", routingReady: true, models: ["registered-model"],
-    modelCatalog: [{ model: "registered-model", description: "", efforts: [{ value: "high", description: "" }] }],
-    canManageOwnerGrant: false, canConfigureSpace: false, canRemoveFromSpace: false,
-  };
-  await fixtureJson(page, "registration-catalog", "**/api/xmatrix/spaces/*/agent-registrations", {
-    registrations: [registration], capabilities: [{ harness: "codex", models: registration.models, locations: [registration] }],
-  });
-  await page.reload();
-  const input = page.locator('[data-live-block-editor="insert"]').first();
-  // Start directly at a field; no preceding @ completion should be needed to load the catalogs.
-  for (const [fragment, suggestion, result] of [
-    ["repo:registered", "repo:owner/registered-repo", "repo:owner/registered-repo"],
-    ["machine:registered", "machine:Registered Mac", 'machine:"Registered Mac"'],
-    ["harness:cod", "@codex", "@codex"],
-    ["model:registered", "model:registered-model", "model:registered-model"],
-    ["effort:hi", "effort:high", "effort:high"],
-    ["pwd:/work", "pwd:/work/registered", 'pwd:/work/registered machine:"Registered Mac"'],
-  ]) {
+for (const [fragment, suggestion, result] of [
+  ["repo:registered", "repo:owner/registered-repo", "repo:owner/registered-repo"],
+  ["machine:registered", "machine:Registered Mac", 'machine:"Registered Mac"'],
+  ["harness:cod", "@codex", "@codex"],
+  ["model:registered", "model:registered-model", "model:registered-model"],
+  ["effort:hi", "effort:high", "effort:high"],
+  ["pwd:/work", "pwd:/work/registered", 'pwd:/work/registered machine:"Registered Mac"'],
+]) {
+  test(`new syntax completes ${fragment} from registrations without legacy Profiles or live instances`, async ({ page }) => {
+    // Override only this catalog. Reinstalling the entire workspace on a live
+    // page temporarily lets the broad Space rule answer a pending page-tree read.
+    await fixtureRule(page, { id: "launch-targets", pattern: "**/api/xmatrix/spaces/*/launch-targets**",
+      responder: { kind: "launchTargets", repos: [{ value: "owner/registered-repo" }], workspaces: [
+        { canonicalCwd: "/work/registered", ownerUserId: "e2e-user", machineId: "registered-machine", hostName: "registered-host" }] } });
+    const registration = {
+      key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "registered-machine", harness: "codex" },
+      displayName: "Codex", ownerName: "Owner", machineName: "Registered Mac", version: 1,
+      state: "enabled", routingReady: true, models: ["registered-model"],
+      modelCatalog: [{ model: "registered-model", description: "", efforts: [{ value: "high", description: "" }] }],
+      canManageOwnerGrant: false, canConfigureSpace: false, canRemoveFromSpace: false,
+    };
+    await fixtureJson(page, "registration-catalog", "**/api/xmatrix/spaces/*/agent-registrations", {
+      registrations: [registration], capabilities: [{ harness: "codex", models: registration.models, locations: [registration] }],
+    });
+    await page.reload();
+    const input = page.locator('[data-live-block-editor="insert"]').first();
+    // Start directly at a field; no preceding @ completion should be needed to load the catalogs.
     await input.fill("Before @auto " + fragment);
     await page.getByRole("option").filter({ hasText: suggestion }).click();
     await expectDraft(input, "Before " + (result.startsWith("@") ? result : "@auto " + result) + " ");
-    await input.press("Escape");
-  }
-  await expect(page.getByLabel("Task launch conditions")).toHaveCount(0);
-});
-
+    await expect(page.getByLabel("Task launch conditions")).toHaveCount(0);
+  });
+}
 
 test("with no declared models, model: completes from the runtime's own catalog where its daemon applies one", async ({ page }) => {
   const registration = {
@@ -570,4 +573,39 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   expect(patchBody).toMatchObject({ body: "@codex model:test-model", notifyAgents: true });
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
   await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+});
+
+test("condition-first summons and post-parameter bare-value completion work across CJK IME composition and consecutive @ summons", async ({ page }) => {
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+
+  // Condition-first `@Mac` -> `@machine:"My Mac" `, followed by bare value `xmat` -> `repo:owner/xmatrix `.
+  await input.click();
+  await input.pressSequentially("@Mac");
+  await overlay.getByRole("option").filter({ hasText: "@machine:My Mac" }).click();
+  await expectDraft(input, '@machine:"My Mac" ');
+
+  // Simulate CJK IME composition starting on the trailing space after a parameter, then committing bare value `xmat`.
+  await input.evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+  });
+  await expect(overlay).toHaveCount(0);
+  await input.evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "xmat" }));
+  });
+  await input.pressSequentially("xmat");
+  await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix ');
+
+  // A bare value after a second parameter (`high`) completes `effort:high`.
+  await input.pressSequentially("high");
+  await expect(overlay.getByRole("option").filter({ hasText: "effort:high" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix effort:high ');
+
+  // Typing a fresh `@Mac` right after an existing summon starts a separate condition-first summon.
+  await input.pressSequentially("@Mac");
+  await overlay.getByRole("option").filter({ hasText: "@machine:My Mac" }).click();
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix effort:high @machine:"My Mac" ');
 });

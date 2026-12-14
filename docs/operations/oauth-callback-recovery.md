@@ -32,6 +32,13 @@ state creation/consumption and provider outcome before resolving the issue.
 If the original logs are unavailable, retain that uncertainty and leave the
 issue open; successful unrelated sessions do not prove this flow recovered.
 
+`State not found in OAuth callback` fires when the callback arrives without a
+`state` parameter. Bare requests with no `state`, `code`, or `error` (direct
+navigation, link checkers, or probes) still redirect to `${APP_URL}/login?error=state_not_found`
+and record an error `xmatrix_auth_metric`, but log a warning instead of raising a
+Sentry exception. Callbacks that carry a provider `code` or `error` without
+`state` still report once with the bounded `OAuth browser state` metadata.
+
 `State mismatch: State not persisted correctly` is a later branch: the
 database record was found and parsed, but the signed browser state cookie was
 missing, invalid or different from the callback state. The message alone does
@@ -86,7 +93,12 @@ from the signed-in profile.
 
 Sign-in starts share the `social_sign_in` metric route group; successful
 callbacks record `google_callback` or `github_callback` only when a fresh
-session cookie is issued. PostgreSQL regressions cover both providers' state
+session cookie is issued. Sign in with Apple on this Hub accepts only native
+iOS identity tokens (`idToken`); there is no web OAuth redirect flow or client
+secret, so `/sign-in/social` and `/link-social` reject Apple requests without
+an `idToken` with HTTP 400 (`APPLE_REDIRECT_NOT_SUPPORTED`) before writing
+state, and `/callback/apple` redirects to `${APP_URL}/login?error=oauth_provider_not_found`
+without raising a server error. PostgreSQL regressions cover both providers' state
 refusal/replay/expiry and GitHub private-email sign-up, stable returning identity,
 and refusal to link an unverified matching email. Browser regressions exercise
 the actual provider buttons, return contexts, pending state and error recovery.

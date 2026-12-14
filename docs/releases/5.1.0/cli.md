@@ -1,0 +1,3 @@
+- **Long-task continuation and live-sync continuity.** Fixes silent mid-task exits by tracking real document progress across turns, preserving live-sync update counters across non-final `⟦doc …⟧` updates, and deduplicating execution sources across ACP, Claude, and Codex runtimes.
+- **Memory bloat guardrails and soft warnings.** Surfaces clear soft budget warnings when editing large Memory pages and handles server-side net-growth limits cleanly while allowing targeted section edits and page compression.
+- **Authoritative settlement and inline embeds.** Supports end-to-end settlement recovery fallback and declarative paragraph-level Memory, GitHub, and connector inline embeds anchored to the owning work block.

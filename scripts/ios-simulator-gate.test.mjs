@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -43,14 +43,23 @@ process.exit(Number(process.env.BUILD_STATUS));
 const device = (name, udid) => ({ name, udid, isAvailable: true });
 const compatible = { "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [device("iPhone 16", "installed-iphone")] };
 
-test("release gate tests an installed iOS 26 iPhone even when the latest SDK has no runtime", (t) => {
-  const result = runGate(t, {
-    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPhone 18 Pro", "wrong-ios")],
+test("release gate selects the newest installed iOS 26+ iPhone and falls back across runtimes", (t) => {
+  const newest = runGate(t, {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPhone 18 Pro", "ios-27-iphone")],
     "com.apple.CoreSimulator.SimRuntime.iOS-26-6": [device("iPad Pro", "not-an-iphone")],
     ...compatible,
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
+  assert.equal(newest.status, 0, newest.stderr);
+  assert.deepEqual(newest.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
+    "-destination", "platform=iOS Simulator,id=ios-27-iphone", "CODE_SIGNING_ALLOWED=NO", "test"]);
+
+  const fallback = runGate(t, {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPad Air", "not-an-iphone")],
+    "com.apple.CoreSimulator.SimRuntime.iOS-26-6": [],
+    ...compatible,
+  });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(fallback.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
     "-destination", "platform=iOS Simulator,id=installed-iphone", "CODE_SIGNING_ALLOWED=NO", "test"]);
 });
 
@@ -58,7 +67,7 @@ test("release simulator gate fails closed without a compatible iPhone and propag
   const missing = runGate(t, { "com.apple.CoreSimulator.SimRuntime.iOS-25-0": [device("iPhone 16", "old-ios")] });
   assert.notEqual(missing.status, 0);
   assert.equal(missing.args, null);
-  assert.match(missing.stderr, /No iPhone simulator on an iOS 26 runtime/u);
+  assert.match(missing.stderr, /No iPhone simulator on an iOS 26\+ runtime/u);
   assert.equal(runGate(t, compatible, 65).status, 65);
 });
 
@@ -95,4 +104,37 @@ test("the train's gates are CI and the iOS simulator; code scanning is not among
   assert.deepEqual(request.jobs.gates.needs, ["plan", "ci", "ios"]);
   assert.equal(request.jobs.codeql, undefined);
   assert.doesNotMatch(request.jobs.gates.if, /codeql/u);
+});
+
+test("iOS targets enforce Swift 6 strict concurrency and ban selector-based NotificationCenter observers", () => {
+  const pbxproj = readFileSync(new URL("apps/ios/xMatrix.xcodeproj/project.pbxproj", root), "utf8");
+  const swiftVersions = [...pbxproj.matchAll(/SWIFT_VERSION\s*=\s*([0-9.]+)\s*;/gu)].map((match) => match[1]);
+  assert.ok(swiftVersions.length >= 4, "expected Debug/Release SWIFT_VERSION entries for app and test targets");
+  for (const version of swiftVersions) {
+    assert.equal(version, "6.0", `expected Swift 6 language mode for strict concurrency, found ${version}`);
+  }
+
+  const iosDir = new URL("apps/ios/xMatrix/", root);
+  const swiftFiles = readdirSync(iosDir).filter((name) => name.endsWith(".swift"));
+  assert.ok(swiftFiles.length > 0);
+  for (const file of swiftFiles) {
+    const source = readFileSync(new URL(file, iosDir), "utf8");
+    assert.doesNotMatch(
+      source,
+      /addObserver\s*\([\s\S]{0,200}selector\s*:/u,
+      `${file} must not use selector-based NotificationCenter.addObserver (use observeOnMainActor / observeThermalAndPowerState)`
+    );
+    assert.doesNotMatch(
+      source,
+      /nonisolated\s+func\s+userNotificationCenter[\s\S]{0,240}\)\s*async\b/u,
+      `${file} must implement UNUserNotificationCenterDelegate with synchronous main-thread completion handlers rather than nonisolated async bridges`
+    );
+    if (file !== "MobileTabBarView.swift") {
+      assert.doesNotMatch(
+        source,
+        /thermalStateDidChangeNotification|NSProcessInfoPowerStateDidChange/u,
+        `${file} must observe thermal/power state only through NotificationCenter.observeThermalAndPowerState`
+      );
+    }
+  }
 });

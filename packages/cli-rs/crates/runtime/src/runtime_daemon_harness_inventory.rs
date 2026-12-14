@@ -69,6 +69,9 @@ pub(crate) fn harness_command(program: &Path, args: &[impl AsRef<OsStr>]) -> Com
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);
     }
+    if let Some(paths) = xmatrix_cli_agent::agent_spawn_path(None) {
+        command.env("PATH", paths);
+    }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     crate::process_tree::configure_tokio_process_tree(&mut command);
@@ -132,11 +135,52 @@ fn cursor_launcher_candidate(path: &Path, cwd: &Path) -> bool {
     which::which_in("cursor-agent", Some(search), cwd).is_ok()
 }
 
+/// Why a recipe's command could not be resolved to an executable.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) enum ResolveProgramError {
+    /// Cursor's generic `agent` binary was found on PATH without a sibling `cursor-agent`.
+    AmbiguousLauncher { command: String },
+    /// The agent's own CLI executable was not found on PATH.
+    LauncherNotFound { command: String },
+    /// A recipe prerequisite tool (such as `npm`, `uv`, or `cargo`) was not found on PATH.
+    ToolNotFound { command: String },
+}
+
+impl std::fmt::Display for ResolveProgramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ToolNotFound { command } => {
+                if xmatrix_cli_agent::launcher_stem(command).eq_ignore_ascii_case("npm") {
+                    write!(
+                        f,
+                        "Required tool `{command}` was not found on this machine's PATH. Install Node.js (which includes npm) or add its bin directory to PATH, then retry."
+                    )
+                } else {
+                    write!(
+                        f,
+                        "Required tool `{command}` was not found on this machine's PATH. Install it or add it to PATH, then retry."
+                    )
+                }
+            }
+            Self::AmbiguousLauncher { command } => write!(
+                f,
+                "Found `{command}` on PATH, but could not verify it belongs to Cursor because `cursor-agent` is missing beside it."
+            ),
+            Self::LauncherNotFound { command } => {
+                write!(f, "Command `{command}` was not found on this machine's PATH.")
+            }
+        }
+    }
+}
+
 /// A recipe that runs the harness's own launcher (`agy update`, Cursor's
 /// generic `agent`) uses the launcher inventory found, rather than resolving
 /// that name against PATH a second time: a native install outside PATH still
 /// updates. Any other program (`npm`, `bash`) is looked up on PATH.
-pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_recipe_program_checked(
+    preset_id: &str,
+    command: &str,
+) -> std::result::Result<PathBuf, ResolveProgramError> {
     let own_launcher = agent_presets().iter().find(|preset| {
         preset.id == preset_id
             && (xmatrix_cli_agent::launcher_stem(&preset.runtime)
@@ -147,9 +191,40 @@ pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<P
                 }))
     });
     match own_launcher {
-        Some(preset) => resolve_launcher(preset),
-        None => which::which(command).ok(),
+        Some(preset) => resolve_launcher(preset).ok_or_else(|| {
+            if preset.id == "cursor"
+                && xmatrix_cli_agent::launcher_stem(command) == "agent"
+                && resolve_non_launcher_program(command).is_some()
+            {
+                ResolveProgramError::AmbiguousLauncher {
+                    command: command.to_string(),
+                }
+            } else {
+                ResolveProgramError::LauncherNotFound {
+                    command: command.to_string(),
+                }
+            }
+        }),
+        None => resolve_non_launcher_program(command).ok_or_else(|| {
+            ResolveProgramError::ToolNotFound {
+                command: command.to_string(),
+            }
+        }),
     }
+}
+
+pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<PathBuf> {
+    resolve_recipe_program_checked(preset_id, command).ok()
+}
+
+pub(crate) fn resolve_non_launcher_program(command: &str) -> Option<PathBuf> {
+    let paths = xmatrix_cli_agent::agent_spawn_path(None);
+    if let (Some(home), Some(paths)) = (dirs::home_dir(), paths.as_deref())
+        && let Ok(found) = which::which_in(command, Some(paths), home)
+    {
+        return Some(found);
+    }
+    which::which(command).ok()
 }
 
 fn resolve_version_launcher(
@@ -160,7 +235,7 @@ fn resolve_version_launcher(
     if command == preset.runtime || preset.launcher_names.iter().any(|alias| alias == command) {
         Some(launcher.to_path_buf())
     } else {
-        which::which(command).ok()
+        resolve_non_launcher_program(command)
     }
 }
 
@@ -244,16 +319,34 @@ fn readiness(preset_id: &str) -> Option<Readiness> {
 
 /// The part of a refusal the harness wrote itself: the longest of the
 /// `provider_error_detail` parts once the launch's own "... failed: " lead is cut.
-fn harness_own_words(detail: &str) -> String {
+/// Normalized to one single-line string bounded by 300 UTF-16 code units so
+/// `parseHarnessInventory` never drops the machine's inventory on multiline stderr.
+fn harness_own_words(detail: &str) -> Option<String> {
     let own = detail
         .split(" | ")
         .map(|part| part.rsplit_once("failed: ").map_or(part, |(_, rest)| rest))
         .max_by_key(|part| part.chars().count())
         .unwrap_or(detail);
-    xmatrix_cli_core::failure_detail::sanitize(own.trim(), 600)
-        .chars()
-        .take(300)
-        .collect()
+    let sanitized = xmatrix_cli_core::failure_detail::sanitize(own.trim(), 600);
+    let collapsed = sanitized
+        .split(|ch: char| ch.is_control() || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut utf16_len = 0usize;
+    let mut bounded = String::new();
+    for ch in collapsed.chars() {
+        let next = utf16_len + ch.len_utf16();
+        if next > 300 {
+            break;
+        }
+        bounded.push(ch);
+        utf16_len = next;
+    }
+    (!bounded.is_empty()).then_some(bounded)
 }
 
 /// Start every installed ACP harness that has no status command up to an open
@@ -285,7 +378,7 @@ pub(crate) async fn refresh_readiness_of(preset: &AgentPreset) -> bool {
             Some(Ok(())) => Some(("signed_in", None)),
             Some(Err(reason)) => {
                 eprintln!("{} cannot take work: {reason}", preset.display_name);
-                Some(("signed_out", Some(harness_own_words(&reason))))
+                Some(("signed_out", harness_own_words(&reason)))
             }
             None => None,
         },
@@ -686,15 +779,26 @@ mod tests {
         let detail = "Qwen Code authentication required: Launch failed: qwen code agent authenticate failed: \
             Internal error | code=-32603 | Missing API key for openai auth. Set OPENAI_API_KEY.";
         assert_eq!(
-            harness_own_words(detail),
-            "Missing API key for openai auth. Set OPENAI_API_KEY."
+            harness_own_words(detail).as_deref(),
+            Some("Missing API key for openai auth. Set OPENAI_API_KEY.")
         );
         assert_eq!(
             harness_own_words(
                 "Cursor authentication required: cursor agent authenticate failed: Not logged in"
-            ),
-            "Not logged in"
+            )
+            .as_deref(),
+            Some("Not logged in")
         );
+        assert_eq!(
+            harness_own_words("Gemini failed: Please sign in\n\tRun `gemini` to authenticate.\r\n")
+                .as_deref(),
+            Some("Please sign in Run `gemini` to authenticate.")
+        );
+        assert_eq!(harness_own_words(" \n\t "), None);
+        let emoji_heavy = "⚠️ ".repeat(200);
+        let bounded = harness_own_words(&emoji_heavy).expect("non-empty bounded detail");
+        assert!(bounded.encode_utf16().count() <= 300);
+        assert!(!bounded.chars().any(char::is_control));
     }
 
     #[test]
@@ -768,7 +872,7 @@ mod tests {
         );
         assert_eq!(
             resolve_recipe_program("codex", "npm"),
-            which::which("npm").ok()
+            resolve_non_launcher_program("npm")
         );
         // `agy update` runs the launcher inventory found, even off PATH.
         let antigravity = agent_presets()
@@ -791,6 +895,36 @@ mod tests {
             parse_version(b"2026.09.28-64d2043", pattern).as_deref(),
             Some("2026.09.28-64d2043")
         );
+    }
+
+    #[test]
+    fn resolve_program_error_messages_are_actionable_and_free_of_harness_jargon() {
+        let npm_err = ResolveProgramError::ToolNotFound {
+            command: "npm".into(),
+        }
+        .to_string();
+        assert!(npm_err.contains("Install Node.js"));
+        assert!(!npm_err.to_ascii_lowercase().contains("harness"));
+        assert!(!npm_err.contains("ambiguous"));
+
+        let tool_err = ResolveProgramError::ToolNotFound {
+            command: "uv".into(),
+        }
+        .to_string();
+        assert!(tool_err.contains("Required tool `uv`"));
+        assert!(!tool_err.to_ascii_lowercase().contains("harness"));
+
+        let ambiguous_err = ResolveProgramError::AmbiguousLauncher {
+            command: "agent".into(),
+        }
+        .to_string();
+        assert!(ambiguous_err.contains("cursor-agent"));
+
+        let launcher_err = ResolveProgramError::LauncherNotFound {
+            command: "codex".into(),
+        }
+        .to_string();
+        assert!(launcher_err.contains("Command `codex` was not found"));
     }
 
     #[test]
@@ -936,6 +1070,33 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap_err(), expected);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn harness_command_propagates_agent_spawn_path_to_shell_recipes() {
+        let Some(expected_path) = xmatrix_cli_agent::agent_spawn_path(None) else {
+            return;
+        };
+        let expected_entries: Vec<String> = std::env::split_paths(&expected_path)
+            .map(|entry| entry.to_string_lossy().into_owned())
+            .collect();
+        let (program, args) = if cfg!(windows) {
+            (
+                which::which("powershell").unwrap(),
+                vec!["-NoProfile", "-Command", "Write-Output $env:PATH"],
+            )
+        } else {
+            (which::which("sh").unwrap(), vec!["-c", "printf '%s' \"$PATH\""])
+        };
+        let output = harness_command(&program, &args).output().await.unwrap();
+        assert!(output.status.success());
+        let observed = String::from_utf8_lossy(&output.stdout);
+        for entry in expected_entries.iter().take(4) {
+            assert!(
+                observed.contains(entry),
+                "expected PATH entry `{entry}` in `{observed}`"
+            );
         }
     }
 }

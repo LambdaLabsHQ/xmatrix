@@ -55,6 +55,19 @@ test("any harness can be asked for, on any of the owner's Machines, with or with
   assert.equal(body.signInHere, false, "pi signs in on its machine; the card says how");
   assert.equal(body.machineName, "laptop");
   assert.match(agent.appended[0].append.body, /^\*\*claude\*\* asks to sign in Pi on laptop\.\n/u);
+
+  const sequencedApp = new Hono();
+  registerHarnessSignInRequestRoutes(sequencedApp, {
+    authenticate: async () => ({ id: "agent-run:run", email: "owner@example.test", agentRun: run }),
+    daemons: async () => [daemon],
+    append: async () => 42,
+  });
+  const sequenced = await sequencedApp.request("/api/harness-sign-in-requests",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ harness: "agy" }) }, {});
+  assert.equal(sequenced.status, 200);
+  const sequencedBody = await sequenced.json();
+  assert.equal(sequencedBody.sequence, 42);
+  assert.match(sequencedBody.messageId, /^harness-sign-in-request:/u);
 });
 
 test("people, unknown harnesses, other owners' Machines and missing installs are refused before a card", async () => {

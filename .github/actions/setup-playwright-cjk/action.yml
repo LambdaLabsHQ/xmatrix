@@ -1,0 +1,21 @@
+name: Setup Playwright Chromium, Linux libraries, and CJK fonts
+description: Restore/cache Playwright Chromium, Linux runtime libraries, and Noto CJK fonts for browser workflows.
+runs:
+  using: composite
+  steps:
+    - name: Restore Playwright browsers, Linux libraries, and CJK fonts
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/ms-playwright
+          ~/.cache/xmatrix/playwright-linux-deps
+          ~/.cache/xmatrix/cjk-fonts
+        key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs', 'scripts/ensure-cjk-fonts.sh') }}
+
+    - name: Ensure Playwright Chromium, Linux libraries, and CJK fonts are ready
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash scripts/ensure-cjk-fonts.sh
+        pnpm --filter @xmatrix/web exec playwright install chromium
+        node scripts/playwright-linux-deps.mjs "$HOME/.cache/xmatrix/playwright-linux-deps"

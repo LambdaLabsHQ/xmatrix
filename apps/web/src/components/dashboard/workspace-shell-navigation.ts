@@ -109,6 +109,12 @@ export const MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX = 10;
 export const PENDING_CHANNEL_NAVIGATION_TTL_MS = 15_000;
 
 
+export interface ChannelNavigationOptions {
+  readonly sequence?: number;
+  /** False for Flow list preview clicks so the URL stays clean without a `#doc:` hash. */
+  readonly includeUrlHash?: boolean;
+}
+
 /* Cold start paints the disk catalog while the authenticated channel list is
    still in flight, and navigation only resolves ids from that authenticated
    list. Dropping the tap left those rows looking dead — press highlight, no
@@ -118,12 +124,17 @@ export const PENDING_CHANNEL_NAVIGATION_TTL_MS = 15_000;
 export function usePendingChannelNavigation(
   channels: ChannelSnapshot[],
   channelsRef: MutableRefObject<ChannelSnapshot[]>,
-  navigateToChannel: (channelId: string, messageId?: string) => void
+  navigateToChannel: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void
 ): {
-  requestChannelNavigation: (channelId: string, messageId?: string) => void;
+  requestChannelNavigation: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
   pendingChannelNavigationId: string | null;
 } {
-  const pendingRef = useRef<{ channelId: string; messageId?: string; requestedAt: number } | null>(null);
+  const pendingRef = useRef<{
+    channelId: string;
+    messageId?: string;
+    options?: ChannelNavigationOptions;
+    requestedAt: number;
+  } | null>(null);
   const timerRef = useRef<number | null>(null);
   const navigateRef = useRef(navigateToChannel);
   const [pendingChannelNavigationId, setPendingChannelNavigationId] = useState<string | null>(null);
@@ -139,14 +150,18 @@ export function usePendingChannelNavigation(
     setPendingChannelNavigationId(null);
   }, []);
 
-  const requestChannelNavigation = useCallback((channelId: string, messageId?: string) => {
-    if (!messageId && pointerActivationAlreadyHandled(channelId)) return;
+  const requestChannelNavigation = useCallback((
+    channelId: string,
+    messageId?: string,
+    options?: ChannelNavigationOptions,
+  ) => {
+    if ((!messageId || options?.includeUrlHash === false) && pointerActivationAlreadyHandled(channelId)) return;
     if (channelsRef.current.some((channel) => channel.id === channelId)) {
       clearPending();
-      navigateRef.current(channelId, messageId);
+      navigateRef.current(channelId, messageId, options);
       return;
     }
-    pendingRef.current = { channelId, messageId, requestedAt: Date.now() };
+    pendingRef.current = { channelId, messageId, options, requestedAt: Date.now() };
     setPendingChannelNavigationId(channelId);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(clearPending, PENDING_CHANNEL_NAVIGATION_TTL_MS);
@@ -161,7 +176,7 @@ export function usePendingChannelNavigation(
     }
     if (!channels.some((channel) => channel.id === pending.channelId)) return;
     clearPending();
-    navigateRef.current(pending.channelId, pending.messageId);
+    navigateRef.current(pending.channelId, pending.messageId, pending.options);
   }, [channels, clearPending]);
 
   useEffect(() => () => {

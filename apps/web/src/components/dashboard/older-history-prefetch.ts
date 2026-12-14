@@ -1,4 +1,4 @@
-import { compareMessagePosition, type ChannelMessage } from "@xmatrix/protocol";
+import { compareMessagePosition, type ChannelMessage, type ChannelOpenBundle } from "@xmatrix/protocol";
 import { untilCallerAborts } from "../../lib/query/caller-abort";
 import {
   earliestPositionCursor,
@@ -22,6 +22,7 @@ export interface OlderHistoryPagePayload {
   readonly messages: readonly ChannelMessage[];
   readonly hasMore: boolean;
   readonly contentRevision?: number;
+  readonly openBundle?: ChannelOpenBundle | null;
 }
 
 export interface PrefetchedOlderPage {
@@ -31,6 +32,7 @@ export interface PrefetchedOlderPage {
   readonly hasMore: boolean;
   readonly contentRevision: number;
   readonly fetchedAt: number;
+  readonly openBundle?: ChannelOpenBundle | null;
 }
 
 function olderHistoryCursorKey(cursor: HistoryPositionCursor): string {
@@ -188,6 +190,7 @@ export function createOlderHistoryPrefetcher(
         hasMore: payload.hasMore,
         contentRevision: effectiveRevision,
         fetchedAt: now(),
+        ...(payload.openBundle ? { openBundle: payload.openBundle } : {}),
       };
     })();
     const entry: InFlightOlderPage = { channelId, origin, abortController, promise };

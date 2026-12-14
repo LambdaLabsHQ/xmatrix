@@ -35,6 +35,18 @@ test("an edited support access note updates the conversation and its handoff car
   await expect(card).toContainText("1 read");
   await expectBorderlessPaperButton(card.getByRole("button", { name: "Withdraw now" }));
 
+  const noteId = messages[2]!.messageId;
+  const expectEditedNote = async () => {
+    const body = timeline.locator(`[data-message-body="${noteId}"]`);
+    await expect(body).toBeVisible();
+    // A live cursor may sit in the middle of the same paragraph as the note.
+    await expect.poll(() => body.evaluate((element) => {
+      const copy = element.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("[data-cursor-actor-key]").forEach((cursor) => cursor.remove());
+      return copy.textContent;
+    })).toBe(THIRD_NOTE);
+  };
+
   // Two more reads: the Hub counts them and edits the note to say so; its
   // history (the socket's page and the HTTP read alike) reads the edit too.
   await fixtureJson(page, "support-handoff-3", handoffRoute, handoff(3), { method: "GET" });
@@ -43,7 +55,7 @@ test("an edited support access note updates the conversation and its handoff car
   await fixtureJson(page, "support-note-history", "**/api/xmatrix/channels/channel-general/history**",
     { messages, hasMore: false });
   send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id, message: edited });
-  await expect(timeline.getByText(THIRD_NOTE)).toBeVisible();
+  await expectEditedNote();
   await expect(timeline.getByText(FIRST_NOTE)).toHaveCount(0);
   await expect(card).toContainText("3 reads");
 
@@ -51,11 +63,11 @@ test("an edited support access note updates the conversation and its handoff car
   send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
     message: { ...edited, body: FIRST_NOTE.replace("(", "2 times ("), editedAt: "2026-07-01T00:05:00.000Z" } });
   await page.waitForTimeout(500);
-  await expect(timeline.getByText(THIRD_NOTE)).toBeVisible();
+  await expectEditedNote();
 
   // Opened again, from its tail cache and history, the note still reads the edit.
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.locator(".app-message-timeline").getByText(THIRD_NOTE)).toBeVisible({ timeout: 60_000 });
+  await expectEditedNote();
   await expect(page.locator(".app-message-timeline").getByText(FIRST_NOTE)).toHaveCount(0);
   await expect(page.getByTestId("support-handoff-card")).toContainText("3 reads");
 });

@@ -1,0 +1,2 @@
+- **One-time re-sign-in and Passkey re-registration.** Existing browser sessions move from `.xmatrix.sh` to `.xmatrix.page`, so web users sign in once on `xmatrix.page` and re-bind Passkeys on the new domain.
+- **Dual-domain client support.** Desktop `5.1.1+`, iOS `5.0.2+`, and Android `5.0.2+` trust both `xmatrix.page` / `auth.xmatrix.page` and legacy `.sh` origins; update older Desktop installations to `5.1.1` for full `.page` support.

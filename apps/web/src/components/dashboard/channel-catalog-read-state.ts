@@ -22,13 +22,20 @@ export function applyChannelReadStateToCatalog(input: {
   for (const query of input.client.getQueryCache().findAll({ queryKey: input.prefix })) {
     const queryKey = query.queryKey;
     if (queryKey[3] !== "channels" || queryKey[5] !== "catalog") continue;
-    input.client.setQueryData<InfiniteData<ChannelSnapshotCatalogPage, unknown>>(queryKey, (current) => (
-      current
-        ? { ...current, pages: current.pages.map((page) => (
-            applyToPage(page, input.readStates)
-          )) }
-        : current
-    ));
+    const held = query.state?.data as InfiniteData<ChannelSnapshotCatalogPage, unknown> | undefined;
+    if (held && !held.pages.some((page) => page.rows.some((row) => input.readStates.has(row.channel.id)))) {
+      continue;
+    }
+    input.client.setQueryData<InfiniteData<ChannelSnapshotCatalogPage, unknown>>(queryKey, (current) => {
+      if (!current) return current;
+      let changed = false;
+      const pages = current.pages.map((page) => {
+        const nextPage = applyToPage(page, input.readStates);
+        if (nextPage !== page) changed = true;
+        return nextPage;
+      });
+      return changed ? { ...current, pages } : current;
+    });
   }
 }
 
@@ -39,14 +46,18 @@ function applyToPage(
   if (!page.rows.some((row) => readStates.has(row.channel.id))) return page;
   let unreadCleared = 0;
   let mentionsCleared = 0;
+  let changed = false;
   const rows = page.rows.map((row) => {
     const update = readStates.get(row.channel.id);
     if (!update) return row;
     const channel = readChannel(row.channel, update);
+    if (channel === row.channel) return row;
+    changed = true;
     if (rowIsUnread(row.channel) && !rowIsUnread(channel)) unreadCleared += 1;
     if (rowIsMentioned(row.channel) && !rowIsMentioned(channel)) mentionsCleared += 1;
     return { ...row, channel };
   });
+  if (!changed) return page;
   return {
     ...page,
     rows,
@@ -69,6 +80,7 @@ function readChannel(
     readSequence: update.readSequence === undefined
       ? undefined
       : Math.max(channel.readSequence || 0, update.readSequence),
+    ...(update.freshInkReadState ? { freshInkReadState: update.freshInkReadState } : {}),
   });
 }
 

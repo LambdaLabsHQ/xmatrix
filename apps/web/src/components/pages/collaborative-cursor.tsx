@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useRef, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useLayoutEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
@@ -8,8 +8,9 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
-import { formatInstanceLiveProgress } from "../dashboard/instance-live-state";
+import { formatInstanceLiveProgress, resolveLivePhaseSince } from "../dashboard/instance-live-state";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
+import { useWorkingCursorForAgent } from "../dashboard/use-working-cursor";
 import { useCursorGlide } from "./cursor-motion";
 import {
   buildUnifiedPageCursorElement,
@@ -35,8 +36,6 @@ export interface CollaborativeCursorNodeOptions {
   readonly face?: FaceOf;
   /** Active Agent instance id so the solid cursor flag can display live stage/tool + elapsed time directly. */
   readonly liveInstanceId?: string;
-  /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
-  readonly persistedWorkStartedAt?: string;
   /** True while actively working/writing/editing (caret breathes + status shown); false when parked/idle. */
   readonly live?: boolean;
   /** True when the cursor represents a resting/parked collaborator at their last block. */
@@ -67,10 +66,12 @@ const CURSOR_FLAG_BASE_CLASS = [
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
-  "text-[12px]",
+  "text-[11.5px]",
   "font-semibold",
+  "tracking-[0.005em]",
   "leading-none",
   "not-italic",
+  "[box-shadow:0_1px_2.5px_oklch(0_0_0/0.14)]",
   "transition-opacity",
   "duration-200",
 ] as const;
@@ -78,7 +79,6 @@ const CURSOR_FLAG_BASE_CLASS = [
 export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   instanceId,
   fallback,
-  persistedStartedAt,
   preferFallback = false,
   announceStatus = true,
   streaming = false,
@@ -86,7 +86,6 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
 }: {
   instanceId: string;
   fallback?: string;
-  persistedStartedAt?: string;
   /** Keep structured fallback (e.g. "在等你 · 批准发布") ahead of live tool/phase progress. */
   preferFallback?: boolean;
   /** Emit `role="status"` for standalone in-document cursors; omit inside interactive buttons. */
@@ -96,8 +95,8 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   className?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
-  const persistedMs = persistedStartedAt ? Date.parse(persistedStartedAt) : Number.NaN;
-  const since = Number.isFinite(persistedMs) ? persistedMs : progress?.since;
+  const workingCursor = useWorkingCursorForAgent(instanceId);
+  const since = resolveLivePhaseSince(progress, workingCursor);
   const now = useNow(1000, since !== undefined);
   const elapsed = since !== undefined ? workElapsed(now - since) : "";
 
@@ -154,7 +153,7 @@ export function buildPageCursorElement(
  *   pill with white text showing only `name` (zero pale outline pills, zero inline avatars).
  * - Clicking any cursor flag opens `CursorInstancePopover` (avatar, live steps, model/machine, Trace/Stop).
  */
-export function PageCollaborativeCursor({
+export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
   actorKey,
   blockId,
   textOffset,
@@ -165,18 +164,55 @@ export function PageCollaborativeCursor({
   statusText,
   face,
   liveInstanceId,
-  persistedWorkStartedAt,
   live = true,
   parked = false,
   typing = false,
   statusAriaLabel,
   onFlagClick,
   className,
-}: CollaborativeCursorNodeOptions & { className?: string }) {
-  const rootRef = useRef<HTMLSpanElement | null>(null);
+  portalHost,
+}: CollaborativeCursorNodeOptions & { className?: string; portalHost?: HTMLSpanElement }) {
+  const rootRef = useRef<HTMLSpanElement | null>(portalHost ?? null);
+  if (portalHost) rootRef.current = portalHost;
   const paneActive = useAnimationActivity();
   const caretVisibilityRef = useAnimationVisibility(live && !typing);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
+  const rootClassName = cn(
+    "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
+    className,
+  );
+  const cursorState = live ? "active" : parked ? "idle" : "settling";
+  const resolvedRole = statusAriaLabel && !liveInstanceId ? "status" : undefined;
+  const resolvedAriaLabel = statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined;
+  useLayoutEffect(() => {
+    if (!portalHost) return;
+    // The registry installs the editing boundary and marker attributes on
+    // the detached widget. Reapplying unchanged attributes or className to a
+    // live widget can invalidate style without changing the rendered DOM.
+    if (portalHost.className !== rootClassName) portalHost.className = rootClassName;
+    if (portalHost.dataset.cursorState !== cursorState) portalHost.dataset.cursorState = cursorState;
+    if (portalHost.dataset.workingCursorActorKind !== actorKind) portalHost.dataset.workingCursorActorKind = actorKind;
+    if (resolvedActorKey) {
+      if (portalHost.dataset.cursorActorKey !== resolvedActorKey) portalHost.dataset.cursorActorKey = resolvedActorKey;
+    } else if (portalHost.dataset.cursorActorKey !== undefined) {
+      delete portalHost.dataset.cursorActorKey;
+    }
+    if (typing) {
+      if (portalHost.dataset.workingCursorTyping !== "true") portalHost.dataset.workingCursorTyping = "true";
+    } else if (portalHost.dataset.workingCursorTyping !== undefined) {
+      delete portalHost.dataset.workingCursorTyping;
+    }
+    if (resolvedRole) {
+      if (portalHost.getAttribute("role") !== resolvedRole) portalHost.setAttribute("role", resolvedRole);
+    } else if (portalHost.hasAttribute("role")) {
+      portalHost.removeAttribute("role");
+    }
+    if (resolvedAriaLabel) {
+      if (portalHost.getAttribute("aria-label") !== resolvedAriaLabel) portalHost.setAttribute("aria-label", resolvedAriaLabel);
+    } else if (portalHost.hasAttribute("aria-label")) {
+      portalHost.removeAttribute("aria-label");
+    }
+  }, [actorKind, cursorState, portalHost, resolvedActorKey, resolvedAriaLabel, resolvedRole, rootClassName, typing]);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
@@ -197,7 +233,6 @@ export function PageCollaborativeCursor({
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}
           fallback={statusText}
-          persistedStartedAt={persistedWorkStartedAt}
           streaming={streaming}
         />
       ) : (live || parked) && statusText ? (
@@ -209,22 +244,8 @@ export function PageCollaborativeCursor({
     </>
   );
   const flagStyle = { backgroundColor: color, color: "#ffffff" };
-  return (
-    <span
-      ref={rootRef}
-      role={statusAriaLabel && !liveInstanceId ? "status" : undefined}
-      aria-label={statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined}
-      data-working-cursor-caret="true"
-      data-inline-caret-flag="true"
-      data-cursor-actor-key={resolvedActorKey}
-      data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
-      data-working-cursor-actor-kind={actorKind}
-      data-working-cursor-typing={typing ? "true" : undefined}
-      className={cn(
-        "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
-        className,
-      )}
-    >
+  const inner = (
+    <>
       <span
         ref={caretVisibilityRef}
         aria-hidden="true"
@@ -273,6 +294,23 @@ export function PageCollaborativeCursor({
           </span>
         )
       )}
+    </>
+  );
+  if (portalHost) return inner;
+  return (
+    <span
+      ref={rootRef}
+      role={resolvedRole}
+      aria-label={resolvedAriaLabel}
+      data-working-cursor-caret="true"
+      data-inline-caret-flag="true"
+      data-cursor-actor-key={resolvedActorKey}
+      data-cursor-state={cursorState}
+      data-working-cursor-actor-kind={actorKind}
+      data-working-cursor-typing={typing ? "true" : undefined}
+      className={rootClassName}
+    >
+      {inner}
     </span>
   );
-}
+});

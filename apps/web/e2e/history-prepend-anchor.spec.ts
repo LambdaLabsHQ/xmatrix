@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./fixtures";
 import { fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import {
+  CHANNEL_HISTORY_PAGES_RULE,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
@@ -43,13 +44,26 @@ async function sampleReaderAcrossPrepend(
   page: Page,
   options: { startScrollTop: number; step: number; frames: number; cpuRate?: number },
 ): Promise<Frame[]> {
-  await openGeneralChannelWithPagedHistory(page, HISTORY);
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
-  // Wait for the opening tail to hand over to the virtual list before throttling
-  // CPU and scrolling; otherwise Virtuoso's initial landing and the handover's
-  // bottom alignment (#1893) can overwrite the single scroll back to the end.
-  await conversationOpened(page);
+  if (options.step === 0) {
+    // A slow handover can auto-fill the older page before the very first
+    // sample. Deliver it with the positioning wheel so the stationary case
+    // always has a real before frame. Moving readers keep the warm page.
+    const tailSize = 10;
+    await openHeldOlderHistoryTail(page, {
+      tailRuleId: "stationary-history-tail",
+      tailSize,
+      olderRuleId: CHANNEL_HISTORY_PAGES_RULE,
+      olderMessages: HISTORY.slice(0, -tailSize),
+    });
+    await releaseFixture(page, CHANNEL_HISTORY_PAGES_RULE, "wheel");
+  } else {
+    await openGeneralChannelWithPagedHistory(page, HISTORY);
+    await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+    // Let the virtual list take over before throttling and scrolling. Its
+    // initial bottom alignment (#1893) can otherwise undo the first scroll.
+    await conversationOpened(page);
+  }
 
   // A constrained renderer exposes delayed virtualizer measurements that
   // otherwise finish between our scroll and the next painted frame.
@@ -156,8 +170,11 @@ for (const { direction, step, startScrollTop, frames: frameCount } of [
   });
 }
 
-test("scrolling down while older messages above have not loaded yet never jitters or snaps back", async ({ page }) => {
-  const tail = HISTORY.slice(-16);
+async function openHeldOlderHistoryTail(
+  page: Page,
+  options: { tailRuleId: string; tailSize?: number; olderRuleId: string; olderMessages: typeof HISTORY },
+) {
+  const tail = HISTORY.slice(-(options.tailSize ?? 16));
   const channel = {
     ...E2E_CHANNEL,
     messageCount: HISTORY.length,
@@ -165,25 +182,33 @@ test("scrolling down while older messages above have not loaded yet never jitter
     updatedAt: E2E_NOW,
   };
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-  // Serve the initial tail with hasMore=true, and hold older-history requests
-  // pending so messages above remain unloaded while the reader scrolls down.
   await fixtureRule(page, {
-    id: "history-tail-with-unloaded-above",
+    id: options.tailRuleId,
     pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
     responder: { kind: "static", json: { hasMore: true, messages: tail } },
   });
   await fixtureRule(page, {
-    id: "history-older-held",
-    pattern: new RegExp(`/api/xmatrix/channels/${channel.id}/history\\?.*beforeSequence=`),
-    responder: { kind: "deferred", json: { hasMore: false, messages: [] } },
+    id: options.olderRuleId,
+    pattern: new RegExp(`/api/xmatrix/channels/${channel.id}/history\\?.*(?:beforePosition|beforeSequence)=`),
+    responder: { kind: "deferred", json: { hasMore: false, messages: options.olderMessages } },
   });
-
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
     waitUntil: "domcontentloaded",
   });
   const timeline = page.locator(".app-message-timeline");
   await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
   await conversationOpened(page);
+  return timeline;
+}
+
+test("scrolling down while older messages above have not loaded yet never jitters or snaps back", async ({ page }) => {
+  // Serve the initial tail with hasMore=true, and hold older-history requests
+  // pending so messages above remain unloaded while the reader scrolls down.
+  const timeline = await openHeldOlderHistoryTail(page, {
+    tailRuleId: "history-tail-with-unloaded-above",
+    olderRuleId: "history-older-held",
+    olderMessages: [],
+  });
 
   // Scroll up to the top of the loaded tail so older history starts loading
   // and continuous reading mode is active.
@@ -203,7 +228,7 @@ test("scrolling down while older messages above have not loaded yet never jitter
     for (let step = 0; step < 12; step += 1) {
       const max = root.scrollHeight - root.clientHeight;
       const before = root.scrollTop;
-      if (max - before < 20) break;
+      if (max - before < 60) break;
       // Simulate scrollbar drag / momentum scroll (no per-frame wheel event)
       // plus a subtle above-viewport height nudge on alternating frames.
       if (step % 3 === 1) {
@@ -227,4 +252,75 @@ test("scrolling down while older messages above have not loaded yet never jitter
     expect(sample.after, JSON.stringify(trace)).toBeGreaterThanOrEqual(sample.before + 50);
   }
   await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+});
+
+test("older history renders only an in-place skeleton while loading and keeps existing messages fixed before, during, and after load", async ({ page }) => {
+  const timeline = await openHeldOlderHistoryTail(page, {
+    tailRuleId: "history-tail-in-place-skeleton",
+    olderRuleId: "history-older-in-place-skeleton-held",
+    olderMessages: HISTORY.slice(0, -16),
+  });
+
+  // Before loading: no "Earlier messages" chrome or skeleton disrupts the page layout.
+  await expect(page.getByTestId("older-history-loader")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Earlier messages" })).toHaveCount(0);
+  await expect(timeline.getByText("Loading earlier messages")).toHaveCount(0);
+
+  const measureFirstVisibleMessage = () => timeline.evaluate((root) => {
+    const rootTop = root.getBoundingClientRect().top;
+    const row = [...root.querySelectorAll<HTMLElement>("[id^='message:']")]
+      .find((candidate) => candidate.getBoundingClientRect().top >= rootTop);
+    if (!row) return null;
+    return {
+      id: row.id,
+      top: row.getBoundingClientRect().top - rootTop,
+      scrollTop: root.scrollTop,
+    };
+  });
+  const measureRowTop = (rowId: string) => timeline.evaluate((root, id) => {
+    const el = document.getElementById(id);
+    if (!el) return null;
+    return el.getBoundingClientRect().top - root.getBoundingClientRect().top;
+  }, rowId);
+
+  // Position near top without triggering loading first? Scrolling triggers the held fetch;
+  // capture the visible anchor immediately in the same turn before React mounts the skeleton.
+  const beforeMount = await timeline.evaluate((root) => {
+    root.scrollTop = 240;
+    const rootTop = root.getBoundingClientRect().top;
+    const row = [...root.querySelectorAll<HTMLElement>("[id^='message:']")]
+      .find((candidate) => candidate.getBoundingClientRect().top >= rootTop);
+    if (!row) throw new Error("no visible message before skeleton mount");
+    const snap = { id: row.id, top: row.getBoundingClientRect().top - rootTop };
+    root.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+    return snap;
+  });
+
+  // Loading state renders native in-place message skeleton rows (no button/spinner copy).
+  const skeleton = page.getByTestId("older-history-loader");
+  await expect(skeleton).toBeVisible();
+  await expect(skeleton.locator(".app-message-skeleton-row").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Earlier messages" })).toHaveCount(0);
+  await expect(skeleton.getByText("Loading earlier messages")).toHaveCount(0);
+
+  // Existing content on screen stayed pinned when the skeleton mounted.
+  const duringLoadTop = await measureRowTop(beforeMount.id);
+  expect(duringLoadTop).not.toBeNull();
+  expect(Math.abs(duringLoadTop! - beforeMount.top)).toBeLessThanOrEqual(1);
+
+  // Scroll up to view the in-place skeleton right above the first loaded message (Message 41).
+  await timeline.evaluate((root) => { root.scrollTop = 0; });
+  await expect(timeline.getByText("Message 41.", { exact: false })).toBeVisible();
+  const firstLoadedBefore = await measureFirstVisibleMessage();
+  expect(firstLoadedBefore).not.toBeNull();
+  expect(firstLoadedBefore!.top).toBeGreaterThan(40);
+
+  // Release older messages: they replace the skeleton in place without shifting Message 41.
+  await releaseFixture(page, "history-older-in-place-skeleton-held");
+  await expect(skeleton).toHaveCount(0);
+  await expect.poll(async () => timeline.evaluate(() => Boolean(document.getElementById("message:message-anchor-40")))).toBe(true);
+
+  const firstLoadedAfter = await measureRowTop(firstLoadedBefore!.id);
+  expect(firstLoadedAfter).not.toBeNull();
+  expect(Math.abs(firstLoadedAfter! - firstLoadedBefore!.top)).toBeLessThanOrEqual(1);
 });

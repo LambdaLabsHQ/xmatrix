@@ -16,7 +16,9 @@ export function capturableUrl(url) {
 
 function clip(value, max) {
   const text = String(value ?? "").replace(/\r\n?/gu, "\n").trim();
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  if (text.length <= max) return text;
+  // A cut through an emoji would leave an unpaired surrogate in message metadata.
+  return text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
 /**
@@ -27,7 +29,7 @@ function clip(value, max) {
 export function pagePassage({ text, title, url, target }) {
   const href = capturableUrl(url);
   if (!href || (target !== "current" && target !== "new")) return null;
-  return { text: clip(text, MAX_TEXT), label: clip(pageTitle(title), MAX_LABEL), href, target };
+  return { text: clip(text, MAX_TEXT), label: pageTitle(title), href, target };
 }
 
 /**
@@ -35,9 +37,11 @@ export function pagePassage({ text, title, url, target }) {
  * put in front of it ("(3) Inbox", "(99+ 封私信 / 1 条消息) 首页 - 知乎").
  */
 export function pageTitle(title) {
-  const line = String(title ?? "").replace(/\s+/gu, " ").trim();
+  if (typeof title !== "string") return "";
+  const line = title.replace(/\s+/gu, " ").trim();
   const bare = line.replace(/^(?:\(\s*\d[^()]{0,40}\)\s*)+/u, "");
-  return bare || line;
+  // Whole-page questions and tab updates use this directly, without pagePassage.
+  return clip(bare || line, MAX_LABEL);
 }
 
 /** A discussion is named by its passage until its first message names it (apps/web selection-discussion.ts). */

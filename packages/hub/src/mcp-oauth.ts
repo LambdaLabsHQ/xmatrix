@@ -1,7 +1,7 @@
 import { oauthProvider } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
-import { appOrigin, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 
 /**
@@ -18,9 +18,14 @@ export const MCP_SCOPES = ["xmatrix:read", "xmatrix:write"] as const;
 
 export const MCP_PATH = "/mcp";
 
-/** The MCP endpoint: the only resource these tokens are for. */
+/** The canonical MCP endpoint resource advertised to clients. */
 export function mcpResource(env: Pick<Env, "HUB_URL">): string {
   return `${hubAuthBaseUrl(env)}${MCP_PATH}`;
+}
+
+/** Every MCP endpoint resource accepted during a Hub domain transition. */
+export function mcpResources(env: Pick<Env, "HUB_URL" | "LEGACY_HUB_URLS">): string[] {
+  return hubAuthOrigins(env).map((origin) => `${origin}${MCP_PATH}`);
 }
 
 const POSTGRES_MODELS: Record<string, string> = {
@@ -114,7 +119,7 @@ export function mcpOAuthPlugins(env: Env): BetterAuthPlugin[] {
     scopes: ["openid", "profile", "email", "offline_access", ...MCP_SCOPES],
     clientRegistrationDefaultScopes: ["openid", "offline_access", "xmatrix:read"],
     clientRegistrationAllowedScopes: ["profile", "email", "xmatrix:write"],
-    validAudiences: [mcpResource(env)],
+    validAudiences: mcpResources(env),
     grantTypes: ["authorization_code", "refresh_token"],
     allowDynamicClientRegistration: true,
     allowUnauthenticatedClientRegistration: true,

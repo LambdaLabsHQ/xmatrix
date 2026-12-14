@@ -9,7 +9,7 @@
  * margin thread shows as its head, and which opens its first message anywhere
  * else; a message's passage shows above the composer until it is sent.
  */
-import { discussionHead, splitDiscussionHead } from "@xmatrix/protocol";
+import { discussionHead, parseShareShortLink, splitDiscussionHead } from "@xmatrix/protocol";
 
 /** Longest passage carried into the new conversation's first message. */
 export const MAX_DISCUSSION_QUOTE_CHARS = 4000;
@@ -57,10 +57,15 @@ export function quotedMessage<T extends { start: number; end: number }>(quote: D
 }
 
 /**
- * A link to a real page of this app (`…/pages?page=<id>`), excluding the Overview
- * board (`page=overview`) which has no margin anchor header above its docked thread.
+ * A link to a real page of this app (`…/pages?page=<id>`, excluding Overview, or a unified
+ * single-segment `/p/<shortId>` / `/p/<slug>-<shortId>` short link).
  */
 const PAGE_LINK = /\/pages\?(?:[^#]*&)?page=(?!overview(?:&|$|#))/u;
+
+function isDiscussionPageHref(href: string): boolean {
+  if (PAGE_LINK.test(href)) return true;
+  return parseShareShortLink(href, { base: "https://xmatrix.page" })?.kind === "page";
+}
 
 /**
  * A message as a page's margin thread or a preview shows it. A page
@@ -70,7 +75,7 @@ const PAGE_LINK = /\/pages\?(?:[^#]*&)?page=(?!overview(?:&|$|#))/u;
  */
 export function foldedDiscussionBody(body: string): string {
   const head = splitDiscussionHead(body);
-  return head && PAGE_LINK.test(head.href) && head.rest.trim() ? head.rest : body;
+  return head && isDiscussionPageHref(head.href) && head.rest.trim() ? head.rest : body;
 }
 
 /** Marks the element holding a message's text; its value is the message id. */

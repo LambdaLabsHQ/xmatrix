@@ -1,4 +1,5 @@
 import type { GmailRoutingJob } from "@xmatrix/db";
+import { genericConnectorEventCard } from "@xmatrix/protocol";
 import type { Env } from "../types";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import { connectorEventArrived } from "../outside-events";
@@ -40,7 +41,19 @@ async function post(env: Env, job: GmailRoutingJob, event: ConnectorEvent, featu
   return targets;
 }
 function notice(job: GmailRoutingJob, eventId: string, body: string): ConnectorEvent {
-  return { eventId, sourceRef: `gmail:${job.selection.address}`, feature: "notice", summary: body, body };
+  return {
+    eventId,
+    sourceRef: `gmail:${job.selection.address}`,
+    feature: "notice",
+    summary: body,
+    body,
+    card: genericConnectorEventCard({
+      providerId: "gmail",
+      providerLabel: `Gmail · ${job.selection.address}`,
+      feature: "notice",
+      title: body,
+    }),
+  };
 }
 /** One message per new mail and Channel: the notification, carrying the connector's own read as its private result. */
 async function deliver(env: Env, job: GmailRoutingJob, id: string, read: { credentials: Readonly<Record<string, string>>; mailbox: GmailMailbox }) {
@@ -67,8 +80,21 @@ async function deliver(env: Env, job: GmailRoutingJob, id: string, read: { crede
   if (privateRead !== undefined) await Promise.all(targets.map(route => writeConnectorPrivateResult(env, { channelId: route.channelId,
     spaceId: job.spaceId, ownerUserId: job.userId, messageId: connectorEventMessageId("gmail", eventId, route.channelId), detail: privateRead })));
   const body = `A new Gmail message is available in ${job.selection.address}. Read it with @gmail:read:${id}.`;
-  const event = { eventId, sourceRef, feature,
-    summary: "A new Gmail message is available", body: autoRead && "unread" in autoRead ? `${body} ${autoRead.unread}` : body };
+  const finalBody = autoRead && "unread" in autoRead ? `${body} ${autoRead.unread}` : body;
+  const event: ConnectorEvent = {
+    eventId,
+    sourceRef,
+    feature,
+    summary: "A new Gmail message is available",
+    body: finalBody,
+    card: genericConnectorEventCard({
+      providerId: "gmail",
+      providerLabel: `Gmail · ${job.selection.address}`,
+      feature,
+      title: "New message",
+      details: [autoRead && "unread" in autoRead ? autoRead.unread : `Message ID: ${id}`],
+    }),
+  };
   await post(env, job, event, feature, targets, privateRead === undefined ? undefined : { xmatrixPrivateConnectorResultOwner: job.userId });
   if (!await repository.current(job)) throw new ProviderRequestError(409,"Mailbox access changed");
   await connectorEventArrived(env, {

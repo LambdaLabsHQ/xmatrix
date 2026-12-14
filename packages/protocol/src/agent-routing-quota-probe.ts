@@ -46,6 +46,10 @@ export interface RoutingQuotaProbeRequest {
    * grant on that machine (Cursor) has none. A daemon that predates it ignores
    * the field and reports `configuration_unavailable`. */
   accessGrants?: true;
+  /** Accepts `quotaAccount.resetCredits` (earned reset credits count and
+   * earliest expiry). Only with `quotaAccount`. A daemon that predates it
+   * ignores the field. */
+  resetCredits?: true;
 }
 
 export interface RoutingQuotaProbeWindow {
@@ -315,29 +319,40 @@ function routingQuotaWindowLength(label: string | undefined): number {
 }
 
 /**
- * How fast an account may spend against its provider's pace: each account
- * window's remaining share divided by the share of that window still to run
- * before it resets. At 1 the window is spent exactly by its reset; above 1
- * what is left is lost at the reset unless it is used, so it is the cheaper
- * quota to spend; below 1 it runs out first. Every window caps spending, so
- * the tightest one counts. A window with no known length or reset counts its
- * remaining share alone. Scoped windows constrain single models, not the
- * account, and are not read here.
+ * How fast an account (or a specific model's quota scopes, when `options.scopes`
+ * is given) may spend against its provider's pace: each applicable window's
+ * remaining share divided by the share of that window still to run before it
+ * resets. At 1 the window is spent exactly by its reset; above 1 what is left
+ * is lost at the reset unless it is used, so it is the cheaper quota to spend;
+ * below 1 it runs out first. Every window caps spending, so the tightest one
+ * counts. A window with no known length or reset counts its remaining share
+ * alone. Without `options.scopes`, scoped windows constrain single models, not
+ * the account, and are ignored; with `options.scopes`, scoped windows matching
+ * one of those scopes are paced alongside account windows.
  *
- * `remainingPercent` is the provider's verdict on the whole account: none left
- * is no pace, and an account served past its windows (credits) keeps that
- * small share instead of the windows' zero.
+ * `remainingPercent` is the provider's verdict on the whole account (or the
+ * targeted model's scoped reading): none left is no pace, and an account
+ * served past its windows (credits) keeps that small share instead of the
+ * windows' zero.
  */
-export function routingQuotaPace(quota: { remainingPercent: number; windows?: readonly RoutingQuotaWindow[] },
-  now: number): number {
+export function routingQuotaPace(
+  quota: { remainingPercent: number; windows?: readonly RoutingQuotaWindow[] },
+  now: number,
+  options?: { scopes?: readonly string[] },
+): number {
   if (!(quota.remainingPercent > 0)) return 0;
-  const paces = currentRoutingQuotaWindows(quota.windows ?? [], now).filter(window => !window.scope).map(window => {
-    const remaining = (100 - window.usedPercent) / 100;
-    const reset = window.resetAt ? Date.parse(window.resetAt) : NaN;
-    const length = routingQuotaWindowLength(window.label);
-    if (!Number.isFinite(reset) || !Number.isFinite(length)) return remaining;
-    return remaining / Math.min(1, (reset - now) / length);
-  });
+  const allowedScopes = options?.scopes?.length
+    ? new Set(options.scopes.map(scope => scope.trim().toLowerCase()).filter(Boolean))
+    : undefined;
+  const paces = currentRoutingQuotaWindows(quota.windows ?? [], now)
+    .filter(window => !window.scope || (allowedScopes !== undefined && allowedScopes.has(window.scope.trim().toLowerCase())))
+    .map(window => {
+      const remaining = (100 - window.usedPercent) / 100;
+      const reset = window.resetAt ? Date.parse(window.resetAt) : NaN;
+      const length = routingQuotaWindowLength(window.label);
+      if (!Number.isFinite(reset) || !Number.isFinite(length)) return remaining;
+      return remaining / Math.min(1, (reset - now) / length);
+    });
   const windowsPace = paces.length ? Math.min(...paces) : undefined;
   return windowsPace === undefined || windowsPace === 0 ? quota.remainingPercent / 100 : windowsPace;
 }
@@ -385,9 +400,12 @@ function target(row: Record<string, unknown>): RoutingQuotaProbeTarget {
 
 export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbeRequest {
   const row = record(value, ["requestId", "connectionEpoch", "targets", "windowLabels", "quotaAccount", "fresh",
-    "accountBalance", "scopedQuotaUsages", "accessGrants"], "issued_request");
+    "accountBalance", "scopedQuotaUsages", "accessGrants", "resetCredits"], "issued_request");
   if (row.accountBalance !== undefined && (row.accountBalance !== true || row.quotaAccount !== true)) {
     throw new Error("Invalid quota probe balance request");
+  }
+  if (row.resetCredits !== undefined && (row.resetCredits !== true || row.quotaAccount !== true)) {
+    throw new Error("Invalid quota probe reset credits request");
   }
   if (row.windowLabels !== undefined && row.windowLabels !== true) throw new Error("Invalid quota probe window labels");
   if (row.quotaAccount !== undefined && row.quotaAccount !== true) throw new Error("Invalid quota probe account request");
@@ -411,7 +429,8 @@ export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbe
     ...(row.fresh === true ? { fresh: true as const } : {}),
     ...(row.accountBalance === true ? { accountBalance: true as const } : {}),
     ...(row.scopedQuotaUsages === true ? { scopedQuotaUsages: true as const } : {}),
-    ...(row.accessGrants === true ? { accessGrants: true as const } : {}) };
+    ...(row.accessGrants === true ? { accessGrants: true as const } : {}),
+    ...(row.resetCredits === true ? { resetCredits: true as const } : {}) };
 }
 
 /** Windows of one probe result: account windows, or (`scoped`) windows that
@@ -485,7 +504,7 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     }
     const quotaObservedAt = observed < parsedObserved ? new Date(observed).toISOString() : rawQuotaObservedAt;
     const quotaAccount = result.quotaAccount === undefined ? undefined
-      : quotaProbeAccount(result.quotaAccount, request.accountBalance === true);
+      : quotaProbeAccount(result.quotaAccount, request.accountBalance === true, request.resetCredits === true);
     const quotaUsages = result.quotaUsages === undefined ? []
       : probeWindows(result.quotaUsages, request.windowLabels === true, false);
     const scopedQuotaUsages = result.scopedQuotaUsages === undefined ? undefined
@@ -504,8 +523,8 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
   return { requestId: request.requestId, connectionEpoch: request.connectionEpoch, results };
 }
 
-function quotaProbeAccount(value: unknown, money: boolean): LlmQuotaAccount | undefined {
-  const row = record(value, ["allowed", "credits"], "account");
+function quotaProbeAccount(value: unknown, money: boolean, resetCredits: boolean): LlmQuotaAccount | undefined {
+  const row = record(value, resetCredits ? ["allowed", "credits", "resetCredits"] : ["allowed", "credits"], "account");
   if (row.allowed !== undefined && typeof row.allowed !== "boolean") {
     throw new QuotaProbeValidationError("account", "Invalid quota probe account");
   }
@@ -515,6 +534,19 @@ function quotaProbeAccount(value: unknown, money: boolean): LlmQuotaAccount | un
         (credits.balance !== undefined && (typeof credits.balance !== "number" || !Number.isFinite(credits.balance) ||
         credits.balance < 0)) || (credits.unlimited !== undefined && typeof credits.unlimited !== "boolean")) {
       throw new QuotaProbeValidationError("credits", "Invalid quota probe credits");
+    }
+  }
+  if (row.resetCredits !== undefined) {
+    const reset = record(row.resetCredits, ["availableCount", "nextExpiresAt"], "account");
+    if (typeof reset.availableCount !== "number" || !Number.isSafeInteger(reset.availableCount) ||
+        reset.availableCount < 0) {
+      throw new QuotaProbeValidationError("account", "Invalid quota probe reset credits");
+    }
+    if (reset.nextExpiresAt !== undefined) {
+      const expiresAt = text(reset.nextExpiresAt, 40, "account");
+      if (!Number.isFinite(Date.parse(expiresAt))) {
+        throw new QuotaProbeValidationError("account", "Invalid quota probe reset credits expiration");
+      }
     }
   }
   return parseLlmQuotaAccount(row);

@@ -9,15 +9,15 @@ export { durableObjectResetForCodeUpdate };
 /**
  * A Durable Object call that failed because the object was moving, not
  * because the request was wrong: the Hub deployed and reset it, its
- * connection dropped (or its instance was replaced under the stub), or it
- * was briefly overloaded. The runtime marks the
- * first two `retryable`; the messages are matched too because an error that
- * crossed another object loses its properties. Cloudflare's unflagged
- * `internal error; reference = …` is the same platform blip on HTTP DO
- * stubs (HUB-FH) as on socket upgrades (HUB-FC).
+ * connection dropped (or its instance was replaced under the stub), its
+ * storage had a transient platform reset (HUB-EF), or it was briefly
+ * overloaded. The runtime marks the first two `retryable`; the messages are
+ * matched too because an error that crossed another object loses its
+ * properties. Cloudflare's unflagged `internal error; reference = …` is the
+ * same platform blip on HTTP DO stubs (HUB-FH) as on socket upgrades (HUB-FC).
  */
 const TRANSIENT_DURABLE_OBJECT_MESSAGE =
-  /Network connection lost|Durable Object is overloaded|this Durable Object instance is no longer active/u;
+  /Network connection lost|Durable Object is overloaded|this Durable Object instance is no longer active|Internal error in Durable Object storage caused object to be reset/u;
 
 export function transientDurableObjectFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;

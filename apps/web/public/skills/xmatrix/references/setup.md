@@ -25,11 +25,11 @@ as `xmatrix codex`, `xmatrix claude`, or `xmatrix aider` when that is the goal.
 Use official installers unless the human supplied and approved another deployment:
 
 ```sh
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 Explain that installation also sets up the daemon login service for chat-launched

@@ -3,7 +3,7 @@ import { AGENT_NAME_PATTERN, AGENT_NAME_SOURCE, isAutoHandoffSuccessor, parseHan
 import { isConditionSummonText, parseConditionSummon, parseLaunchConditions,
   type AutoLaunchCondition, type AutoLaunchTags } from "./agent-auto-mention.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
-import { filterOperationalMentions } from "./operational-mention-context.js";
+import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 
 export interface RebornInstanceMention {
   /** Original `@`-less target text including `:<ordinal>:reborn`. */
@@ -52,7 +52,10 @@ export function parseRebornInstanceMentions(body: string): RebornInstanceMention
     });
 }
 
-export function parseHandoffInstanceMentions(body: string): HandoffInstanceMention[] {
+export function parseHandoffInstanceMentions(
+  body: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): HandoffInstanceMention[] {
   if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
   type Candidate = { start: number; sourceAgentName: string; channelInstanceId: number; successorStart: number; headEnd?: number };
   const byStart = new Map<number, Candidate>();
@@ -102,5 +105,5 @@ export function parseHandoffInstanceMentions(body: string): HandoffInstanceMenti
       ...(error ? { error } : {}) });
     consumedUntil = parsed.end;
   }
-  return filterOperationalMentions(body, mentions);
+  return filterOperationalMentions(body, mentions, excludedRanges);
 }

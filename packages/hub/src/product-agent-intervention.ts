@@ -65,7 +65,7 @@ export interface ProductAgentInterventionPort {
    * stop waking (docs/instance-sleep.md §4). `mention` selects one
    * `name:ordinal`; without it every resting Instance not in `exclude` stops.
    */
-  stopResting?(channelId: string, target: { mention?: string; exclude: readonly string[] }):
+  stopResting?(channelId: string, target: { mention?: string; instanceId?: string; exclude: readonly string[] }):
     Promise<Array<{ instanceId: string; mentionTarget: string }>>;
 }
 

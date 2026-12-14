@@ -1,13 +1,22 @@
 import handler from "./.open-next/worker.js";
 import {
+  tryProxyEdgeHubRequest,
+  tryServeEdgeClientCompatibility,
+  tryServeFastNativeSession,
+} from "./edge-hub-proxy.mjs";
+import {
   buildConditionalHtmlResponse,
   finalizeAndCachePublicShareResponse,
   isPlainHtmlNavigation,
   matchPublicShareCacheTarget,
   tryServeRevalidatedPublicShare,
 } from "./public-share-cache.mjs";
-import { serveReleaseAssetFromWorker } from "./release-download.mjs";
-import { siteOriginRedirect } from "./site-host.mjs";
+import {
+  isReleaseDownloadHost,
+  releaseDownloadNotFoundResponse,
+  serveReleaseAssetFromWorker,
+} from "./release-download.mjs";
+import { legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
 
 const CANONICAL_APP_SHELL_RE =
@@ -79,8 +88,20 @@ export default {
       url.protocol = "https:";
       return Response.redirect(url.href, 308);
     }
+    if (isReleaseDownloadHost(url, env)) {
+      const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
+      return releaseAsset ?? releaseDownloadNotFoundResponse();
+    }
+    const legacySwCleanup = legacyPushServiceWorkerCleanup(url, env);
+    if (legacySwCleanup) return legacySwCleanup;
     const toApp = siteOriginRedirect(url, env);
     if (toApp) return toApp;
+    const edgeHubResponse = await tryProxyEdgeHubRequest(request, url, env);
+    if (edgeHubResponse) return withFixedContentLength(request, edgeHubResponse, ctx);
+    const fastNativeSession = tryServeFastNativeSession(request, url);
+    if (fastNativeSession) return fastNativeSession;
+    const edgeCompat = await tryServeEdgeClientCompatibility(request, url, env);
+    if (edgeCompat) return edgeCompat;
     if (url.pathname === "/api/web-build" && (request.method === "GET" || request.method === "HEAD")) {
       const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
       const version = typeof env?.XMATRIX_RELEASE_VERSION === "string" ? env.XMATRIX_RELEASE_VERSION.trim() : "";

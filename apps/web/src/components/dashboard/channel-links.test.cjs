@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  absoluteChannelDocumentUrl,
   absoluteChannelUrl,
   channelAppPath,
   exactChannelIdFromRouteKey,
@@ -10,6 +11,7 @@ const {
   resolveChannelRouteKey,
   resolveSpaceRouteKey,
   routeChannelTarget,
+  syncChannelShareSnapshot,
 } = require("./channel-links.ts");
 
 const spaces = [
@@ -39,10 +41,43 @@ test("channelAppPath generates canonical app channel paths with encoded route ke
   assert.equal(exactChannelIdFromRouteKey(pathValue.split("/").at(-1)), channel.id);
 });
 
-test("absoluteChannelUrl uses the current origin and canonical channel path", () => {
+test("absoluteChannelUrl uses the current origin and canonical channel path when publicId is absent, and unified /f/<publicId> when present", () => {
   assert.equal(
     absoluteChannelUrl(channel, spaces, "https://xmatrix.example"),
     `https://xmatrix.example${channelAppPath(channel, spaces)}`
+  );
+  const withShortId = { ...channel, publicId: "a1b2c3d4e5f6", publicSlug: "secret-launch" };
+  assert.equal(
+    absoluteChannelUrl(withShortId, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/a1b2c3d4e5f6"
+  );
+  assert.equal(
+    absoluteChannelDocumentUrl(
+      withShortId,
+      spaces,
+      { kind: "section", slug: "rollout", occurrence: 1 },
+      "https://xmatrix.page",
+    ),
+    "https://xmatrix.page/f/a1b2c3d4e5f6#section:rollout~2"
+  );
+  const publishedOpen = { ...withShortId, mode: "open", published: true };
+  assert.equal(
+    absoluteChannelUrl(publishedOpen, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/secret-launch-a1b2c3d4e5f6"
+  );
+  assert.equal(
+    absoluteChannelDocumentUrl(
+      publishedOpen,
+      spaces,
+      { kind: "block", blockId: "p4" },
+      "https://xmatrix.page",
+    ),
+    "https://xmatrix.page/f/secret-launch-a1b2c3d4e5f6#doc:p4"
+  );
+  // Closed channel never emits slug even if published flag is stale.
+  assert.equal(
+    absoluteChannelUrl({ ...publishedOpen, mode: "closed" }, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/a1b2c3d4e5f6"
   );
 });
 
@@ -125,6 +160,29 @@ test("external web links are not classified as internal channel links", () => {
     ),
     null
   );
+  // Paired .sh <-> .page cutover aliases navigate in-place within the same release channel,
+  // while cross-channel origins (beta <-> stable) stay excluded.
+  assert.deepEqual(
+    parseInternalChannelLink(
+      "https://xmatrix.sh/app/space/channels/channel--abc",
+      "https://xmatrix.page/app"
+    ),
+    { spaceKey: "space", channelKey: "channel--abc", messageId: undefined }
+  );
+  assert.deepEqual(
+    parseInternalChannelLink(
+      "https://beta.xmatrix.sh/app?channel=ch-1",
+      "https://beta.xmatrix.page/app"
+    ),
+    { spaceKey: null, channelKey: "ch-1", messageId: undefined }
+  );
+  assert.equal(
+    parseInternalChannelLink(
+      "https://beta.xmatrix.sh/app?channel=ch-1",
+      "https://xmatrix.page/app"
+    ),
+    null
+  );
 });
 
 test("a route's channel key names a channel by its id, and only a legacy key is a route token", () => {
@@ -152,4 +210,62 @@ test("the short /channels/<id> address an Agent writes opens in the app, not in 
   // The channel list itself and other sites stay out.
   assert.equal(parseInternalChannelLink("/channels", "https://xmatrix.example/app"), null);
   assert.equal(parseInternalChannelLink(`https://example.com/channels/${id}`, "https://xmatrix.example/app"), null);
+});
+
+test("unified /f/<seg> short links on allowed share origins resolve in-app with anchors and publicId cache hits", () => {
+  const withPublicId = { ...channel, publicId: "a1b2c3d4e5f6" };
+  // Beta app intercepts prod share-site short links in-app without leaving Beta.
+  assert.deepEqual(
+    parseInternalChannelLink("https://xmatrix.page/f/launch-a1b2c3d4e5f6#doc:m1", "https://beta.xmatrix.sh/app"),
+    {
+      spaceKey: null,
+      channelKey: "",
+      publicId: "a1b2c3d4e5f6",
+      documentAddress: { kind: "block", blockId: "m1" },
+      messageId: "m1",
+    },
+  );
+  assert.deepEqual(
+    parseInternalChannelLink("https://beta.xmatrix.page/f/a1b2c3d4e5f6#section:rollout~2", "https://beta.xmatrix.sh/app"),
+    {
+      spaceKey: null,
+      channelKey: "",
+      publicId: "a1b2c3d4e5f6",
+      documentAddress: { kind: "section", slug: "rollout", occurrence: 1 },
+      messageId: undefined,
+    },
+  );
+  assert.equal(resolveChannelRouteKey([withPublicId], "a1b2c3d4e5f6", null)?.id, channel.id);
+  // Untrusted external origins are never intercepted.
+  assert.equal(
+    parseInternalChannelLink("https://evil.example/f/a1b2c3d4e5f6", "https://xmatrix.sh/app"),
+    null,
+  );
+});
+
+test("channel share overlay applies to the pre-refresh snapshot and yields as soon as a newer catalog snapshot arrives", () => {
+  const base = {
+    ...channel,
+    id: "channel:overlay-test",
+    version: 1,
+    mode: "open",
+    publicId: "abcd1234efgh",
+    publicSlug: "launch-plan",
+    published: true,
+  };
+  syncChannelShareSnapshot(base, {
+    publicId: "abcd1234efgh",
+    publicSlug: "roadmap",
+    published: true,
+    mode: "open",
+  });
+  assert.equal(absoluteChannelUrl(base, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/roadmap-abcd1234efgh");
+  // Newer catalog snapshot revoking publication immediately supersedes the stale overlay.
+  const revoked = { ...base, version: 2, published: false };
+  assert.equal(absoluteChannelUrl(revoked, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/abcd1234efgh");
+  // Newer catalog snapshot setting a new slug or empty bare lock takes effect cleanly.
+  const renamed = { ...base, version: 3, publicSlug: "final-plan", published: true };
+  assert.equal(absoluteChannelUrl(renamed, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/final-plan-abcd1234efgh");
+  const bareLocked = { ...base, version: 4, publicSlug: "", published: true };
+  assert.equal(absoluteChannelUrl(bareLocked, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/abcd1234efgh");
 });

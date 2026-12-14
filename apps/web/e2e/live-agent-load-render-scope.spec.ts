@@ -1,6 +1,6 @@
 import { installRenderCounter } from "./render-counts";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequests, openChannelDetails } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, openChannelDetails } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -56,6 +56,119 @@ for (const delivery of ["cards", "digest"] as const) test(`Agents in other conve
   expect(counts.navRows).toBeLessThanOrEqual(reports * 2);
 });
 
+test("select all from an unchanged block includes a reply received since it mounted", async ({ page }) => {
+  await installRenderCounter(page);
+  const send = await openWorkingAgentsSpace(page, space, messages, "Load row 40:");
+  await conversationOpened(page);
+  await page.evaluate(() => {
+    (window as unknown as { __renderCounts: { counting: boolean } }).__renderCounts.counting = true;
+  });
+  const last = messages.at(-1)!;
+  const reply = { ...last, sequence: 41, messageId: "new-reply", body: "Reply after mount", sentAt: new Date().toISOString() };
+  send({ type: "channel_message_received", message: reply });
+  await expect(page.locator('[id="message:new-reply"]')).toBeVisible();
+  const rendered = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number } }).__renderCounts.messageRows);
+  expect(rendered).toBe(1);
+
+  await page.locator(`[id="message:${last.messageId}"] .rich-message`).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator('[id="message:new-reply"][data-flow-all-selected="true"]')).toBeVisible();
+  const copied = await page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    window.dispatchEvent(new ClipboardEvent("copy", { clipboardData, cancelable: true }));
+    return clipboardData.getData("text/plain");
+  });
+  expect(copied).toBe([...messages, reply].map(row => row.body).join("\n\n"));
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-flow-all-selected]")).toHaveCount(0);
+});
+
+test("background messages and Hub read acknowledgements keep open Flow rows isolated", async ({ page }) => {
+  await installRenderCounter(page);
+  const last = messages.at(-1)!;
+  const send = await openWorkingAgentsSpace(page, space, messages, "Load row 40:", {
+    fixtures: async () => {
+      await fixtureJson(page, "channel-read", "**/api/xmatrix/channels/*/read", {
+        readSequence: last.sequence,
+      });
+    },
+  });
+  await conversationOpened(page);
+  await page.waitForTimeout(300);
+
+  await page.evaluate(() => {
+    const counts = (window as unknown as {
+      __renderCounts: { navRows: number; messageRows: number; workspaceViews: number; commits: number; counting: boolean };
+    }).__renderCounts;
+    counts.navRows = 0;
+    counts.messageRows = 0;
+    counts.workspaceViews = 0;
+    counts.commits = 0;
+    counts.counting = true;
+  });
+
+  // 1. Background messages across other Flows must not re-render open Flow rows.
+  const baseMs = Date.now();
+  for (let index = 1; index <= 20; index += 1) {
+    const channelId = space.channelId(index);
+    const agent = space.agents[index % space.agents.length];
+    send({
+      type: "channel_message_received",
+      message: {
+        ...messages[0],
+        channelId,
+        messageId: `bg-msg-${index}`,
+        sequence: 2,
+        body: `Background update ${index}`,
+        sentAt: new Date(baseMs + index * 20).toISOString(),
+        from: {
+          kind: "agent",
+          identityId: agent.id,
+          userId: agent.userId,
+          label: agent.name,
+          email: agent.email,
+        },
+      },
+    });
+  }
+  await page.waitForTimeout(700);
+  const afterBackground = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number; navRows: number } }).__renderCounts);
+  expect(afterBackground.messageRows).toBe(0);
+
+  // 2. Open-Flow replies acknowledged with a real `readSequence` render each new row once.
+  const openReplies = 5;
+  for (let step = 1; step <= openReplies; step += 1) {
+    const nextSequence = last.sequence + step;
+    await fixtureJson(page, "channel-read", "**/api/xmatrix/channels/*/read", {
+      readSequence: nextSequence,
+    });
+    send({
+      type: "channel_message_received",
+      message: {
+        ...last,
+        sequence: nextSequence,
+        messageId: `open-read-ack-${step}`,
+        body: `Open reply ${step}`,
+        sentAt: new Date(baseMs + 2000 + step * 150).toISOString(),
+      },
+    });
+    await expect(page.locator(`[id="message:open-read-ack-${step}"]`)).toBeVisible();
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(async () => {
+    const bodies = await fixtureRequestBodies(page, "channel-read");
+    return bodies.flatMap((body) => (typeof body.sequence === "number" ? [body.sequence] : [])).at(-1) ?? 0;
+  }).toBe(last.sequence + openReplies);
+  await page.waitForTimeout(300);
+
+  const afterOpen = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number; workspaceViews: number } }).__renderCounts);
+  expect(afterOpen.messageRows).toBe(openReplies);
+});
+
 test("current-Channel activity leaves Markdown alone and opens the latest owned trace from the Agents rail", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const current = workingAgentsSpace(1, "current", { intent: "Verify current work" });
@@ -109,17 +222,30 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
     (window as unknown as { __renderCounts: { workDocks: number; workAvatars: number } }).__renderCounts);
   expect(taskCounts.workDocks).toBeGreaterThan(0);
   expect(taskCounts.workAvatars).toBeGreaterThan(0);
-  // Channel details toggle stays an icon-only button without an unexplained online/total fraction.
+  // Desktop ChannelHeader no longer renders a Channel details drawer toggle button.
   const header = page.locator(".app-main .app-panel-header").first();
-  await expect(header.getByTitle("Channel details", { exact: true })).toHaveText("");
+  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
   send({ type: "instance_records", records: [{ ...agent.instances[0], agentName: agent.name,
     registration: FIXTURE_AGENT_REGISTRATION, status: "offline", revision: { version: 2, sequence: 0 } }] });
   const row40 = page.locator('[id="message:current-message-40"]');
   await row40.getByText("Current row 40:").click({ button: "right" });
   const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
   await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
+  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  // A second right-click on the already-focused resting block still opens the menu
+  // and leaves immediate Shift+Tab -> Tab keyboard promotion working.
+  await row40.getByText("Current row 40:").click({ button: "right" });
+  await expect(page.getByTestId("block-context-menu")).toBeVisible();
+  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(row40.locator('[data-live-block-resting="true"]')).toHaveCount(0);
+  await expect(row40.locator('.ProseMirror[contenteditable="true"]')).toBeVisible();
+  await page.keyboard.press("Escape");
   // Presence-discovered cards remain searchable while the shell uses its
   // stable catalog snapshot and the Hub sends an empty agent_list.
   await page.keyboard.press("Control+f");

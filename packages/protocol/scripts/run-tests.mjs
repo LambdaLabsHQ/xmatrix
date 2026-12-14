@@ -6,8 +6,11 @@ import process from "node:process";
 import { run } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
+
 const scriptPath = fileURLToPath(import.meta.url);
 const packageRoot = path.resolve(path.dirname(scriptPath), "..");
+const repositoryRoot = path.resolve(packageRoot, "../..");
 const testDirectory = path.join(packageRoot, "test");
 
 // Tests that patch global state (console/Sentry) stay in isolated processes.
@@ -84,9 +87,28 @@ async function main() {
 
   const startedAt = Date.now();
   const allFiles = discoverTestFiles(args);
+  const cachePlan = args.length === 0
+    ? partitionCachedTests({
+        rootDir: repositoryRoot,
+        scope: "protocol-unit",
+        files: allFiles.map((file) => path.relative(repositoryRoot, file).replaceAll("\\", "/")),
+        extraFiles: ["packages/protocol/scripts/run-tests.mjs"],
+      })
+    : { enabled: false, cachedFiles: [], uncachedFiles: [], recordPassed() {} };
+  const activeFiles = cachePlan.enabled
+    ? cachePlan.uncachedFiles.map((file) => path.resolve(repositoryRoot, file))
+    : allFiles;
+  if (cachePlan.enabled) {
+    console.log(
+      `[protocol-tests] content cache: ${cachePlan.cachedFiles.length}/${allFiles.length} unchanged, `
+        + `${activeFiles.length} to run`,
+    );
+    if (activeFiles.length === 0) return;
+  }
+
   const isolated = [];
   const batchable = [];
-  for (const file of allFiles) {
+  for (const file of activeFiles) {
     if (ISOLATED_TEST_FILES.has(path.basename(file))) isolated.push(file);
     else batchable.push(file);
   }
@@ -125,10 +147,11 @@ async function main() {
   }
   const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
   console.log(
-    `[protocol-tests] ${allFiles.length} files (${buckets.length} shared workers + ${isolated.length} isolated) `
+    `[protocol-tests] ${activeFiles.length} files (${buckets.filter((bucket) => bucket.length > 0).length} shared workers + ${isolated.length} isolated) `
       + `${hasFailure ? "FAILED" : "PASSED"} in ${seconds}s`,
   );
   if (hasFailure) process.exit(1);
+  cachePlan.recordPassed();
 }
 
 await main();

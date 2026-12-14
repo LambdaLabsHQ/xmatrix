@@ -42,7 +42,7 @@ test("the extension's pages run only packaged scripts and ask only the Hub, and 
   assert.deepEqual(policy.get("script-src"), ["'self'"]);
   assert.deepEqual(policy.get("default-src"), ["'self'"]);
   assert.deepEqual(policy.get("connect-src"), ["'self'", "https://xmatrix-hub.xmatrix.sh", "wss://xmatrix-hub.xmatrix.sh"]);
-  assert.deepEqual(policy.get("img-src"), ["'self'", "data:", "blob:", "https://xmatrix-hub.xmatrix.sh", "https://xmatrix.sh", "https://xmatrix.page"]);
+  assert.deepEqual(policy.get("img-src"), ["'self'", "data:", "blob:", "https://xmatrix-hub.xmatrix.sh", "https://xmatrix.page", "https://xmatrix.sh"]);
   assert.deepEqual(directives("http://localhost:8787").get("connect-src"), ["'self'", "http://localhost:8787", "ws://localhost:8787"]);
 });
 
@@ -58,5 +58,16 @@ test("a source label drops the unread counts sites put before their title", () =
   assert.equal(pageTitle("(Draft) RFC"), "(Draft) RFC");
   assert.equal(pageTitle("(12)"), "(12)");
   assert.equal(pagePassage({ text: "", title: "(5) Home / X", url: "https://x.com/home", target: "new" }).label, "Home / X");
+});
+
+test("a whole tab and a selected passage share a bounded title without breaking an emoji", () => {
+  assert.equal(pageTitle({}), "");
+  assert.equal(pagePassage({ url: "https://example.test/", target: "new" }).href, "https://example.test/");
+  const exact = "文".repeat(300);
+  assert.equal(pageTitle(exact), exact);
+  const prefix = "文".repeat(298);
+  const title = `(42) ${prefix}📷 and more`;
+  assert.equal(pageTitle(title), prefix + "…");
+  assert.equal(pagePassage({ title, url: "https://example.test/", target: "new" }).label, pageTitle(title));
 });
 

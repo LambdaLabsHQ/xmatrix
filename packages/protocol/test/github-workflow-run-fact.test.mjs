@@ -218,3 +218,46 @@ test("GitHubPullRequestStatusFact round-trips pendingReviews and formats blockin
   assert.equal(githubPullRequestStatusLabel(settled), "已合并");
   assert.doesNotMatch(formatGitHubPullRequestStatusBody(settled), /\[待定\]/u);
 });
+
+test("startedAt timestamps round-trip on workflow run entries and PR latestCi and drop malformed values", () => {
+  const wfFact = {
+    kind: "group",
+    repository: "LambdaLabsHQ/xmatrix",
+    commitSha: "fbefdcd",
+    state: "running",
+    runs: [
+      {
+        runId: 6003,
+        name: "Production Release train from fbefdcd",
+        number: 6003,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/6003",
+        status: "running",
+        startedAt: "2026-12-12T20:58:12Z",
+      },
+    ],
+  };
+  assert.deepEqual(githubWorkflowRunFactOf({ [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: wfFact }), wfFact);
+
+  const wfBadStartedAt = {
+    ...wfFact,
+    runs: [{ ...wfFact.runs[0], startedAt: "not-a-timestamp" }],
+  };
+  const parsedWf = githubWorkflowRunFactOf({ [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: wfBadStartedAt });
+  assert.equal(parsedWf?.kind, "group");
+  assert.equal("startedAt" in parsedWf.runs[0], false);
+
+  const prFact = {
+    repository: "LambdaLabsHQ/xmatrix",
+    number: 3215,
+    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/3215",
+    event: "status",
+    state: "ci_running",
+    latestCi: { sha: "fbefdcd", state: "running", startedAt: "2026-12-12T20:59:00Z" },
+  };
+  assert.deepEqual(githubPullRequestFactOf({ [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: prFact }), prFact);
+
+  const prBadStartedAt = { ...prFact, latestCi: { ...prFact.latestCi, startedAt: "invalid" } };
+  const parsedPr = githubPullRequestFactOf({ [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: prBadStartedAt });
+  assert.equal(parsedPr?.event, "status");
+  assert.equal("startedAt" in parsedPr.latestCi, false);
+});

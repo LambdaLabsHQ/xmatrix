@@ -182,8 +182,9 @@ test("Hub deploy gate changes run both contract checks and the required Hub suit
     "scripts/hub-deploy-source-guard.mjs",
     "scripts/hub-deploy-source-guard.test.mjs",
     "scripts/hub-postdeploy-smoke.mjs",
-    "scripts/hub-postdeploy-smoke.test.mjs"]) {
-     assert.deepEqual(affectedPartitions([file]), file.endsWith("server-release.yml")
+    "scripts/hub-postdeploy-smoke.test.mjs",
+    "scripts/test-content-cache.mjs"]) {
+     assert.deepEqual(affectedPartitions([file]), file.endsWith("server-release.yml") || file === "scripts/test-content-cache.mjs"
       ? ["node-checks", "web", "web-browser", "hub", "duplicates"] : ["node-checks", "hub", "duplicates"], file);
    }
 });

@@ -284,7 +284,8 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
       () => flushPayloads.some((p) => p.reason === "pause" && p.notifyAgents === true),
       { timeout: 8_000 },
     ).toBe(true);
-    expect(flushPayloads[0]).toEqual({ notifyAgents: true, reason: "pause" });
+    expect(flushPayloads.find((p) => p.reason === "pause" && p.notifyAgents === true))
+      .toMatchObject({ notifyAgents: true, reason: "pause" });
     const patchRecords = await fixtureRequestRecords(page, "d2-block-1-patch-spy");
     expect(patchRecords.length, "active CRDT flush must never issue a duplicate HTTP PATCH").toBe(0);
 
@@ -361,14 +362,15 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     const noopEditor = noopRow.locator('[data-live-block-editor="edit"]');
     await expect(noopEditor).toHaveAttribute("data-live-block-crdt", "active");
     await page.locator('[id="message:d2-fallback-block"]').locator(".rich-message").click({ position: { x: 80, y: 12 } });
-    await expect(noopEditor).toHaveCount(0);
+    await expect(noopEditor).not.toBeFocused();
+    await expect(noopEditor).not.toHaveAttribute("data-live-block-focused", "true");
     expect(flushPayloads.length, "click-in/blur without edits must NEVER send FLUSH").toBe(0);
     expect((await fixtureRequestRecords(page, "d2-noop-patch-spy")).length).toBe(0);
 
     // 2. Fallback block receives 503 on ticket -> seamlessly switches to fallback and commits via HTTP PATCH.
     const fallbackRow = page.locator('[id="message:d2-fallback-block"]');
     const fallbackEditor = fallbackRow.locator('[data-live-block-editor="edit"]');
-    await expect(fallbackEditor).toBeVisible();
+    await expect(fallbackEditor).toBeFocused();
     await expect(fallbackEditor).toHaveAttribute("data-live-block-crdt", "fallback");
     await page.keyboard.press("End");
     await page.keyboard.type("（已回退）");
@@ -442,17 +444,18 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     // 1. First open: cold CRDT connect and sync.
     await warmRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
     const warmEditor = warmRow.locator('[data-live-block-editor="edit"]');
-    await expect(warmEditor).toBeVisible();
+    await expect(warmEditor).toBeFocused();
     await expect(warmEditor).toHaveAttribute("data-live-block-crdt", "active");
     expect(wsConnectCount).toBe(1);
 
     // 2. Click neighbor block so the warm CRDT session parks in the pool.
     await neighborRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
-    await expect(warmEditor).toHaveCount(0);
+    await expect(warmEditor).not.toBeFocused();
+    await expect(warmEditor).not.toHaveAttribute("data-live-block-focused", "true");
 
     // 3. Re-enter the first block: warm parked session mounts frame-zero with ySyncPlugin active.
     await warmRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
-    await expect(warmEditor).toBeVisible();
+    await expect(warmEditor).toBeFocused();
     await expect(warmEditor).toHaveAttribute("data-live-block-crdt", "active");
     expect(pageErrors, "warm frame-zero CRDT mount must not throw ReferenceError").toEqual([]);
     expect(wsConnectCount, "warm re-entry should reuse the parked WebSocket session").toBe(1);

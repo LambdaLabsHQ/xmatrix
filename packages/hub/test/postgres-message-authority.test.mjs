@@ -6,6 +6,7 @@ import { registeredRunRows } from "../../db/test/registered-run.fixture.mjs";
 import {
   openPostgresMessageRequestScope,
   postgresMessageAppend,
+  postgresListSettledDocumentOpIds,
   postgresMessageAcknowledge,
   postgresMessageErrorResponse,
   postgresMessageHistory,
@@ -41,7 +42,7 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
           placement_shard_id: "shard-0", placement_placement_epoch: 1, placement_state: "active",
           placement_target_shard_id: null, placement_plan_class: "shared",
         }];
-        if (query.name === "message_history_sequence_tail_v6") return [{
+        if (query.name === "message_history_sequence_tail_v7") return [{
           history_authorized: true, acknowledged_sequence: 0, content_revision: 3,
           history_head_sequence: 30, message_id: null,
         }];
@@ -55,7 +56,7 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
   // A warm history request is two statements: the directory read that selects
   // the shard, then the fenced page read that authorizes the reader.
   assert.deepEqual(statements.map((statement) => statement.name),
-    ["channel_space_directory_resolve_placed_v1", "message_history_sequence_tail_v6"]);
+    ["channel_space_directory_resolve_placed_v1", "message_history_sequence_tail_v7"]);
   assert.equal(statements[0].context.placement, undefined);
   assert.deepEqual(statements[1].context.placement,
     { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 });
@@ -653,6 +654,32 @@ test("xMatrix's own message is committed as system:xmatrix, authorized by the Hu
   await assert.rejects(append({ senderId: "someone" }), error => error.code === "invalid_command");
 });
 
+test("app-authored messages without structured presentation metadata are rejected fail-closed at the persistence boundary", async () => {
+  const { EVENT_CARD_METADATA_KEY, genericConnectorEventCard } = await import("@xmatrix/protocol");
+  const database = agentAppendDatabase({ sequenceChannelId: "channel-1", rows: openAppendRows("channel-1") });
+  const appendApp = (extra = {}) => postgresMessageAppend({}, "channel-1", {
+    commandId: `cmd-app-${crypto.randomUUID()}`,
+    messageId: `app:github:${crypto.randomUUID()}:channel-1`,
+    channelId: "channel-1",
+    body: "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published.",
+    principal: { kind: "user", id: "author" },
+    appAuthorId: "github",
+    ...extra,
+  }, { database, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } });
+
+  await assert.rejects(appendApp(), (error) => error.code === "invalid_app_message_presentation");
+  await assert.rejects(appendApp({ residual: { appMetadata: {} } }), (error) => error.code === "invalid_app_message_presentation");
+
+  const card = genericConnectorEventCard({
+    providerId: "github",
+    providerLabel: "GitHub · LambdaLabsHQ/xmatrix",
+    title: "Release xMatrix v5.0.5-beta.18 · published",
+    url: "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18",
+  });
+  const committed = await appendApp({ residual: { appMetadata: { [EVENT_CARD_METADATA_KEY]: card } } });
+  assert.partialDeepStrictEqual(committed.senderSnapshot, { identityId: "app:github", kind: "app", label: "GitHub" });
+});
+
 test("an imported message keeps its Slack author and time, and mentions nobody", async () => {
   const calls = [];
   const database = agentAppendDatabase({ calls, sequenceChannelId: "channel-1", rows: openAppendRows("channel-1") });
@@ -773,6 +800,35 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   assert.equal(updates, 2);
 });
 
+function makeStoredEditCandidateRow({
+  messageId, sequence, entityVersion, sentAt, prepared, base64UrlEncodeBytes,
+}) {
+  return {
+    message_id: messageId, channel_id: "channel-1", timeline_sequence: sequence, entity_version: entityVersion,
+    author_kind: "user", author_id: "user-1", message_kind: "xmatrix.message.text",
+    content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: `inline:${entityVersion}`,
+    reactions_json: [], annotations_json: [], attachments_json: [],
+    sent_at: sentAt, edited_at: null, recalled_at: null, deleted_at: null,
+    updated_at: sentAt, search_rank_sequence: sequence,
+    codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
+    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
+    record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
+  };
+}
+
+function baseChannelAuthorityRows(query, entityVersion = 1) {
+  if (query.name === "channel_space_directory_resolve_v2") {
+    return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: entityVersion }];
+  }
+  if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+  if (query.name?.startsWith("channel_capability_message_")) {
+    return [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }];
+  }
+  return null;
+}
+
 test("single persistence boundary rejects retired imperative controls before DB write on both append and edit", async () => {
   const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
     "../src/relay-v2-message-record.ts"
@@ -819,36 +875,20 @@ test("single persistence boundary rejects retired imperative controls before DB 
     senderSnapshot: { identityId: "user:user-1", kind: "user", label: "Daniel", userId: "user-1" },
   });
   let editUpdates = 0;
-  const candidateRow = {
-    message_id: "msg-edit-1", channel_id: "channel-1", timeline_sequence: 2, entity_version: 1,
-    author_kind: "user", author_id: "user-1", message_kind: "xmatrix.message.text",
-    content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: "inline:1",
-    reactions_json: [], annotations_json: [], attachments_json: [],
-    sent_at: "2026-12-05T17:00:00.000Z", edited_at: null, recalled_at: null, deleted_at: null,
-    updated_at: "2026-12-05T17:00:00.000Z", search_rank_sequence: 2,
-    codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
-    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
-    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
-    body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
-    record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
-  };
+  const candidateRow = makeStoredEditCandidateRow({
+    messageId: "msg-edit-1", sequence: 2, entityVersion: 1, sentAt: "2026-12-05T17:00:00.000Z", prepared, base64UrlEncodeBytes,
+  });
   const editDb = sessionAuthorityDatabase((query) => {
-    switch (query.name) {
-      case "channel_space_directory_resolve_v2":
-        return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
-      case "space_placement_resolve_v1":
-        return [activePlacementRow()];
-      case "message_mutation_candidate_read_v1":
-      case "message_mutation_candidate_lock_v1":
-        return [candidateRow];
-      case "message_edit_update_v1":
-        editUpdates += 1;
-        return [{ message_id: "msg-edit-1" }];
-      default:
-        return query.name?.startsWith("channel_capability_message_")
-          ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
-          : [];
+    const base = baseChannelAuthorityRows(query, 1);
+    if (base) return base;
+    if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
+      return [candidateRow];
     }
+    if (query.name === "message_edit_update_v1") {
+      editUpdates += 1;
+      return [{ message_id: "msg-edit-1" }];
+    }
+    return [];
   });
 
   await assert.rejects(
@@ -867,4 +907,194 @@ test("single persistence boundary rejects retired imperative controls before DB 
     (error) => error.code === "retired_control_syntax" && error.status === 400,
   );
   assert.equal(editUpdates, 0, "edit-message must reject retired control syntax before any UPDATE");
+});
+
+test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocumentOpIds queries them, and stale cross-actor conflict prefers committed ours", async () => {
+  const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
+    "../src/relay-v2-message-record.ts"
+  );
+  const { base64UrlEncodeBytes } = await import("../src/relay-v2-primitives.ts");
+
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId: "msg-p2-1",
+    channelId: "channel-1",
+    timelineSequence: 3,
+    senderKind: "user",
+    senderId: "user-1",
+    messageKind: "xmatrix.message.text",
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: 2,
+    sentAt: "2026-12-11T03:00:00.000Z",
+    body: "Committed human text",
+    senderSnapshot: { identityId: "user:user-1", kind: "user", label: "Daniel", userId: "user-1" },
+  });
+  const candidateRow = makeStoredEditCandidateRow({
+    messageId: "msg-p2-1", sequence: 3, entityVersion: 2, sentAt: "2026-12-11T03:00:00.000Z", prepared, base64UrlEncodeBytes,
+  });
+
+  const settledRows = new Set();
+  let editUpdateCount = 0;
+  const db = sessionAuthorityDatabase((query) => {
+    const base = baseChannelAuthorityRows(query, 2);
+    if (base) return base;
+    if (
+      query.name === "message_mutation_candidate_read_v1"
+      || query.name === "message_mutation_candidate_lock_v1"
+      || query.name === "block_revision_message_read_v1"
+    ) {
+      return [candidateRow];
+    }
+    if (query.name === "message_edit_update_v1") {
+      editUpdateCount += 1;
+      return [{ message_id: "msg-p2-1" }];
+    }
+    if (query.name === "document_settled_ops_insert_v1") {
+      for (const opId of query.values[3]) settledRows.add(`${query.values[0]}:${query.values[1]}:${opId}`);
+      return [];
+    }
+    if (query.name === "document_settled_ops_query_v1") {
+      return query.values[2]
+        .filter((opId) => settledRows.has(`${query.values[0]}:${query.values[1]}:${opId}`))
+        .sort()
+        .map((op_id) => ({ op_id }));
+    }
+    if (query.name === "channel_content_revision_bump_v1") return [{ content_revision: 5 }];
+    return [];
+  });
+  const deps = { database: db, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
+
+  // 1) Overlapping edits converge cleanly without throwing 409 edit_conflict_unmerged or conflict markers.
+  const crossConverged = await postgresMessageMutation(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    "edit-message",
+    {
+      commandId: "cmd-p2-conflict-cross",
+      channelId: "channel-1",
+      messageId: "msg-p2-1",
+      baseBody: "Original text",
+      body: "Cross-actor converged edit",
+      principal: { kind: "user", id: "user-2" },
+    },
+    deps,
+  );
+  assert.equal(crossConverged.editedMessage.body, "Cross-actor human converged edit");
+  assert.equal(editUpdateCount, 1);
+
+  // 2) Clean recovery edit atomically inserts into document_settled_ops and returns settledRecoveryOpIds.
+  const cleanReceipt = await postgresMessageMutation(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    "edit-message",
+    {
+      commandId: "cmd-p2-clean-1",
+      channelId: "channel-1",
+      messageId: "msg-p2-1",
+      baseBody: "Committed human text",
+      body: "Committed human text 字",
+      recoveryOpIds: ["orph-p2-1", "orph-p2-2"],
+      principal: { kind: "user", id: "user-1" },
+    },
+    deps,
+  );
+  assert.equal(cleanReceipt.editedMessage.body, "Committed human text 字");
+  assert.deepEqual(cleanReceipt.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
+  assert.equal(editUpdateCount, 2);
+
+  // 2b) Duplicate recoveryOpId under a different commandId (even mixed with new typing!) MUST fail closed
+  //     with 409 recovery_op_already_settled BEFORE updating data.messages (zero a字字bc duplicate).
+  await assert.rejects(
+    () => postgresMessageMutation(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      "edit-message",
+      {
+        commandId: "cmd-p2-dup-mixed",
+        channelId: "channel-1",
+        messageId: "msg-p2-1",
+        baseBody: "Committed human text",
+        body: "Committed human text 字字 新输入",
+        recoveryOpIds: ["orph-p2-1"],
+        principal: { kind: "user", id: "user-1" },
+      },
+      deps,
+    ),
+    (err) =>
+      err.code === "recovery_op_already_settled"
+      && err.status === 409
+      && Array.isArray(err.details?.settledRecoveryOpIds)
+      && err.details.settledRecoveryOpIds.includes("orph-p2-1"),
+  );
+  assert.equal(editUpdateCount, 2, "duplicate recoveryOpId must be rejected BEFORE UPDATE data.messages");
+
+  // 3) Reopen query returns ONLY truly settled ops.
+  const queried = await postgresListSettledDocumentOpIds(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    {
+      channelId: "channel-1",
+      blockId: "msg-p2-1",
+      principal: { kind: "user", id: "user-1" },
+      opIds: ["orph-p2-1", "orph-unseen", "orph-p2-2"],
+    },
+    deps,
+  );
+  assert.deepEqual(queried.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
+});
+
+test("postgresMessageAppend persists command.afterMessageId in payload residual even when caller omits residual.afterMessageId", async () => {
+  const calls = [];
+  const database = agentAppendDatabase({
+    calls,
+    sequenceChannelId: "channel-1",
+    commitChannelId: "channel-1",
+    rows: (query) => {
+      if (query.name === "message_append_run_proof_v3") return [provenRunRow()];
+      if (query.name === "message_move_channel_lock_v1") return [{}];
+      if (query.name === "message_block_position_anchor_v2") {
+        return [{
+          target_message_id: "comment-reply-16",
+          resolved_parent_id: "parent-12",
+          lo: "0000000000000000016",
+          hi: null,
+          max_sequence: 17,
+        }];
+      }
+      return agentChannelRows(query);
+    },
+  });
+
+  await postgresMessageAppend({}, "channel-1", {
+    commandId: "command-after-residual-1",
+    messageId: "reply-18",
+    channelId: "channel-1",
+    body: "streamed reply inside comment thread",
+    afterMessageId: "comment-reply-16",
+    principal: { kind: "agent", id: "instance-1" },
+    agentRunProof: {
+      runId: "run-1",
+      executionKey: "execution-1",
+      instanceId: "instance-1",
+    },
+  }, {
+    database,
+    spaceId: "space-1",
+    placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+
+  const commitQuery = calls.find((q) => q.name === "message_append_commit_facts_v6");
+  assert.ok(commitQuery, "expected message_append_commit_facts_v6 insert");
+  const product = postgresProductMessage({
+    channelId: "channel-1",
+    messageId: "reply-18",
+    sequence: 18,
+    entityVersion: 1,
+    senderKind: "agent",
+    senderId: "instance-1",
+    sentAt: "2026-12-14T08:53:23.576Z",
+    parentMessageId: "parent-12",
+    codecId: commitQuery.values[10],
+    payloadSchemaVersion: commitQuery.values[11],
+    fieldPresenceBase64: commitQuery.values[12],
+    payloadBundleBase64: commitQuery.values[13],
+  });
+  assert.equal(product.afterMessageId, "comment-reply-16");
+  assert.equal(product.parentMessageId, "parent-12");
+  assert.equal(product.body, "streamed reply inside comment thread");
 });

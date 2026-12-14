@@ -1,9 +1,13 @@
 "use client";
 
 import { useEffect } from "react";
-import { CircleArrowUp, RefreshCw } from "lucide-react";
+import { CircleArrowUp, ExternalLink, RefreshCw } from "lucide-react";
 import { addBounded } from "@/lib/bounded-collection";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import {
+  desktopUpdaterNeedsManualReinstall,
+  openDesktopDirectInstaller,
+} from "@/lib/desktop/updater-recovery";
 import { publicSiteUrl } from "@/lib/site-url";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -27,9 +31,15 @@ export function DesktopAppBehind({ latestVersion, status, checking, onCheck, onI
   onCheck: () => void;
   onInstall: () => void;
 }) {
+  const bridge = getDesktopBridge();
   // Absent on App builds from before quiet checks.
-  const checkQuietly = getDesktopBridge()?.checkForUpdatesQuietly;
-  const resting = status?.enabled === true && (status.state === "idle" || status.state === "not-available");
+  const checkQuietly = bridge?.checkForUpdatesQuietly;
+  const needsManualReinstall = desktopUpdaterNeedsManualReinstall({
+    version: bridge?.version || status?.currentVersion,
+    status,
+    latestVersion,
+  });
+  const resting = !needsManualReinstall && status?.enabled === true && (status.state === "idle" || status.state === "not-available");
   const asked = checkedReleases.has(latestVersion);
   useEffect(() => {
     if (!resting || !checkQuietly || checkedReleases.has(latestVersion)) return;
@@ -47,6 +57,27 @@ export function DesktopAppBehind({ latestVersion, status, checking, onCheck, onI
       </button>
     </span>
   );
+  if (needsManualReinstall) {
+    return (
+      <NotUpdated>
+        This App build cannot auto-update itself. Install {next} once to restore automatic updates.
+        <span className="mt-1 block">
+          <button
+            type="button"
+            className={button}
+            onClick={() => void openDesktopDirectInstaller({
+              bridge,
+              version: bridge?.version || status?.currentVersion,
+              platform: bridge?.platform,
+            })}
+          >
+            <ExternalLink className="size-4" />
+            Download {next}
+          </button>
+        </span>
+      </NotUpdated>
+    );
+  }
   if (!status) {
     return <NotUpdated>This App build updates only when it restarts. Quit and reopen xMatrix to update to {next}.</NotUpdated>;
   }

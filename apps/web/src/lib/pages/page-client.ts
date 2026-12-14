@@ -4,8 +4,8 @@ import {
   type PageAwareness, type PageBlame, type PageBriefingRead, type PageComment, type PageCommentReply, type PageCommentStatus,
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
-  type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
+  type PageLink, type PageLatestResult, type PageOverview, type PageRecentChangeEntry, type PageRecentChangesFeed, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type PublicShareKind, type SharedPageRead, type ShareResolveResult, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
 } from "@xmatrix/protocol";
 
 export type { ChannelSharingState };
@@ -14,7 +14,7 @@ export type { ChannelSharingState };
 export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
 export type {
-  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
+  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageRecentChangeEntry, PageRecentChangesFeed, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -24,6 +24,21 @@ import {
   prepareMessageAttachmentUpload,
   type PreparedBlobHash,
 } from "@/lib/relay-v2/message-attachment-upload-client";
+
+function publicHistoryEndpoint(
+  kind: "pages" | "channels",
+  publicId: string | null | undefined,
+  spaceId: string,
+  targetId: string,
+  revision?: number,
+): string {
+  const base = publicId
+    ? `/api/xmatrix/public/${kind}/${encodeURIComponent(publicId)}`
+    : `/api/xmatrix/public/spaces/${encodeURIComponent(spaceId)}/${kind}/${encodeURIComponent(targetId)}`;
+  return revision === undefined
+    ? `${base}/history`
+    : `${base}/revisions/${encodeURIComponent(String(revision))}`;
+}
 
 /** A request that waits on the reader, as the Hub lists it: `card` is what its card in `channelId` carries. */
 export interface WaitingRequest {
@@ -86,6 +101,14 @@ export const pageApi = {
       token,
       method: "POST",
       body: {},
+    }),
+  /** Sets or clears the Space's open Memory Page holding additive custom Memory Dream rules. */
+  setDreamRulesPage: (spaceId: string, token: string, pageId: string | null) =>
+    xmatrixApiRequest<SpaceDreamRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream/rules`,
+      token,
+      method: "PUT",
+      body: { pageId },
     }),
   /** Applies a direct Z3-guarded Dream proposal (`delete_empty`, `rename_page`, or `reparent_page`). */
   applyDreamProposal: (spaceId: string, dreamId: string, proposalId: string, token: string) =>
@@ -155,6 +178,9 @@ export const pageApi = {
   setPublicSlug: (spaceId: string, pageId: string, token: string, publicSlug: string | null) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
       token, method: "PUT", body: { publicSlug } }),
+  setPublicHistory: (spaceId: string, pageId: string, token: string, publicHistoryEnabled: boolean) =>
+    xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
+      token, method: "PUT", body: { publicHistoryEnabled } }),
   /** Who reads the page, for a Space owner's or admin's Share panel (pages-and-conversations.md §5.5). */
   sharing: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<{ sharing: PageSharing }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/sharing`,
@@ -171,6 +197,18 @@ export const pageApi = {
   reader: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
       url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/reader`, token, signal }),
+  /** Resolves an opaque 12-char `publicId` to its authorized target `(spaceId, targetId, audience)`. */
+  resolveShare: (kind: PublicShareKind, publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ target: ShareResolveResult }>({
+      url: WEB_PROXY_ROUTES.share_resolve(kind, publicId), token, signal }),
+  /** Signed-in reader view for a Page addressed by its opaque 12-char `publicId` (`/p/<seg>`). */
+  readerByPublicId: (publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: WEB_PROXY_ROUTES.page_short_reader(publicId), token, signal }),
+  /** Signed-in reader view for a Flow addressed by its opaque 12-char `publicId` (`/f/<seg>`). */
+  channelReaderByPublicId: (publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: WEB_PROXY_ROUTES.channel_short_reader(publicId), token, signal }),
   /** How far this person has read the page: the newest version they have had open; null before their first visit. */
   readState: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ revision: number | null }>({ hubPath: hubPage(spaceId, pageId, "read"),
@@ -248,6 +286,41 @@ export const pageApi = {
       method: "PUT",
       body: { publicSlug },
     }),
+  channelSetPublicHistory: (channelId: string, token: string, publicHistoryEnabled: boolean) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/publication`,
+      token,
+      method: "PUT",
+      body: { publicHistoryEnabled },
+    }),
+  publicPageHistory: (ref: { publicId?: string | null; spaceId: string; pageId: string }, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ headRevision: number; revisions: PageRevision[] }>({
+      url: publicHistoryEndpoint("pages", ref.publicId, ref.spaceId, ref.pageId),
+      signal,
+    }),
+  publicPageRevision: (
+    ref: { publicId?: string | null; spaceId: string; pageId: string },
+    revision: number,
+    signal?: AbortSignal,
+  ) =>
+    xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
+      url: publicHistoryEndpoint("pages", ref.publicId, ref.spaceId, ref.pageId, revision),
+      signal,
+    }),
+  publicChannelHistory: (ref: { publicId?: string | null; spaceId: string; channelId: string }, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ headRevision: number; revisions: PageRevision[] }>({
+      url: publicHistoryEndpoint("channels", ref.publicId, ref.spaceId, ref.channelId),
+      signal,
+    }),
+  publicChannelRevision: (
+    ref: { publicId?: string | null; spaceId: string; channelId: string },
+    revision: number,
+    signal?: AbortSignal,
+  ) =>
+    xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
+      url: publicHistoryEndpoint("channels", ref.publicId, ref.spaceId, ref.channelId, revision),
+      signal,
+    }),
   channelSuggestOnly: (channelId: string, token: string, agentSuggestOnly: boolean) =>
     xmatrixApiRequest<{ sharing: ChannelSharingState }>({
       url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/suggest-only`,
@@ -306,6 +379,24 @@ export const pageApi = {
   history: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<{ revisions: PageRevision[] }>({ url: WEB_PROXY_ROUTES.space_page_history(spaceId, pageId),
       token, signal }),
+  recentChanges: (
+    spaceId: string,
+    pageId: string,
+    token: string,
+    options?: { before?: number; limit?: number },
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options?.before === "number" && options.before > 0) params.set("before", String(options.before));
+    if (typeof options?.limit === "number" && options.limit > 0) params.set("limit", String(options.limit));
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return xmatrixHubRead<PageRecentChangesFeed>({
+      hubPath: `${hubPage(spaceId, pageId, "recent-changes")}${query}`,
+      webUrl: `${WEB_PROXY_ROUTES.space_page_recent_changes(spaceId, pageId)}${query}`,
+      token,
+      signal,
+    });
+  },
   promote: (spaceId: string, pageId: string, token: string, revision: number, baseRevision: number) =>
     xmatrixApiRequest<{ revision: PageRevision }>({ url: WEB_PROXY_ROUTES.space_page_promote(spaceId, pageId, revision),
       token, method: "POST", body: { baseRevision } }),
@@ -434,7 +525,7 @@ export function pageChildren(pages: readonly PageSummary[]): Map<string | null, 
 
 export interface PagePresenceState {
   /** Who: a person by their account, so others draw their own face; an Agent by the conversation it works from. */
-  user?: { name: string; color: string; kind?: "user" | "agent"; id?: string; conversationId?: string | null };
+  user?: { name: string; color: string; kind?: "user" | "agent"; id?: string; harness?: string | null; conversationId?: string | null };
   /** A person views or edits; an Agent co-writing live watches, thinks, writes or waits for someone. */
   activity?: "viewing" | "editing" | "watching" | "thinking" | "writing" | "waiting";
   block?: string;

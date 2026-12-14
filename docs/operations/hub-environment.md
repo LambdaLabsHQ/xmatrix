@@ -28,8 +28,10 @@ Set under `hub.vars` (or derived from the origins) in `deploy/profiles/<name>.js
 | `AUTH_COOKIE_PREFIX` | var | Cookie name prefix, for a deployment nested under another's cookie domain. |
 | `AUTH_URL` | var | Optional browser-auth origin on the Web app's root domain (e.g. `https://auth.xmatrix.page`); rendered from `hub.authOrigin`. Unset: browser authentication uses `HUB_URL`. |
 | `HUB_URL` | var | Hub origin and token issuer; rendered from the profile's `hub.origin`. Unset: authentication fails closed. |
+| `LEGACY_HUB_URLS` | var | Optional comma-separated legacy/transition Hub origins mounted alongside `HUB_URL`; rendered from `hub.legacyOrigins`. Accepted for token verification, MCP resources, CORS, and inbound webhooks. |
 | `PLATFORM_ADMIN_EMAILS` | var | Operator emails allowed to read the platform overview. |
 | `PLATFORM_ADMIN_SPACE_ID` | var | Space whose members are platform admins. Optional. |
+| `SHARE_SITE_URL` | var | Canonical public/share site origin (e.g. `https://xmatrix.page`); rendered from `web.siteOrigin ?? web.origin`. Unset: falls back to APP_URL. |
 | `SUPPORT_SPACE_ID` | var | Space that receives support handoffs; defaults to PLATFORM_ADMIN_SPACE_ID. Unset with it: handing a conversation to support answers 503. |
 | `XMATRIX_EMAIL_FROM` | var | Sender address for sign-in mail; defaults to `noreply@` the Web origin's host. |
 | `XMATRIX_INVITE_EMAIL_FROM` | var | Sender address for invites; defaults to XMATRIX_EMAIL_FROM. |
@@ -48,6 +50,7 @@ Leave unset to keep the feature off.
 | `BLOCK_PLACEMENTS_SPACE_IDS` | secret | Comma-separated Space ids allowed to use Phase 4 cross-container block placements when `BLOCK_PLACEMENTS_ENABLED` is unset (delivered as an optional Worker secret from the `production` environment; absent keeps it off by default; overridden by `BLOCK_PLACEMENTS_ENABLED="false"`). |
 | `BLOCK_REVISIONS_ENABLED` | var | Global toggle for Phase 2 `data.block_revisions` writes and `@x:history`/`@x:undo` REPL commands (`"false"` forces off everywhere with highest priority; `"true"` enables every Space). Unset: off by default except for Spaces listed in `BLOCK_REVISIONS_SPACE_IDS`. |
 | `BLOCK_REVISIONS_SPACE_IDS` | secret | Comma-separated Space ids allowed to record and query Phase 2 `data.block_revisions` when `BLOCK_REVISIONS_ENABLED` is unset (delivered as an optional Worker secret from the `production` environment; absent keeps it off by default; overridden by `BLOCK_REVISIONS_ENABLED="false"`). |
+| `CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE` | var | Set to `1` after the Cloudflare OAuth client allows `zone-settings.read` and `zone-settings.write`. Existing logins must reconnect for the new permissions. |
 | `CONNECTOR_DINGTALK_COMPANY_CONFIG` | secret | Verified company-console JSON: suite-ticket protocol, sync-http delivery, numeric suiteId, developerCorpId, appId and approved templateId/templateField. Requires complete native suite keys; unset keeps company routes and actions unavailable. |
 | `CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE` | var | Set to `1` once Google OAuth verification approves `devstorage.read_only` for Google Play Console bulk reports (`store_reports`). Unset keeps Google Play OAuth on its two verified scopes. |
 | `DIAGNOSTICS_AE` | binding | Analytics Engine dataset for client diagnostics. Unset: diagnostics are dropped. |

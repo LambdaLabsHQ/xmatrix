@@ -78,7 +78,7 @@ async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
       onopen: (() => void) | null = null;
       onmessage: ((ev: { data: string }) => void) | null = null;
       onclose: (() => void) | null = null;
-      send(_data: string) {}
+      send() {}
       close() {
         this.readyState = "closed";
         this.onclose?.();
@@ -115,6 +115,10 @@ async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
         this.localDescription = desc;
       }
       async setRemoteDescription(desc: { type: string; sdp: string }) {
+        win.__voiceTransportChange = (state: string) => {
+          this.connectionState = state;
+          this.onconnectionstatechange?.();
+        };
         this.remoteDescription = desc;
         setTimeout(() => {
           this.connectionState = "connected";
@@ -295,6 +299,56 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(strip).toContainText("Live");
     await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
 
+    // Call ringback cue stopped on connect, pickup chime mounted via CSP-safe blob URL,
+    // and proactive opening greeting (`append_speech`) fired immediately on live without
+    // prematurely creating an open Voice Channel before the user speaks.
+    const callCues = await page.evaluate(() => {
+      const ringback = document.querySelector<HTMLAudioElement>('audio[data-codex-voice-cue="ringback"]');
+      const connected = document.querySelector<HTMLAudioElement>('audio[data-codex-voice-cue="connected"]');
+      return {
+        hasRingback: Boolean(ringback),
+        ringbackLoop: ringback?.loop ?? false,
+        ringbackPaused: ringback?.paused ?? false,
+        ringbackBlob: ringback?.src.startsWith("blob:") ?? false,
+        hasConnected: Boolean(connected),
+        connectedBlob: connected?.src.startsWith("blob:") ?? false,
+      };
+    });
+    expect(callCues).toEqual({
+      hasRingback: true,
+      ringbackLoop: true,
+      ringbackPaused: true,
+      ringbackBlob: true,
+      hasConnected: true,
+      connectedBlob: true,
+    });
+    await expect
+      .poll(async () => {
+        const actions = (await fixtureRequestBodies(page, "voice-action-post")) as Array<{
+          action?: string;
+          text?: string;
+        }>;
+        return actions.some(
+          (entry) =>
+            entry.action === "append_speech" &&
+            typeof entry.text === "string" &&
+            entry.text.includes("[Voice Call Connected]"),
+        );
+      })
+      .toBe(true);
+    expect((await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(0);
+
+    const startup = await fixtureRequestBodies(page, "voice-action-post") as Array<{ action: string; initialItems?: unknown }>;
+    expect(startup.find((a) => a.action === "start")?.initialItems).toBeUndefined();
+
+    // A transient transport drop and recovery must not tear down the call.
+    await page.evaluate(() => {
+      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
+      change("disconnected");
+      change("connected");
+    });
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+
     // Strip follows flat paper design: zero border, zero drop shadow, zero backdrop-blur.
     const stripStyle = await strip.evaluate((el) => {
       const s = getComputedStyle(el);
@@ -384,16 +438,33 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     const activeStrip = page.getByTestId("codex-voice-control");
     await expect(activeStrip).toContainText("Thinking…");
 
+    // Navigation, edits and transcript persistence must not feed unsolicited
+    // viewport or history updates back into the ongoing call.
+    const actions = await fixtureRequestBodies(page, "voice-action-post") as Array<{ action: string; text?: string }>;
+    expect(actions.filter((a) => a.action === "append_speech")).toHaveLength(1);
+    expect(actions.filter((a) => a.action === "append_context").map((a) => a.text).join(" "))
+      .not.toMatch(/View Switched|Live (Channel|Page) Update|xMatrix Viewport|Space Activity/u);
+
     // Clicking the strip reveals the anchored PaperPopover with the Voice channel jump row.
     await activeStrip.getByTestId("codex-voice-button").click();
     const voiceChannelLink = page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link");
     await expect(voiceChannelLink).toContainText("Voice channel · #voice-session");
+    const saving = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Save call diagnostics" }).click();
+    const saved = await saving;
+    expect(saved.suggestedFilename()).toBe("voice-diagnostics.json");
+    const metrics = await (await saved.createReadStream()).toArray();
+    const json = Buffer.concat(metrics).toString("utf8");
+    expect(JSON.parse(json).events.map((e: { kind: string }) => e.kind))
+      .toEqual(expect.arrayContaining(["session_live", "opening_greeting_sent", "delegation_dispatched"]));
+    expect(json).not.toMatch(/Voice UI is now live|Post an update|ch-voice-e2e|machine-studio|语音测试/u);
     await page.keyboard.press("Escape");
 
-    // End call directly from the in-place strip.
+    // End call directly from the in-place strip and verify the hangup cue element is mounted.
     await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
+    await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
   });
 
   test("automatically fails over to the next candidate machine when the first machine fails voice start", async ({ page }) => {
@@ -463,12 +534,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
       { method: "GET", delayMs: 80 },
     );
 
-    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
-    const header = page.locator(".app-panel-header");
-    await header.getByTestId("codex-voice-button").click();
-
-    const strip = header.getByTestId("codex-voice-control");
-    await expect(strip).toHaveAttribute("data-voice-state", "live");
+    const { strip } = await openLiveDesktopVoice(page);
     const actionBodies = (await fixtureRequestBodies(page, "voice-failover-post")) as Array<{
       action?: string;
       machineId?: string;
@@ -481,7 +547,87 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await strip.getByTestId("codex-voice-button").click();
     await expect(page.getByTestId("codex-voice-popover")).toContainText("Live · Studio Server · Cove");
   });
+
+  test("lets the voice assistant hang up cleanly after its farewell finishes draining", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+    await fixtureJson(
+      page,
+      "voice-hangup-action-post",
+      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u,
+      { controlId: "ctrl-hangup-1" },
+      { method: "POST" },
+    );
+    await fixtureRule(page, {
+      id: "voice-hangup-action-get",
+      pattern: /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
+      method: "GET",
+      responder: {
+        kind: "sequence",
+        delayMs: 40,
+        responses: [
+          {
+            json: {
+              controlId: "ctrl-hangup-1",
+              status: "ready",
+              sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            },
+          },
+          {
+            json: {
+              controlId: "ctrl-hangup-1",
+              status: "events",
+              nextSeq: 2,
+              events: [
+                { seq: 1, kind: "delegation", itemId: "del-hangup-1", text: "[[end_call]]" },
+                { seq: 2, kind: "assistant_done", text: "好的，拜拜！" },
+              ],
+            },
+          },
+          {
+            json: {
+              controlId: "ctrl-hangup-1",
+              status: "events",
+              nextSeq: 2,
+              events: [],
+            },
+          },
+        ],
+      },
+    });
+
+    const { header, strip } = await openLiveDesktopVoice(page);
+
+    // Hold output audio open while the assistant says goodbye; status must show Ending call… without cutting off.
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
+      emit?.({ type: "output_audio_buffer.started" });
+    });
+    await expect(strip).toContainText("Ending call…");
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+
+    // Once farewell playback finishes, the call plays the hangup cue, returns to idle, and notifies stop.
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
+      emit?.({ type: "output_audio_buffer.stopped" });
+    });
+    await expect(page.getByTestId("codex-voice-control")).toHaveCount(0, { timeout: 5_000 });
+    await expect(header.getByTestId("codex-voice-button")).toHaveAttribute("data-voice-state", "idle");
+    await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
+
+    const actions = (await fixtureRequestBodies(page, "voice-hangup-action-post")) as Array<{ action?: string }>;
+    expect(actions.some((entry) => entry.action === "stop")).toBe(true);
+  });
 });
+
+async function openLiveDesktopVoice(page: import("@playwright/test").Page) {
+  await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+  const header = page.locator(".app-panel-header");
+  await header.getByTestId("codex-voice-button").click();
+  const strip = header.getByTestId("codex-voice-control");
+  await expect(strip).toHaveAttribute("data-voice-state", "live");
+  return { header, strip };
+}
 
 test.describe("In-place Codex Voice UI — mobile", () => {
   test.use(E2E_MOBILE_CONTEXT);

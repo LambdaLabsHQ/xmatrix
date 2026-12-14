@@ -585,3 +585,80 @@ export function stripRedundantLeadingHeading(
   const remainder = trimmed.slice(match[0].length).replace(/^\r?\n+/u, "");
   return remainder.length > 0 ? remainder : markdown;
 }
+
+export interface MemorySliceSaveQueue {
+  /** Serializes saves one at a time, coalescing intermediate drafts into the latest queued draft. */
+  enqueue(draft: string): Promise<void>;
+  /** True while a save is running or another draft is queued behind it. */
+  readonly busy: boolean;
+  /** True when a newer draft is queued behind the currently running save. */
+  readonly hasPending: boolean;
+}
+
+/**
+ * Single-in-flight coalescing FIFO queue for Memory slice inline edits:
+ * prevents concurrent pause + blur saves from racing with the same `headRevision`
+ * or clearing optimistic UI state prematurely before the latest draft settles.
+ */
+export function createMemorySliceSaveQueue(
+  execute: (draft: string) => Promise<void>,
+): MemorySliceSaveQueue {
+  let active = false;
+  let pending: {
+    draft: string;
+    waiters: Array<{ resolve: () => void; reject: (error: unknown) => void }>;
+  } | null = null;
+
+  const drainNext = () => {
+    const next = pending;
+    if (!next) {
+      active = false;
+      return;
+    }
+    pending = null;
+    void execute(next.draft).then(
+      () => {
+        for (const waiter of next.waiters) waiter.resolve();
+        drainNext();
+      },
+      (error: unknown) => {
+        for (const waiter of next.waiters) waiter.reject(error);
+        drainNext();
+      },
+    );
+  };
+
+  return {
+    get busy() {
+      return active || pending !== null;
+    },
+    get hasPending() {
+      return pending !== null;
+    },
+    enqueue(draft: string): Promise<void> {
+      if (!active) {
+        active = true;
+        return new Promise<void>((resolve, reject) => {
+          void execute(draft).then(
+            () => {
+              resolve();
+              drainNext();
+            },
+            (error: unknown) => {
+              reject(error);
+              drainNext();
+            },
+          );
+        });
+      }
+      return new Promise<void>((resolve, reject) => {
+        if (pending) {
+          pending.draft = draft;
+          pending.waiters.push({ resolve, reject });
+        } else {
+          pending = { draft, waiters: [{ resolve, reject }] };
+        }
+      });
+    },
+  };
+}

@@ -36,11 +36,11 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
     await page.goto(`/app/personal-sspaceperso/${view}`);
     await expect(handle).toHaveCount(1);
     await expect(handle).toBeVisible();
-    const grip = await handle.boundingBox();
     const column = page.locator(view === "pages" ? ".app-workspace-panel > .app-sidebar" : ".app-tool-list");
-    const list = await column.boundingBox();
-    expect(grip && list).toBeTruthy();
-    expect(Math.abs((grip!.x + grip!.width / 2) - (list!.x + list!.width))).toBeLessThan(12);
+    await expect.poll(async () => {
+      const [grip, list] = await Promise.all([handle.boundingBox(), column.boundingBox()]);
+      return grip && list ? Math.abs(grip.x + grip.width / 2 - list.x - list.width) : Infinity;
+    }, { message: `${view} handle aligns with the visible list edge` }).toBeLessThan(12);
   }
 
   // Agents is a matrix with no list beside it, so it has no column to resize.
@@ -345,10 +345,21 @@ test("pinned conversations sit above unpinned conversations in unified Flow", as
     channelViewPreference: { pinnedChannelIds: [pinned.id] },
   });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
-  await expect(sidebar.locator(`[data-channel-row-id="${pinned.id}"]`)).toBeVisible();
+  const pinnedRow = sidebar.locator(`[data-channel-row-id="${pinned.id}"]`);
+  const otherRow = sidebar.locator(`[data-channel-row-id="${other.id}"]`);
+  await expect(pinnedRow).toBeVisible();
   const order = await sidebar.locator("[data-channel-row-id]").evaluateAll((nodes) =>
     nodes.map((node) => (node as HTMLElement).dataset.channelRowId));
   expect(order).toEqual([pinned.id, other.id]);
+  // Unified desktop keeps pinned Flows clearly marked with a gutter pin mark, a visible
+  // Pinned pill, and an inset boundary hairline before unpinned Flows.
+  await expect(pinnedRow).toHaveAttribute("data-pinned", "true");
+  await expect(pinnedRow).toHaveAttribute("data-pinned-boundary", "true");
+  await expect(pinnedRow.locator('[data-channel-pin-mark="true"]')).toBeVisible();
+  await expect(pinnedRow.locator('[data-channel-pin-divider="true"]')).toBeVisible();
+  await expect(pinnedRow.getByText("Pinned", { exact: true })).toBeVisible();
+  await expect(otherRow).not.toHaveAttribute("data-pinned", "true");
+  await expect(otherRow.locator('[data-channel-pin-divider="true"]')).toHaveCount(0);
 });
 
 test("a conversation waiting on the reader sits above pins with Needs you status", async ({ page }) => {
@@ -455,6 +466,99 @@ test("clicking inline Done on a waiting message in the conversation clears Needs
   await expect(inlineBar).toHaveCount(0);
   await expect(sidebar.getByText("Needs you", { exact: true })).toHaveCount(0);
 });
+
+for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_MOBILE_CONTEXT]] as const) {
+  test.describe(`Inline Done paper style on ${device}`, () => {
+    test.use(context);
+    test("renders Done as a flat borderless paper button without glass pill or drop shadow", async ({ page }) => {
+      const waiting = {
+        ...E2E_CHANNEL,
+        id: "channel-norn-stopped-paper",
+        name: "ops · stability",
+        mode: "open",
+        joined: true,
+        updatedAt: "2026-04-01T10:00:00.000Z",
+        messageCount: 1,
+        historyHeadSequence: 1,
+        readSequence: 1,
+        attention: {
+          channelId: "channel-norn-stopped-paper",
+          unreadAttentionCount: 1,
+          lastMessageId: "norn-end:norn-page:run-3",
+          lastMessageSequence: 1,
+          primaryTriggerKind: "mention",
+          triggerKinds: ["mention"],
+          updatedAt: "2026-04-01T10:00:00.000Z",
+          lastMessage: {
+            messageId: "norn-end:norn-page:run-3",
+            from: { kind: "system", label: "xMatrix" },
+            bodyPreview: "@Daniel This stopped before it was finished",
+            sentAt: "2026-04-01T10:00:00.000Z",
+          },
+        },
+      };
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [waiting],
+      });
+      // Keep passive read-sync from clearing Needs you while we inspect the button's rest and hover styles.
+      await fixtureJson(page, "passive-read", `**/api/xmatrix/channels/${waiting.id}/read`, {
+        ok: true,
+        readSequence: 1,
+        attention: waiting.attention,
+      });
+      await fixtureJson(page, "norn-stopped-paper-history", `**/api/xmatrix/channels/${waiting.id}/history**`, {
+        messages: [
+          {
+            messageId: "norn-end:norn-page:run-3",
+            channelId: waiting.id,
+            sequence: 1,
+            body: "**状态（2026-12-10T00:32Z）**：今日建议已交；选择卡拍板（原生发 / 审批卡 / 换角度 / 跳过）。",
+            sentAt: "2026-04-01T10:00:00.000Z",
+            from: { kind: "system", label: "xMatrix", userId: "xmatrix", email: "" },
+          },
+        ],
+        hasMore: false,
+      });
+      await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(`${waiting.name}--${waiting.id}`)}`,
+        { waitUntil: "domcontentloaded" });
+      const inlineBar = page.getByTestId("message-needs-you-bar");
+      await expect(inlineBar).toBeVisible();
+      const doneButton = inlineBar.getByRole("button", { name: "Mark done" });
+      const restStyle = await doneButton.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          boxShadow: s.boxShadow,
+          backdropFilter: s.backdropFilter,
+          borderTopLeftRadius: parseFloat(s.borderTopLeftRadius),
+          borderTopWidth: parseFloat(s.borderTopWidth),
+          backgroundColor: s.backgroundColor,
+        };
+      });
+      expect(restStyle.boxShadow).toBe("none");
+      expect(restStyle.backdropFilter).toBe("none");
+      expect(restStyle.borderTopLeftRadius).toBeLessThanOrEqual(8);
+      expect(restStyle.borderTopWidth).toBe(0);
+      expect(restStyle.backgroundColor).not.toMatch(/rgba?\(255,\s*255,\s*255/u);
+      if (device === "desktop") {
+        await doneButton.hover();
+        await expect.poll(async () => doneButton.evaluate((el) => getComputedStyle(el).backgroundColor))
+          .not.toBe(restStyle.backgroundColor);
+        const hoverStyle = await doneButton.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return {
+            boxShadow: s.boxShadow,
+            backdropFilter: s.backdropFilter,
+            transform: s.transform,
+          };
+        });
+        expect(hoverStyle.boxShadow).toBe("none");
+        expect(hoverStyle.backdropFilter).toBe("none");
+        expect(hoverStyle.transform).toBe("none");
+      }
+    });
+  });
+}
 
 /* Mark all done asks with its own second tap, not window.confirm: the iOS
    shell's web view answered that with false and showed nothing, so on a phone

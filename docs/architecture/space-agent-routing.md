@@ -171,7 +171,27 @@ budget. Only an explicit `models` field replaces that observation. The presence
 writer carries an explicit empty report as `models: []`, clearing both the
 catalog and its observation timestamp without changing hibernation limits.
 
-Jev judges only semantic fit, in one call:
+A settled Human question after a quoted selection in a new Chrome extension
+conversation can start without a semantic decision. The Hub checks only the
+question after the attribution for question punctuation or endings. The
+Channel must be eligible for auto-summon, with no explicit selection and a
+private managed directory as the only location. Other inputs keep their
+usual routing. The same atomic source claim, declarative summon and launch
+checks apply.
+
+For this preview, fit is `1000 / (1000 + medianMs)`. The Hub considers the
+last 40 connected launches on the machine and harness in the last 30 days.
+At least three positive measurements in this Space for the same requested
+model and effort are required. The interval from a durable command to the
+first committed reply is a proxy for speed. Browser measurements separately
+track when the first useful sentence appears. Only currently eligible pairs
+can use these observations. With no matching history the runtime default or
+first permitted pair gets zero speed credit. The existing joint ranking
+weighs speed against headroom and quota, first within a registration and
+then across registrations. This keeps the comparison bounded even for large
+catalogs.
+
+For semantic routing Jev makes one call to judge
 1. Whether the author asks for work.
 2. Which location the work is about, among every eligible environment's.
 3. How well each harness suits the work, one `score` question per harness on
@@ -272,9 +292,8 @@ launches of that harness in the last 30 days, in any Space, and only with at
 least 10 of them (`STARTUP_LATENCY_WINDOW_DAYS`, `STARTUP_LATENCY_SAMPLES`,
 `STARTUP_LATENCY_MIN_SAMPLES`). The fastest measured machine offering the same
 harness is divided by this one's, so a machine that takes twice as long weighs
-a half. It is compared between machines only: measured speed never chooses a
-harness or a model, because a slower one that gets the work right the first
-time finishes sooner. Unmeasured, or the only machine measured for its harness,
+a half. This startup metric compares machines within a harness. The Chrome question
+preview uses the separate first-reply measurement described above. Unmeasured, or the only machine measured for its harness,
 it counts as 1. Evidence recorded before this compared harnesses on their
 median time to a first reply (`responseLatencyMs`, `responseQuality`); those
 fields are still read from old decisions and no longer written.

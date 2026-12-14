@@ -759,6 +759,31 @@ async fn antigravity_turn_with_recent_undelivered_wakeup_outlives_turn_timeout()
     .expect("undelivered wakeup fixture must not hang");
 }
 
+async fn execute_test_acp_turn(
+    run: &mut super::AcpRun<'_>,
+    events: &mut crate::RunLoopEvents<'_>,
+    runtime_state: &AgentRuntimeStateTracker,
+    prompt: &str,
+) {
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let mut images = Vec::new();
+    let cancelled = run
+        .execute_turn_with_recovery(
+            events,
+            Some("channel-1"),
+            None,
+            prompt,
+            vec![serde_json::json!({"type":"text","text":prompt})],
+            None,
+            true,
+            Some(&mut runtime_turn),
+            &mut images,
+        )
+        .await
+        .expect("ACP test turn should complete");
+    assert!(!cancelled);
+}
+
 async fn run_antigravity_recovery_fixture(
     name: &str,
     queued_events: Vec<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -787,23 +812,7 @@ async fn run_antigravity_recovery_fixture(
         expect_interactive_queued
     );
     let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
-    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-    let mut images = Vec::new();
-    let cancelled = run
-        .execute_turn_with_recovery(
-            &mut events,
-            Some("channel-1"),
-            None,
-            "do long task",
-            vec![serde_json::json!({"type":"text","text":"do long task"})],
-            None,
-            true,
-            Some(&mut runtime_turn),
-            &mut images,
-        )
-        .await
-        .expect("recovered turn should complete");
-    assert!(!cancelled);
+    execute_test_acp_turn(&mut run, &mut events, &runtime_state, "do long task").await;
 
     wait_for_frame(&traces, 0, |frame| {
         frame["metadata"]["payload"]["payload"]["category"] == "recovery"
@@ -894,6 +903,192 @@ fn acp_recovery_policy_enforces_bounds_and_safety_guards() {
             super::AcpRecoveryAction::StopAndReport
         );
     }
+}
+
+#[test]
+fn acp_non_final_continuation_policy_enforces_bounds_and_safety_guards() {
+    let no_progress = crate::runtime_live_output::PendingNonFinalContinuation {
+        made_tool_progress: false,
+        last_channel_say_at: None,
+    };
+    let with_progress = crate::runtime_live_output::PendingNonFinalContinuation {
+        made_tool_progress: true,
+        last_channel_say_at: None,
+    };
+
+    // Consecutive no-progress turns stop after 2 attempts to prevent ping-pong loops.
+    let mut budget = crate::runtime_marked_reply::NonFinalContinuationBudget::default();
+    assert!(super::should_continue_non_final_acp_turn(
+        Some(no_progress),
+        budget,
+        false,
+        false,
+        false
+    ));
+    budget.record_continuation(no_progress);
+    assert_eq!(budget.total_continuations, 1);
+    assert_eq!(budget.consecutive_no_progress, 1);
+    assert!(super::should_continue_non_final_acp_turn(
+        Some(no_progress),
+        budget,
+        false,
+        false,
+        false
+    ));
+    budget.record_continuation(no_progress);
+    assert_eq!(budget.total_continuations, 2);
+    assert_eq!(
+        budget.consecutive_no_progress,
+        super::ACP_MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS
+    );
+    assert!(!super::should_continue_non_final_acp_turn(
+        Some(no_progress),
+        budget,
+        false,
+        false,
+        false
+    ));
+
+    // Real tool progress resets the consecutive no-progress counter so long
+    // multi-update tasks continue seamlessly beyond 2 progress updates.
+    assert!(super::should_continue_non_final_acp_turn(
+        Some(with_progress),
+        budget,
+        false,
+        false,
+        false
+    ));
+    budget.record_continuation(with_progress);
+    assert_eq!(budget.total_continuations, 3);
+    assert_eq!(budget.consecutive_no_progress, 0);
+    assert!(super::should_continue_non_final_acp_turn(
+        Some(no_progress),
+        budget,
+        false,
+        false,
+        false
+    ));
+
+    // Total ceiling still bounds even with tool progress.
+    let exhausted = crate::runtime_marked_reply::NonFinalContinuationBudget {
+        total_continuations: super::ACP_MAX_NON_FINAL_CONTINUATIONS,
+        consecutive_no_progress: 0,
+    };
+    assert!(!super::should_continue_non_final_acp_turn(
+        Some(with_progress),
+        exhausted,
+        false,
+        false,
+        false
+    ));
+
+    // Missing flag, active background work, queued user delivery, and Page co-writes never auto-continue.
+    let fresh = crate::runtime_marked_reply::NonFinalContinuationBudget::default();
+    assert!(!super::should_continue_non_final_acp_turn(
+        None, fresh, false, false, false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        Some(with_progress),
+        fresh,
+        true,
+        false,
+        false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        Some(with_progress),
+        fresh,
+        false,
+        true,
+        false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        Some(with_progress),
+        fresh,
+        false,
+        false,
+        true
+    ));
+}
+
+#[tokio::test]
+async fn acp_execute_turn_with_recovery_continues_after_non_final_doc_turn_without_going_idle() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-non-final-continue");
+        crate::runtime_marked_reply::remember_channel_block("channel-1", "msg-root-1", Some(1), Some("root"));
+        let config = AcpVendorConfig::generic("antigravity");
+        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
+            "xmatrix-acp-non-final-continue",
+            "antigravity",
+            "non-final-progress-then-final",
+            config.clone(),
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut events =
+            crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
+        let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
+        execute_test_acp_turn(
+            &mut run,
+            &mut events,
+            &runtime_state,
+            "implement the approved plan",
+        )
+        .await;
+
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["details"]["reason"]
+                == "non_final_doc_turn_ended"
+        })
+        .await;
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["phase"] == "assistant_delta"
+                && frame["metadata"]["payload"]["payload"]["delta"]
+                    .as_str()
+                    .is_some_and(|delta| delta.contains("Branch created and verified."))
+        })
+        .await;
+        wait_for_frame(&frames, 0, |frame| {
+            frame["type"] == "presence_update" && frame["status"] == "idle"
+        })
+        .await;
+        crate::runtime_marked_reply::settle().await;
+
+        let recorded = frames.lock().unwrap();
+        let presence_statuses: Vec<&str> = recorded
+            .iter()
+            .filter(|frame| frame["type"] == "presence_update")
+            .filter_map(|frame| frame["status"].as_str())
+            .collect();
+        // Must only transition to `idle` once at the very end (after the `final` turn), never after prompt 1.
+        assert_eq!(
+            presence_statuses.iter().filter(|status| **status == "idle").count(),
+            1,
+            "unexpected premature idle transitions: {presence_statuses:?}"
+        );
+        assert_eq!(presence_statuses.last().copied(), Some("idle"));
+
+        // Verify `edit:self final` in the continued turn updated the exact block created in prompt 1.
+        let closed_block_ids: Vec<&str> = recorded
+            .iter()
+            .filter(|frame| frame["type"] == "block_stream_close")
+            .filter_map(|frame| frame["blockId"].as_str())
+            .collect();
+        assert_eq!(
+            closed_block_ids.len(),
+            2,
+            "expected create + in-place edit:self close frames, got {closed_block_ids:?}"
+        );
+        assert_eq!(
+            closed_block_ids[0], closed_block_ids[1],
+            "`edit:self final` must target the exact block created before continuation"
+        );
+        drop(recorded);
+        run.app.shutdown().await;
+    })
+    .await
+    .expect("non-final continuation fixture must not hang");
 }
 
 #[tokio::test]
@@ -1006,4 +1201,71 @@ async fn cursor_turn_silent_on_background_shell_reports_wait_and_outlives_turn_t
 #[tokio::test]
 async fn cursor_turn_silent_without_background_shell_still_times_out() {
     assert_silent_turn_times_out("cursor-silent", "cursor-agent").await;
+}
+
+async fn run_cursor_empty_turn_fixture(
+    name: &str,
+    mode: &str,
+    norn_message_id: Option<&str>,
+) -> CodexTurnResult {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(
+            name,
+            "cursor-agent",
+            mode,
+            AcpVendorConfig::generic("cursor-agent"),
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("cursor_acp");
+        let _turn_guard = match norn_message_id {
+            Some(id) => runtime_state.begin_message_turn(Some("channel-1"), Some(id), 1, vec![]),
+            None => runtime_state.begin_turn(Some("channel-1"), None),
+        };
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("empty cursor turn result");
+        app.shutdown().await;
+        turn
+    })
+    .await
+    .expect("cursor empty turn fixture must not hang")
+}
+
+#[tokio::test]
+async fn cursor_empty_end_turn_on_norn_request_fails_instead_of_silent_completed() {
+    let turn = run_cursor_empty_turn_fixture(
+        "cursor-empty-norn",
+        "empty-end-turn",
+        Some("norn:r7zrsj9qt7e:1"),
+    )
+    .await;
+    assert!(turn.failed, "empty Norn turn must fail rather than complete silently");
+    assert!(turn.restart_after_turn, "empty turn should restart wedged ACP subprocess");
+    assert!(
+        turn.failure_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("no output or tool calls")),
+        "unexpected failure detail: {:?}",
+        turn.failure_detail
+    );
+}
+
+#[tokio::test]
+async fn cursor_empty_end_turn_with_stderr_resource_exhausted_surfaces_failure() {
+    let turn = run_cursor_empty_turn_fixture(
+        "cursor-empty-stderr",
+        "empty-end-turn-stderr-error",
+        None,
+    )
+    .await;
+    assert!(turn.failed, "empty turn with new stderr must fail");
+    assert!(turn.restart_after_turn);
+    assert!(
+        turn.failure_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("[resource_exhausted] Error")),
+        "stderr detail must reach Hub for usage-limit classification: {:?}",
+        turn.failure_detail
+    );
 }

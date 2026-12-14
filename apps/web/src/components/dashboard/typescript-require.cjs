@@ -50,7 +50,8 @@ function writeCachedTranspile(cacheKey, outputText) {
 
 function transpileTypeScript(source, { fileName, jsx } = {}) {
   const useJsx = Boolean(jsx || fileName?.endsWith(".tsx"));
-  const cacheKey = hash("sha1", `${useJsx ? "1" : "0"}\0${source}`);
+  const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
+  const cacheKey = hash("sha1", `${useJsx ? "1" : "0"}:${withSourceMap ? "1" : "0"}\0${fileName || ""}\0${source}`);
   const cached = readCachedTranspile(cacheKey);
   if (cached !== null) return cached;
   const ts = loadTypeScript();
@@ -60,6 +61,7 @@ function transpileTypeScript(source, { fileName, jsx } = {}) {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
       esModuleInterop: true,
+      ...(withSourceMap ? { inlineSourceMap: true } : {}),
       ...(useJsx ? { jsx: ts.JsxEmit.ReactJSX } : {}),
     },
   }).outputText;

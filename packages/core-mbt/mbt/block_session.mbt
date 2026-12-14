@@ -299,3 +299,214 @@ pub fn block_session_crdt_reconnect_action(
     1
   }
 }
+
+///|
+/// Stream-aware disconnect lifecycle plan: extends `block_session_disconnect_action`
+/// so an active Agent stream is NEVER flushed under a Human principal or destroyed
+/// by `hibernate()` when the last Human socket leaves (`!tombstoned && has_active_agent_stream => 0`).
+#export_name("block_session_disconnect_plan")
+pub fn block_session_disconnect_plan(
+  remaining_clients : Int,
+  dirty : Bool,
+  tombstoned : Bool,
+  has_active_agent_stream : Bool,
+) -> Int where {
+    proof_require: remaining_clients >= 0,
+    proof_ensure: result => result >= 0 && result <= 3,
+    proof_ensure: result => !tombstoned || result == 3,
+    proof_ensure: result => tombstoned || !(remaining_clients > 0 || has_active_agent_stream) || result == 0,
+    proof_ensure: result => tombstoned || remaining_clients > 0 || has_active_agent_stream || dirty || result == 1,
+    proof_ensure: result => tombstoned || remaining_clients > 0 || has_active_agent_stream || !dirty || result == 2,
+} {
+  if tombstoned {
+    3
+  } else if remaining_clients > 0 || has_active_agent_stream {
+    0
+  } else if dirty {
+    2
+  } else {
+    1
+  }
+}
+
+///|
+/// Alarm handler decision for `ChannelBlockDoHost.onAlarm()`.
+/// Action codes:
+///   0 = keep_active_no_flush
+///   1 = flush_dirty_keep_active
+///   2 = flush_dirty_and_hibernate
+///   3 = flush_unnotified_keep_active
+///   4 = flush_unnotified_and_hibernate
+///   5 = hibernate_clean
+/// Proves by Z3 that an open Agent stream is NEVER flushed as a Human edit or
+/// destroyed by hibernation (`has_active_agent_stream => result == 0`), and
+/// active Human editors are NEVER hibernated.
+#export_name("block_session_alarm_action")
+pub fn block_session_alarm_action(
+  has_active_agent_stream : Bool,
+  active_clients : Int,
+  has_pending_edits : Bool,
+  defer_empty : Bool,
+  has_unnotified_commit : Bool,
+  has_incomplete_decl : Bool,
+) -> Int where {
+    proof_require: active_clients >= 0,
+    proof_ensure: result => result >= 0 && result <= 5,
+    proof_ensure: result => !has_active_agent_stream || result == 0,
+    proof_ensure: result => !(active_clients > 0) || (result != 2 && result != 4 && result != 5),
+} {
+  if has_active_agent_stream {
+    0
+  } else if has_pending_edits && !defer_empty {
+    if active_clients > 0 { 1 } else { 2 }
+  } else if !has_pending_edits && has_unnotified_commit && !has_incomplete_decl {
+    if active_clients > 0 { 3 } else { 4 }
+  } else if active_clients == 0 {
+    5
+  } else {
+    0
+  }
+}
+
+///|
+/// Post-mutation idle alarm & hibernation decision for `ChannelBlockDoHost`.
+/// Action codes:
+///   0 = schedule_dirty_alarm
+///   1 = schedule_unnotified_alarm
+///   2 = clear_alarm_keep_active
+///   3 = clear_alarm_and_hibernate
+/// Proves by Z3 that an open Agent stream or connected Human socket is NEVER
+/// hibernated after `/sync` or stream close.
+#export_name("block_session_idle_settle_action")
+pub fn block_session_idle_settle_action(
+  has_active_agent_stream : Bool,
+  active_clients : Int,
+  has_pending_edits : Bool,
+  has_unnotified_commit : Bool,
+  hibernate_if_idle : Bool,
+) -> Int where {
+    proof_require: active_clients >= 0,
+    proof_ensure: result => result >= 0 && result <= 3,
+    proof_ensure: result => !has_pending_edits || result == 0,
+    proof_ensure: result => !(!has_pending_edits && has_unnotified_commit) || result == 1,
+    proof_ensure: result => !(has_active_agent_stream && !has_pending_edits && !has_unnotified_commit) || result == 2,
+    proof_ensure: result => !(active_clients > 0) || result != 3,
+} {
+  if has_pending_edits {
+    0
+  } else if has_unnotified_commit {
+    1
+  } else if hibernate_if_idle && active_clients == 0 && !has_active_agent_stream {
+    3
+  } else {
+    2
+  }
+}
+
+///|
+/// Preserves pending silent-edit Agent wake across silent external edits (such as
+/// birthplace metadata backfills or non-notifying REST writes).
+#export_name("block_session_external_unnotified_after")
+pub fn block_session_external_unnotified_after(
+  prior_unnotified : Bool,
+  incoming_notifies_agents : Bool,
+) -> Bool where {
+    proof_ensure: result => !(prior_unnotified && !incoming_notifies_agents) || result,
+    proof_ensure: result => !incoming_notifies_agents || !result,
+} {
+  if incoming_notifies_agents {
+    false
+  } else {
+    prior_unnotified
+  }
+}
+
+///|
+/// Dormant DO reload plan when a fresh client connects to a hibernated block.
+/// Action codes:
+///   0 = use_persisted_only
+///   1 = apply_newer_head_preserve_epoch
+///   2 = load_fresh_from_pg
+/// Proves by Z3 that persisted CRDT storage/epoch is NEVER deleted on stale-version
+/// wake (`has_persisted => result != 2`), preventing `crdt_epoch_reset` from wiping
+/// reconnecting clients' buffered updates.
+#export_name("block_session_dormant_reload_action")
+pub fn block_session_dormant_reload_action(
+  has_persisted : Bool,
+  is_stale_version : Bool,
+  is_clean_body_drift : Bool,
+) -> Int where {
+    proof_ensure: result => result >= 0 && result <= 2,
+    proof_ensure: result => !has_persisted || result != 2,
+    proof_ensure: result => !has_persisted || !(is_stale_version || is_clean_body_drift) || result == 1,
+} {
+  if !has_persisted {
+    2
+  } else if is_stale_version || is_clean_body_drift {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Stream-open merge mode when an Agent opens a stream onto a block.
+/// Action codes:
+///   0 = preserve_local_no_wipe
+///   1 = merge_with_human
+///   2 = direct_write
+/// Proves by Z3 that `openAgentStream` NEVER directly overwrites uncommitted Human
+/// edits, including when `mode == replace` with empty `initialText`.
+#export_name("block_session_stream_open_merge_mode")
+pub fn block_session_stream_open_merge_mode(
+  dirty : Bool,
+  unpersisted : Bool,
+  raw_eq_committed : Bool,
+  mode_is_append : Bool,
+  initial_non_empty : Bool,
+) -> Int where {
+    proof_ensure: result => result >= 0 && result <= 2,
+    proof_ensure: result => !(dirty && !unpersisted && !raw_eq_committed) || result != 2,
+    proof_ensure: result => !(dirty && !unpersisted && !raw_eq_committed && !mode_is_append && !initial_non_empty) || result == 0,
+} {
+  if dirty && !unpersisted && !raw_eq_committed {
+    if mode_is_append || initial_non_empty {
+      1
+    } else {
+      0
+    }
+  } else {
+    2
+  }
+}
+
+///|
+/// Rollback plan when an uncommitted Agent stream aborts or fails to commit.
+/// Action codes:
+///   0 = abandon_unpersisted
+///   1 = noop_already_clean
+///   2 = restore_pre_stream_exact
+///   3 = strip_stream_preserve_human_delta
+/// Proves by Z3 that an aborted Agent stream is NEVER left baked into a persisted
+/// block's live `Y.Doc`, even when a Human had uncommitted edits (`dirty == true`).
+#export_name("block_session_stream_abort_rollback_mode")
+pub fn block_session_stream_abort_rollback_mode(
+  unpersisted : Bool,
+  raw_eq_pre_stream : Bool,
+  human_edited_during_stream : Bool,
+) -> Int where {
+    proof_ensure: result => result >= 0 && result <= 3,
+    proof_ensure: result => !unpersisted || result == 0,
+    proof_ensure: result => !(!unpersisted && !raw_eq_pre_stream && !human_edited_during_stream) || result == 2,
+    proof_ensure: result => !(!unpersisted && !raw_eq_pre_stream && human_edited_during_stream) || result == 3,
+} {
+  if unpersisted {
+    0
+  } else if raw_eq_pre_stream {
+    1
+  } else if human_edited_during_stream {
+    3
+  } else {
+    2
+  }
+}

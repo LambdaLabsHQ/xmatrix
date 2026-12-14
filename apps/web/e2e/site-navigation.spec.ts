@@ -144,7 +144,17 @@ for (const [width, mobile] of [[393, true], [820, false], [1440, false]] as cons
       await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
       await expect(glass).toHaveCSS("opacity", "1");
       await page.evaluate(() => window.scrollTo({ top: 1, behavior: "instant" }));
-      await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeCloseTo(1 / 120, 5);
+      await expect.poll(async () => {
+        const y = await page.evaluate(() => {
+          if (Math.round(window.scrollY) !== 1) {
+            window.scrollTo({ top: 1, behavior: "instant" });
+            return -1;
+          }
+          return window.scrollY;
+        });
+        if (y < 0) return -1;
+        return surface.evaluate((element) => Number(getComputedStyle(element).opacity));
+      }).toBeCloseTo(1 / 120, 5);
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await expect(surface).toHaveCSS("opacity", "0");
 

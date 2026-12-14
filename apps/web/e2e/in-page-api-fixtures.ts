@@ -78,7 +78,7 @@ export type FixtureResponder =
    * client has already shown it under.
    */
   | {
-      kind: "channelCreate"; channel: Record<string, unknown>; userId: string;
+      kind: "channelCreate"; channel: Record<string, unknown>; userId: string; loseFirstReceipt?: boolean;
       /** Answer only once the spec calls `releaseFixture(page, id)`, as `deferred` does. */
       held?: boolean;
     }
@@ -182,11 +182,22 @@ function installInterceptor({
 
       /* The log outlives navigations: a spec sets its fixtures up, the helper
          navigates, and only then does the spec assert on what was requested. */
-      let restored: Store["log"] = [];
+      // Keep each append synchronous across navigations, but only serialize
+      // the open page. Rewriting all earlier requests made long runs quadratic.
+      const pageSize = 16;
+      const logKey = (start: number) => `${logStorageKey}:${start}`;
+      const restored: Store["log"] = [];
       try {
-        restored = JSON.parse(sessionStorage.getItem(logStorageKey) || "[]");
+        for (;;) {
+          const value = sessionStorage.getItem(logKey(restored.length));
+          if (!value) break;
+          const entries = JSON.parse(value);
+          if (!Array.isArray(entries) || entries.length > pageSize) break;
+          restored.push(...entries);
+          if (entries.length < pageSize) break;
+        }
       } catch {
-        restored = [];
+        // Keep the readable prefix if storage is unavailable or malformed.
       }
 
       const store: Store = {
@@ -211,7 +222,8 @@ function installInterceptor({
 
       function persistLog() {
         try {
-          sessionStorage.setItem(logStorageKey, JSON.stringify(store.log));
+          const start = Math.floor((store.log.length - 1) / pageSize) * pageSize;
+          sessionStorage.setItem(logKey(start), JSON.stringify(store.log.slice(start)));
         } catch {
           // A full or unavailable sessionStorage must not fail the request.
         }
@@ -493,7 +505,9 @@ function installInterceptor({
         const id = [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20),
           digest.slice(20, 32)].join("-");
         const created = `created:${rule.id}`;
-        store.state[created] = [...((store.state[created] as string[] | undefined) ?? []), id];
+        const attempts = (store.state[created] as string[] | undefined) ?? [];
+        store.state[created] = [...attempts, id];
+        if (rule.responder.loseFirstReceipt && attempts.length === 0) return jsonResponse({}, 502);
         return jsonResponse({ channel: { ...channel, id } }, 200);
       }
 
@@ -709,19 +723,25 @@ function seedRule({ storeKey, entry }: { storeKey: string; entry: SerializedRule
 /**
  * Let a `deferred` rule answer. Safe to call before the request arrives: the
  * gate records the release, so a request that starts later is not held.
+ * With an event, release from its first dispatch in the browser, keeping
+ * the test runner out of frame-by-frame measurements.
  */
-export async function releaseFixture(page: Page, id: string): Promise<void> {
+export async function releaseFixture(page: Page, id: string, onEvent?: keyof WindowEventMap): Promise<void> {
   await page.evaluate(
-    ({ storeKey, ruleId }) => {
+    ({ storeKey, ruleId, onEvent }) => {
       const store = (window as unknown as Record<string, {
         gateFor: (value: string) => { release: () => void; released: boolean };
       } | undefined>)[storeKey];
       const gate = store?.gateFor(ruleId);
       if (!gate) return;
-      gate.released = true;
-      gate.release();
+      const release = () => {
+        gate.released = true;
+        gate.release();
+      };
+      if (onEvent) window.addEventListener(onEvent, release, { capture: true, once: true, passive: true });
+      else release();
     },
-    { storeKey: STORE_KEY, ruleId: id }
+    { storeKey: STORE_KEY, ruleId: id, onEvent }
   );
 }
 
@@ -746,7 +766,7 @@ export const CREATED_CHANNEL_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 /** Channel creates, each answered with this Channel under the id the Hub would give it. */
 export async function fixtureChannelCreate(page: Page, id: string, channel: Record<string, unknown>,
-  options: { held?: boolean } = {}): Promise<void> {
+  options: { held?: boolean; loseFirstReceipt?: boolean } = {}): Promise<void> {
   await fixtureRule(page, { id, pattern: /\/api\/xmatrix\/channels$/u, method: "POST",
     responder: { kind: "channelCreate", channel, userId: "e2e-user", ...options } });
 }

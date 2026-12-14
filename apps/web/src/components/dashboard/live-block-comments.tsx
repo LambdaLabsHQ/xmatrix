@@ -4,7 +4,6 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration, type EditorView } from "prosemirror-view";
-import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-selection";
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
@@ -14,10 +13,9 @@ import {
 } from "./inline-comment-anchor-layout";
 import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
 import {
-  canSplitProseMirrorTextblock,
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
-  resolveEndTextblockForRange,
+  resolveProseMirrorInlineCommentPlacement,
   type ProseMirrorCommentMeasurementTarget,
 } from "./prosemirror-inline-comment-layout";
 import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction-request";
@@ -53,36 +51,19 @@ export function liveBlockCommentDecorationList(
   for (const { anchor, element } of mounts) {
     const isDraft = anchor.commentMessageId === "__draft__";
     const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
-    const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
-    const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
-    const resolved = range && from < to ? resolveEndTextblockForRange(doc, from, to) : null;
-    const inTextblock = Boolean(resolved?.parent.isTextblock);
-    const placement = commentSlotPlacementDecision({
-      hasInlineRange: Boolean(range),
-      fromPos: from,
-      toPos: to,
-      inTextblock,
-      textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
-      docEnd: doc.content.size,
-    });
+    const pmRange = range
+      ? {
+          from: proseMirrorPosOfMarkdownOffset(doc, range.start, body),
+          to: proseMirrorPosOfMarkdownOffset(doc, range.end, body),
+        }
+      : null;
+    const placement = resolveProseMirrorInlineCommentPlacement(
+      doc,
+      pmRange,
+      visualLinePosById?.get(anchor.commentMessageId),
+    );
     const widgetKey = anchor.stableKey ?? anchor.commentMessageId;
     if (placement.mode === "inline_passage") {
-      const canSplitBlock = Boolean(
-        inTextblock
-        && resolved
-        && canSplitProseMirrorTextblock(resolved.parent.type.name)
-        && visualLinePosById?.has(anchor.commentMessageId),
-      );
-      const textblockEnd = inTextblock && resolved ? resolved.end() : placement.widgetPos;
-      const anchorEndInBlock = Math.min(placement.highlightTo, textblockEnd);
-      const measuredLineEnd = visualLinePosById?.get(anchor.commentMessageId) ?? textblockEnd;
-      const visualSlot = commentVisualLineSlotPos({
-        canSplitBlock,
-        anchorEndPos: anchorEndInBlock,
-        lineEndPos: measuredLineEnd,
-        blockEndPos: textblockEnd,
-        blockAfterPos: placement.widgetPos,
-      });
       decorations.push(
         Decoration.inline(placement.highlightFrom, placement.highlightTo, {
           class: "app-collaborative-selection app-reduction-anchor",
@@ -90,8 +71,8 @@ export function liveBlockCommentDecorationList(
           "data-comment-id": anchor.commentMessageId,
           style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR, isDraft),
         }),
-        Decoration.widget(visualSlot.slotPos, element, {
-          side: visualSlot.splitInline ? 1 : -1,
+        Decoration.widget(placement.slotPos, element, {
+          side: placement.splitInline ? 1 : -1,
           key: widgetKey,
           stopEvent: () => true,
           ignoreSelection: true,

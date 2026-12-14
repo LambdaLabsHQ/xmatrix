@@ -169,15 +169,16 @@ export function affectedPartitions(changedFiles) {
     setupPnpmAction ||
     linuxCommonAction ||
     webWorkflow ||
-    touches(files, "apps/web", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "scripts/next-build-cache.mjs", "scripts/verify-moonbit.mjs");
+    touches(files, "apps/web", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "scripts/next-build-cache.mjs", "scripts/test-content-cache.mjs", "scripts/verify-moonbit.mjs");
   const hub =
     rootShared ||
     setupPnpmAction ||
     hubWorkflow ||
     hubDeployPolicy ||
     touches(files, "packages/hub", "packages/core-mbt", "packages/db", "packages/protocol",
-      "packages/cli-rs/crates/core/prompts", "scripts/run-auto-routing-repro.mjs", "scripts/verify-moonbit.mjs",
-      "scripts/ci-budget.mjs", "scripts/ci-budgets.json");
+      "packages/cli-rs/crates/core/prompts", "scripts/run-auto-routing-repro.mjs", "scripts/test-content-cache.mjs",
+      "scripts/verify-moonbit.mjs", "scripts/ci-budget.mjs", "scripts/ci-budgets.json",
+      ".github/actions/hub-caches-restore", ".github/actions/hub-caches-save");
   const desktop =
     rootShared ||
     setupPnpmAction ||

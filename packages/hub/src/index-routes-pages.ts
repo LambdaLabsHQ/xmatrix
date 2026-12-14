@@ -6,14 +6,37 @@ import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
 import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
 import { requireAuth, requireHumanAuth } from "./index-shared";
-import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { appOrigin, appOrigins } from "./deployment-origins";
+import { readAgentChannelAnchor, scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import { appOrigin, shareSiteOrigin } from "./deployment-origins";
 import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
-import { immutableContentObjectKey, pageLineDiff, pageMediaFile,
-  pageMediaReferences, pageOutline, pageSection, replacePageSection, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
-  type PageBlame, type PageChanges, type PageCommentStatus, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
-  type PublicPage } from "@xmatrix/protocol";
+import {
+  classifyCrystallizeTarget,
+  formatPageCommentResolveMessage,
+  formatPageDiscussionResolveMessage,
+  immutableContentObjectKey,
+  pageLineDiff,
+  pageMediaFile,
+  pageMediaReferences,
+  pageOutline,
+  pageSection,
+  parsePageCommentCrystallizeRequest,
+  parsePageDiscussionCrystallizeRequest,
+  replacePageSection,
+  selectPageDiscussionResolver,
+  spaceVisibilityScope,
+  unifiedSharePath,
+  utf8ByteLength,
+  type PageAwareness,
+  type PageBlame,
+  type PageChanges,
+  type PageCommentStatus,
+  type PageConversation,
+  type PageLink,
+  type PageLinkAnchor,
+  type PageTreeActivity,
+  type PublicPage,
+} from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import type { AuthUser } from "./auth";
 import { PAGE_SESSION_HEARTBEAT_PING, PAGE_SESSION_SUBPROTOCOL_PREFIX, pageSessionId } from "./page-session-do";
@@ -32,7 +55,13 @@ import { tellPageCoWriter } from "./page-co-write-instruction";
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
-import { applySpaceDreamProposal, markSpaceDreamProposal, readSpaceDream, triggerSpaceDream } from "./space-dream";
+import {
+  applySpaceDreamProposal,
+  markSpaceDreamProposal,
+  readSpaceDream,
+  setSpaceDreamRulesPage,
+  triggerSpaceDream,
+} from "./space-dream";
 import type { Env } from "./types";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
@@ -41,6 +70,17 @@ import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-ass
 import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
+import { messageMutationActor } from "./agent-run-channel-delegation";
+import {
+  evaluateCrystallizePlan,
+  pickPageCommentCrystallizeChannel,
+  resolvePageCommentAnchor,
+} from "./channel-inline-comments";
+import {
+  commitCrystallizeTriggerMessage,
+  loadChannelResolverInstances,
+} from "./index-routes-channel-inline-comments";
+import { notifyWorkspaceResource } from "./workspace-resource-notification";
 
 /**
  * Pages (docs/design/pages-and-conversations.md): the Space's markdown page
@@ -113,6 +153,13 @@ const principal = requestPrincipal;
 
 function failure(c: Context<{ Bindings: Env }>, error: unknown): Response {
   return authorityFailure(c, error, error instanceof PageControlError ? error.detail : undefined);
+}
+
+async function pageErrorFromResponse(response: Response): Promise<PageControlError> {
+  const payload = await response.clone().json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+  const code = typeof payload?.code === "string" && payload.code.trim() ? payload.code.trim() : "channel_dispatch_failed";
+  const detail = typeof payload?.error === "string" && payload.error.trim() ? payload.error.trim() : undefined;
+  return new PageControlError(code, response.status || 400, detail);
 }
 
 async function json(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
@@ -503,6 +550,18 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
     return (await triggerSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, triggerKind: "manual" })).read;
   }));
+  app.put(`${base}/overview/dream/rules`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    if (body.pageId !== null && typeof body.pageId !== "string") {
+      throw new PageControlError("invalid_request", 400, "pageId must be a string or null");
+    }
+    return setSpaceDreamRulesPage(c.env, {
+      spaceId: c.req.param("spaceId"),
+      userId: who.id,
+      pageId: body.pageId,
+    });
+  }));
   app.post(`${base}/overview/dream/:dreamId/proposals/:proposalId/apply`, async (c) => run(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     return applySpaceDreamProposal(c.env, {
@@ -637,8 +696,19 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       }
       text = written!;
     }
+    const anchorChannelId = authUser.agentRun
+      ? (conversationIds[0] || authUser.agentRun.channelId)
+      : undefined;
+    const cursorAnchor = authUser.agentRun && anchorChannelId && authUser.agentRun.instanceId
+      ? await readAgentChannelAnchor(c.env, {
+          ownerUserId: authUser.agentRun.ownerUserId,
+          instanceId: authUser.agentRun.instanceId,
+          channelId: anchorChannelId,
+        })
+      : undefined;
     const editResponse = await sessionCall(c.env, spaceId, pageId, "/internal/edit", {
       principal: sessionPrincipal(authUser, conversationIds[0]), baseRevision, body: text, conversationIds,
+      ...(cursorAnchor ? { cursorAnchor } : {}),
       ...(notifyAgents !== undefined ? { notifyAgents } : {}),
       ...(removePrograms.length ? { removePrograms } : {}),
     });
@@ -663,8 +733,9 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const publicSlug = "publicSlug" in body
       ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
       : undefined;
-    if (published === undefined && publicSlug === undefined) {
-      throw new PageControlError("invalid_request", 400, "published or publicSlug is required");
+    const publicHistoryEnabled = typeof body.publicHistoryEnabled === "boolean" ? body.publicHistoryEnabled : undefined;
+    if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
+      throw new PageControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
     }
     return repository(c.env).publish({
       requestId: crypto.randomUUID(),
@@ -673,6 +744,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       principal: await principal(c),
       ...(published !== undefined ? { published } : {}),
       ...(publicSlug !== undefined ? { publicSlug } : {}),
+      ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
     });
   }));
 
@@ -689,9 +761,14 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const pageId = c.req.param("pageId");
     const shared = await repository(c.env).addGuests({ requestId: crypto.randomUUID(), spaceId, pageId,
       principal: await principal(c), emails: stringList(body.emails) });
-    // The link goes to the Web the sharer is using, beta or stable, so it opens where sharing exists.
-    const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin) ? body.origin : appOrigin(c.env);
-    const url = `${origin}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+    const url = shared.sharing.publicId
+      ? `${shareSiteOrigin(c.env)}${unifiedSharePath("page", {
+          publicId: shared.sharing.publicId,
+          publicSlug: shared.sharing.publicSlug,
+          title: shared.title,
+          published: shared.sharing.published,
+        })}`
+      : `${appOrigin(c.env)}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
     const told = shared.added.length ? await sendPageShareEmails(c.env, shared.added, {
       sharedBy: authUser.name?.trim() || authUser.email, spaceName: shared.spaceName, title: shared.title, url,
     }) : { sent: [], failed: [] };
@@ -725,6 +802,55 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         userId: authUser.id, email: authUser.email, record: false });
       return await pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: false,
         cacheControl: "private, max-age=300" });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // Authorized short-ID resolution for `/p/<seg>` links (humans and Agent Runs).
+  // Missing and unauthorized targets both answer 404 so existence is never leaked.
+  app.get("/api/share/resolve/page/:publicId", async (c) => run(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const target = await repository(c.env).resolveByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      principal: runPrincipalOf(authUser),
+      email: authUser.email,
+    });
+    return { target };
+  }));
+
+  // Signed-in reader view by opaque 12-char `publicId` (`/p/<seg>`).
+  app.get("/api/pages/:publicId/reader", async (c) => run(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const read = await repository(c.env).sharedReadByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    const present = (await sessionPresent(c.env, read.page.spaceId, read.page.pageId))
+      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
+    return { ...read, present };
+  }));
+
+  app.get("/api/pages/:publicId/reader/media/:file", async (c) => {
+    try {
+      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+      const { page } = await repository(c.env).sharedReadByPublicId({
+        requestId: crypto.randomUUID(),
+        publicId: c.req.param("publicId")!,
+        userId: authUser.id,
+        email: authUser.email,
+        record: false,
+      });
+      return await pageMediaResponse(c, {
+        spaceId: page.spaceId,
+        pageId: page.pageId,
+        body: page.body,
+        unsaved: false,
+        cacheControl: "private, max-age=300",
+      });
     } catch (error) {
       return failure(c, error);
     }
@@ -971,6 +1097,61 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   );
   servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
 
+  const publicHistoryHeaders = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow" };
+  const servePublicPageHistory = (
+    route: string,
+    load: (c: Context<{ Bindings: Env }>) => Promise<Record<string, unknown>>,
+  ) => app.get(route, async (c) => {
+    try {
+      return c.json(await load(c), 200, publicHistoryHeaders);
+    } catch (error) {
+      if (error instanceof PageControlError && error.status === 404) {
+        return c.json({ error: error.message, code: error.code }, 404, publicHistoryHeaders);
+      }
+      return failure(c, error);
+    }
+  });
+  const parseRevisionParam = (raw: string | undefined): number => {
+    const rev = Number.parseInt(raw ?? "", 10);
+    if (!Number.isSafeInteger(rev) || rev < 1) {
+      throw new PageControlError("invalid_request", 400, "revision must be a positive integer");
+    }
+    return rev;
+  };
+  const publicHistoryQuery = (c: Context<{ Bindings: Env }>) => {
+    const before = c.req.query("before");
+    const limit = c.req.query("limit");
+    return {
+      requestId: crypto.randomUUID(),
+      ...(before ? { before: Number(before) } : {}),
+      ...(limit ? { limit: Number(limit) } : {}),
+    };
+  };
+  servePublicPageHistory("/api/public/pages/:publicId/history", (c) =>
+    repository(c.env).publicHistoryByPublicId({
+      ...publicHistoryQuery(c),
+      publicId: c.req.param("publicId")!,
+    }));
+  servePublicPageHistory("/api/public/pages/:publicId/revisions/:revision", (c) =>
+    repository(c.env).publicRevisionByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      revision: parseRevisionParam(c.req.param("revision")),
+    }));
+  servePublicPageHistory("/api/public/spaces/:spaceId/pages/:pageId/history", (c) =>
+    repository(c.env).publicHistory({
+      ...publicHistoryQuery(c),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+    }));
+  servePublicPageHistory("/api/public/spaces/:spaceId/pages/:pageId/revisions/:revision", (c) =>
+    repository(c.env).publicRevision({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+      revision: parseRevisionParam(c.req.param("revision")),
+    }));
+
   app.get(`${base}/:pageId/media/:file`, async (c) => {
     try {
       const { spaceId, pageId, page } = await readAsCaller(c);
@@ -1139,15 +1320,29 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       conversationId }) };
   }));
 
-  app.get(`${base}/:pageId/history`, async (c) => run(c, async () => {
+  const readRevisionFeed = async <T>(
+    c: Parameters<typeof principal>[0],
+    spaceId: string,
+    pageId: string,
+    load: (input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; before?: number; limit?: number }) => Promise<T>,
+  ) => {
     const before = c.req.query("before");
     const limit = c.req.query("limit");
-    return repository(c.env).history({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+    return load({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      pageId,
       principal: await principal(c),
-      ...(before ? { before: Number(before) } : {}), ...(limit ? { limit: Number(limit) } : {}),
+      ...(before ? { before: Number(before) } : {}),
+      ...(limit ? { limit: Number(limit) } : {}),
     });
-  }));
+  };
+
+  app.get(`${base}/:pageId/history`, async (c) => run(c, () =>
+    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).history(input))));
+
+  app.get(`${base}/:pageId/recent-changes`, async (c) => run(c, () =>
+    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).pageRecentChanges(input))));
 
   // A GitHub file the page embeds (pages-live-document.md §6.5), read through
   // as the caller: only a file the page's head text references, only through
@@ -1256,6 +1451,15 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       blockId: result.comment.blockId,
       commentId: result.comment.commentId,
     });
+    const notify = notifyWorkspaceResource(c.env, {
+      spaceId: target.spaceId,
+      resource: "page_comments",
+    }).catch(() => undefined);
+    try {
+      c.executionCtx.waitUntil(notify);
+    } catch {
+      // Unit tests often invoke Hono routes without an executionCtx.
+    }
     return result;
   };
 
@@ -1280,15 +1484,51 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
     const body = await json(c);
-    return runPageCommentMutation(c, "writing", (target) => repository(c.env).createComment({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
-      ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
-      ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
-      body: body.body,
-    }));
+    return runPageCommentMutation(c, "writing", async (target) => {
+      let resolvedBlockId = typeof body.blockId === "string" ? body.blockId.trim() : undefined;
+      let resolvedAnchor = body.anchor && typeof body.anchor === "object" && !Array.isArray(body.anchor)
+        ? (body.anchor as Partial<PageLinkAnchor>)
+        : undefined;
+      const topQuote = typeof body.quote === "string" ? body.quote : undefined;
+      const rawQuote = typeof resolvedAnchor?.quote === "string" ? resolvedAnchor.quote : topQuote;
+      const hasYjsPositions = Boolean(
+        resolvedAnchor
+        && resolvedAnchor.from !== null && typeof resolvedAnchor.from === "object" && !Array.isArray(resolvedAnchor.from)
+        && resolvedAnchor.to !== null && typeof resolvedAnchor.to === "object" && !Array.isArray(resolvedAnchor.to),
+      );
+      if (rawQuote && (!hasYjsPositions || !resolvedBlockId)) {
+        const read = await repository(c.env).read({
+          requestId: target.requestId,
+          spaceId: target.spaceId,
+          pageId: target.pageId,
+          principal: target.principal,
+        });
+        const located = resolvePageCommentAnchor(read.page.body, {
+          ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
+          quote: rawQuote,
+          ...(typeof body.contextBefore === "string" ? { contextBefore: body.contextBefore } : {}),
+          ...(typeof body.contextAfter === "string" ? { contextAfter: body.contextAfter } : {}),
+        });
+        if (!located.ok) {
+          throw new PageControlError(located.code, located.status, located.error);
+        }
+        resolvedBlockId = located.blockId;
+        resolvedAnchor = {
+          quote: located.quote,
+          from: hasYjsPositions ? resolvedAnchor!.from : {},
+          to: hasYjsPositions ? resolvedAnchor!.to : {},
+        };
+      }
+      return repository(c.env).createComment({
+        requestId: target.requestId,
+        spaceId: target.spaceId,
+        pageId: target.pageId,
+        principal: target.principal,
+        ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
+        ...(resolvedAnchor ? { anchor: resolvedAnchor as PageLinkAnchor } : {}),
+        body: body.body,
+      });
+    });
   }));
 
   app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {
@@ -1322,6 +1562,181 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(status !== undefined ? { status } : {}),
       ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
     }));
+  }));
+
+  const dispatchPageCrystallize = async (
+    c: Context<{ Bindings: Env }>,
+    opts: {
+      readonly authUser: AuthUser;
+      readonly actor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
+      readonly channelId: string;
+      readonly body: string;
+      readonly plan: { readonly resolverAgentName: string | null; readonly effectiveLaunch: boolean };
+      readonly input: { readonly wait?: boolean; readonly finalForExecutionId?: string };
+      readonly commandPrefix: string;
+      readonly onFailure?: () => Promise<void>;
+    },
+  ) => {
+    const committed = await commitCrystallizeTriggerMessage(c, {
+      authUser: opts.authUser,
+      actor: opts.actor,
+      channelId: opts.channelId,
+      body: opts.body,
+      effectiveLaunch: opts.plan.effectiveLaunch,
+      wait: opts.input.wait,
+      finalForExecutionId: opts.input.finalForExecutionId,
+      commandPrefix: opts.commandPrefix,
+      onFailure: opts.onFailure,
+    });
+    if (!committed.ok) {
+      throw await pageErrorFromResponse(committed.response);
+    }
+    return {
+      resolver: opts.plan.resolverAgentName ?? "auto",
+      launch: opts.plan.effectiveLaunch,
+      triggerMessage: { messageId: committed.messageId, sequence: committed.sequence },
+    };
+  };
+
+  app.post(`${base}/:pageId/comments/:commentId/crystallize`, async (c) => run(c, async () => {
+    const rawBody = await json(c);
+    const input = parsePageCommentCrystallizeRequest(rawBody);
+    if (!input) {
+      throw new PageControlError("invalid_request", 400, "Invalid page comment crystallize request");
+    }
+    const targetSpec = classifyCrystallizeTarget(input.to);
+    if (!targetSpec.ok) {
+      throw new PageControlError("invalid_request", 400, targetSpec.error);
+    }
+
+    const target = await pageCommentTarget(c);
+    const commentId = c.req.param("commentId");
+    const listed = await repository(c.env).listComments({
+      requestId: target.requestId,
+      spaceId: target.spaceId,
+      pageId: target.pageId,
+      principal: target.principal,
+      includeResolved: true,
+    });
+    const comment = listed.comments.find((item) => item.commentId === commentId);
+    if (!comment) {
+      throw new PageControlError("comment_not_found", 404, `Page comment ${commentId} was not found.`);
+    }
+
+    let targetChannelId: string | null = null;
+    if (targetSpec.mode !== "self_crystallize") {
+      const callerChannelId = target.authUser.agentRun?.spaceId === target.spaceId
+        ? target.authUser.agentRun.channelId
+        : null;
+      const directChannelId = pickPageCommentCrystallizeChannel({
+        explicitChannelId: input.channelId ?? null,
+        promotedConversationId: comment.promotedConversationId,
+        callerChannelId,
+        blockId: comment.blockId,
+      });
+      if (directChannelId) {
+        targetChannelId = directChannelId;
+      } else {
+        const { links } = await repository(c.env).links({
+          requestId: crypto.randomUUID(),
+          spaceId: target.spaceId,
+          principal: target.principal,
+          pageId: target.pageId,
+        });
+        targetChannelId = pickPageCommentCrystallizeChannel({
+          blockId: comment.blockId,
+          pageLinks: links,
+        });
+      }
+    }
+
+    let channelActor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response> | null = null;
+    let peerResolver: string | null = null;
+    if (targetSpec.mode !== "self_crystallize" && targetChannelId) {
+      const resolvedActor = await messageMutationActor(c.env, target.authUser, targetChannelId);
+      if (resolvedActor instanceof Response) {
+        throw await pageErrorFromResponse(resolvedActor);
+      }
+      channelActor = resolvedActor;
+      if (targetSpec.mode === "auto_delegate") {
+        const instances = await loadChannelResolverInstances(c.env, targetChannelId, resolvedActor.principal);
+        peerResolver = selectPageDiscussionResolver({
+          instances,
+          excludeInstanceId: target.authUser.agentRun?.instanceId ?? null,
+        });
+      }
+    }
+
+    const plan = evaluateCrystallizePlan({
+      currentStatus: comment.status,
+      callerIsAgent: Boolean(target.authUser.agentRun),
+      targetSpec,
+      peerResolver,
+      hasTargetChannel: targetChannelId !== null,
+      explicitLaunch: input.launch,
+    });
+    if (!plan.ok) {
+      throw new PageControlError(plan.code, plan.status, plan.error);
+    }
+
+    const updated = await runPageCommentMutation(c, "editing", (mutTarget) =>
+      repository(c.env).updateComment({
+        requestId: mutTarget.requestId,
+        spaceId: mutTarget.spaceId,
+        pageId: mutTarget.pageId,
+        principal: mutTarget.principal,
+        commentId,
+        status: "resolving",
+      }),
+    );
+
+    if (!plan.decision.postsTriggerMessage) {
+      return {
+        ok: true,
+        mode: "self" as const,
+        comment: updated.comment,
+      };
+    }
+
+    const rollbackPageComment = async () => {
+      await runPageCommentMutation(c, "editing", (mutTarget) =>
+        repository(c.env).updateComment({
+          requestId: crypto.randomUUID(),
+          spaceId: mutTarget.spaceId,
+          pageId: mutTarget.pageId,
+          principal: mutTarget.principal,
+          commentId,
+          status: "open",
+        }),
+      ).catch(() => undefined);
+    };
+
+    const dispatched = await dispatchPageCrystallize(c, {
+      authUser: target.authUser,
+      actor: channelActor!,
+      channelId: targetChannelId!,
+      body: formatPageCommentResolveMessage({
+        pageId: target.pageId,
+        blockId: comment.blockId || null,
+        quote: comment.anchor?.quote ?? null,
+        commentId: comment.commentId,
+        body: comment.body,
+        replies: comment.replies,
+        resolverAgentName: plan.resolverAgentName,
+        ...(input.note ? { note: input.note } : {}),
+      }),
+      plan,
+      input,
+      commandPrefix: "page-comment-crystallize",
+      onFailure: rollbackPageComment,
+    });
+    return {
+      ok: true,
+      mode: "delegated" as const,
+      channelId: targetChannelId!,
+      comment: updated.comment,
+      ...dispatched,
+    };
   }));
 
   app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
@@ -1372,6 +1787,85 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const body = await json(c);
     return repository(c.env).resolveLink({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
       principal: await principal(c), linkId: c.req.param("linkId"), resolved: body.resolved !== false });
+  }));
+
+  // Initiates AI summarization and crystallization for an open Page discussion link.
+  app.post("/api/spaces/:spaceId/page-links/:linkId/crystallize", async (c) => run(c, async () => {
+    const rawBody = await json(c);
+    const input = parsePageDiscussionCrystallizeRequest(rawBody);
+    if (!input) {
+      throw new PageControlError("invalid_request", 400, "Invalid page discussion crystallize request");
+    }
+    const targetSpec = classifyCrystallizeTarget(input.to);
+    if (!targetSpec.ok || targetSpec.mode === "self_crystallize") {
+      throw new PageControlError("invalid_request", 400, targetSpec.ok ? "Target 'self' is not supported for Page discussions." : targetSpec.error);
+    }
+
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const who = runPrincipalOf(authUser);
+    const spaceId = c.req.param("spaceId");
+    const linkId = c.req.param("linkId");
+    const { link } = await repository(c.env).getLink({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      principal: who,
+      linkId,
+      requireEdit: true,
+    });
+    if (link.resolvedAt) {
+      throw new PageControlError("already_resolved", 409, "Page discussion is already resolved; reopen it before initiating crystallization.");
+    }
+
+    const channelActor = await messageMutationActor(c.env, authUser, link.conversationId);
+    if (channelActor instanceof Response) {
+      throw await pageErrorFromResponse(channelActor);
+    }
+
+    let peerResolver: string | null = null;
+    if (targetSpec.mode === "auto_delegate") {
+      const instances = await loadChannelResolverInstances(c.env, link.conversationId, channelActor.principal);
+      peerResolver = selectPageDiscussionResolver({
+        instances,
+        excludeInstanceId: authUser.agentRun?.instanceId ?? null,
+      });
+    }
+
+    const plan = evaluateCrystallizePlan({
+      currentStatus: "open",
+      callerIsAgent: Boolean(authUser.agentRun),
+      targetSpec,
+      peerResolver,
+      hasTargetChannel: true,
+      explicitLaunch: input.launch,
+    });
+    if (!plan.ok) {
+      throw new PageControlError(plan.code, plan.status, plan.error);
+    }
+
+    const dispatched = await dispatchPageCrystallize(c, {
+      authUser,
+      actor: channelActor,
+      channelId: link.conversationId,
+      body: formatPageDiscussionResolveMessage({
+        pageId: link.pageId,
+        blockId: link.blockId || null,
+        quote: link.anchor?.quote ?? null,
+        linkId: link.linkId,
+        resolverAgentName: plan.resolverAgentName,
+        ...(input.note ? { note: input.note } : {}),
+      }),
+      plan,
+      input,
+      commandPrefix: "page-discussion-crystallize",
+    });
+
+    return {
+      ok: true,
+      linkId: link.linkId,
+      pageId: link.pageId,
+      channelId: link.conversationId,
+      ...dispatched,
+    };
   }));
 
   // Unlinks a page from a conversation for good: implicit links (reads, edits, mentions) stop until it is linked again.

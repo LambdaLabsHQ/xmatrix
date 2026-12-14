@@ -3,10 +3,13 @@
 import {
   CLIENT_COMPATIBILITY_POLICY,
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+  compareClientVersions,
   deriveHumanConnectionUrl,
   evaluateClientCompatibility,
+  minimumClientVersionFor,
   parseClientCompatibilityIdentity,
   withClientCompatibilityQuery,
+  type ClientCompatibilityAdvisory,
   type ClientCompatibilityDecision,
   type ClientCompatibilityIdentity,
 } from "@xmatrix/protocol";
@@ -69,11 +72,17 @@ export async function admitAppCompatibility(identity: ClientCompatibilityIdentit
  */
 export function admitRememberedAppCompatibility(identity: ClientCompatibilityIdentity): boolean {
   if (readAdmitted() !== rememberedAdmissionKey(identity) || !evaluateClientCompatibility(identity).compatible) return false;
-  acceptedIdentity = identity;
+  acceptedAdmission = { identity, advisory: acceptedAdmission?.advisory };
   return true;
 }
 
-let acceptedIdentity: ClientCompatibilityIdentity | undefined;
+export const APP_COMPATIBILITY_ADVISORY_EVENT = "xmatrix:app-compatibility-advisory";
+
+let acceptedAdmission: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory } | undefined;
+
+export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {
+  return acceptedAdmission?.advisory;
+}
 
 /**
  * Resolves the client compatibility identity synchronously when no native IPC
@@ -84,12 +93,25 @@ export function detectSyncAppCompatibilityIdentity(): ClientCompatibilityIdentit
   if (typeof window === "undefined") return null;
   const bridge = getDesktopBridge();
   if (!bridge) {
+    // Un-stamped `main` checkouts keep `version.json` at `1.0.0` (the release train
+    // stamps real versions into `<meta name="xmatrix-release-version">` / builds).
+    // Floor only the un-stamped fallback at this checkout's own minimum app policy.
+    const platform = extensionEmbedParent() ? EXTENSION_CLIENT_PLATFORM : browserPlatform();
+    const minAppVersion = minimumClientVersionFor({
+      component: "app",
+      version: canonicalVersion.version,
+      platform,
+    });
+    const fallbackVersion =
+      compareClientVersions(canonicalVersion.version, minAppVersion) === -1
+        ? minAppVersion
+        : canonicalVersion.version;
     return {
       component: "app",
-      version: currentWebVersion(canonicalVersion.version),
+      version: currentWebVersion(fallbackVersion),
       protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
       // The app packaged in the Chrome extension is that client everywhere it names itself (extension-embed.ts).
-      platform: extensionEmbedParent() ? EXTENSION_CLIENT_PLATFORM : browserPlatform(),
+      platform,
     };
   }
   if (!bridge.version) return null;
@@ -139,13 +161,19 @@ async function requestAppCompatibility(identity: ClientCompatibilityIdentity): P
   ) {
     throw new Error("The compatibility service returned an invalid response.");
   }
-  if (decision.compatible) acceptedIdentity = identity;
-  else acceptedIdentity = undefined;
+  if (decision.compatible) {
+    acceptedAdmission = { identity, advisory: decision.advisory };
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
+      window.dispatchEvent(new Event(APP_COMPATIBILITY_ADVISORY_EVENT));
+    }
+  } else {
+    acceptedAdmission = undefined;
+  }
   return { identity, decision };
 }
 
 export function requireAcceptedAppCompatibilityIdentity(): ClientCompatibilityIdentity {
-  const identity = acceptedIdentity;
+  const identity = acceptedAdmission?.identity;
   if (!identity || !evaluateClientCompatibility(identity).compatible) {
     throw new Error("The app compatibility gate has not admitted this client.");
   }

@@ -5,13 +5,13 @@ import {
   ChevronLeft,
   ChevronRight,
   CornerLeftUp,
+  FileDiff,
   FileText,
   History,
   ImagePlus,
   Lock,
   MessageSquare,
   MoreHorizontal,
-  PanelRight,
   Play,
   Share,
   Trash2,
@@ -53,9 +53,10 @@ export interface PageHeaderProps {
   readonly page: PageSummary | null;
   readonly pages: readonly PageSummary[];
   readonly title: string;
-  readonly pending: boolean;
   readonly phone: boolean;
   readonly mode: "page" | "history";
+  readonly recentChangesOpen?: boolean;
+  readonly onToggleRecentChanges?: () => void;
   readonly canEdit: boolean;
   readonly drawn: boolean;
   readonly offline: boolean;
@@ -67,8 +68,6 @@ export interface PageHeaderProps {
   readonly conversationCount: number;
   readonly hasUnreadConversations: boolean;
   readonly shareOpen: boolean;
-  readonly docked: boolean;
-  readonly detailsExpanded: boolean;
   readonly backToLabel: string | null;
   readonly historyBar: ReactNode;
   readonly onReturnToMessage?: () => void;
@@ -81,14 +80,13 @@ export interface PageHeaderProps {
   readonly onReplay: () => void;
   readonly onToggleShare: (anchor: HTMLElement) => void;
   readonly onRequestDelete: () => void;
-  readonly onToggleDetails: () => void;
+  readonly onOpenDetails?: () => void;
 }
 
 /**
  * Unified sticky top header for Pages (`Memory`), aligned with `ChannelHeader`:
  * clickable ancestor breadcrumbs, always-visible inline-editable Page Title synced
- * with the leading `# H1`, restrained right controls, overflow `…` menu, and
- * always-available `Page details` drawer toggle.
+ * with the leading `# H1`, restrained right controls, and overflow `…` menu.
  */
 export function PageHeader(props: PageHeaderProps) {
   const {
@@ -96,9 +94,10 @@ export function PageHeader(props: PageHeaderProps) {
     page,
     pages,
     title,
-    pending,
     phone,
     mode,
+    recentChangesOpen = false,
+    onToggleRecentChanges,
     canEdit,
     drawn,
     offline,
@@ -110,8 +109,6 @@ export function PageHeader(props: PageHeaderProps) {
     conversationCount,
     hasUnreadConversations,
     shareOpen,
-    docked,
-    detailsExpanded,
     backToLabel,
     historyBar,
     onReturnToMessage,
@@ -124,7 +121,7 @@ export function PageHeader(props: PageHeaderProps) {
     onReplay,
     onToggleShare,
     onRequestDelete,
-    onToggleDetails,
+    onOpenDetails,
   } = props;
 
   const [moreOpen, setMoreOpen] = useState(false);
@@ -148,7 +145,7 @@ export function PageHeader(props: PageHeaderProps) {
     [page?.pageId, pages],
   );
 
-  const canRename = Boolean(canEdit && !pending && drawn && onRenameTitle);
+  const canRename = Boolean(canEdit && drawn && onRenameTitle);
 
   const headerClassName = phone
     ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
@@ -170,6 +167,7 @@ export function PageHeader(props: PageHeaderProps) {
 
   const showInsertMedia = Boolean(canEdit && drawn && onInsertMedia);
   const showChanges = Boolean(drawn && changeCount > 0);
+  const showRecentChangesButton = Boolean(page && onToggleRecentChanges && (page.headRevision > 1 || recentChangesOpen));
 
   return (
     <DocumentHeaderFrame
@@ -250,7 +248,7 @@ export function PageHeader(props: PageHeaderProps) {
         >
           {offline
             ? "Offline · your changes sync when you reconnect"
-            : !pending && slowToConnect
+            : slowToConnect
               ? "Connecting…"
               : connected && !canEdit
                 ? (
@@ -265,21 +263,7 @@ export function PageHeader(props: PageHeaderProps) {
       }
       actions={
         <>
-          {pending && showInsertMedia && (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="page-insert-media"
-            aria-label="Insert photo or video"
-            title="Insert photo or video"
-            onClick={() => onInsertMedia?.()}
-          >
-            <ImagePlus />
-            {!phone && " Media"}
-          </Button>
-        )}
-
-        {!phone && !pending && page && (
+        {!phone && page && (
           <CodexVoiceControl
             spaceId={spaceId}
             containerKind="page"
@@ -288,8 +272,27 @@ export function PageHeader(props: PageHeaderProps) {
           />
         )}
 
-        {!pending && (
-          <>
+        {showRecentChangesButton && (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="page-recent-changes-toggle"
+            aria-label={`Recent changes${visitFresh ? ", new changes since your last visit" : ""}`}
+            aria-pressed={recentChangesOpen}
+            title="Show recent changes in this document"
+            onClick={onToggleRecentChanges}
+            className={cn(recentChangesOpen && "bg-foreground/[0.07] text-foreground")}
+          >
+            <FileDiff />
+            {!phone && " Changes"}
+            {visitFresh && !recentChangesOpen && (
+              <span
+                className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+                data-testid="page-changes-new"
+              />
+            )}
+          </Button>
+        )}
             <Button
               variant="ghost"
               size="sm"
@@ -389,6 +392,21 @@ export function PageHeader(props: PageHeaderProps) {
                         <span>Replay while you were away</span>
                       </button>
                     )}
+                    {onOpenDetails && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Page details"
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenDetails();
+                        }}
+                      >
+                        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span>Page details</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -427,21 +445,6 @@ export function PageHeader(props: PageHeaderProps) {
                   </PaperPopover>
                 )}
               </div>
-
-            {!docked && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label="Page details"
-                title="Page details"
-                aria-expanded={detailsExpanded}
-                onClick={onToggleDetails}
-              >
-                <PanelRight />
-              </Button>
-            )}
-          </>
-        )}
         </>
       }
     />

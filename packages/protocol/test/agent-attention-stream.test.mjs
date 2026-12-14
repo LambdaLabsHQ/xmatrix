@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  computeEditCursorSpan,
   createAgentAttentionStream,
   filterRecords,
   isActiveWorkingPresenceVerb,
@@ -104,5 +105,63 @@ test("Independent pipes never interfere and pure pipe helpers preserve identity/
     { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-7", verb: "reading", at: 10 },
     { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Bash", fallbackBlockId: "b-old", at: 20 },
   ]);
-  assert.deepEqual([current?.blockId, current?.since], ["b-7", 10]);
+  assert.deepEqual([current?.blockId, current?.since], ["b-7", 20]);
+
+  // Phase clock resets on verb change and tool switch, preserves on same-tool enrichment, and clamps skew.
+  const phaseFlow = collectStreamEvents([
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-1", verb: "reading", at: 100 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "thinking", at: 1_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Read", at: 2_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Read · a.ts", at: 2_500 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Bash · pnpm test", at: 3_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "thinking", at: 9_000 },
+  ]);
+  assert.deepEqual(
+    phaseFlow.events.map((e) => [e.record.verb, e.record.object ?? null, e.record.since]),
+    [
+      ["reading", null, 100],
+      ["thinking", null, 1_000],
+      ["tool", "Read", 2_000],
+      ["tool", "Read · a.ts", 2_000],
+      ["tool", "Bash · pnpm test", 3_000],
+      ["thinking", null, 9_000],
+    ],
+  );
+});
+
+test("computeEditCursorSpan and resolveLocusCharSpan keep cursor at exact diff end and clear stale upper offset on offset-less writes", () => {
+  // Append at bottom -> parks at end of block.
+  assert.deepEqual(
+    computeEditCursorSpan("Header\nBody line 1", "Header\nBody line 1\nProgress step 2"),
+    { charOffset: 34, charEnd: 34 },
+  );
+  // Mid-block edit -> parks at end of modified middle span.
+  assert.deepEqual(
+    computeEditCursorSpan("Alpha beta gamma delta", "Alpha BETA-UPDATED gamma delta"),
+    { charOffset: 18, charEnd: 18 },
+  );
+  // Identical or new block -> parks at end.
+  assert.deepEqual(
+    computeEditCursorSpan(undefined, "Fresh block"),
+    { charOffset: 11, charEnd: 11 },
+  );
+
+  // Offset-less write/edit on same block clears stale upper charOffset; thinking/tool/rest preserve latest offset.
+  const { events } = collectStreamEvents([
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-2", charOffset: 20, charEnd: 20, verb: "reading", at: 100 },
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-2", verb: "editing", at: 200 },
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-2", charOffset: 1200, charEnd: 1200, verb: "editing", at: 300 },
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-2", verb: "tool", object: "Bash", at: 400 },
+    { kind: "rest", container: CH_A, at: 500 },
+  ]);
+  assert.deepEqual(
+    events.map((e) => [e.record.verb, e.record.charOffset ?? null, e.record.charEnd ?? null]),
+    [
+      ["reading", 20, 20],
+      ["editing", null, null],
+      ["editing", 1200, 1200],
+      ["tool", 1200, 1200],
+      ["idle", 1200, 1200],
+    ],
+  );
 });

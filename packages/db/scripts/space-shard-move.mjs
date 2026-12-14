@@ -74,6 +74,7 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "space_credit_usage",
   "space_credit_purchases",
   "space_dreams",
+  "document_settled_ops",
   "paid_call_receipts",
   "space_harness_profiles",
   "space_invites",

@@ -105,12 +105,18 @@ export function googleChatAppClient(serviceAccountJson: string) {
 
 /** Verify the HTTP add-on's system identity, independently of its outbound app service account. */
 export async function verifyGoogleChatAddonRequest(request: Request, input: {
-  endpoint: string; systemServiceAccountEmail: string;
+  endpoint: string | string[]; systemServiceAccountEmail: string;
 }): Promise<void> {
-  let endpoint: URL;
-  try { endpoint = new URL(input.endpoint); } catch { return configurationError(); }
-  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-      endpoint.pathname !== "/api/connectors/googlechat/events" || !ACCOUNT_EMAIL.test(input.systemServiceAccountEmail)) configurationError();
+  const rawEndpoints = Array.isArray(input.endpoint) ? input.endpoint : [input.endpoint];
+  if (rawEndpoints.length === 0 || !ACCOUNT_EMAIL.test(input.systemServiceAccountEmail)) configurationError();
+  const endpoints: string[] = [];
+  for (const raw of rawEndpoints) {
+    let endpoint: URL;
+    try { endpoint = new URL(raw); } catch { return configurationError(); }
+    if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+        endpoint.pathname !== "/api/connectors/googlechat/events") configurationError();
+    endpoints.push(raw);
+  }
   // Audience comes from trusted deployment settings, never the incoming Host or payload.
   const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/u)?.[1];
   const denied = () => new ProviderRequestError(401, "Google Chat request authentication failed");
@@ -127,11 +133,11 @@ export async function verifyGoogleChatAddonRequest(request: Request, input: {
   }
   try {
     const { payload } = await jwtVerify(token, createLocalJWKSet(keys as unknown as JSONWebKeySet), {
-      issuer: ["https://accounts.google.com", "accounts.google.com"], audience: input.endpoint,
+      issuer: ["https://accounts.google.com", "accounts.google.com"], audience: endpoints,
       algorithms: ["RS256"], maxTokenAge: "1h", clockTolerance: 30,
       requiredClaims: ["iss", "aud", "sub", "exp", "iat", "email", "email_verified"],
     });
-    if (payload.aud !== input.endpoint || payload.email !== input.systemServiceAccountEmail || payload.email_verified !== true ||
+    if (typeof payload.aud !== "string" || !endpoints.includes(payload.aud) || payload.email !== input.systemServiceAccountEmail || payload.email_verified !== true ||
         !isBoundedTrimmedUtf8String(payload.sub, 128) || !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) ||
         payload.exp! <= payload.iat! || payload.exp! - payload.iat! > 3_600) throw denied();
   } catch { throw denied(); }

@@ -8,6 +8,9 @@ import { GCP_COST_REPORT_ACTIONS } from "./gcp-cost-report";
 import { GCP_ANALYSIS_ACTIONS } from "./gcp-analysis";
 import { GCP_CALLER_ACTIONS } from "./gcp-caller";
 import { GCP_API_KEY_ACTIONS } from "./gcp-api-keys";
+import { GCP_DNS_ACTIONS } from "./gcp-dns";
+import { GCP_COMPUTE_ACTIONS } from "./gcp-compute";
+import { GCP_MONITORING_ACTIONS } from "./gcp-monitoring";
 
 /* Google IAM remains authoritative. Fixed endpoints and typed resource names
  * prevent targets from becoming arbitrary URLs; no container environment,
@@ -74,6 +77,9 @@ export const GCP_ACTIONS: Record<string, ConnectorAction> = {
   ...GCP_ANALYSIS_ACTIONS,
   ...GCP_CALLER_ACTIONS,
   ...GCP_API_KEY_ACTIONS,
+  ...GCP_DNS_ACTIONS,
+  ...GCP_COMPUTE_ACTIONS,
+  ...GCP_MONITORING_ACTIONS,
   list_projects: {
     effect: "read", requires: ["oauthToken"],
     parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "use @gcp:list_projects:*",

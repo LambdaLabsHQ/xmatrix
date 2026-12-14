@@ -86,6 +86,7 @@ function createShardedHarness({
   monolithicUpdateLimitBytes,
   enableDocChunks = false,
   runningPrograms,
+  beforePersist,
 } = {}) {
   let currentStorageMode = storageMode;
   let currentBlocks = blocks.map((b) => ({ ...b }));
@@ -186,6 +187,7 @@ function createShardedHarness({
           }
         : {}),
       persist: async (state, shardDelta, docChunks, baseBodyChunks) => {
+        if (beforePersist) await beforePersist(state, shardDelta);
         if (docChunks && docChunks.length > 0) {
           storedDocChunks.clear();
           docChunks.forEach((chunk, index) => storedDocChunks.set(index, chunk));
@@ -776,4 +778,51 @@ test("pre-#2920 duplicated live Y.Doc in DO storage self-heals on load and never
   );
   assert.equal(session.markdown().split("# NomadCafe").length - 1, 1, "heading must appear once after edit");
   assert.ok(session.markdown().includes("Auto-heal pre-#2920 doubled sessions."));
+});
+
+test("peekPersistDelta retains dirty shards on storage failure and applyExternalBlockEdit fails closed when shards drift", async () => {
+  let remainingFailures = 0;
+  const h = createShardedHarness({
+    beforePersist: async () => {
+      if (remainingFailures > 0) {
+        remainingFailures--;
+        throw new Error("simulated shard storage write error");
+      }
+    },
+  });
+  const { session, client: alice } = await h.openEditor("alice");
+
+  // Inject two consecutive storage failures so both doc.on("update") and flushPersist() retry fail:
+  // flushPersist() must reject (never return silently while unpersisted) and dirty shard must NOT be acked.
+  h.persistEvents.length = 0;
+  remainingFailures = 2;
+  alice.replaceMarkdown(INITIAL_BODY.replace("In progress", "Dirty shard edit"));
+  await assert.rejects(() => session.flushPersist(), /simulated shard storage write error/u);
+  assert.equal(h.persistEvents.length, 0, "failed writes must not record persisted shard event");
+
+  // Once storage recovers, flushPersist() (even without another edit!) must flush the retained dirty shard!
+  await session.flushPersist();
+  assert.equal(h.persistEvents.length, 1);
+  assert.ok(
+    h.persistEvents[0].dirtyIds.includes("blk-status-p"),
+    "dirty shard from failed write must be retained and flushed on retry",
+  );
+
+  // Simulate live markdown that cannot round-trip cleanly into existing shards -> fail closed.
+  const origSync = session.blockShards.syncFromWholeMarkdown.bind(session.blockShards);
+  session.blockShards.syncFromWholeMarkdown = () => null;
+  alice.replaceMarkdown(INITIAL_BODY.replace("Initial notes", "Unsynced human edit"));
+  await session.flushPersist();
+
+  const outcome = await session.applyExternalBlockEdit({
+    blockId: "blk-status-p",
+    entityVersion: 2,
+    contentHash: "h-status-v2",
+    body: "External edit that must fail closed",
+    authorLabel: "antigravity:2",
+  });
+  assert.equal(outcome.applied, false);
+  assert.equal(outcome.reason, "shards_out_of_sync");
+  assert.ok(session.markdown().includes("Unsynced human edit"), "fail-closed external edit must preserve live human text");
+  session.blockShards.syncFromWholeMarkdown = origSync;
 });

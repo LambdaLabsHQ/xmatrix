@@ -11,13 +11,27 @@ inputs:
     description: LRU prune budget in MiB before save
     required: false
     default: "160"
+  before-fingerprint:
+    description: Optional pre-run Turbo cache fingerprint; when provided on non-main refs, skips save if unchanged
+    required: false
+    default: ""
+  matched-key:
+    description: Optional restored cache key from scoped-turbo-cache-restore
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
+    - name: Detect new Turbo cache artifacts
+      id: turbo-dirty
+      shell: bash
+      run: node scripts/turbo-cache.mjs check-dirty --before "${{ inputs.before-fingerprint }}" --github-output
     - name: Trim the Turbo cache
+      if: steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || inputs.before-fingerprint == '' || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.matched-key, format('turbo-{0}-{1}-{2}-', runner.os, inputs.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
       shell: bash
       run: node scripts/turbo-cache.mjs prune --max-mb ${{ inputs.max-mb }}
     - name: Save the Turbo cache
+      if: steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || inputs.before-fingerprint == '' || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.matched-key, format('turbo-{0}-{1}-{2}-', runner.os, inputs.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix/turbo

@@ -1,4 +1,4 @@
-import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWith, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseBoundCollaboratorDeclarations, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureCopy, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type ProblemLocale, type SerializedAgentLaunch, type SerializedAgentStop,
+import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWith, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseBoundCollaboratorDeclarations, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureCopy, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type CommandResultReusedInstance, type ProblemLocale, type SerializedAgentLaunch, type SerializedAgentStop,
   type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation, type AgentInterruptInvocation,
   type AutoLaunchCondition, type AutoLaunchMention, type AutoLaunchTags, type AgentControlInvocation, type AgentControlOutcomeRecord,
   agentControlHandoffStatement, parseRebornInstanceMentions, parseHandoffInstanceMentions, type FaceOf } from "@xmatrix/protocol";
@@ -123,9 +123,10 @@ function startupView(input: {
     ...startup,
     { label: "Reasoning started", at: input.reasoningAt, state: reasoning ? "done" : "unknown" },
   ];
+  const terminal = reasoning || failed || stopped;
   const note = unavailable ? " Status could not be refreshed; this is the last confirmed state."
-    : activity?.evidenceStale ? " The machine has not reported fresh progress." : "";
-  const stale = unavailable || Boolean(activity?.evidenceStale);
+    : !terminal && activity?.evidenceStale ? " The machine has not reported fresh progress." : "";
+  const stale = unavailable || (!terminal && Boolean(activity?.evidenceStale));
   const result = (label: InvocationChip, detail: string, animate = false): InvocationView =>
     ({ ...invocationChipStatus(label, `${detail}${note}`.trim(), animate && !stale), steps, terminal: label !== "Starting" });
   if (reasoning) return result("Started", "");
@@ -647,7 +648,7 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; record: SerializedAgentContinuation }
   | { presentationRef: "handoff.v1"; text: string; written: WrittenHandoff }
   | { presentationRef: "launch.v1"; text: string; mention?: AutoLaunchMention;
-    launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection; boundOrdinal?: number }
+    launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection; reused?: CommandResultReusedInstance; boundOrdinal?: number }
   | { presentationRef: "stop.v1"; text: string; invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] }
   | { presentationRef: "turn-interrupt.v1"; text: string; invocation: AgentInterruptInvocation }
   | { presentationRef: "runtime-control.v1"; text: string; invocation: AgentControlInvocation;
@@ -783,6 +784,8 @@ export interface InteractionRecords<Target> {
   notices?: readonly CommandNotice[];
   /** Live Instances whose running turn this message's `@` interrupted. */
   interrupts?: readonly CommandResultInterrupt[];
+  /** Existing Instances reused by a `reuse:` / `@target?` summon in this message. */
+  reusedInstances?: readonly CommandResultReusedInstance[];
   /** Without launch status access, a written handoff stays the prose it was written as. */
   launchStatusUnavailable?: boolean;
   /** The leading Instance address of a Hub-authored Norn delivery. */
@@ -936,18 +939,33 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
       };
     });
   });
+  const reusedPool = records.reusedInstances ? [...records.reusedInstances] : [];
+  const usedReusedIndexes = new Set<number>();
+  const takeReusedFor = (mentionText: string): CommandResultReusedInstance | undefined => {
+    const exactIdx = reusedPool.findIndex((item, idx) => !usedReusedIndexes.has(idx) && item.sourceMention === mentionText);
+    if (exactIdx >= 0) {
+      usedReusedIndexes.add(exactIdx);
+      return reusedPool[exactIdx];
+    }
+    if (reusedPool.length === 1 && !usedReusedIndexes.has(0)) {
+      usedReusedIndexes.add(0);
+      return reusedPool[0];
+    }
+    return undefined;
+  };
   segments = refine(segments, (run, offset) =>
     spliceSpans(run, parseAutoLaunchMentions(run), (mention) => {
       if (!allowed(mention.start + offset)) return undefined;
       const absStart = resolveSourceOffset(mention.start + offset);
       const launch = absStart !== undefined ? launchMatches.launchByStart.get(absStart) : undefined;
       const rejection = absStart !== undefined ? launchMatches.rejectionByStart.get(absStart) : undefined;
+      const reused = !launch && !rejection ? takeReusedFor(mention.text) : undefined;
       if (mention.error && !rejection) return undefined;
       return {
         presentationRef: "launch.v1",
         text: run.slice(mention.start, mention.end),
         mention,
-        ...(launch ? { launch } : rejection ? { rejection } : {}),
+        ...(launch ? { launch } : rejection ? { rejection } : reused ? { reused } : {}),
       };
     }),
   );
@@ -991,4 +1009,20 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     } else out.push(segment);
     return out;
   }, []);
+}
+
+/** Elapsed wall-clock time across confirmed startup checkpoints, when meaningful (0.1s–1h). */
+export function invocationStartupDuration(steps: readonly InvocationStep[]): string | null {
+  const times = steps
+    .map((step) => (step.at ? Date.parse(step.at) : Number.NaN))
+    .filter((ms) => Number.isFinite(ms));
+  if (times.length < 2) return null;
+  const elapsedMs = Math.max(...times) - Math.min(...times);
+  if (elapsedMs < 100 || elapsedMs > 3_600_000) return null;
+  const seconds = elapsedMs / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`;
 }

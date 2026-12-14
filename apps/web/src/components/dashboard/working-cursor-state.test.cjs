@@ -3,7 +3,6 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   AUTO_FOLLOW_WORKING_CURSOR,
-  activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
   collaborativeInkRange,
@@ -16,6 +15,7 @@ const {
   layoutOffscreenCursorOffsets,
   mapRawRangeToRendered,
   partitionWorkingCursorsByViewport,
+  resolveRecentOffscreenUpdateActor,
   resolveWorkingActorDisplayName,
 } = require("./working-cursor-state.ts");
 const {
@@ -23,6 +23,7 @@ const {
   CURSOR_GLIDE_FAR_CLAMP_PX,
   CURSOR_GLIDE_SAME_LINE_MS,
   computeCursorGlide,
+  createCursorMotionTracker,
 } = require("../pages/cursor-motion.ts");
 
 test("AUTO_FOLLOW_WORKING_CURSOR defaults to false so viewport never jumps unrequested", () => {
@@ -114,9 +115,6 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
   assert.equal(part.inView.length, 2);
   assert.deepEqual(part.belowBlockIds, ["b-bot"]);
   assert.deepEqual(part.topClippedBlockIds, ["b-tall"]);
-
-  const byBlock = activeWorkingCursorsByBlock(records);
-  assert.equal(byBlock.get("b-top-1")?.length, 2);
 });
 
 test("partitionWorkingCursorsByViewport prefers exact rendered cursor bounds so tall blocks stay offscreen until the cursor enters view", () => {
@@ -162,17 +160,6 @@ test("single-stream working cursor store applies authoritative working_presence 
   assert.equal(store.records().length, 0);
 });
 
-test("activeWorkingCursorsByBlock includes Agent and remote Human cursors while excluding local viewer", () => {
-  const agentRec = { actor: { kind: "agent", id: "inst-1", name: "antigravity:6" }, blockId: "b-1", verb: "editing", since: 1_000 };
-  const remoteHuman = { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "b-2", verb: "editing", since: 2_000 };
-  const selfHuman = { actor: { kind: "user", id: "user-me", name: "Me" }, blockId: "b-3", verb: "reading", since: 3_000 };
-
-  const grouped = activeWorkingCursorsByBlock([agentRec, remoteHuman, selfHuman], { excludeUserId: "user-me" });
-  assert.deepEqual(grouped.get("b-1"), [agentRec]);
-  assert.deepEqual(grouped.get("b-2"), [remoteHuman]);
-  assert.equal(grouped.has("b-3"), false);
-});
-
 test("assignWorkingCursorColors gives every simultaneous active actor a distinct color and keeps earlier actors stable", () => {
   const records = Array.from({ length: 8 }, (_, idx) => ({
     actor: { kind: idx % 2 === 0 ? "agent" : "user", id: `actor-${idx}`, name: `Actor ${idx}` },
@@ -214,6 +201,16 @@ test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST te
   const rendered = "Summary\nStatus: shipped to beta.\nFooter link.";
   const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
   assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
+
+  // Ordered-list markers must not consume leading digits of item text, while
+  // numbered headings and fenced code lines preserve their literal "1. ".
+  const listRaw = "### 1. Heading\n\n```\n1. literal code\n```\n\n- outer\n  - inner\n    1. 100ms test";
+  const listRendered = "1. Heading\n1. literal code\nouter\ninner\n100ms test";
+  for (const needle of ["1. Heading", "1. literal code", "100ms"]) {
+    const idx = listRaw.lastIndexOf(needle);
+    const hit = mapRawRangeToRendered(listRaw, listRendered, idx, idx + needle.length);
+    assert.equal(listRendered.slice(hit.start, hit.end), needle);
+  }
 });
 
 test("isOffscreenNotablePresence treats Human and Agent reading/editing identically and excludes idle", () => {
@@ -376,7 +373,8 @@ test("Agent reading and resting idle trace cursors park quietly on lastAttendedB
   // Transitioning to idle WITH blockId preserves the resting trace quietly.
   emitAgent("idle", 50_000, "msg-42");
   assert.equal(store.records().length, 1);
-  assert.equal(activeWorkingCursorsByBlock(store.records()).get("msg-42")?.length, 1);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "msg-42");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.verb, "idle");
   assert.equal(isOffscreenNotablePresence(store.records()[0]), false, "resting idle trace stays off edge rails");
 
   // Unanchored idle (disconnect or atomic migration to another channel/page) removes the resting cursor.
@@ -406,6 +404,58 @@ test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clampe
   assert.equal(farHop?.fromOpacity, 0.35);
   assert.ok(Math.abs(Math.hypot(farHop.dx, farHop.dy) - CURSOR_GLIDE_FAR_CLAMP_PX) < 0.01);
   assert.ok(farHop.dx > 0 && farHop.dy < 0, "preserves entry direction vector");
+});
+
+test("createCursorMotionTracker batches concurrent FLIP reads before any animate writes and measures scrollEl once", async () => {
+  const tracker = createCursorMotionTracker();
+  const trace = [];
+  let scrollRectReads = 0;
+  const scrollEl = {
+    scrollLeft: 0,
+    scrollTop: 200,
+    getBoundingClientRect() {
+      scrollRectReads += 1;
+      trace.push("read:scroll");
+      return { left: 10, top: 20, width: 800, height: 600 };
+    },
+  };
+  const makeCursorEl = (id, left, top) => ({
+    isConnected: true,
+    getBoundingClientRect() {
+      trace.push(`read:${id}`);
+      return { left, top, width: 3, height: 18 };
+    },
+    animate(keyframes) {
+      trace.push(`write:${id}`);
+      return { keyframes, cancel() {} };
+    },
+  });
+
+  const started = [];
+  for (let i = 0; i < 4; i += 1) {
+    const token = tracker.nextToken();
+    const el = makeCursorEl(`c${i}`, 120 + i * 10, 300 + i * 20);
+    tracker.scheduleFlip({
+      token,
+      actorKey: `agent:${i}`,
+      el,
+      scrollEl,
+      origin: { docX: 50, docY: 100, scrollEl, blockId: "b-prev", at: 1_000 },
+      now: 1_100,
+      blockId: "b-next",
+      textOffset: 42,
+      onMeasured: () => {},
+      onStart: (anim) => started.push(anim),
+    });
+    if (i === 3) tracker.cancelPending(`agent:${i}`, token);
+  }
+
+  await new Promise((resolve) => queueMicrotask(resolve));
+  assert.equal(scrollRectReads, 1, "shared scroll container is measured once across all queued cursors");
+  assert.equal(started.length, 3, "cancelled cursor is skipped while active cursors glide");
+  const firstWrite = trace.findIndex((entry) => entry.startsWith("write:"));
+  const lastRead = trace.findLastIndex((entry) => entry.startsWith("read:"));
+  assert.ok(firstWrite > 0 && lastRead < firstWrite, `all reads must precede all writes: ${trace.join(",")}`);
 });
 
 test("unhydrated channel roster (rosterKnown=false) never wipes early authoritative Hub working_presence records", () => {
@@ -445,4 +495,112 @@ test("unhydrated channel roster (rosterKnown=false) never wipes early authoritat
   }));
   assert.equal(store.records().length, 1);
   assert.equal(store.records()[0]?.actor.kind, "user");
+});
+
+test("resolveRecentOffscreenUpdateActor attributes offscreen edits via editedBy and ignores self-edits", () => {
+  const viewerFace = { kind: "user", id: "user-1", name: "Daniel" };
+  const agentEditOnViewerBlock = resolveRecentOffscreenUpdateActor(
+    {
+      own: true,
+      senderKind: "user",
+      senderId: "user-1",
+      author: "Daniel",
+      face: viewerFace,
+      editedBy: {
+        kind: "agent",
+        instanceId: "ch-1:2",
+        label: "antigravity:2",
+      },
+    },
+    "edited",
+    "user:user-1",
+  );
+  assert.deepEqual(agentEditOnViewerBlock, {
+    actorKey: "agent:ch-1:2",
+    actorKind: "agent",
+    actorId: "ch-1:2",
+    name: "antigravity:2",
+  });
+
+  const selfEdit = resolveRecentOffscreenUpdateActor(
+    {
+      own: true,
+      senderKind: "user",
+      senderId: "user-1",
+      author: "Daniel",
+      face: viewerFace,
+      editedBy: {
+        kind: "user",
+        userId: "user-1",
+        label: "Daniel",
+      },
+    },
+    "edited",
+    "user:user-1",
+  );
+  assert.equal(selfEdit, null);
+
+  const items = buildOffscreenActivityItems({
+    records: [],
+    recentUpdates: [
+      {
+        ...agentEditOnViewerBlock,
+        blockId: "msg-9",
+        direction: "above",
+        kind: "edited",
+        updatedAt: 9_000,
+        anchorX: 48,
+      },
+    ],
+    direction: "above",
+    viewerUserId: "user-1",
+    resolveActor: (actor) => ({
+      name: actor.name || actor.id,
+      face: { kind: "agent", id: actor.id, name: actor.name || actor.id, harness: "antigravity" },
+    }),
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].actorKind, "agent");
+  assert.equal(items[0].face.kind, "agent");
+  assert.equal(items[0].action, "刚改了内容");
+});
+
+test("assignWorkingCursorColors preserves resting Agent colors so active <-> idle transitions never shift or collide", () => {
+  const activeBoth = [
+    { actor: { kind: "agent", id: "inst-1", name: "claude:1" }, blockId: "b-1", verb: "writing", since: 1_000 },
+    { actor: { kind: "agent", id: "inst-2", name: "claude:2" }, blockId: "b-2", verb: "writing", since: 2_000 },
+  ];
+  const colorsActive = assignWorkingCursorColors(activeBoth);
+  assert.notEqual(colorsActive.get("agent:inst-1"), colorsActive.get("agent:inst-2"));
+
+  // inst-1 finishes and rests (`verb: "idle"`): both colors must remain identical & distinct.
+  const firstResting = [
+    { ...activeBoth[0], verb: "idle" },
+    activeBoth[1],
+  ];
+  const colorsResting = assignWorkingCursorColors(firstResting);
+  assert.equal(colorsResting.get("agent:inst-1"), colorsActive.get("agent:inst-1"));
+  assert.equal(colorsResting.get("agent:inst-2"), colorsActive.get("agent:inst-2"));
+});
+
+test("mapRawRangeToRendered skips inline Markdown links, images, escapes, and code spans without URL characters stealing alignment", () => {
+  const rawLink = "See [docs](https://example.com/hello-world) hello there";
+  const renderedLink = "See docs hello there";
+  const helloRawStart = rawLink.indexOf("hello there");
+  const helloRawEnd = helloRawStart + "hello".length;
+  const mappedLink = mapRawRangeToRendered(rawLink, renderedLink, helloRawStart, helloRawEnd);
+  assert.equal(renderedLink.slice(mappedLink.start, mappedLink.end), "hello");
+
+  // Mid-link label offset must not be drifted backwards by the URL's characters.
+  const docsRawStart = rawLink.indexOf("docs");
+  const docsRawEnd = docsRawStart + "docs".length;
+  const mappedLabel = mapRawRangeToRendered(rawLink, renderedLink, docsRawStart, docsRawEnd);
+  assert.equal(renderedLink.slice(mappedLabel.start, mappedLabel.end), "docs");
+
+  // Escaped punctuation and inline code containing `](` stay accurately aligned.
+  const rawEsc = "Check \\*star\\* and `a](b)` tail";
+  const renderedEsc = "Check *star* and a](b) tail";
+  const tailRawStart = rawEsc.indexOf("tail");
+  const mappedEsc = mapRawRangeToRendered(rawEsc, renderedEsc, tailRawStart, tailRawStart + 4);
+  assert.equal(renderedEsc.slice(mappedEsc.start, mappedEsc.end), "tail");
 });

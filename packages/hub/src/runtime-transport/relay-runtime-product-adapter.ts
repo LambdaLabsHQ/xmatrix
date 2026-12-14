@@ -299,17 +299,14 @@ export function createRelayRuntimeProductAdapter(
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline") {
       liveOutput.clearAgentByInstanceId(instanceId);
-    } else if (status === "idle") {
-      // Only transition active working traces to resting idle when the Agent
-      // left a busy/active work state. A periodic idle->idle presence heartbeat
-      // must never clobber a freshly delivered `verb: "reading"` attention cursor.
-      const currentVerb = liveOutput.agentAttentionVerb(instanceId);
-      if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
-        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
-      }
     } else if (session.presentation?.runtimeState?.waiting) {
       const waiting = session.presentation.runtimeState.waiting;
       const activeMessageId = session.presentation.runtimeState.activeMessageId;
+      const trace = liveOutput.agentTrace(instanceId);
+      const currentTraceBlockId = trace?.containerKind === "channel" && trace.containerId === channelId
+        ? trace.blockId
+        : undefined;
+      const waitingFallbackBlockId = currentTraceBlockId ?? activeMessageId;
       let resolved: AgentWaitingResolution | undefined;
       try {
         resolved = await cells?.resolveAgentWaiting?.({
@@ -319,7 +316,7 @@ export function createRelayRuntimeProductAdapter(
           agentId: session.principal.agentId,
           instanceId,
           waiting,
-          ...(activeMessageId ? { activeMessageId } : {}),
+          ...(waitingFallbackBlockId ? { activeMessageId: waitingFallbackBlockId } : {}),
         });
       } catch (error) {
         console.warn("Could not resolve structured waitingOn for working presence", {
@@ -327,7 +324,7 @@ export function createRelayRuntimeProductAdapter(
         });
       }
       if (session.presentation?.runtimeState?.waiting === waiting) {
-        const blockId = resolved?.blockId ?? activeMessageId;
+        const blockId = resolved?.blockId ?? waitingFallbackBlockId;
         liveOutput.updateAgentWaiting(
           { instanceId, channelId, actorName: agentActorName(session) },
           waiting,
@@ -338,6 +335,28 @@ export function createRelayRuntimeProductAdapter(
           },
         );
       }
+    } else if (status === "idle") {
+      // Only transition active working traces to resting idle when the Agent
+      // left a busy/active work state. A periodic idle->idle presence heartbeat
+      // must never clobber a freshly delivered `verb: "reading"` attention cursor.
+      const currentVerb = liveOutput.agentAttentionVerb(instanceId);
+      if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
+        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
+      } else if (currentVerb === undefined && session.presentation?.runtimeState?.activeMessageId) {
+        liveOutput.seedAgentResting({
+          instanceId,
+          channelId,
+          actorName: agentActorName(session),
+          blockId: session.presentation.runtimeState.activeMessageId,
+        });
+      }
+    } else if ((reason === "connect" || status === "online") && session.presentation?.runtimeState?.activeMessageId) {
+      liveOutput.seedAgentResting({
+        instanceId,
+        channelId,
+        actorName: agentActorName(session),
+        blockId: session.presentation.runtimeState.activeMessageId,
+      });
     }
     if (factory.onAgentPresenceChange) {
       await factory.onAgentPresenceChange({
@@ -352,9 +371,10 @@ export function createRelayRuntimeProductAdapter(
   };
   const agentBackend = factory.agentInstance();
   agentBackend.observeMachineReachability?.((session) => machineReachable(liveAgentMachineRoute(session)));
-  agentBackend.observeBlockStatePublisher?.((frame) => {
-    liveOutput.publishBlockState(frame);
-  });
+  agentBackend.observeBlockStatePublisher?.(
+    (frame) => liveOutput.publishBlockState(frame),
+    (channelId, blockId) => liveOutput.forgetBlockState(channelId, blockId),
+  );
   agentInstance = new AgentInstanceRuntimeTransport(
     agentBackend,
     undefined,
@@ -395,12 +415,15 @@ export function createRelayRuntimeProductAdapter(
           ...(session.presentation?.runtimeState?.activeMessageId
             ? { activeMessageId: session.presentation.runtimeState.activeMessageId }
             : {}),
+          ...(session.presentation?.runtimeState?.waiting ? { preserveWaiting: true } : {}),
         },
         message,
       ),
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
-      clearAgent: (instanceId, channelId) => liveOutput.clearAgent(instanceId, channelId),
+      clearAgent: (instanceId, channelId) =>
+        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true }),
     },
+    context.waitUntil ? (task) => context.waitUntil!(task) : undefined,
   );
   machineDaemon = new MachineDaemonRuntimeTransport(
     factory.machineDaemon(instanceId => {
@@ -572,7 +595,13 @@ export class RelayRuntimeProductCallbackAdapter {
                   channelId,
                   ...(entry.actorName ? { actorName: entry.actorName } : {}),
                 },
-                { blockId: entry.blockId, verb: "reading", source: entry.source },
+                {
+                  blockId: entry.blockId,
+                  ...(entry.charOffset !== undefined ? { charOffset: entry.charOffset } : {}),
+                  ...(entry.charEnd !== undefined ? { charEnd: entry.charEnd } : {}),
+                  verb: "reading",
+                  source: entry.source,
+                },
                 now,
               );
             },
@@ -606,6 +635,14 @@ export class RelayRuntimeProductCallbackAdapter {
         ...(delivery.object ? { object: delivery.object } : {}),
       },
     ) !== undefined;
+  }
+
+  /** Returns an Agent Instance's last attended Channel block & char offset in this cell, if any. */
+  agentChannelAnchor(
+    instanceId: string,
+    channelId?: string,
+  ): ReturnType<ChannelLiveOutput["agentChannelAnchor"]> {
+    return this.liveOutput?.agentChannelAnchor(instanceId, channelId);
   }
 
   deliverHumanChannelMessage(

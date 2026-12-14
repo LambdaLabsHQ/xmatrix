@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/core-mbt";
 import type { GitHubPullRequestPendingReview } from "@xmatrix/protocol";
 import {
+  rebuildGitHubSlipRow,
   timelineItemGitHubFact,
   timelineItemPullRequest,
   timelineItemWorkflowRun,
@@ -475,14 +476,9 @@ export function foldCompletedTimeline(
         return !ev || !prByKey.has(prFactKey(ev.ref));
       });
       if (remainingSlip.length > 0) {
-        const remainingFolded = remainingSlip.flatMap((entry) =>
-          entry.kind === "pull_request" ? entry.items : [entry.item],
-        );
-        const retainedItem: TimelineItem = {
-          ...multiSlip.item,
-          githubSlip: remainingSlip,
-          folded: remainingFolded,
-        };
+        const retainedItem: TimelineItem = remainingSlip.length < multiSlip.item.githubSlip.length
+          ? rebuildGitHubSlipRow(multiSlip.item, remainingSlip)
+          : multiSlip.item;
         entries.push({ kind: "item", id: retainedItem.id, item: retainedItem });
       }
     }

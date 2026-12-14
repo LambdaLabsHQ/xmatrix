@@ -29,9 +29,13 @@ export interface PostgresHumanPortDependencies {
     includeOutline?: boolean;
     historyPromise: Promise<ChannelMessage[] | null>;
   }): Promise<import("@xmatrix/protocol/connections/human").ChannelOpenBundle | null>;
+  /** Max wait (ms) to embed `openBundle` atomically into `channel_history` before streaming out-of-band. */
+  openBundleAtomicTimeoutMs?: number;
   /** Optional Hub version/channel identity returned on `human_connected`. */
   hubIdentity?: HubHandshakeIdentity;
 }
+
+const DEFAULT_OPEN_BUNDLE_ATOMIC_TIMEOUT_MS = 2_000;
 
 /** Concrete Human composition using only typed auth, private Authority commands, and live projection fanout. */
 export class PostgresHumanPort implements HumanSocketBackend {
@@ -97,6 +101,8 @@ export class PostgresHumanPort implements HumanSocketBackend {
       order?: "sequence" | "position";
       includeOpenBundle?: boolean;
       includeOutline?: boolean;
+      knownContentRevision?: number;
+      knownHeadSequence?: number;
       requestId?: string;
     },
     sendExtra?: (frame: HumanServerMessage) => void,
@@ -109,36 +115,58 @@ export class PostgresHumanPort implements HumanSocketBackend {
     if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
       throw new Error("order must be sequence or position");
     }
+    if (message.knownContentRevision !== undefined &&
+        (!Number.isSafeInteger(message.knownContentRevision) || message.knownContentRevision < 0)) {
+      throw new Error("knownContentRevision must be a non-negative safe integer");
+    }
+    if (message.knownHeadSequence !== undefined &&
+        (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
+      throw new Error("knownHeadSequence must be a non-negative safe integer");
+    }
     let resolveHistoryMessages: ((messages: ChannelMessage[] | null) => void) | undefined;
-    const shouldBundle = message.includeOpenBundle === true && Boolean(sendExtra) && Boolean(this.dependencies.readOpenBundle);
+    const shouldBundle = message.includeOpenBundle === true && Boolean(this.dependencies.readOpenBundle);
     const historyPromise = shouldBundle
       ? new Promise<ChannelMessage[] | null>((resolve) => { resolveHistoryMessages = resolve; })
       : null;
-    if (shouldBundle && historyPromise && sendExtra && this.dependencies.readOpenBundle) {
-      void this.dependencies.readOpenBundle({
+    const bundlePromise = shouldBundle && historyPromise && this.dependencies.readOpenBundle
+      ? this.dependencies.readOpenBundle({
         channelId: message.channelId,
         actorUserId: session.user.id,
         includeOutline: message.includeOutline === true,
         historyPromise,
-      }).then((bundle) => {
-        if (!bundle) return;
-        sendExtra({
-          type: "channel_open_bundle",
-          ...(message.requestId ? { requestId: message.requestId } : {}),
-          ...bundle,
-        });
-      }).catch(() => {
-        // Sidecar bundle is strictly an acceleration; individual HTTP fallbacks remain authoritative.
-      });
-    }
+      }).catch(() => null)
+      : null;
     let rawResult: Record<string, unknown>;
+    let unchanged = false;
     try {
-      rawResult = await this.dependencies.readHistory({
-        channelId: message.channelId,
-        limit: message.historyLimit,
-        ...(message.order ? { order: message.order } : {}),
-        principal: { kind: "user", id: session.user.id },
-      });
+      if (message.knownContentRevision !== undefined && message.knownHeadSequence !== undefined) {
+        const delta = await this.dependencies.readHistory({
+          channelId: message.channelId,
+          limit: message.historyLimit,
+          order: "sequence",
+          afterSequence: message.knownHeadSequence,
+          principal: { kind: "user", id: session.user.id },
+        });
+        const deltaRev = (delta.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;
+        if (deltaRev === message.knownContentRevision && delta.hasMore === false) {
+          rawResult = delta;
+          unchanged = true;
+        } else {
+          rawResult = await this.dependencies.readHistory({
+            channelId: message.channelId,
+            limit: message.historyLimit,
+            ...(message.order ? { order: message.order } : {}),
+            principal: { kind: "user", id: session.user.id },
+          });
+        }
+      } else {
+        rawResult = await this.dependencies.readHistory({
+          channelId: message.channelId,
+          limit: message.historyLimit,
+          ...(message.order ? { order: message.order } : {}),
+          principal: { kind: "user", id: session.user.id },
+        });
+      }
     } catch (error) {
       resolveHistoryMessages?.(null);
       throw error;
@@ -146,6 +174,43 @@ export class PostgresHumanPort implements HumanSocketBackend {
     const result = rawResult;
     const messages = exactHotChannelHistory(result.messages, message.channelId);
     resolveHistoryMessages?.(messages);
+    const streamOpenBundleExtra = (pending: typeof bundlePromise): void => {
+      if (!pending || !sendExtra) return;
+      void pending.then((bundle) => {
+        if (!bundle) return;
+        sendExtra({
+          type: "channel_open_bundle",
+          ...(message.requestId ? { requestId: message.requestId } : {}),
+          ...bundle,
+        });
+      });
+    };
+    let atomicOpenBundle: import("@xmatrix/protocol/connections/human").ChannelOpenBundle | null | undefined;
+    if (bundlePromise) {
+      if (unchanged && messages.length === 0) {
+        // Cached window is already on screen unchanged; stream any refreshed sidecars out-of-band.
+        streamOpenBundleExtra(bundlePromise);
+      } else {
+        const timeoutMs = this.dependencies.openBundleAtomicTimeoutMs ?? DEFAULT_OPEN_BUNDLE_ATOMIC_TIMEOUT_MS;
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const settled = await Promise.race([
+          bundlePromise.then((bundle) => ({ kind: "ready" as const, bundle })),
+          new Promise<{ kind: "timeout" }>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve({ kind: "timeout" });
+            }, timeoutMs);
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+        if (settled.kind === "ready") {
+          atomicOpenBundle = settled.bundle;
+        } else if (timedOut) {
+          streamOpenBundleExtra(bundlePromise);
+        }
+      }
+    }
     if (typeof result.hasMore !== "boolean") {
       throw new Error("PostgreSQL returned invalid channel history coverage");
     }
@@ -175,8 +240,10 @@ export class PostgresHumanPort implements HumanSocketBackend {
       channelId: message.channelId,
       messages,
       hasMore: result.hasMore,
+      ...(unchanged ? { unchanged: true } : {}),
       ...(contentAuthority ? { contentAuthority } : {}),
       ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
+      ...(atomicOpenBundle ? { openBundle: atomicOpenBundle } : {}),
     };
   }
 

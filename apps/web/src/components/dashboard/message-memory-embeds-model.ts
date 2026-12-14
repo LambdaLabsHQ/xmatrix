@@ -1,5 +1,6 @@
 import { messageReferenceSpans } from "@xmatrix/protocol";
-import type { MemoryActivityReader } from "./memory-activity-model";
+import type { InlineRowCursorDescriptor } from "./channel-attention-projection";
+import type { MemoryActivityReader, MemoryWindowActivity } from "./memory-activity-model";
 
 /** Maximum distinct inline Memory section slices embedded under a single Flow message. */
 export const MAX_INLINE_MEMORY_EMBEDS_PER_MESSAGE = 4;
@@ -8,6 +9,9 @@ export interface InlineMemoryEmbedTarget {
   readonly pageId: string;
   readonly blockId: string;
   readonly key: string;
+  readonly activity?: MemoryWindowActivity;
+  readonly focusTexts?: readonly string[];
+  readonly activeCursors?: readonly InlineRowCursorDescriptor[];
   readonly readers?: readonly MemoryActivityReader[];
 }
 
@@ -19,28 +23,31 @@ export interface MessageMemoryEmbedInput {
 }
 
 export function memoryEmbedTargetKey(pageId: string, blockId: string): string {
-  return `${pageId}#${blockId}`;
+  return `${pageId.trim().toLowerCase()}#${blockId.trim()}`;
 }
 
 /**
  * Extracts unique section-scoped `page:<id>#<section>` references from a Flow message
- * so they render as focused live Memory slices directly in the Flow body.
+ * so updated Memory slices can render inline under the citing paragraph.
  *
- * Bare whole-page `page:<id>` references (without `#<section>`) are intentionally NOT
- * auto-embedded inline — they remain clickable inline chips so a Flow never dumps an
- * entire Memory page into the conversation stream.
+ * Bare whole-page `page:<id>` references (without `#<section>`) and references outside
+ * `allowedTargetKeys` are NOT auto-embedded inline — they remain clickable inline chips
+ * so a Flow never dumps read-only or unedited Memory slices into the conversation stream.
  */
 export function extractMessageMemoryEmbedTargets(
   body: string,
   options?: {
     readonly excludePageIds?: ReadonlySet<string>;
+    readonly allowedTargetKeys?: ReadonlySet<string>;
     readonly maxPerMessage?: number;
   },
 ): InlineMemoryEmbedTarget[] {
   if (!body) return [];
   const excludePageIds = options?.excludePageIds;
+  const allowedTargetKeys = options?.allowedTargetKeys;
   const maxPerMessage = options?.maxPerMessage ?? MAX_INLINE_MEMORY_EMBEDS_PER_MESSAGE;
   if (maxPerMessage <= 0) return [];
+  if (allowedTargetKeys && allowedTargetKeys.size === 0) return [];
 
   const sectionTargets: InlineMemoryEmbedTarget[] = [];
   const seen = new Set<string>();
@@ -51,6 +58,7 @@ export function extractMessageMemoryEmbedTargets(
     const blockId = span.blockId?.trim() || null;
     if (!blockId) continue;
     const key = memoryEmbedTargetKey(span.pageId, blockId);
+    if (allowedTargetKeys && !allowedTargetKeys.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -65,19 +73,24 @@ export function extractMessageMemoryEmbedTargets(
  * Assigns each unique section-scoped Memory reference `(pageId, blockId)` across a Flow
  * timeline to the latest message that mentions it.
  *
- * Because deduplication is keyed by `(pageId, blockId)` rather than `pageId`, a single
- * Memory page naturally appears as multiple independent section slices across the same
- * Flow — each positioned right where that section is discussed.
+ * When `allowedTargetKeys` is provided (the Flow's edited section keys), only updated
+ * sections embed inline; all read-only / unedited `page:<id>#<section>` references stay
+ * lightweight clickable inline chips.
  */
 export function selectLatestMessageMemoryEmbeds(
   messages: readonly MessageMemoryEmbedInput[],
   options?: {
     readonly excludePageId?: string | null;
+    readonly allowedTargetKeys?: ReadonlySet<string>;
     readonly maxPerMessage?: number;
   },
 ): Map<string, readonly InlineMemoryEmbedTarget[]> {
   const maxPerMessage = options?.maxPerMessage ?? MAX_INLINE_MEMORY_EMBEDS_PER_MESSAGE;
   const excludePageId = options?.excludePageId ?? null;
+  const allowedTargetKeys = options?.allowedTargetKeys;
+  if (allowedTargetKeys && allowedTargetKeys.size === 0) {
+    return new Map();
+  }
   const lastOwnerByKey = new Map<string, string>();
   const candidatesByMessage = new Map<string, readonly InlineMemoryEmbedTarget[]>();
 
@@ -93,6 +106,7 @@ export function selectLatestMessageMemoryEmbeds(
 
     const targets = extractMessageMemoryEmbedTargets(message.body, {
       excludePageIds,
+      allowedTargetKeys,
       maxPerMessage,
     });
     if (targets.length > 0) {

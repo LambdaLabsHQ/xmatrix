@@ -1,4 +1,4 @@
-import type { AgentFailureEvidence } from "@xmatrix/protocol";
+import { quotaRetryOfferId, type AgentFailureEvidence } from "@xmatrix/protocol";
 
 export type TurnProblem = "usage_limited" | "rate_limited" | "provider_refused" | "turn_stalled" | "unreachable" | "process_exited" | "no_status" | "unknown";
 
@@ -56,6 +56,7 @@ export function isUpstreamTurnProblem(evidence: AgentFailureEvidence): boolean {
 /** A later message from this Agent, enough to tell that a failed turn was followed. */
 export type TurnFailureSpeaker = {
   id: string;
+  messageId?: string;
   author?: string;
   senderKind?: string;
   senderInstanceId?: string;
@@ -122,9 +123,18 @@ export function turnFailuresContinuedByLaterSpeech(items: readonly TurnFailureSp
       openByKey.set(key, [...(openByKey.get(key) ?? []), item.id]);
       continue;
     }
-    if (item.provenance) continue;
+    if (item.provenance || item.metadata?.xmatrixProvenance) continue;
     for (const id of openByKey.get(key) ?? []) continued.add(id);
     openByKey.delete(key);
+  }
+  if (continued.size) {
+    const sources = new Set(items.filter(item => continued.has(item.id) && item.metadata?.xmatrixTurnFailure)
+      .map(item => item.messageId));
+    for (const item of items) {
+      const source = item.metadata?.sourceMessageId;
+      if (typeof source === "string" && sources.has(source) && item.metadata?.xmatrixSystemNotice === true &&
+          item.metadata.xmatrixProvenance === "system_fact" && quotaRetryOfferId(item.metadata)) continued.add(item.id);
+    }
   }
   return continued;
 }

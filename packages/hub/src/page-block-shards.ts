@@ -106,10 +106,15 @@ export interface ExternalBlockEditInput {
 
 export interface ExternalBlockEditOutcome {
   applied: boolean;
-  reason?: "unknown_block" | "stale_version";
+  reason?: "unknown_block" | "stale_version" | "shards_out_of_sync";
   mergedBody?: string;
   hadConflict?: boolean;
   wholeMarkdown?: string;
+}
+
+export interface BlockShardPersistSnapshot {
+  readonly delta: BlockShardPersistDelta;
+  readonly shardGens: ReadonlyMap<string, number>;
 }
 
 interface LiveBlockShard {
@@ -120,6 +125,7 @@ interface LiveBlockShard {
   currentBody: string;
   bodyHash: string;
   dirtyPersist: boolean;
+  dirtyGen: number;
 }
 
 export function normalizeBlockBody(body: string): string {
@@ -278,6 +284,7 @@ export class PageBlockShardStore {
         currentBody,
         bodyHash: fastBodyFingerprint(currentBody),
         dirtyPersist: false,
+        dirtyGen: 0,
       });
       this.order.push(id);
       if (record.localSequence >= this.nextLocalSequence) {
@@ -351,6 +358,7 @@ export class PageBlockShardStore {
       shard.meta.position = edited.position;
       shard.meta.headingSlug = edited.headingSlug;
       shard.dirtyPersist = true;
+      shard.dirtyGen += 1;
       changedBlockIds.push(edited.blockId);
     }
 
@@ -360,6 +368,7 @@ export class PageBlockShardStore {
       shard.meta.position = moved.position;
       shard.meta.headingSlug = moved.headingSlug;
       shard.dirtyPersist = true;
+      shard.dirtyGen += 1;
     }
 
     for (const created of plan.created) {
@@ -465,7 +474,10 @@ export class PageBlockShardStore {
           headingSlug: block.headingSlug,
           blockKind: block.blockKind,
         };
-        if (metaChanged) shard.dirtyPersist = true;
+        if (metaChanged) {
+          shard.dirtyPersist = true;
+          shard.dirtyGen += 1;
+        }
         nextShards.set(block.blockId, shard);
       } else {
         nextShards.set(
@@ -533,6 +545,7 @@ export class PageBlockShardStore {
     shard.meta.entityVersion = input.entityVersion;
     shard.meta.contentHash = input.contentHash;
     shard.dirtyPersist = true;
+    shard.dirtyGen += 1;
     return {
       applied: true,
       mergedBody,
@@ -552,11 +565,12 @@ export class PageBlockShardStore {
   }
 
   /**
-   * Drain ONLY dirty per-block `Y.Doc` updates and removed block IDs for
-   * incremental DO storage persistence (`block:<blockId>`).
+   * Snapshot dirty per-block `Y.Doc` updates WITHOUT clearing dirty flags until
+   * `ackPersistDelta()` confirms DO storage succeeded (Phase 3 durability).
    */
-  takePersistDelta(): BlockShardPersistDelta {
+  peekPersistDelta(): BlockShardPersistSnapshot {
     const dirtyShards: PersistedBlockShard[] = [];
+    const shardGens = new Map<string, number>();
     for (const id of this.order) {
       const shard = this.shards.get(id);
       if (!shard || !shard.dirtyPersist) continue;
@@ -565,15 +579,40 @@ export class PageBlockShardStore {
         baseBody: shard.baseBody,
         update: Y.encodeStateAsUpdate(shard.doc),
       });
-      shard.dirtyPersist = false;
+      shardGens.set(id, shard.dirtyGen);
     }
     const removedBlockIds = [...this.pendingRemoved];
-    this.pendingRemoved.clear();
     return {
-      manifest: this.snapshotManifest(),
-      dirtyShards,
-      removedBlockIds,
+      delta: {
+        manifest: this.snapshotManifest(),
+        dirtyShards,
+        removedBlockIds,
+      },
+      shardGens,
     };
+  }
+
+  /** Clear dirty flags ONLY for shards that did not advance during async persistence. */
+  ackPersistDelta(snapshot: BlockShardPersistSnapshot): void {
+    for (const [id, gen] of snapshot.shardGens.entries()) {
+      const shard = this.shards.get(id);
+      if (shard && shard.dirtyGen === gen) {
+        shard.dirtyPersist = false;
+      }
+    }
+    for (const id of snapshot.delta.removedBlockIds) {
+      this.pendingRemoved.delete(id);
+    }
+  }
+
+  /**
+   * Drain ONLY dirty per-block `Y.Doc` updates and removed block IDs for
+   * incremental DO storage persistence (`block:<blockId>`).
+   */
+  takePersistDelta(): BlockShardPersistDelta {
+    const snapshot = this.peekPersistDelta();
+    this.ackPersistDelta(snapshot);
+    return snapshot.delta;
   }
 
   destroy(): void {
@@ -601,6 +640,7 @@ export class PageBlockShardStore {
       currentBody,
       bodyHash: fastBodyFingerprint(currentBody),
       dirtyPersist,
+      dirtyGen: dirtyPersist ? 1 : 0,
     };
   }
 

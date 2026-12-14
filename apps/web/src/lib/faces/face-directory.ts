@@ -198,7 +198,11 @@ export function createFaceDirectory(options: FaceDirectoryOptions = {}) {
     set(key: string, imageUrl: string | null) {
       restore();
       entries.set(key, { imageUrl, at: now() });
-      changed([key]);
+      notify([key]);
+      // Persist explicit writes immediately so an immediate reload never resurrects
+      // a stale cached face for the rest of the FRESH_MS window.
+      cancelSave?.();
+      save();
     },
   };
 }

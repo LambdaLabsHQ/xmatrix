@@ -5,7 +5,7 @@ const { channelsToWarmHistory, warmedHistoryWindow, HISTORY_WARMUP_RETRY_MS } = 
 
 const channel = (id, spaceId = "space-a", head = 5) => ({ id, spaceId, historyHeadSequence: head });
 
-function targets(overrides = {}) {
+function batch(overrides = {}) {
   return channelsToWarmHistory({
     channels: [channel("a"), channel("b"), channel("c")],
     spaceId: "space-a",
@@ -16,6 +16,21 @@ function targets(overrides = {}) {
     ...overrides,
   });
 }
+
+function targets(overrides = {}) {
+  return batch(overrides).map(({ id }) => id);
+}
+
+test("a warm-up batch carries the requested heads and stops checking histories once full", () => {
+  const checked = [];
+  const channels = [channel("off", "space-b"), channel("cached"), channel("a"), { id: "b", spaceId: "space-a", messageCount: 8 }, channel("next")];
+  assert.deepEqual(batch({
+    channels,
+    batchSize: 2,
+    hasCurrentHistory: (id) => { checked.push(id); return id === "cached"; },
+  }), [{ id: "a", head: 5 }, { id: "b", head: 8 }]);
+  assert.deepEqual(checked, ["cached", "a", "b"]);
+});
 
 test("reads ahead the Space's most recent Channels in catalog order", () => {
   assert.deepEqual(targets(), ["a", "b", "c"]);

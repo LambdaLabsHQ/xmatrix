@@ -183,13 +183,13 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     const input = await body(c);
     const secrets = spaceSecretRepository(c.env);
     const post = async <T extends { messageId: string }>(append: T) => {
-      await appendHubCard(c.env, run.channelId, append).catch((error: unknown) => {
+      const sequence = await appendHubCard(c.env, run.channelId, append).catch((error: unknown) => {
         if (error instanceof ControlError) {
           throw new SpaceSecretError("secret_request_failed", error.status, error.message, error.retryable);
         }
         throw error;
       });
-      return append.messageId;
+      return { messageId: append.messageId, ...(sequence !== undefined ? { sequence } : {}) };
     };
     // It asks that secrets be read without asking: the card names those that still ask.
     if (input.access === "auto") {
@@ -202,8 +202,8 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
       const secretRefs = asked.secretRefs.filter((ref) => held.get(ref)!.access !== "auto");
       if (!secretRefs.length) return { automatic: true, secretRefs: asked.secretRefs };
       const request = { ...asked, secretRefs };
-      return { automatic: false, request,
-        messageId: await post(await secretAccessRequestAppend(request, { id: run.ownerUserId, email: user.email })) };
+      const posted = await post(await secretAccessRequestAppend(request, { id: run.ownerUserId, email: user.email }));
+      return { automatic: false, request, ...posted };
     }
     const current = (await secrets.runList(caller(run))).secrets.find((secret) => secret.secretRef === input.secretRef);
     if (current?.readable) return { readable: true, secretRef: current.secretRef, envName: current.envName };
@@ -215,9 +215,9 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!card || (!current && !card.envName) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/u.test(card.secretRef)) {
       throw new SpaceSecretError("invalid_request", 400, "Name the secret's alias and environment variable");
     }
-    const messageId = await post(await secretRequestAppend(card, !!current,
+    const posted = await post(await secretRequestAppend(card, !!current,
       { id: run.ownerUserId, email: user.email }));
-    return { readable: false, messageId, request: card };
+    return { readable: false, ...posted, request: card };
   }));
 
   // A Space admin answers the card: saves the value if needed and lets that Run read it.

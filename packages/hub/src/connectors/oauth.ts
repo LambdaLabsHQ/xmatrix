@@ -14,7 +14,6 @@ import { parseCloudflareLogins, serializeCloudflareLogins } from "./cloudflare-l
 import { composioConnectedAccount, composioConnectUrl, composioUserId } from "./composio";
 import { trimmedConnectorEnv } from "./connector-env";
 import { allowedStripeAuthorizeUrl, stripeAppSecretsReady, validateStripeGrant } from "./stripe-oauth";
-import { xOAuthFields } from "./x-oauth";
 
 /*
  * One-click OAuth for connectors (docs/design/connector-platform.md §3.2).
@@ -34,6 +33,7 @@ const GOOGLE_GRANTS: Record<string, { scope: string; name: string }> = {
   google: { scope: "https://www.googleapis.com/auth/drive.file", name: "per-file" },
   googlesearchconsole: { scope: "https://www.googleapis.com/auth/webmasters", name: "Search Console" },
   googleadsense: { scope: "https://www.googleapis.com/auth/adsense.readonly", name: "AdSense" },
+  googleadmob: { scope: "https://www.googleapis.com/auth/admob.readonly", name: "AdMob" },
   googlecalendar: { scope: "https://www.googleapis.com/auth/calendar.events", name: "Google Calendar" },
   googleanalytics: { scope: "https://www.googleapis.com/auth/analytics.readonly", name: "Google Analytics" },
   googleads: { scope: "https://www.googleapis.com/auth/adwords", name: "Google Ads" },
@@ -48,13 +48,13 @@ const GOOGLE_GRANTS: Record<string, { scope: string; name: string }> = {
  */
 export function grantFieldsForgottenOnDisconnect(providerId: string): Record<string, null> | undefined {
   const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((candidate) => candidate.id === providerId);
-  if (!GOOGLE_GRANTS[providerId] && manifest?.oauth?.flow !== "composio" && providerId !== "x" &&
+  if (!GOOGLE_GRANTS[providerId] && manifest?.oauth?.flow !== "composio" &&
       manifest?.oauth?.flow !== "stripe-app") return undefined;
   return Object.fromEntries((manifest?.credentials ?? []).filter((field) => field.managed).map((field) => [field.id, null]));
 }
 
 /* Providers that sign in with another provider's company OAuth client. */
-const SHARED_OAUTH_CLIENTS: Record<string, string> = { googlecalendar: "google", googlesearchconsole: "google", googleadsense: "google", googleanalytics: "google", googleads: "google", googlebusinessprofile: "google", gcp: "google", googleplay: "google" };
+const SHARED_OAUTH_CLIENTS: Record<string, string> = { googlecalendar: "google", googlesearchconsole: "google", googleadsense: "google", googleadmob: "google", googleanalytics: "google", googleads: "google", googlebusinessprofile: "google", gcp: "google", googleplay: "google" };
 
 /** Whether this Hub requests Google Play's Cloud Storage read scope (`devstorage.read_only`) on OAuth connect. */
 export function googlePlayStorageScopeEnabled(env?: Env): boolean {
@@ -125,9 +125,16 @@ export function oauthClient(env: Env, providerId: string, options?: { storageSco
   const clientSecret = envValue(env, manifest.oauth.flow === "composio" ? "CONNECTOR_COMPOSIO_API_KEY" : `${prefix}_CLIENT_SECRET`);
   if (!clientId || !clientSecret) return undefined;
   if (manifest.oauth.flow === "stripe-app" && !stripeAppSecretsReady(env)) return undefined;
-  const effectiveManifest = providerId === "googleplay" && (googlePlayStorageScopeEnabled(env) || options?.storageScope === true)
-    && !manifest.oauth.scopes.includes(GOOGLE_PLAY_STORAGE_SCOPE)
-    ? { ...manifest, oauth: { ...manifest.oauth, scopes: [...manifest.oauth.scopes, GOOGLE_PLAY_STORAGE_SCOPE] } }
+  // Only request incremental scopes once the deployed OAuth client allows them.
+  const additional: string[] = [];
+  if (providerId === "googleplay" && (googlePlayStorageScopeEnabled(env) || options?.storageScope === true)) {
+    additional.push(GOOGLE_PLAY_STORAGE_SCOPE);
+  }
+  if (providerId === "cloudflare" && envValue(env, "CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE") === "1") {
+    additional.push("zone-settings.read", "zone-settings.write");
+  }
+  const effectiveManifest = additional.length
+    ? { ...manifest, oauth: { ...manifest.oauth, scopes: [...new Set([...manifest.oauth.scopes, ...additional])] } }
     : manifest;
   return { manifest: effectiveManifest as OAuthClient["manifest"], clientId, clientSecret };
 }
@@ -341,11 +348,6 @@ export async function exchangeOAuthGrant(client: OAuthClient, code: string, redi
     const account = validateStripeGrant(payload);
     return { fields: { ...oauthTokenFields(client, payload), stripeUserId: account },
       installation: { appClientId: client.clientId, installationId: account } };
-  }
-  if (client.manifest.id === "x") {
-    const claims = await oauthGrantState(client, state, redirectUri);
-    return { fields: await xOAuthFields(client, payload, String(claims.userId),
-      typeof claims.accountId === "string" ? claims.accountId : undefined, meter) };
   }
   if (GOOGLE_GRANTS[client.manifest.id]) validateGoogleGrant(client.manifest.id, payload, true, client.manifest.oauth.scopes);
   if (client.manifest.id === "bitbucket") validateBitbucketGrant(payload, true);

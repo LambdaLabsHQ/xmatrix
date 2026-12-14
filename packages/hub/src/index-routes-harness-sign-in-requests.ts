@@ -8,7 +8,7 @@ import { requireAuth } from "./index-shared";
 import { isMachineField, MACHINE_ACTION_DELIVERY, NO_STORE, readActionBody, refuse } from "./machine-action-routes";
 import { privateRouteResponse } from "./private-route-response";
 import { requestCardAppend } from "./secret-request-card";
-import { appendHubCard } from "./settings-card";
+import { appendHubCard, committedSequence } from "./settings-card";
 
 /** The card an Agent posts to ask for a harness sign-in. */
 export const HARNESS_SIGN_IN_REQUEST_MESSAGE_KIND = "xmatrix.system.harness-sign-in-request";
@@ -67,8 +67,8 @@ export function registerHarnessSignInRequestRoutes(app: Hono<{ Bindings: Env }>,
       owner: { id: run.ownerUserId, email: user.email },
       // The caller's id makes a retry replay its card and a later request a new one.
       appMetadata: { ...notice.metadata, ...(requestId ? { requestId } : {}) } });
-    await port.append(c.env, run.channelId, append);
-    return Response.json({ messageId: append.messageId, harness: preset.id, program: preset.displayName, machineId,
+    const sequence = committedSequence(await port.append(c.env, run.channelId, append));
+    return Response.json({ messageId: append.messageId, ...(sequence !== undefined ? { sequence } : {}), harness: preset.id, program: preset.displayName, machineId,
       ...(machineName ? { machineName } : {}), ...(item?.login ? { login: item.login } : {}),
       signInHere: Boolean(preset.management?.login) }, { headers: NO_STORE });
   }));

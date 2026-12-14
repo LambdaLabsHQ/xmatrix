@@ -30,16 +30,20 @@ export const COMPONENTS = ["hub", "web", "web-beta"];
 const PROFILE_KEYS = new Set(["schemaVersion", "name", "cloudflare", "billing", "hub", "web"]);
 const CLOUDFLARE_KEYS = new Set(["accountId"]);
 const HUB_KEYS = new Set([
-  "config", "workerName", "origin", "authOrigin", "placementRegion", "workersDev", "previewUrls",
+  "config", "workerName", "origin", "clientOrigin", "authOrigin", "legacyOrigins", "externalDnsOrigins", "placementRegion", "workersDev", "previewUrls",
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
-  "config", "workerName", "origin", "siteOrigin", "workersDev", "previewUrls", "omitBindings", "beta",
+  "config", "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
+  "legacyOrigins", "externalDnsOrigins", "hubServiceBinding", "workersDev", "previewUrls", "omitBindings", "beta",
 ]);
 // The Web that every beta deploys, beside the stable one at `web.origin`.
-const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
+const WEB_BETA_KEYS = new Set([
+  "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
+  "legacyOrigins", "externalDnsOrigins", "hubServiceBinding", "workersDev", "previewUrls",
+]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "LEGACY_HUB_URLS", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -74,10 +78,28 @@ function resolveOrigin(value, where, env) {
   } catch {
     fail(`${where} is not a URL`);
   }
-  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.port) {
+  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.port || url.username || url.password) {
     fail(`${where} must be a bare https origin`);
   }
   return { origin: url.origin, host: url.hostname };
+}
+
+// Keep application identity separate from the hostnames Wrangler manages. A
+// service binding can serve an origin whose DNS must stay with an outside router.
+function customDomainRoutes(origins, external, where, env) {
+  const domains = new Map(origins.filter(Boolean).map(({ origin, host }) => [origin, host]));
+  if (external !== undefined) {
+    if (!Array.isArray(external)) fail(`${where} must be a list of origins`);
+    const seen = new Set();
+    for (const [index, entry] of external.entries()) {
+      const key = `${where}[${index}]`;
+      const { origin } = resolveOrigin(entry, key, env);
+      if (seen.has(origin)) fail(`${key} is a duplicate origin`);
+      if (!domains.delete(origin)) fail(`${key} must be declared on this Worker`);
+      seen.add(origin);
+    }
+  }
+  return Array.from(domains.values(), (pattern) => ({ pattern, custom_domain: true }));
 }
 
 function resolveMap(value, where, env, check) {
@@ -157,6 +179,7 @@ export function resolveProfile(profile, env = process.env) {
     beta = {
       workerName: resolveValue(betaProfile.workerName, "web.beta.workerName", env),
       ...resolveOrigin(betaProfile.origin, "web.beta.origin", env),
+      hubServiceBinding: betaProfile.hubServiceBinding === true,
       workersDev: betaProfile.workersDev,
       previewUrls: betaProfile.previewUrls,
     };
@@ -183,9 +206,53 @@ export function resolveProfile(profile, env = process.env) {
   const site = siteOrigin(profile.web.siteOrigin, "web.siteOrigin");
   if (beta) beta.site = siteOrigin(betaProfile.siteOrigin, "web.beta.siteOrigin");
 
+  // Optional CDN download origin (served via external/managed CDN) and dedicated
+  // Worker pull origin (`downloadPullOrigin`, mounted as a custom domain serving
+  // only sealed release assets so CDNs pull immutably without redirect loops).
+  const downloadOrigin = siteOrigin(profile.web.downloadOrigin, "web.downloadOrigin");
+  const downloadPullOrigin = siteOrigin(profile.web.downloadPullOrigin, "web.downloadPullOrigin");
+  if (beta) {
+    beta.downloadOrigin = siteOrigin(betaProfile.downloadOrigin, "web.beta.downloadOrigin");
+    beta.downloadPullOrigin = siteOrigin(betaProfile.downloadPullOrigin, "web.beta.downloadPullOrigin");
+  }
+
+  // Previous Web origins kept mounted on the Worker during/after a domain cutover so
+  // install scripts, release APIs, and legacy App links redirect or keep serving cleanly.
+  const legacyOrigins = (value, where) => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) fail(`${where} must be a list of origins`);
+    return value.map((entry, index) => {
+      const legacy = resolveOrigin(entry, `${where}[${index}]`, env);
+      if (taken.includes(legacy.origin)) fail(`${where}[${index}] must be its own origin`);
+      taken.push(legacy.origin);
+      return legacy;
+    });
+  };
+  const hubLegacyOrigins = legacyOrigins(profile.hub.legacyOrigins, "hub.legacyOrigins");
+  const hubClientOrigin = profile.hub.clientOrigin === undefined
+    ? hubOrigin
+    : resolveOrigin(profile.hub.clientOrigin, "hub.clientOrigin", env);
+  if (
+    hubClientOrigin.origin !== hubOrigin.origin &&
+    !hubLegacyOrigins.some((entry) => entry.origin === hubClientOrigin.origin)
+  ) {
+    fail("hub.clientOrigin must be hub.origin or listed in hub.legacyOrigins");
+  }
+  const webLegacyOrigins = legacyOrigins(profile.web.legacyOrigins, "web.legacyOrigins");
+  if (beta) {
+    beta.legacyOrigins = legacyOrigins(betaProfile.legacyOrigins, "web.beta.legacyOrigins");
+    beta.routes = customDomainRoutes([beta, beta.site, beta.downloadPullOrigin, ...beta.legacyOrigins],
+      betaProfile.externalDnsOrigins, "web.beta.externalDnsOrigins", env);
+  }
+
   for (const [where, value] of [["hub", profile.hub], ["web", profile.web], ["web.beta", betaProfile ?? {}]]) {
     for (const key of ["workersDev", "previewUrls"]) {
       if (value[key] !== undefined && typeof value[key] !== "boolean") fail(`${where}.${key} must be a boolean`);
+    }
+  }
+  for (const [where, value] of [["web", profile.web], ["web.beta", betaProfile ?? {}]]) {
+    if (value.hubServiceBinding !== undefined && typeof value.hubServiceBinding !== "boolean") {
+      fail(`${where}.hubServiceBinding must be a boolean`);
     }
   }
   for (const where of ["hub", "web"]) {
@@ -203,7 +270,11 @@ export function resolveProfile(profile, env = process.env) {
       config: profile.hub.config ?? "packages/hub/wrangler.toml",
       workerName: resolveValue(profile.hub.workerName, "hub.workerName", env),
       ...hubOrigin,
+      clientOrigin: hubClientOrigin,
       auth: hubAuthOrigin,
+      legacyOrigins: hubLegacyOrigins,
+      routes: customDomainRoutes([hubOrigin, hubAuthOrigin, ...hubLegacyOrigins],
+        profile.hub.externalDnsOrigins, "hub.externalDnsOrigins", env),
       placementRegion,
       workersDev: profile.hub.workersDev,
       previewUrls: profile.hub.previewUrls,
@@ -215,10 +286,16 @@ export function resolveProfile(profile, env = process.env) {
       config: profile.web.config ?? "apps/web/wrangler.jsonc",
       workerName: resolveValue(profile.web.workerName, "web.workerName", env),
       ...webOrigin,
+      hubServiceBinding: profile.web.hubServiceBinding === true,
       workersDev: profile.web.workersDev,
       previewUrls: profile.web.previewUrls,
       omitBindings: profile.web.omitBindings ?? [],
       site,
+      downloadOrigin,
+      downloadPullOrigin,
+      legacyOrigins: webLegacyOrigins,
+      routes: customDomainRoutes([webOrigin, site, downloadPullOrigin, ...webLegacyOrigins],
+        profile.web.externalDnsOrigins, "web.externalDnsOrigins", env),
       beta,
     },
   };
@@ -234,7 +311,7 @@ function assertNoDeploymentIdentity(config, where) {
 
 function omitBindings(config, omit, where) {
   const known = new Set();
-  for (const key of ["r2_buckets", "hyperdrive", "d1_databases", "analytics_engine_datasets", "send_email"]) {
+  for (const key of ["r2_buckets", "hyperdrive", "d1_databases", "analytics_engine_datasets", "send_email", "services"]) {
     if (!Array.isArray(config[key])) continue;
     for (const entry of config[key]) known.add(entry.binding ?? entry.name);
     config[key] = config[key].filter((entry) => !omit.includes(entry.binding ?? entry.name));
@@ -270,10 +347,8 @@ export function renderHubConfig(base, resolved, options = {}) {
   if (hub.placementRegion) rendered.placement = { region: hub.placementRegion };
   if (hub.workersDev !== undefined) rendered.workers_dev = hub.workersDev;
   if (hub.previewUrls !== undefined) rendered.preview_urls = hub.previewUrls;
-  rendered.routes = [
-    { pattern: hub.host, custom_domain: true },
-    ...(hub.auth ? [{ pattern: hub.auth.host, custom_domain: true }] : []),
-  ];
+  const hubLegacyOrigins = hub.legacyOrigins ?? [];
+  rendered.routes = hub.routes;
   if (resolved.billing) rendered.alias = { ...config.alias, "@xmatrix/billing": resolved.billing.hub };
 
   const unusedHyperdrive = new Set(Object.keys(hub.hyperdrive));
@@ -293,8 +368,10 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...hub.vars,
     APP_URL: resolved.web.origin,
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
+    ...(resolved.web.site ? { SHARE_SITE_URL: resolved.web.site.origin } : {}),
     ...(hub.auth ? { AUTH_URL: hub.auth.origin } : {}),
     HUB_URL: hub.origin,
+    ...(hubLegacyOrigins.length > 0 ? { LEGACY_HUB_URLS: hubLegacyOrigins.map((entry) => entry.origin).join(",") } : {}),
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
   };
@@ -313,7 +390,8 @@ export function webTarget(resolved, component = "web") {
 export function renderWebConfig(base, resolved, component = "web", options = {}) {
   const web = webTarget(resolved, component);
   // Each Web serves the site at its own site origin, never at the other's.
-  const { site } = web;
+  const { site, downloadOrigin, downloadPullOrigin } = web;
+  const legacy = web.legacyOrigins ?? [];
   const config = structuredClone(base);
   delete config.$schema;
   assertNoDeploymentIdentity(config, resolved.web.config);
@@ -325,20 +403,31 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   if (sentryRelease && !/^[A-Za-z0-9._+-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
   if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
-    ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(site || legacy.length > 0 ? { XMATRIX_APP_ORIGIN: web.origin } : {}),
+    ...(site ? { XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(downloadOrigin ? { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin.origin } : {}),
+    ...(downloadPullOrigin ? { XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: downloadPullOrigin.origin } : {}),
+    ...(legacy.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacy.map((entry) => entry.origin).join(",") } : {}),
     XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
     ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
   };
   const vars = Object.keys(runtimeVars).length > 0 ? { ...config.vars, ...runtimeVars } : undefined;
+  const existingServices = Array.isArray(config.services) ? config.services : [];
+  if (web.hubServiceBinding && !existingServices.some((entry) => entry.binding === "XMATRIX_HUB")) {
+    config.services = [
+      ...existingServices,
+      { binding: "XMATRIX_HUB", service: resolved.hub.workerName },
+    ];
+  }
   return {
     name: web.workerName,
     account_id: resolved.accountId,
     ...Object.fromEntries(Object.entries(config).filter(([key]) => key !== "name")),
     ...(web.workersDev === undefined ? {} : { workers_dev: web.workersDev }),
     ...(web.previewUrls === undefined ? {} : { preview_urls: web.previewUrls }),
-    routes: [{ pattern: web.host, custom_domain: true }, ...(site ? [{ pattern: site.host, custom_domain: true }] : [])],
+    routes: web.routes,
     // worker.mjs sends anything but the site's own pages at the site origin to the app origin,
     // and injects runtime build/release identity without invalidating Next.js Webpack caches.
     ...(vars ? { vars } : {}),
@@ -391,20 +480,32 @@ export async function renderComponent(component, resolved, env = process.env) {
  */
 export function profileEnvironment(resolved, web = "web") {
   const target = webTarget(resolved, web);
+  const legacyOrigins = (target.legacyOrigins ?? []).map((entry) => entry.origin);
+  const clientHubOrigin = resolved.hub.clientOrigin.origin;
+  const legacyHubOrigins = Array.from(
+    new Set([resolved.hub.origin, ...(resolved.hub.legacyOrigins ?? []).map((entry) => entry.origin)]),
+  ).filter((origin) => origin !== clientHubOrigin);
   return {
     XMATRIX_DEPLOY_PROFILE: resolved.name,
     XMATRIX_APP_ORIGIN: target.origin,
+    ...(legacyOrigins.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacyOrigins.join(",") } : {}),
     XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     XMATRIX_HUB_CONFIG: renderedConfigPath("hub", resolved),
     XMATRIX_WEB_CONFIG: renderedConfigPath(web, resolved),
     NEXT_PUBLIC_APP_URL: target.origin,
     // The origin canonical URLs, the sitemap and robots name: this Web's site origin when it has one.
     NEXT_PUBLIC_SITE_URL: (target.site ?? target).origin,
+    ...(legacyOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_ORIGINS: legacyOrigins.join(",") } : {}),
     // Public share links copied from any Web channel (including beta) point to the production site origin.
     NEXT_PUBLIC_SHARE_SITE_URL: (resolved.web.site ?? resolved.web).origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
     NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.auth?.origin ?? resolved.hub.origin,
-    NEXT_PUBLIC_XMATRIX_HUB_URL: resolved.hub.origin,
+    NEXT_PUBLIC_XMATRIX_HUB_URL: clientHubOrigin,
+    // Next API routes must not loop through the external client accelerator.
+    ...(clientHubOrigin !== resolved.hub.origin
+      ? { NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL: resolved.hub.origin }
+      : {}),
+    ...(legacyHubOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_HUB_ORIGINS: legacyHubOrigins.join(",") } : {}),
   };
 }
 

@@ -75,6 +75,7 @@ final class NotificationTaps {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     // iOS hands a tap that starts the app only to a delegate that is set by the
     // end of launch; one set later, when the page is built, never hears of it.
@@ -86,36 +87,95 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        // While the app is open the web app posts the same message itself; a pushed copy would show it twice.
-        if notification.request.trigger is UNPushNotificationTrigger {
-            return []
-        }
-        return [.banner, .list, .sound, .badge]
+    private struct MainThreadClosureBox: @unchecked Sendable {
+        let run: () -> Void
     }
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let userInfo = response.notification.request.content.userInfo
-        await MainActor.run {
-            NotificationTaps.shared.tapped(userInfo)
+    nonisolated static func presentationOptions(isPushTrigger: Bool) -> UNNotificationPresentationOptions {
+        // While the app is open the web app posts the same message itself; a pushed copy would show it twice.
+        isPushTrigger ? [] : [.banner, .list, .sound, .badge]
+    }
+
+    nonisolated static func extractNotificationUserInfo(_ raw: [AnyHashable: Any]) -> [String: String] {
+        var sendableInfo: [String: String] = [:]
+        for (key, value) in raw {
+            if let k = key as? String, let v = value as? String {
+                sendableInfo[k] = v
+            }
         }
+        return sendableInfo
+    }
+
+    /// UIKit's UNUserNotificationCenterDelegate completion handlers trigger
+    /// snapshot/state-restoration assertions if invoked off the main thread.
+    /// Avoid Swift 6 `nonisolated async` delegate thunks (which resume on the
+    /// cooperative pool after `MainActor.run`) and invoke completion synchronously
+    /// on the main thread.
+    nonisolated static func completePresentation(
+        isPushTrigger: Bool,
+        completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let options = presentationOptions(isPushTrigger: isPushTrigger)
+        if Thread.isMainThread {
+            completionHandler(options)
+        } else {
+            let box = MainThreadClosureBox { completionHandler(options) }
+            DispatchQueue.main.async {
+                box.run()
+            }
+        }
+    }
+
+    nonisolated static func deliverNotificationTap(
+        _ rawUserInfo: [AnyHashable: Any],
+        to taps: NotificationTaps? = nil,
+        completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = extractNotificationUserInfo(rawUserInfo)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                (taps ?? NotificationTaps.shared).tapped(userInfo)
+            }
+            completionHandler()
+        } else {
+            let box = MainThreadClosureBox(run: completionHandler)
+            let target = taps
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    (target ?? NotificationTaps.shared).tapped(userInfo)
+                }
+                box.run()
+            }
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        Self.completePresentation(
+            isPushTrigger: notification.request.trigger is UNPushNotificationTrigger,
+            completionHandler: completionHandler
+        )
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        Self.deliverNotificationTap(
+            response.notification.request.content.userInfo,
+            completionHandler: completionHandler
+        )
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        Task { @MainActor in
-            PushRegistration.shared.registered(deviceToken)
-        }
+        PushRegistration.shared.registered(deviceToken)
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        Task { @MainActor in
-            PushRegistration.shared.failed()
-        }
+        PushRegistration.shared.failed()
     }
 }

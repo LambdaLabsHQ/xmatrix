@@ -61,9 +61,16 @@ export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot 
   }, [live, channelId, directoryKey]);
   useEffect(() => {
     const sync = () => live.visible(document.visibilityState === "visible");
+    const onSuspend = () => live.visible(false);
     sync();
     document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
+    window.addEventListener("xmatrix:native-suspend", onSuspend);
+    window.addEventListener("xmatrix:native-resume", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("xmatrix:native-suspend", onSuspend);
+      window.removeEventListener("xmatrix:native-resume", sync);
+    };
   }, [live]);
 }
 

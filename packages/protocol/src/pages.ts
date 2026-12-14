@@ -4,6 +4,7 @@ import type { LiveAgentStatus } from "./authority-foundation.js";
 import type { MessageSender } from "./authority-runtime.js";
 import { externalAppSource, type ExternalAppSource } from "./external-app-source.js";
 import type { NornRequestCardMetadata } from "./norn-request-card.js";
+import type { PageEditGlimpse } from "./page-markdown.js";
 
 /**
  * High-watermark safety ceiling for page and block markdown bodies (16 MiB UTF-8).
@@ -29,6 +30,8 @@ export interface PageSummary {
   publicId?: string | null;
   /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
   publicSlug?: string | null;
+  /** Whether the author explicitly opted in to expose version history publicly (default false). */
+  publicHistoryEnabled?: boolean;
   /** The page that states how the Space is run (docs/design/open-project-governance.md §4). */
   governance: boolean;
   /**
@@ -38,10 +41,29 @@ export interface PageSummary {
   summary?: { text: string; revision: number; at: string } | null;
   /** In the tree: the newest revision this reader has had on screen; null before they first open the page, or for a Run. */
   readRevision?: number | null;
+  /** When the page's head content revision was written (unaffected by reparenting or moves). */
+  lastEditedAt?: string | null;
+  /** Who wrote the page's head content revision. */
+  lastEditedBy?: PageAuthor[];
+  /** Newest recorded outcome from `page_results` for this page, when one exists. */
+  latestResult?: PageLatestResult | null;
+}
+
+/** Newest recorded change outcome for a page, carried alongside its summary in list views. */
+export interface PageLatestResult {
+  revision: number;
+  kind: PageResultKind;
+  text: string;
+  block: { id: string; title: string } | null;
+  createdAt: string;
 }
 
 export interface PageAuthor {
   kind: "user" | "agent"; id: string; label: string; ownerUserId?: string;
+  /** Optional harness/preset id for agent authors (e.g. "codex", "claude") so faces resolve without a live Run. */
+  harness?: string;
+  /** True when xMatrix wrote a housekeeping edit under a member's authority (e.g. Norn auto-retire). */
+  system?: true;
   /** Optional attribution supplied by Hub; identity and access still belong to the person. */
   application?: ExternalAppSource;
 }
@@ -84,6 +106,35 @@ export interface PageRevision {
   result?: PageRevisionResult | null;
 }
 
+/** One revision entry in a page's vertical recent-changes feed. */
+export interface PageRecentChangeEntry {
+  revision: number;
+  basedOnRevision: number | null;
+  kind: PageRevision["kind"];
+  authors: PageAuthor[];
+  conversationIds: string[];
+  createdAt: string;
+  /** One-sentence outcome from `page_results` for this revision, when recorded. */
+  result?: PageRevisionResult | null;
+  /** Line-level diff glimpses against `basedOnRevision` (bounded per entry). */
+  glimpses: PageEditGlimpse[];
+  /** Total added or modified lines in this revision (before any display cap). */
+  addedLines: number;
+  /** Total removed or modified lines in this revision (before any display cap). */
+  removedLines: number;
+  /** Count of additional glimpses omitted when a single revision is very large. */
+  truncatedGlimpses?: number;
+}
+
+/** Paginated recent-changes feed returned for a page opened from Memory Recent. */
+export interface PageRecentChangesFeed {
+  pageId: string;
+  headRevision: number;
+  entries: PageRecentChangeEntry[];
+  hasMore: boolean;
+  nextBeforeRevision: number | null;
+}
+
 /** A schedule line or a `norn run` block that does not run as written, and why. */
 export interface PageScheduleProblem { source: string; problem: string }
 
@@ -101,6 +152,11 @@ export interface PageEditResult {
   removedSections: string[];
   /** Overlapping concurrent edit blocks preserved side-by-side instead of refused. */
   mergedConflicts?: number;
+  /**
+   * Soft Memory write-budget warnings for Agent edits that grew a section or page
+   * past soft limits but stayed under hard gates (CLI prints `⚠`).
+   */
+  hygieneWarnings?: string[];
 }
 
 /**
@@ -373,6 +429,17 @@ export interface PageAwareness {
 }
 
 /**
+ * Commit-time Channel cursor anchor for an Agent's page edit, used as a paragraph-level
+ * placement fallback in Flow when the message prose does not explicitly cite `page:<id>`.
+ */
+export interface PageEditCursorAnchor {
+  readonly blockId: string;
+  readonly charOffset?: number;
+  /** Short normalized excerpt of the paragraph containing `charOffset` at commit time, for drift-resistant matching. */
+  readonly paragraphExcerpt?: string;
+}
+
+/**
  * What an Agent's message changed on a page: the revisions its Instance committed from the message's conversation
  * since its previous message there, oldest first. Shown with the message, as a tool call shows what it did.
  */
@@ -383,6 +450,8 @@ export interface PageMessageEdit {
   revisions: Array<{ revision: number; basedOnRevision: number | null }>;
   /** Latest Hub-recorded one-sentence outcome among the revisions in this edit span, when available. */
   result?: PageRevisionResult | null;
+  /** Latest commit-time Agent Channel cursor anchor targeting `messageId`, when captured. */
+  cursorAnchor?: PageEditCursorAnchor | null;
 }
 
 export interface PageDocument extends PageSummary {
@@ -418,6 +487,12 @@ export interface PageSearchHit {
   blockTitle: string;
   field: "title" | "body";
   snippet: string;
+  /** Short opaque 12-char base36 id when minted on the page. */
+  publicId?: string | null;
+  /** Optional custom ASCII slug (`""` locks bare `<publicId>`). */
+  publicSlug?: string | null;
+  /** Whether the page is currently published to anyone with the link. */
+  published?: boolean;
 }
 
 /** A published page as anyone reads it, signed in or not, at /p/<space>/<page>. */
@@ -429,6 +504,8 @@ export interface PublicPage {
   publicId?: string | null;
   /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
   publicSlug?: string | null;
+  /** Whether the author explicitly opted in to expose version history publicly (default false). */
+  publicHistoryEnabled?: boolean;
   title: string;
   body: string;
   headRevision: number;
@@ -460,6 +537,7 @@ export interface ChannelSharingState {
   readonly publishedAt: string | null;
   readonly publicId?: string | null;
   readonly publicSlug?: string | null;
+  readonly publicHistoryEnabled?: boolean;
   readonly agentSuggestOnly: boolean;
   readonly guests: readonly ChannelGuestRecord[];
 }
@@ -489,6 +567,7 @@ export interface PageSharing {
   published: boolean;
   publicId?: string | null;
   publicSlug?: string | null;
+  publicHistoryEnabled?: boolean;
 }
 
 export interface PageLink {
@@ -1013,6 +1092,8 @@ export interface SpaceDreamMetrics {
   missingSummaryPages: number;
   duplicateTitleClusters: number;
   stalePages: number;
+  /** Count of terminal (`completed`/`failed`) one-shot Norn fences still present on open Pages. */
+  spentOneShotPrograms: number;
 }
 
 /** One cross-page Memory issue surfaced during a Space Dream run. */
@@ -1072,9 +1153,36 @@ export interface SpaceDreamRecord {
   updatedAt: string;
 }
 
-/** Current Space Dream state for a Space Overview reader. */
+/** Metadata marker identifying a Space's reusable Memory Dream Flow channel. */
+export const SPACE_DREAM_CHANNEL_CREATED_BY = "space-dream";
+
+/** Default title of a Space's reusable Memory Dream Flow channel. */
+export const SPACE_DREAM_CHANNEL_TITLE = "Memory Dream";
+
+/** Shared Flow linkage and prompt-layer metadata attached to every SpaceDreamRead variant. */
+export interface SpaceDreamFlowLink {
+  /** Deterministic reusable Memory Dream Flow channel ID for this Space. */
+  channelId?: string;
+  /** Whether the Space's Memory Dream Flow channel has been opened. */
+  channelExists?: boolean;
+  /** Number of currently active/working Agent instances in the Memory Dream Flow. */
+  activeAgentCount?: number;
+  /**
+   * Verbatim official Memory Dream baseline prompt managed by xMatrix.
+   * Always read-only to Spaces; custom rules layer additively on top of it.
+   */
+  baselinePrompt?: string;
+  /** Configured open Memory Page ID holding this Space's custom Dream rules, or null when unset. */
+  rulesPageId?: string | null;
+  /** Title of the configured open Memory Dream rules Page when readable, or null when unset. */
+  rulesPageTitle?: string | null;
+  /** Whether the authenticated caller is a Space owner or admin allowed to change the rules Page binding. */
+  canManageRules?: boolean;
+}
+
+/** Current Space Dream state for a Space Overview / Memory Dream reader. */
 export type SpaceDreamRead =
-  | { state: "none"; metrics: SpaceDreamMetrics }
-  | { state: "running"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null }
-  | { state: "done"; dream: SpaceDreamRecord; behind: boolean }
-  | { state: "failed"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null };
+  | ({ state: "none"; metrics: SpaceDreamMetrics } & SpaceDreamFlowLink)
+  | ({ state: "running"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null } & SpaceDreamFlowLink)
+  | ({ state: "done"; dream: SpaceDreamRecord; behind: boolean } & SpaceDreamFlowLink)
+  | ({ state: "failed"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null } & SpaceDreamFlowLink);

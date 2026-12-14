@@ -438,6 +438,14 @@ const nodeTestLanes = [
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "chrome-extension-test",
   },
+  {
+    // Runs in `node-checks` where `setup-moonbit-prover` installs Moon + Z3.
+    label: "Check formal verification coverage ratchet (Z3 non-vacuity, COI, wiring)",
+    command: process.execPath,
+    args: ["scripts/formal-coverage.mjs", "--check-ratchet"],
+    parallelGroup: nodeTestParallelGroup,
+    parallelLane: "formal-coverage-check",
+  },
   ...activeScriptTestStages,
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
@@ -505,6 +513,13 @@ const nodeStaticStages = [
     args: ["run", "check:declarative-controls"],
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "declarative-controls-check",
+  },
+  {
+    label: "Check formal verification hygiene",
+    command: pnpm,
+    args: ["run", "check:formal-hygiene"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "formal-hygiene-check",
   },
 ];
 

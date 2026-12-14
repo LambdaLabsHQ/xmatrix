@@ -82,7 +82,7 @@ export function agentTurnFailureAppendCommand(input: {
         appMetadata: {
           xmatrixProvenance: "system_fact",
           xmatrixSystemNotice: true,
-          ...(background ? { xmatrixBackgroundTaskInterruption: true } : { xmatrixTurnFailure: true }),
+          ...(background ? { xmatrixBackgroundTaskInterruption: true } : { xmatrixTurnFailure: true, runId: input.runId }),
           ...(!background ? { xmatrixFailureEvidence: { version: 1, ...agentFailureEvidence(input.detail),
             ...(usageLimit ? { usageLimit } : {}) } } : {}),
           ...(input.signedOut && input.reason === AGENT_SIGNED_OUT_LIFECYCLE_REASON

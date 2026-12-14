@@ -421,3 +421,23 @@ test("isDuplicatedFullPageCorruption flags pre-#2920 full-page doubling without 
   const tiny = "# Short\n\n- just a small note line here\n";
   assert.equal(isDuplicatedFullPageCorruption(tiny, `${tiny}\n${tiny}`), false);
 });
+
+test("sanitizePageTitle strips markdown image embeds without affecting plain titles", async () => {
+  const { sanitizePageTitle } = await import("../dist/index.js");
+  assert.equal(
+    sanitizePageTitle("![image.png](xmatrix:page-media/7e8316e96f600ffaa6624f95ffb3cae2ae566c289906bf5bc7c7156b17f23378.png)"),
+    null,
+  );
+  assert.equal(
+    sanitizePageTitle("![a](xmatrix:page-media/1.png)  ![b](https://example.com/2.png)"),
+    null,
+  );
+  assert.equal(
+    sanitizePageTitle("![icon.png](xmatrix:page-media/1.png)  Mobile   Design "),
+    "Mobile Design",
+  );
+  assert.equal(sanitizePageTitle("  设计规范  "), "设计规范");
+  assert.equal(sanitizePageTitle("   "), null);
+  assert.equal(sanitizePageTitle(null), null);
+  assert.equal(sanitizePageTitle(undefined), null);
+});

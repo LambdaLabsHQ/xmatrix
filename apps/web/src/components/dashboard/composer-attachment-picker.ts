@@ -1,11 +1,5 @@
 import type { NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 
-const COMPOSER_ATTACHMENT_SOURCES: readonly NativeAttachmentPickerSource[] = [
-  "photos",
-  "camera",
-  "files",
-];
-
 /** Maximum age of an armed one-shot source before `runOpenPanelWith` treats it as stale. */
 const PENDING_ATTACHMENT_SOURCE_TTL_MS = 5000;
 
@@ -18,35 +12,6 @@ declare global {
   interface Window {
     __xmatrixPendingAttachmentSource?: PendingAttachmentSourceRecord | null;
   }
-}
-
-export type AttachmentPanelKeyStep =
-  | { active: number; pick?: undefined }
-  | { active: null; pick?: undefined }
-  | { active: null; pick: NativeAttachmentPickerSource };
-
-/**
- * Keyboard navigation for the attachment panel while it is morphed open inside
- * the composer capsule. Returns null when the key does not belong to the menu.
- */
-export function attachmentPanelKey(input: {
-  open: boolean;
-  active: number;
-  key: string;
-}): AttachmentPanelKeyStep | null {
-  if (!input.open) return null;
-  const count = COMPOSER_ATTACHMENT_SOURCES.length;
-  if (input.key === "Escape") return { active: null };
-  if (input.key === "ArrowUp") {
-    return { active: input.active < 0 ? count - 1 : (input.active - 1 + count) % count };
-  }
-  if (input.key === "ArrowDown") {
-    return { active: input.active < 0 ? 0 : (input.active + 1) % count };
-  }
-  if (input.key === "Enter" && input.active >= 0 && input.active < count) {
-    return { active: null, pick: COMPOSER_ATTACHMENT_SOURCES[input.active] };
-  }
-  return null;
 }
 
 /**
@@ -79,27 +44,6 @@ export type DraftPickOrigin = {
   draftRevision: number;
   scope: string | null;
 };
-
-/**
- * Returns true only when an async picker or file-input selection still belongs
- * to the draft that opened it (guards A→B, A→B→A, sending the draft meanwhile,
- * and closing the thread/composer).
- */
-export function isDraftPickCurrent(
-  origin: DraftPickOrigin | null,
-  current: {
-    ownerId?: string;
-    mounted: boolean;
-    draftRevision: number;
-    scope: string | null;
-    requireOrigin?: boolean;
-  },
-): boolean {
-  if (!current.mounted) return false;
-  if (!origin) return !current.requireOrigin;
-  if (current.ownerId !== undefined && origin.ownerId !== current.ownerId) return false;
-  return origin.draftRevision === current.draftRevision && origin.scope === current.scope;
-}
 
 type ActiveAttachmentPicker =
   | {

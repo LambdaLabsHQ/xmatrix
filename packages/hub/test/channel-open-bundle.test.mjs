@@ -6,9 +6,7 @@ import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
 
-test("PostgresHumanPort.focusChannel returns channel_history immediately and streams channel_open_bundle without blocking", async () => {
-  let resolveBundle;
-  const bundlePromise = new Promise((resolve) => { resolveBundle = resolve; });
+function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
   const extraFrames = [];
   const sampleMessage = {
     channelId: "ch-1",
@@ -17,9 +15,9 @@ test("PostgresHumanPort.focusChannel returns channel_history immediately and str
     sentAt: "2026-12-07T00:00:00.000Z",
     from: { kind: "user", identityId: "user:u1", userId: "u1", label: "Ada" },
   };
-  let seenHistoryMessages;
   const port = new PostgresHumanPort({
     authenticate: async () => { throw new Error("unused"); },
+    ...(openBundleAtomicTimeoutMs !== undefined ? { openBundleAtomicTimeoutMs } : {}),
     readHistory: async () => ({
       channelId: "ch-1",
       messages: [sampleMessage],
@@ -27,37 +25,66 @@ test("PostgresHumanPort.focusChannel returns channel_history immediately and str
       historyHeadSequence: 1,
       contentAuthority: { protocolVersion: 1, contentRevision: 1 },
     }),
+    readOpenBundle,
+  });
+  const focus = (requestId) => port.focusChannel(
+    { user: { id: "u1", email: "ada@example.com", name: "Ada" }, connectedAt: "", lastSeenAt: "", focusedChannelId: null },
+    { type: "user_focus_channel", requestId, channelId: "ch-1", historyLimit: 10, order: "position", includeOpenBundle: true },
+    (frame) => extraFrames.push(frame),
+  );
+  return { focus, extraFrames };
+}
+
+test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_history when ready within budget", async () => {
+  let seenHistoryMessages;
+  const { focus, extraFrames } = makeFocusHarness({
     readOpenBundle: async ({ historyPromise }) => {
       seenHistoryMessages = await historyPromise;
+      return {
+        channelId: "ch-1",
+        spaceId: "sp-1",
+        evaluationTraces: [],
+        pendingCrossSpaceReads: [],
+        connectorActionRequests: [],
+      };
+    },
+  });
+
+  const historyFrame = await focus("req-1");
+
+  assert.equal(historyFrame.type, "channel_history");
+  assert.equal(historyFrame.channelId, "ch-1");
+  assert.equal(seenHistoryMessages.length, 1);
+  assert.equal(historyFrame.openBundle?.spaceId, "sp-1");
+  assert.equal(extraFrames.length, 0);
+});
+
+test("PostgresHumanPort.focusChannel degrades gracefully to streaming channel_open_bundle when bundle exceeds atomic timeout", async () => {
+  let resolveBundle;
+  const bundlePromise = new Promise((resolve) => { resolveBundle = resolve; });
+  const { focus, extraFrames } = makeFocusHarness({
+    openBundleAtomicTimeoutMs: 15,
+    readOpenBundle: async ({ historyPromise }) => {
+      await historyPromise;
       return bundlePromise;
     },
   });
 
-  const historyFrame = await port.focusChannel(
-    { user: { id: "u1", email: "ada@example.com", name: "Ada" }, connectedAt: "", lastSeenAt: "", focusedChannelId: null },
-    { type: "user_focus_channel", requestId: "req-1", channelId: "ch-1", historyLimit: 10, order: "position", includeOpenBundle: true },
-    (frame) => extraFrames.push(frame),
-  );
+  const historyFrame = await focus("req-slow");
 
-  // History frame returned BEFORE bundlePromise resolves.
   assert.equal(historyFrame.type, "channel_history");
-  assert.equal(historyFrame.channelId, "ch-1");
+  assert.equal(historyFrame.openBundle, undefined);
   assert.equal(extraFrames.length, 0);
 
   resolveBundle({
     channelId: "ch-1",
     spaceId: "sp-1",
     evaluationTraces: [],
-    pendingCrossSpaceReads: [],
-    connectorActionRequests: [],
   });
   await new Promise((resolve) => setTimeout(resolve, 10));
-
-  assert.equal(seenHistoryMessages.length, 1);
   assert.equal(extraFrames.length, 1);
   assert.equal(extraFrames[0].type, "channel_open_bundle");
-  assert.equal(extraFrames[0].requestId, "req-1");
-  assert.equal(extraFrames[0].spaceId, "sp-1");
+  assert.equal(extraFrames[0].requestId, "req-slow");
 });
 
 test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bundle when readHistory rejects", async () => {

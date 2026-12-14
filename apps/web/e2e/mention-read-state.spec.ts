@@ -121,7 +121,8 @@ test.describe("mention read state", () => {
     await option.click();
     const draftChip = draft.locator(".app-mention-chip[data-mention]").first();
     await expect(draftChip).toHaveAttribute("data-interrupt", "true");
-    await expect(draft.locator(".app-composer-chip-interrupt, .app-composer-chip-lead, .app-mention-chip-avatar")).toHaveCount(0);
+    await expect(draft.locator(".app-composer-chip-interrupt")).toHaveCount(0);
+    await expect(draft.locator(".app-composer-chip-lead .app-mention-chip-avatar")).toHaveCount(1);
 
     // Once the Instance is no longer busy, the draft interrupt metadata clears automatically.
     await expect.poll(socket.connections).toBeGreaterThan(0);
@@ -156,6 +157,7 @@ test.describe("mention read state", () => {
   });
 
   test("a mention exposes a Feishu-style receipt for a passed cursor and an unread cursor", async ({ page }) => {
+    const socket = await routeHumanSocket(page);
     await openChannel(page, CHANNEL);
 
     const chips = page.locator(".app-mention-chip");
@@ -168,6 +170,22 @@ test.describe("mention read state", () => {
     const receipt = page.getByTestId("mention-read-receipt");
     await expect(receipt).toContainText(`@${READER.name}`);
     await expect(receipt).toContainText("Unread");
+
+    // A receipt must advance on the existing row, even while the popover is open.
+    await expect.poll(socket.connections).toBeGreaterThan(0);
+    socket.send({
+      type: "observable_event",
+      event: {
+        id: "read-second-mention",
+        type: "channel_member_read_updated",
+        channelId: CHANNEL.id,
+        ts: E2E_NOW,
+        metadata: { subjectId: "user:u-reader", readSequence: 2 },
+      },
+    });
+    await expect(chips.nth(1)).toHaveAttribute("data-read-state", "read");
+    await expect(receipt).toContainText("Read");
+    await expect(receipt).not.toContainText("Unread");
   });
 
   test("a channel with no read projection renders the mention as unknown", async ({ page }) => {
@@ -199,7 +217,7 @@ test.describe("mention read state", () => {
     await expect(chips.nth(0).locator(".app-mention-chip-label")).toHaveCSS("text-overflow", "clip");
   });
 
-  test("read receipt opens cleanly from a wrapped long summon mention without an avatar circle", async ({ page }) => {
+  test("read receipt opens cleanly from a wrapped long summon mention with a leading avatar circle", async ({ page }) => {
     // Narrow the timeline so the long summon label must wrap across lines.
     await page.setViewportSize({ width: 420, height: 900 });
     const commandHistory = [
@@ -212,18 +230,18 @@ test.describe("mention read state", () => {
     await openChannel(page, CHANNEL, commandHistory);
 
     const chip = page.locator(".app-mention-chip").first();
-    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(0);
-    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(0);
+    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(1);
+    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(1);
 
     await chip.getByRole("button", { name: /: Read$/ }).click();
     await expect(page.getByTestId("mention-read-receipt")).toContainText("Read");
   });
 
-  test("a mention pill stays inside its line and carries no avatar face", async ({ page }) => {
+  test("a mention pill stays inside its line and carries a leading avatar face", async ({ page }) => {
     const history = [{ ...HISTORY[0], body: `请 ${READER_AT} 看一下，${READER_AT} 的输出也看看（${READER_AT}），${READER_AT} ${READER_AT}` }];
     await openChannel(page, { ...CHANNEL, messageCount: 1, historyHeadSequence: 1 }, history);
     await expect(page.locator(".app-mention-chip").first()).toBeVisible();
-    await expect(page.locator(".app-mention-chip .app-mention-chip-avatar-face")).toHaveCount(0);
+    await expect(page.locator(".app-mention-chip .app-mention-chip-avatar-face")).toHaveCount(5);
     const chips = await page.locator(".app-mention-chip").evaluateAll(elements => elements.map(chip => {
       const line = parseFloat(getComputedStyle(chip.closest("p") ?? chip.parentElement!).lineHeight);
       return { line, fragments: [...chip.getClientRects()].map(rect => rect.height) };
@@ -257,6 +275,10 @@ test.describe("mention read state", () => {
     await cdp.send("Input.insertText", { text: "你好" });
     // Once the words are in, the chip says what is true now.
     await expect(chip).not.toHaveAttribute("data-interrupt", "true");
+    await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
+    // A refresh after settling must compare against what the user now sees.
+    socket.send({ type: "instance_records", records: [{ ...busy, revision: { version: 1, sequence: 3 } }] });
+    await expect(chip).toHaveAttribute("data-interrupt", "true");
     await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
   });
 });

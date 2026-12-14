@@ -138,21 +138,39 @@ export async function clearChannelAboutSchedule(
   });
 }
 
-/** Atomically defers a Channel's scheduled About refresh when another About task is in flight. */
+/**
+ * Atomically defers a Channel's scheduled About refresh when another About task is in flight
+ * or when Layer-2 Memory Organizer cooldown defers the next wake. Setting `resetDirtySince`
+ * clears the previous dirty origin so subsequent edits get a fresh debounce window instead of
+ * clamping `about_due_at` into the past against an already-handled dirty timestamp.
+ */
 export async function deferChannelAboutSchedule(
   database: AuthorityDatabase,
-  input: { spaceId: string; channelId: string; scheduleVersion: number; nextDueAt: string },
+  input: {
+    spaceId: string;
+    channelId: string;
+    scheduleVersion: number;
+    nextDueAt: string;
+    resetDirtySince?: boolean;
+  },
 ): Promise<void> {
   await database.transaction({
     requestId: `channel-about:defer-schedule:${input.channelId}`,
     operation: "channel.about.defer-schedule",
   }, async (tx) => {
     await tx.query({
-      name: "channel_about_schedule_defer_v1",
+      name: "channel_about_schedule_defer_v2",
       text: `UPDATE data.channel_content_counters
-        SET about_due_at = $4::timestamptz
+        SET about_due_at = $4::timestamptz,
+            about_dirty_since = CASE WHEN $5::boolean THEN NULL ELSE about_dirty_since END
         WHERE space_id = $1 AND channel_id = $2 AND COALESCE(about_schedule_version, 0) = $3`,
-      values: [input.spaceId, input.channelId, input.scheduleVersion, input.nextDueAt],
+      values: [
+        input.spaceId,
+        input.channelId,
+        input.scheduleVersion,
+        input.nextDueAt,
+        input.resetDirtySince === true,
+      ],
       maxRows: 0,
     });
   });

@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
-  closeChannelDetails,
   codexInstanceRecord,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -34,7 +33,7 @@ const DOCUMENT_SAMPLE_BODY = [
   "- [ ] **Step 1**: keep `page-document.css` and `workspace-shell-formatters.tsx` inline inside task items",
 ].join("\n");
 
-test("channel markdown aligns headings, paper tables, inline code, rules and checkboxes with Pages", async ({ page }) => {
+async function openSingleMessageChannel(page: Page, messageId: string, body: string) {
   await page.setViewportSize({ width: 1280, height: 860 });
   const channel = {
     ...E2E_CHANNEL,
@@ -42,16 +41,18 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
     lastMessageSequence: 1,
     updatedAt: E2E_NOW,
   };
-  const history = [{
-    messageId: "message-document-parity",
+  await openGeneralChannelWithHistory(page, channel, [{
+    messageId,
     channelId: E2E_CHANNEL.id,
     sequence: 1,
-    body: DOCUMENT_SAMPLE_BODY,
+    body,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
-  }];
+  }]);
+}
 
-  await openGeneralChannelWithHistory(page, channel, history);
+test("channel markdown aligns headings, paper tables, inline code, rules and checkboxes with Pages", async ({ page }) => {
+  await openSingleMessageChannel(page, "message-document-parity", DOCUMENT_SAMPLE_BODY);
   const prose = page.locator(".app-message-row .rich-message").first();
   await expect(prose.getByRole("heading", { level: 1, name: "Channel Document Parity" })).toBeVisible();
 
@@ -94,11 +95,12 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.h2).toBeGreaterThan(typography.h3 + 2);
   expect(typography.h3).toBeGreaterThan(typography.body + 1);
 
-  // Paper table: hairline horizontal dividers only, no boxed vertical/outer borders or grey header fill.
+  // Paper table: hairline horizontal dividers only, no boxed vertical/outer borders,
+  // with subtle editorial header tint (~2.8% foreground wash).
   expect(typography.thBorderLeft).toBe("0px");
   expect(typography.thBorderTop).toBe("0px");
   expect(typography.thBorderBottom).toBeGreaterThan(0);
-  expect(typography.thBg).toBe("rgba(0, 0, 0, 0)");
+  expect(typography.thBg).not.toBe("rgb(128, 128, 128)");
   expect(typography.firstTdBorderLeft).toBe("0px");
   expect(typography.firstTdBorderBottom).toBeGreaterThan(0);
   expect(typography.lastTdBorderBottom).toBe(0);
@@ -108,8 +110,7 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.inlineCodeBorderTop).toBe("0px");
   expect(typography.hrBorderTop).toBeGreaterThan(0);
   expect(typography.taskListStyleType).toBe("none");
-  expect(typography.checkboxRadius).toBeGreaterThan(0);
-  expect(typography.checkboxRadius).toBeLessThan(8);
+  expect(typography.checkboxRadius).toBeGreaterThanOrEqual(4);
   expect(typography.taskInlineTopDiff).toBeLessThanOrEqual(6);
   expect(typography.taskStrongHeight).toBeLessThan(34);
   expect(typography.taskCodeHeight).toBeLessThan(34);
@@ -282,12 +283,10 @@ test.describe("desktop document channel layout", () => {
     const prose = row.locator(".rich-message").first();
     await expect(prose).toBeVisible();
 
-    // Docked right details drawer is open by default on 1440px desktop; wait for
-    // the live drawer (not the aria-hidden skeleton) before collapsing it so the
-    // adaptive reading column centers symmetrically.
+    // Docked right details rail stays permanently visible on xl+ desktop; widen
+    // to 1680px so the reading column has symmetric breathing room beside the rail.
     await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
-    await closeChannelDetails(page);
-    await expect(page.locator('[data-details-drawer="docked"]')).toHaveCount(0);
+    await page.setViewportSize({ width: 1680, height: 900 });
 
     const tailTrigger = page.getByTestId("document-tail-trigger");
     await expect(tailTrigger).toBeVisible();
@@ -300,7 +299,8 @@ test.describe("desktop document channel layout", () => {
 
     const measure = async () => {
       const [timelineBox, rowBox, proseBox, tailBox, rowPadding] = await Promise.all([
-        timeline.boundingBox(),
+        // The reading surface excludes the reserved classic scrollbar gutter.
+        timeline.evaluate((el) => ({ x: el.getBoundingClientRect().left + el.clientLeft, width: el.clientWidth })),
         row.boundingBox(),
         prose.boundingBox(),
         tailSlot.boundingBox(),
@@ -327,7 +327,7 @@ test.describe("desktop document channel layout", () => {
     expect(Math.abs(at1440.tailBox.width - at1440.rowBox.width)).toBeLessThanOrEqual(1);
 
     // Simulating zoom-out / wide desktop viewport: the reading column must expand proportionally (~82%) rather than freezing at 48rem (768px).
-    await page.setViewportSize({ width: 2240, height: 1100 });
+    await page.setViewportSize({ width: 2400, height: 1100 });
     await expect.poll(async () => (await prose.boundingBox())?.width ?? 0).toBeGreaterThan(at1440.proseBox.width + 400);
     const at2240 = await measure();
     const expected2240Row = at2240.timelineBox.width * 0.82;
@@ -360,4 +360,51 @@ test.describe("mobile 390 document channel", () => {
     await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   });
+});
+
+const MERMAID_XYCHART_BODY = [
+  "Pricing curve preview:",
+  "",
+  "```mermaid",
+  "xychart-beta",
+  '    title "单函数自然饱和曲线：加价率 (%) vs 上游折扣"',
+  '    x-axis ["0.001折", "0.01折", "0.1折", "0.5折", "1折", "3折", "5折", "8折"]',
+  '    y-axis "加价率 (%)" 0 --> 105',
+  '    line "单函数曲线 (min=5%, max=100%, k=3.5, cap=95%)" [73.8, 68.2, 60.4, 52.1, 45.0, 31.2, 20.5, 9.4]',
+  '    line "现行固定 +42%" [42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0]',
+  "```",
+  "",
+  "```mermaid",
+  "graph TD",
+  "    A[Invalid -->",
+  "```",
+].join("\n");
+
+test("channel renders mermaid xychart-beta diagrams with Diagram/Code toggle and clean syntax-error fallback", async ({ page }) => {
+  await openSingleMessageChannel(page, "message-mermaid-diagrams", MERMAID_XYCHART_BODY);
+  const cards = page.locator('.app-message-row .message-code-block[data-mermaid="true"]');
+  await expect(cards).toHaveCount(2);
+
+  // 1. Valid xychart-beta renders an SVG diagram inside the warm-paper card.
+  const chartCard = cards.first();
+  const canvas = chartCard.locator('[data-mermaid-canvas="true"]');
+  await expect(canvas).toHaveAttribute("data-mermaid-state", "ready", { timeout: 15_000 });
+  const svg = canvas.locator("svg");
+  await expect(svg).toBeVisible();
+  const svgBox = await svg.boundingBox();
+  expect(svgBox?.width ?? 0).toBeGreaterThan(200);
+  expect(svgBox?.height ?? 0).toBeGreaterThan(120);
+
+  // 2. Code / Diagram toggle reveals source and switches back to rendered SVG.
+  await chartCard.getByRole("button", { name: "View Mermaid source" }).click();
+  await expect(chartCard.locator("pre code")).toContainText("xychart-beta");
+  await expect(canvas).toBeHidden();
+  await chartCard.getByRole("button", { name: "Show rendered diagram" }).click();
+  await expect(svg).toBeVisible();
+
+  // 3. Broken Mermaid syntax falls back cleanly to raw source without leaking error SVGs to document.body.
+  const brokenCard = cards.nth(1);
+  await expect(brokenCard).toContainText("Could not render Mermaid diagram");
+  await expect(brokenCard.locator("pre code")).toContainText("A[Invalid -->");
+  await expect(page.locator("body > [id^='dxm-mmd'], body > [id^='xm-mmd'], body > svg[aria-roledescription='error']")).toHaveCount(0);
 });

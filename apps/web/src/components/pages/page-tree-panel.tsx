@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
-import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
@@ -13,15 +13,31 @@ import { pageApi, pageChildren, type PageSummary, type PageTreeActivity, type Pa
 import { cn } from "@/lib/utils";
 import { PageListSkeleton } from "@/components/dashboard/view-skeletons";
 import { CountPill } from "@/components/dashboard/count-pill";
-import { Face } from "@/components/dashboard/face";
-import { MobileInlineActions } from "@/components/dashboard/mobile-inline-actions";
-import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
-import { formatRelativeAge, mobileChatTimeLabel } from "@/components/dashboard/time-display";
+import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
-import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
+import {
+  DEFAULT_MEMORY_LIST_MODE,
+  describePageRowMeta,
+  duplicatePageTitleSet,
+  orderRecentPages,
+  pageActivityAt,
+  pageBreadcrumbPath,
+  pageParentTitleMap,
+  readMemoryListMode,
+  writeMemoryListMode,
+  type MemoryListMode,
+  type PageRowMetaDescriptor,
+} from "./page-list-model";
+import {
+  hydrateCachedPageRevisionBody,
+  pageRecentDiffBaselinePrefetchOptions,
+  pageRevisionBodyQueryKey,
+} from "./page-recent-changes";
+import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
+import { isVirtualPageId, OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
+import { MemoryDreamHeaderButton } from "./page-overview-dream";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
-import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
 import { preloadPagesSurface } from "@/components/document/lazy-pages-surface";
@@ -30,6 +46,7 @@ import { usePageRowDrag } from "./page-tree-drag";
 import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
+import { isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
 import {
   readCachedPageDocument,
   readCachedPageTree,
@@ -70,11 +87,11 @@ interface PageTreeActivities {
   discussions: Map<string, PageTreeActivity["discussions"]>;
 }
 
-export function usePageAgents(spaceId: string | null, token: string, options: { live?: boolean } = {}) {
+export function usePageAgents(spaceId: string | null, token: string, options: { live?: boolean; enabled?: boolean } = {}) {
   const { user } = useAuth();
   return useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-tree-agents", [spaceId]),
-    enabled: Boolean(spaceId && token && user?.id),
+    enabled: options.enabled !== false && Boolean(spaceId && token && user?.id),
     staleTime: 30_000,
     ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(15_000) } : {}),
     queryFn: ({ signal }) => pageApi.agents(spaceId!, token, signal).then((r): PageTreeActivities => ({
@@ -84,14 +101,30 @@ export function usePageAgents(spaceId: string | null, token: string, options: { 
   });
 }
 
-export function pageDocumentQuery(userId: string | null, spaceId: string, pageId: string, token: string) {
+export function pageDocumentQuery(
+  userId: string | null,
+  spaceId: string,
+  pageId: string,
+  token: string,
+  knownHeadRevision?: number,
+) {
   return {
     queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, pageId]),
     staleTime: 60_000,
-    queryFn: ({ signal }: { signal: AbortSignal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((r) => {
-      void writeCachedPageDocument(userId, spaceId, r.page);
-      return r.page;
-    }),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      // Zero-RTT IDB short-circuit: when the authoritative Page tree already proves
+      // `knownHeadRevision` and IndexedDB holds that exact revision (or newer), return
+      // immediately in <2ms with 0 Hub HTTP requests.
+      if (typeof knownHeadRevision === "number" && Number.isSafeInteger(knownHeadRevision) && knownHeadRevision > 0) {
+        const cached = await readCachedPageDocument(userId, spaceId, pageId, knownHeadRevision);
+        if (cached && (cached.headRevision ?? 0) >= knownHeadRevision) {
+          return cached;
+        }
+      }
+      const response = await pageApi.read(spaceId, pageId, token, undefined, signal);
+      void writeCachedPageDocument(userId, spaceId, response.page);
+      return response.page;
+    },
   };
 }
 
@@ -125,72 +158,126 @@ export function preloadPageChunks() {
   void preloadDocumentEditor().catch(() => undefined);
 }
 
-const names = (agents: readonly PageTreeAgent[]) => {
-  const unique = [...new Set(agents.map((a) => a.name))];
-  return unique.length > 2 ? `${unique.slice(0, 2).join(", ")} +${unique.length - 2}` : unique.join(", ");
-};
-
-function pageRowMeta(
-  page: Pick<PageSummary, "updatedAt" | "summary" | "headRevision">,
-  agents: readonly PageTreeAgent[],
-  latest: PageTreeActivity["discussions"]["latest"] = null,
-  now = Date.now(),
-): ReactNode {
-  const editing = agents.filter((a) => a.activity === "editing");
-  if (editing.length > 0) {
-    const sections = [...new Set(editing.map((a) => a.section).filter(Boolean))];
-    return `${names(editing)} editing${sections.length === 1 ? ` · ${sections[0]}` : ""}`;
+function PageRowMetaContent({ descriptor }: { descriptor: PageRowMetaDescriptor }): ReactNode {
+  switch (descriptor.kind) {
+    case "discussion":
+      return <>{descriptor.author}: <InlineRowPreview text={descriptor.preview} /></>;
+    case "summary":
+      return <InlineRowPreview text={descriptor.text} />;
+    case "edited":
+    case "parent":
+      return descriptor.text;
   }
-  if (latest) return <>{latest.from.label}: <InlineRowPreview text={latest.bodyPreview} /></>;
-  if (page.summary?.text && page.summary.revision === page.headRevision) return <InlineRowPreview text={page.summary.text} />;
-  if (agents.length > 0) return `${names(agents)} reading`;
-  const age = formatRelativeAge(page.updatedAt, now);
-  return age ? `Edited ${age}` : "";
 }
 
-function PageDiscussionCount({ open, unread }: { open: number; unread: number }) {
+function MemoryViewToggle({
+  mode,
+  onChange,
+  compact = false,
+}: {
+  mode: MemoryListMode;
+  onChange: (next: MemoryListMode) => void;
+  compact?: boolean;
+}) {
+  const nextMode: MemoryListMode = mode === "recent" ? "tree" : "recent";
+  const label = nextMode === "tree" ? "View as tree" : "View as recent list";
+  const Icon = nextMode === "tree" ? ListTree : List;
+  return (
+    <button
+      type="button"
+      data-testid="memory-view-toggle"
+      data-next-mode={nextMode}
+      aria-label={label}
+      title={label}
+      onClick={() => onChange(nextMode)}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center border-0! bg-transparent! p-0! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-foreground/[0.06]! hover:text-[var(--app-panel-ink,var(--foreground))]!",
+        compact ? "size-[22px] -mr-1 rounded-[5px]" : "size-7 -my-1 -mr-1.5 rounded-[6px]",
+      )}
+    >
+      <Icon className={compact ? "size-3.5" : "size-4"} aria-hidden="true" />
+    </button>
+  );
+}
+
+const NOOP_TOGGLE = () => {};
+
+function PageDiscussionCount({ open, unread, compact = false }: { open: number; unread: number; compact?: boolean }) {
   const label = `${open} open discussion${open === 1 ? "" : "s"}${unread > 0 ? `, ${unread} with unread replies` : ""}`;
   return unread > 0 ? (
-    <span className="app-page-row-discussions flex shrink-0 items-center px-0.5" data-testid="page-tree-discussions" aria-label={label}>
+    <span className={cn("app-page-row-discussions flex shrink-0 items-center", !compact && "px-0.5")} data-testid="page-tree-discussions" aria-label={label}>
       <CountPill count={open} title={label} />
     </span>
   ) : (
-    <span className="app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center gap-1 px-0.5 text-xs tabular-nums text-muted-foreground"
-      data-testid="page-tree-discussions" title={label} aria-label={label}>
-      <MessageSquare className="size-3.5" aria-hidden="true" />{open}
+    <span
+      className={cn(
+        "app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!",
+        compact ? "gap-0.5 text-[11.3px]! leading-[16px]! font-[520]!" : "gap-1 px-0.5 text-xs! font-medium!",
+      )}
+      data-testid="page-tree-discussions"
+      title={label}
+      aria-label={label}
+    >
+      <MessageSquare className={compact ? "size-3" : "size-3.5"} aria-hidden="true" />{open}
     </span>
   );
 }
 
-function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect, onPrefetch, onPointerDownPage, onPointerLeavePage, onCreateChild, drag, compact = false, linkedPageIds }: {
-  page: PageSummary; childrenOf: Map<string | null, PageSummary[]>; activity: PageTreeActivities | undefined; depth: number;
-  selectedPageId: string | null; onSelect: (pageId: string) => void; onPrefetch: (pageId: string) => void;
+interface PageRowCallbacks {
+  selectedPageId: string | null;
+  onSelect: (pageId: string) => void;
+  onPrefetch: (pageId: string) => void;
   onPointerDownPage?: (pageId: string) => void;
   onPointerLeavePage?: (pageId: string) => void;
-  onCreateChild?: (pageId: string) => void; drag: ReturnType<typeof usePageRowDrag>;
-  compact?: boolean; linkedPageIds?: ReadonlySet<string>;
+  compact?: boolean;
+  linkedPageIds?: ReadonlySet<string>;
+}
+
+const PageListItem = memo(function PageListItem({
+  page,
+  activity,
+  depth = 0,
+  flat = false,
+  open = false,
+  expandHidden = true,
+  onToggle = NOOP_TOGGLE,
+  drag,
+  parentTitle = null,
+  breadcrumb,
+  showParentTag = false,
+  selectedPageId,
+  onSelect,
+  onPrefetch,
+  onPointerDownPage,
+  onPointerLeavePage,
+  compact = false,
+  linkedPageIds,
+  children,
+}: PageRowCallbacks & {
+  page: PageSummary;
+  activity: PageTreeActivities | undefined;
+  depth?: number;
+  flat?: boolean;
+  open?: boolean;
+  expandHidden?: boolean;
+  onToggle?: () => void;
+  drag?: ReturnType<typeof usePageRowDrag>;
+  parentTitle?: string | null;
+  breadcrumb?: string;
+  showParentTag?: boolean;
+  children?: ReactNode;
 }) {
-  const children = childrenOf.get(page.pageId) ?? [];
-  const [open, setOpen] = useState(true);
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const actions = useRef<HTMLDivElement | null>(null);
-  useScopedEffect("visit", "tree-node-actions", (scope) => {
-    if (!actionsOpen) return;
-    const close = () => setActionsOpen(false);
-    scope.defer(listenForOverlayDismissal((e) => {
-      if (!(e.target instanceof Node && actions.current?.contains(e.target))) close();
-    }, close));
-  }, [actionsOpen]);
-  const agents = activity?.agents.get(page.pageId) ?? [];
   const discussions = activity?.discussions.get(page.pageId);
   const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
-  const hasFreshActivity = unread > 0 || agents.some((a) => a.activity === "editing");
+  const hasUnread = unread > 0;
   const isLinkedPeer = Boolean(linkedPageIds?.has(page.pageId)) && page.pageId !== selectedPageId;
-  const freshDot = hasFreshActivity ? (
+  const activityAt = pageActivityAt(page, discussions);
+  const metaDescriptor = describePageRowMeta(page, discussions, { parentTitle });
+  const freshDot = hasUnread ? (
     <span
       data-testid="memory-updated-dot"
       aria-label="Recently updated"
-      title={unread > 0 ? `${unread} changes since you read this page` : "Recently updated"}
+      title={`${unread} changes since you read this page`}
       className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
     />
   ) : null;
@@ -198,21 +285,30 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
   const unreadPill = unread > 0 ? (
     <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
   ) : null;
-  const dragProps = drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID);
+  const dragProps = drag ? drag.bind(page.pageId, page.canEdit) : undefined;
+  const compactOutline = compact && !flat;
   return (
     <li>
-      <PageTreeRow depth={depth} selected={page.pageId === selectedPageId} open={open} pageId={page.pageId}
-        compact={compact} linkedPeer={isLinkedPeer}
-        drop={drag.hint?.lineId === page.pageId ? drag.hint.edge : null}
-        dragging={drag.draggingId === page.pageId}
-        onToggle={() => setOpen((v) => !v)} expandHidden={children.length === 0}
-        onLongPress={onCreateChild ? () => setActionsOpen(true) : undefined}>
+      <PageTreeRow
+        depth={depth}
+        flat={flat}
+        selected={page.pageId === selectedPageId}
+        open={open}
+        pageId={page.pageId}
+        compact={compact}
+        linkedPeer={isLinkedPeer}
+        drop={drag?.hint?.lineId === page.pageId ? drag.hint.edge : null}
+        dragging={drag?.draggingId === page.pageId}
+        onToggle={onToggle}
+        expandHidden={expandHidden}
+      >
         <button
           type="button"
+          title={flat && breadcrumb && breadcrumb !== page.title ? breadcrumb : undefined}
           className={cn(
             "flex min-w-0 flex-1 text-left",
-            compact ? "app-unified-memory-btn items-center gap-1.5" : "flex-col",
-            page.canEdit && "cursor-grab",
+            compactOutline ? "app-unified-memory-btn items-center gap-1.5" : "flex-col",
+            drag && page.canEdit && "cursor-grab",
           )}
           {...dragProps}
           onClick={() => onSelect(page.pageId)}
@@ -221,12 +317,12 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
           }}
           onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
           onPointerDown={(event) => {
-            dragProps.onPointerDown?.(event);
+            dragProps?.onPointerDown?.(event);
             if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
           }}
           onFocus={() => onPrefetch(page.pageId)}
         >
-          {compact ? (
+          {compactOutline ? (
             <>
               <span
                 className={cn(
@@ -247,57 +343,114 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
               {restrictedIcon}
               {freshDot}
             </>
+          ) : compact ? (
+            <>
+              <span className="app-page-row-title-line relative flex min-w-0 items-center gap-1.5">
+                {hasUnread && (
+                  <span
+                    data-testid="memory-updated-dot"
+                    aria-hidden="true"
+                    title={`${unread} changes since you read this page`}
+                    className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[var(--m-ink-attention,oklch(0.53_0.135_65))]"
+                  />
+                )}
+                <span
+                  className={cn(
+                    "app-page-row-title app-list-row-title min-w-0 truncate [font-family:var(--font-heading-family)]",
+                    hasUnread && "font-[630]!",
+                    page.pageId === selectedPageId && "font-[650]! text-[var(--app-panel-ink,var(--foreground))]!",
+                    isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
+                  )}
+                >
+                  {page.title}
+                </span>
+                {showParentTag && parentTitle && (
+                  <span className="max-w-[36%] shrink-0 truncate text-[11px]! font-[450]! text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
+                    · {parentTitle}
+                  </span>
+                )}
+                {isLinkedPeer && (
+                  <ArrowUpRight className="size-3 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open flow" />
+                )}
+                {restrictedIcon}
+                <span
+                  data-testid="memory-row-time"
+                  className="ml-auto shrink-0 pl-1.5 [font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[540]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!"
+                >
+                  {mobileChatTimeLabel(activityAt)}
+                </span>
+              </span>
+              <span className="flex h-[17px] min-w-0 items-center gap-1.5">
+                <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                  <PageRowMetaContent descriptor={metaDescriptor} />
+                </span>
+                {discussions && discussions.open > 0 && (
+                  <PageDiscussionCount open={discussions.open} unread={discussions.unread} compact />
+                )}
+              </span>
+            </>
           ) : (
             <>
               <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
                 <FileText className="size-4 shrink-0 text-muted-foreground" />
                 <span className="app-page-row-title app-list-row-title min-w-0 truncate">{page.title}</span>
+                {showParentTag && parentTitle && (
+                  <span className="max-w-[32%] shrink-0 truncate text-xs! font-[450]! text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
+                    · {parentTitle}
+                  </span>
+                )}
                 {freshDot}
                 {restrictedIcon}
-                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(page.updatedAt)}</span>
+                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(activityAt)}</span>
               </span>
               <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
-                <span className="app-list-row-meta min-w-0 flex-1 truncate">{pageRowMeta(page, agents, discussions?.latest)}</span>
-                {agents.length > 0 && (
-                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
-                    {[...new Map(agents.map((a) => [a.name, a])).values()].slice(0, 3).map((agent) => (
-                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-                        status={agent.status} size="sm" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
-                    ))}
-                  </span>
+                <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                  <PageRowMetaContent descriptor={metaDescriptor} />
+                </span>
+                {discussions && discussions.open > 0 && (
+                  <PageDiscussionCount open={discussions.open} unread={discussions.unread} />
                 )}
                 {unreadPill}
               </span>
             </>
           )}
         </button>
-        {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
-        {onCreateChild && (
-          <button type="button" aria-label="New sub-page" title="New sub-page" onClick={() => onCreateChild(page.pageId)}
-            className="app-page-row-create flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
-            <Plus className={compact ? "size-3.5" : "size-4"} />
-          </button>
-        )}
+        {compactOutline && discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
       </PageTreeRow>
-      {actionsOpen && onCreateChild && (
-        <div ref={actions}>
-          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
-            actions={[{ key: "new-sub-page", icon: Plus, label: "New sub-page",
-              onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
-        </div>
-      )}
+      {children}
+    </li>
+  );
+});
+
+function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: PageRowCallbacks & {
+  page: PageSummary;
+  childrenOf: Map<string | null, PageSummary[]>;
+  activity: PageTreeActivities | undefined;
+  depth: number;
+  drag: ReturnType<typeof usePageRowDrag>;
+}) {
+  const children = childrenOf.get(page.pageId) ?? [];
+  const [open, setOpen] = useState(true);
+  return (
+    <PageListItem
+      page={page}
+      activity={activity}
+      depth={depth}
+      open={open}
+      expandHidden={children.length === 0}
+      onToggle={() => setOpen((v) => !v)}
+      drag={drag}
+      {...callbacks}
+    >
       {open && children.length > 0 && (
         <ul>
           {children.map((child) => (
             <TreeNode key={child.pageId} page={child} childrenOf={childrenOf} activity={activity} depth={depth + 1}
-              selectedPageId={selectedPageId} onSelect={onSelect} onPrefetch={onPrefetch}
-              onPointerDownPage={onPointerDownPage} onPointerLeavePage={onPointerLeavePage}
-              onCreateChild={onCreateChild} drag={drag}
-              compact={compact} linkedPageIds={linkedPageIds} />
+              drag={drag} {...callbacks} />
           ))}
         </ul>
       )}
-    </li>
+    </PageListItem>
   );
 }
 
@@ -458,6 +611,10 @@ function OverviewRow({ left, selected, onOpen }: { left: { changed: number; need
 
 const PREFETCHED_PAGES = 40;
 const PHONE_PREFETCHED_PAGES = 8;
+const RECENT_BASELINE_PREFETCH_LIMIT = 16;
+const PHONE_RECENT_BASELINE_PREFETCH_LIMIT = 6;
+const RECENT_PREPARSE_LIMIT = 6;
+const PHONE_RECENT_PREPARSE_LIMIT = 2;
 const PAGE_PREFETCH_BATCH = 4;
 const PHONE_PAGE_PREFETCH_BATCH = 2;
 const PAGE_PREFETCH_DELAY_MS = 500;
@@ -469,20 +626,24 @@ export function PageTreePanel({
   selectedPageId,
   onSelectPage,
   channels,
-  creation,
+  onStartFlow,
   layout = "sidebar",
   create,
   embedded = false,
   active = true,
   hideOverview = false,
   linkedPageIds,
+  selectedChannelId,
+  onOpenDreamFlow,
+  dreamOpening = false,
 }: {
   spaceId: string | null;
   token: string;
   selectedPageId: string | null;
-  onSelectPage: (pageId: string) => void;
+  onSelectPage: (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => void;
   channels: readonly ChannelSnapshot[];
-  creation: PageCreation;
+  /** Starts a new Flow from the empty Memory state (Memory emerges from Flows). */
+  onStartFlow?: () => void;
   create?: ReactNode;
   layout?: "sidebar" | "phone";
   /** Rendered inside the unified desktop Flow + Memory sidebar (shares parent scroll). */
@@ -493,52 +654,144 @@ export function PageTreePanel({
   hideOverview?: boolean;
   /** Memory pages linked to the currently open Flow (subtle brass `↗` indicator, no competing row fill). */
   linkedPageIds?: ReadonlySet<string>;
+  /** Currently open Flow channel ID, used to reflect active state on the Memory Dream entry. */
+  selectedChannelId?: string | null;
+  /** Opens (or creates & starts) the Space's reusable Memory Dream Flow. */
+  onOpenDreamFlow?: () => void;
+  /** True while creating or resolving the Space's reusable Memory Dream Flow. */
+  dreamOpening?: boolean;
 }) {
   const paneActive = useAnimationActivity();
+  const [viewMode, setViewMode] = useState<MemoryListMode>(DEFAULT_MEMORY_LIST_MODE);
+  useScopedEffect("visit", "memory-list-mode-hydrate", () => {
+    setViewMode(readMemoryListMode());
+  }, []);
+  const handleViewModeChange = useCallback((next: MemoryListMode) => {
+    setViewMode(next);
+    writeMemoryListMode(next);
+  }, []);
   const tree = usePageTree(spaceId, token, { live: paneActive });
-  const activity = usePageAgents(spaceId, token, { live: paneActive }).data;
+  const activity = usePageAgents(spaceId, token, { live: paneActive, enabled: paneActive }).data;
   const queryClient = useQueryClient();
   const userId = useAuth().user?.id ?? null;
   const documentSessionPool = useDocumentSessionPool();
+  const recentPages = useMemo(() => orderRecentPages(tree.data ?? [], activity), [activity, tree.data]);
+  const parentTitleById = useMemo(() => pageParentTitleMap(tree.data ?? []), [tree.data]);
+  const duplicateTitles = useMemo(() => duplicatePageTitleSet(tree.data ?? []), [tree.data]);
+
+  const HOVER_PREFETCH_DWELL_MS = 120;
+  const hoverPrefetchTimerRef = useRef<{ readonly pageId: string; readonly timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearHoverPrefetchTimer = useCallback(() => {
+    const pending = hoverPrefetchTimerRef.current;
+    if (pending) {
+      clearTimeout(pending.timer);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearHoverPrefetchTimer, [clearHoverPrefetchTimer]);
+
+  const prefetchNow = useCallback((pageId: string) => {
+    preloadPageChunks();
+    if (!spaceId || isVirtualPageId(pageId)) return;
+    documentSessionPool?.prewarmDocument(pageId);
+    const summary = tree.data?.find((page) => page.pageId === pageId);
+    const headQuery = pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision);
+    void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
+    void queryClient.prefetchQuery(headQuery).then(() => {
+      const cachedHead = queryClient.getQueryData<{ body?: string }>(headQuery.queryKey);
+      documentSessionPool?.pool.warmParsedDoc(cachedHead?.body);
+    });
+    void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
+    if (viewMode === "recent" && summary && summary.headRevision > 1) {
+      const { baselineRevision } = resolveRecentDiffBaselineRevision({
+        headRevision: summary.headRevision,
+        visitSince: summary.readRevision,
+      });
+      if (baselineRevision !== null) {
+        void hydrateCachedPageRevisionBody(queryClient, userId, spaceId, pageId, baselineRevision);
+        const baselineOptions = pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, baselineRevision);
+        void queryClient.prefetchQuery(baselineOptions).then(() => {
+          const cachedBase = queryClient.getQueryData<string>(baselineOptions.queryKey);
+          documentSessionPool?.pool.warmParsedDoc(cachedBase);
+        });
+      }
+    }
+  }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
 
   const prefetch = useCallback((pageId: string) => {
-    preloadPageChunks();
-    if (!spaceId) return;
-    if (pageId !== NEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID) {
-      documentSessionPool?.prewarmDocument(pageId);
-    }
-    const summary = tree.data?.find((page) => page.pageId === pageId);
-    void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
-    void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token));
-    void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
-  }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId]);
+    clearHoverPrefetchTimer();
+    hoverPrefetchTimerRef.current = {
+      pageId,
+      timer: setTimeout(() => {
+        hoverPrefetchTimerRef.current = null;
+        prefetchNow(pageId);
+      }, HOVER_PREFETCH_DWELL_MS),
+    };
+  }, [clearHoverPrefetchTimer, prefetchNow]);
 
   const prewarmImmediate = useCallback((pageId: string) => {
-    if (!spaceId || pageId === NEW_PAGE_ID || pageId === OVERVIEW_PAGE_ID) return;
+    clearHoverPrefetchTimer();
+    if (!spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
-  }, [documentSessionPool, spaceId]);
+    prefetchNow(pageId);
+  }, [clearHoverPrefetchTimer, documentSessionPool, prefetchNow, spaceId]);
 
   const cancelHoverPrewarm = useCallback((pageId: string) => {
+    if (hoverPrefetchTimerRef.current?.pageId === pageId) {
+      clearHoverPrefetchTimer();
+    }
     documentSessionPool?.cancelPrewarm(pageId);
-  }, [documentSessionPool]);
+  }, [clearHoverPrefetchTimer, documentSessionPool]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
+  const baselinePrefetchLimit = layout === "phone" ? PHONE_RECENT_BASELINE_PREFETCH_LIMIT : RECENT_BASELINE_PREFETCH_LIMIT;
+  const preparseLimit = layout === "phone" ? PHONE_RECENT_PREPARSE_LIMIT : RECENT_PREPARSE_LIMIT;
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
-    if (!paneActive || !spaceId || !tree.data?.length) return;
-    const pages = tree.data.slice(0, prefetchLimit);
+    if (!paneActive || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
+    const pages = (viewMode === "recent" ? recentPages : tree.data).slice(0, prefetchLimit);
     // Defer speculative document prefetches so the primary view (overview, briefing,
-    // catalog) settles without competing for cross-origin CORS preflights and bandwidth.
+    // catalog) settles without competing for bandwidth. Passing `p.headRevision` lets
+    // `pageDocumentQuery` short-circuit unchanged IDB-cached pages with 0 HTTP requests.
     scope.timeout(() => {
+      if (isUnderThermalPressure()) return;
       void scope.run(async (signal) => {
         for (let i = 0; i < pages.length && !signal.aborted; i += prefetchBatch) {
-          await Promise.all(pages.slice(i, i + prefetchBatch).map((p) =>
-            queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token))));
+          if (isUnderThermalPressure()) break;
+          await Promise.all(pages.slice(i, i + prefetchBatch).map(async (p, batchOffset) => {
+            const index = i + batchOffset;
+            const headQuery = pageDocumentQuery(userId, spaceId, p.pageId, token, p.headRevision);
+            const tasks: Promise<unknown>[] = [queryClient.prefetchQuery(headQuery)];
+            const baselineRevision = viewMode === "recent" && index < baselinePrefetchLimit
+              ? resolveRecentDiffBaselineRevision({
+                  headRevision: p.headRevision,
+                  visitSince: p.readRevision,
+                }).baselineRevision
+              : null;
+            if (baselineRevision !== null) {
+              tasks.push(
+                queryClient.prefetchQuery(
+                  pageRecentDiffBaselinePrefetchOptions(userId, spaceId, p.pageId, token, baselineRevision),
+                ),
+              );
+            }
+            await Promise.all(tasks);
+            if (!signal.aborted && viewMode === "recent" && index < preparseLimit && !isUnderThermalPressure()) {
+              const headDoc = queryClient.getQueryData<{ body?: string }>(headQuery.queryKey);
+              documentSessionPool?.pool.warmParsedDoc(headDoc?.body);
+              if (baselineRevision !== null) {
+                const baseBody = queryClient.getQueryData<string>(
+                  pageRevisionBodyQueryKey(userId, spaceId, p.pageId, baselineRevision),
+                );
+                documentSessionPool?.pool.warmParsedDoc(baseBody);
+              }
+            }
+          }));
         }
       });
     }, prefetchDelayMs);
-  }, [paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, queryClient, spaceId, token, tree.data, userId]);
+  }, [baselinePrefetchLimit, documentSessionPool, paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, preparseLimit, queryClient, recentPages, spaceId, token, tree.data, userId, viewMode]);
 
   const moveMutation = useMutation({
     mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {
@@ -577,14 +830,19 @@ export function PageTreePanel({
           label="Loading memory"
           rows={embedded ? 3 : 6}
           embedded={embedded}
+          flat={viewMode === "recent"}
           includeOverview={!embedded && layout !== "phone" && !hideOverview}
         />
       )}
       {tree.isError && <p className={`${inset} text-sm text-destructive`}>Memory is unavailable.</p>}
       {tree.data && roots.length === 0 && (
-        <div className={`${inset} py-3 text-sm text-muted-foreground`}>
-          <p>No memory yet.</p>
-          <Button className="mt-2" size="sm" variant="outline" onClick={() => void creation.create(null)}>Create the first memory</Button>
+        <div className={`${inset} py-3 text-sm text-muted-foreground`} data-testid="memory-empty-state">
+          <p>Memory grows from your flows.</p>
+          {onStartFlow && (
+            <Button className="mt-2" size="sm" variant="outline" onClick={onStartFlow}>
+              Start a flow
+            </Button>
+          )}
         </div>
       )}
       {roots.length > 0 && !hideOverview && layout !== "phone" && (
@@ -596,15 +854,55 @@ export function PageTreePanel({
           <ul><OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} selected={active && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)} /></ul>
         </section>
       )}
-      {roots.length > 0 && !embedded && <ListSectionHeading label="Memory" mark={{ icon: Layers, tone: "primary" }} />}
+      {roots.length > 0 && !embedded && (
+        <ListSectionHeading
+          label="Memory"
+          mark={{ icon: Layers, tone: "primary" }}
+          trailing={
+            <div className="flex items-center gap-1.5">
+              {onOpenDreamFlow && (
+                <MemoryDreamHeaderButton
+                  spaceId={spaceId}
+                  channels={channels}
+                  selectedChannelId={selectedChannelId}
+                  opening={dreamOpening}
+                  onOpen={onOpenDreamFlow}
+                />
+              )}
+              <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} />
+            </div>
+          }
+        />
+      )}
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
-      <ul>{roots.map((page) => (
-        <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
-          selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
-          onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
-          onCreateChild={(pageId) => void creation.create(pageId)} drag={drag}
-          compact={embedded} linkedPageIds={linkedPageIds} />
-      ))}</ul>
+      {viewMode === "recent" ? (
+        <ul>{recentPages.map((page) => (
+          <PageListItem
+            key={page.pageId}
+            page={page}
+            activity={activity}
+            flat
+            parentTitle={parentTitleById.get(page.pageId) ?? null}
+            breadcrumb={pageBreadcrumbPath(tree.data ?? [], page.pageId)}
+            showParentTag={duplicateTitles.has(page.title.trim().toLowerCase())}
+            selectedPageId={highlightedPageId}
+            onSelect={(id) => onSelectPage(id, { fromRecent: true, headRevision: page.headRevision })}
+            onPrefetch={prefetch}
+            onPointerDownPage={prewarmImmediate}
+            onPointerLeavePage={cancelHoverPrewarm}
+            compact={embedded}
+            linkedPageIds={linkedPageIds}
+          />
+        ))}</ul>
+      ) : (
+        <ul>{roots.map((page) => (
+          <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
+            selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
+            onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
+            drag={drag}
+            compact={embedded} linkedPageIds={linkedPageIds} />
+        ))}</ul>
+      )}
     </>
   );
 
@@ -613,6 +911,7 @@ export function PageTreePanel({
       <section
         className="app-unified-memory-section flex min-h-0 flex-1 flex-col"
         data-testid="page-tree"
+        data-memory-view={viewMode}
         aria-label="Memory"
       >
         <div
@@ -621,17 +920,19 @@ export function PageTreePanel({
         >
           <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
-          <button
-            type="button"
-            aria-label="New memory"
-            title="New memory"
-            disabled={!spaceId}
-            onClick={() => void creation.create(null)}
-            className="ml-auto inline-flex items-center gap-0.5 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40"
-          >
-            <Plus className="size-3" aria-hidden="true" />
-            <span>New</span>
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {roots.length > 0 && onOpenDreamFlow && (
+              <MemoryDreamHeaderButton
+                spaceId={spaceId}
+                channels={channels}
+                selectedChannelId={selectedChannelId}
+                opening={dreamOpening}
+                compact
+                onOpen={onOpenDreamFlow}
+              />
+            )}
+            <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
+          </div>
         </div>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
           <div className="app-material-scroll-content min-h-full pb-5">
@@ -649,7 +950,7 @@ export function PageTreePanel({
   );
 
   return layout === "phone" ? (
-    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list">
+    <div className="app-mobile-chat-pane app-mobile-page-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list" data-memory-view={viewMode}>
       <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">{contents}</div>
       </div>

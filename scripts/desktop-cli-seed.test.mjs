@@ -61,3 +61,19 @@ test("electron-builder packages the seed directory and git never tracks it", () 
   assert.match(desktopIgnore, /^!resources\/cli\/\.gitkeep$/mu);
   assert.ok(fs.existsSync(path.join(rootDir, "apps/desktop/resources/cli/.gitkeep")));
 });
+
+test("desktop packaging keeps fast normal ZIP + LZFSE DMG on macOS, maximum LZMA on Windows, pruned locales, and lean app.asar", () => {
+  // Top-level `compression: "maximum"` triggers 15-pass 7za Deflate on macOS ZIPs
+  // (~6.5m per arch), exceeding the 10m packaging step timeout; Windows NSIS uses
+  // `--config.compression=maximum` (~32s LZMA) instead.
+  assert.equal(desktopPackage.build.compression, "normal");
+  assert.match(desktopRelease, /--win nsis --x64[^\n]*--config\.compression=maximum/u);
+  assert.equal(desktopPackage.build.dmg?.format, "ULFO");
+  assert.ok(Array.isArray(desktopPackage.build.electronLanguages));
+  for (const locale of ["en", "en-US", "zh_CN", "zh-CN", "zh_TW", "zh-TW", "ja", "ko", "es"]) {
+    assert.ok(desktopPackage.build.electronLanguages.includes(locale), `missing locale ${locale}`);
+  }
+  assert.ok(desktopPackage.build.files.includes("!dist/**/*.map"));
+  assert.ok(desktopPackage.build.files.includes("!node_modules/@sentry/**"));
+  assert.ok(desktopPackage.build.files.includes("!node_modules/prosemirror-*/**"));
+});

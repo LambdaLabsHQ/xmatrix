@@ -351,7 +351,7 @@ INSTALL_DIR="${XMATRIX_INSTALL_DIR:-$(default_install_dir)}"
 PATH_ACTION="already"
 PATH_PROFILE=""
 CONFLICT_PATH=""
-RELEASE_API_URL="${XMATRIX_RELEASE_API_URL:-https://xmatrix.sh/api/cli/releases/latest}"
+RELEASE_API_URL="${XMATRIX_RELEASE_API_URL:-https://xmatrix.page/api/cli/releases/latest}"
 
 _curl() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -396,18 +396,22 @@ verify_release_asset() {
   [ "$(printf '%s' "$actual" | tr 'A-F' 'a-f')" = "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]
 }
 
-curl_json() { _curl -fsSL "$1"; }
+curl_json() { _curl -fsSL --compressed --connect-timeout 15 --retry 3 --retry-delay 1 "$1"; }
 
 curl_file() {
-  local url="$1" output="$2"
+  local url="$1" output="$2" expected_size="${3:-}"
 
-  # Resolve content length (follow redirects, best-effort)
-  local total
-  total=$(_curl -fsSLI "$url" 2>/dev/null \
-    | grep -i '^content-length:' | tail -1 | tr -dc '0-9') || true
+  # Reuse the manifest's known size to avoid an extra TLS + HEAD round-trip.
+  local total=""
+  if [[ "$expected_size" =~ ^[1-9][0-9]*$ ]]; then
+    total="$expected_size"
+  else
+    total=$(_curl -fsSLI "$url" 2>/dev/null \
+      | grep -i '^content-length:' | tail -1 | tr -dc '0-9') || true
+  fi
 
-  # Start download in background
-  _curl -fsSL "$url" -o "$output" &
+  # Start download in background with transparent compression and transient retries.
+  _curl -fsSL --compressed --connect-timeout 15 --retry 3 --retry-delay 1 "$url" -o "$output" &
   local pid=$!
 
   local w=30
@@ -530,7 +534,7 @@ INSTALLED_BIN="${BIN_NAME}${EXE}"
 
 step "Downloading binary..."
 dim "URL: $DOWNLOAD_URL"
-if ! curl_file "$DOWNLOAD_URL" "$TEMP_DIR/$INSTALLED_BIN"; then
+if ! curl_file "$DOWNLOAD_URL" "$TEMP_DIR/$INSTALLED_BIN" "$EXPECTED_SIZE"; then
   error "Failed to download release asset"
   exit 1
 fi

@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  publicSharePath, WEB_PROXY_ROUTES, type PublicPage,
+  sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES, type PublicPage, type PublicShareKind,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cells";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
+import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import {
   publicPageLanguage,
@@ -16,9 +17,10 @@ import {
   publicPageSummary,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
-import { appHref, publicSiteUrl } from "@/lib/site-url";
+import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
+import { PublicPageHistoryTrigger } from "./public-page-history";
 import { PublicPageFaces } from "./public-page-live";
-import { PublicPageOutline } from "./public-page-outline";
+import { OpenInAppLink, PublicPageOutline, ShareChildLink } from "./public-page-outline";
 
 export { publicPageSummary };
 
@@ -87,6 +89,7 @@ const publicPageComponents: Components = {
     // eslint-disable-next-line @next/next/no-img-element -- markdown images are arbitrary, not next/image assets.
     : <img src={src} alt={alt ?? ""} title={title} />,
   a: ({ href, children, ...props }) => <a href={href} {...withoutNode(props)}>{children}</a>,
+  pre: ({ children, ...props }) => <MermaidMarkdownPre {...withoutNode(props)}>{children}</MermaidMarkdownPre>,
   table: (props) => (
     <div
       className={`page-table-scroll ${MESSAGE_TABLE_SCROLL_CLASS_NAME}`}
@@ -102,8 +105,9 @@ const publicPageComponents: Components = {
 /** The line that names the page, wherever its document has it (pages-live-document.md §4.1): what stands above it, and the rest. */
 function splitTitle(body: string, fallback: string): { above: string; title: string; rest: string } {
   const line = pageTitleLine(body);
-  return line?.title ? { above: body.slice(0, line.start), title: line.title, rest: body.slice(line.end + 1) }
-    : { above: "", title: fallback, rest: body };
+  const title = sanitizePageTitle(line?.title);
+  return line && title ? { above: body.slice(0, line.start), title, rest: body.slice(line.end + 1) }
+    : { above: "", title: sanitizePageTitle(fallback) ?? fallback, rest: body };
 }
 
 const PAGE_UPDATED = new Intl.DateTimeFormat("en", {
@@ -123,16 +127,20 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd, publicEtag, canonicalSegment }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page", jsonLd, publicEtag, canonicalSegment, openInAppHref }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
+  /** Whether this reader document is a Memory Page or a Flow Channel. */
+  kind?: PublicShareKind;
   /** Pre-escaped `schema.org/Article` JSON-LD for public pages. */
   jsonLd?: string;
   /** Authoritative Hub ETag read and stripped by `worker.mjs` for strict-consistency edge caching. */
   publicEtag?: string;
   /** Canonical share URL segment paired with `publicEtag`. */
   canonicalSegment?: string;
+  /** App workspace URL for Space members viewing a public page on a split site origin. */
+  openInAppHref?: string;
 }) {
   const { spaceId } = page;
   const language = publicPageLanguage(page);
@@ -166,8 +174,25 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
           <span aria-hidden className="public-page-crumb-gap opacity-50 max-md:hidden">/</span>
           <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
-        <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
-          iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
+        <div className="flex shrink-0 items-center gap-3">
+          {page.publicHistoryEnabled === true && (
+            <PublicPageHistoryTrigger
+              kind={kind}
+              spaceId={page.spaceId}
+              targetId={page.pageId}
+              publicId={page.publicId}
+              headRevision={page.headRevision}
+            />
+          )}
+          {!signedIn && openInAppHref && (
+            <OpenInAppLink
+              href={openInAppHref}
+              className="rounded-full px-2.5 py-1 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            />
+          )}
+          <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+            iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
+        </div>
       </header>
       <main className={PUBLIC_PAGE_SHEET_CLASS} lang={language}>
         {above.trim() && <div className={documentClass}>{text(above)}</div>}
@@ -186,11 +211,25 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
         {page.children.length > 0 && (
           <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
             {page.children.map((child) => {
-              const childHref = !signedIn && child.publicId
-                ? publicSharePath("page", { publicId: child.publicId, publicSlug: child.publicSlug, title: child.title })
-                : `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`;
+              if (child.publicId) {
+                const localPath = unifiedSharePath("page", {
+                  publicId: child.publicId,
+                  publicSlug: child.publicSlug,
+                  title: child.title,
+                  published: !signedIn,
+                });
+                return (
+                  <ShareChildLink
+                    key={child.pageId}
+                    canonicalHref={`${shareSiteUrl.origin}${localPath}`}
+                    localPath={localPath}
+                  >
+                    {child.title}
+                  </ShareChildLink>
+                );
+              }
               return (
-                <Link key={child.pageId} href={childHref}>
+                <Link key={child.pageId} href={`/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`}>
                   {child.title}
                 </Link>
               );
@@ -203,7 +242,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
           </Link>
         )}
       </main>
-      <PublicPageOutline />
+      <PublicPageOutline body={page.body} />
     </div>
   );
 }

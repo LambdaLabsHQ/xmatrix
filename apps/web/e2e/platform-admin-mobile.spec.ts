@@ -7,11 +7,11 @@ test.use(E2E_MOBILE_CONTEXT);
 const ADMIN = "/app/personal-sspaceperso/admin";
 
 async function expectPaperFits(page: Page) {
-  const paper = page.locator(".app-tool-detail-scroll:visible");
+  const paper = page.locator(".app-admin-view .app-tool-detail-scroll:visible");
   await expect(paper).toBeVisible();
   await expect.poll(() => paper.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   // The detail must use the same paper as Pages, even outside the desktop panel.
-  await expect.poll(() => page.locator(".app-tool-detail:visible").evaluate((element) => {
+  await expect.poll(() => page.locator(".app-admin-view .app-tool-detail:visible").evaluate((element) => {
     const probe = document.createElement("div");
     probe.style.backgroundColor = "var(--app-panel-paper)";
     element.append(probe);

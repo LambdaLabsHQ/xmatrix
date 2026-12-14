@@ -277,9 +277,88 @@ test("read-only previewNornEdit and verifyNornLedgerMigration preserve legacy re
 test("connector event manifests declare typed Norn Events kinds and fields for connected apps", () => {
   const github = nornConnectorEventSpecs("github");
   const gmail = nornConnectorEventSpecs("gmail");
+  const gcp = nornConnectorEventSpecs("gcp");
+  const asc = nornConnectorEventSpecs("appstoreconnect");
   assert.ok(github.some(e => e.kind === "issues.opened" && e.fields.some(f => f.name === "number")));
   assert.ok(github.some(e => e.kind === "workflow_run.completed" && e.fields.some(f => f.name === "conclusion")));
   assert.ok(gmail.some(e => e.kind === "message.received" && e.fields.some(f => f.name === "messageId")));
+  assert.ok(gcp.some(e => e.kind === "fired" && e.fields.some(f => f.name === "summary")));
+  assert.ok(gcp.some(e => e.kind === "resolved" && e.fields.some(f => f.name === "summary")));
+  assert.ok(asc.some(e => e.kind === "feedback" && e.fields.some(f => f.name === "feedbackId") && e.fields.some(f => f.name === "feedbackKind")));
+  assert.ok(asc.some(e => e.kind === "version" && e.fields.some(f => f.name === "next")));
+  assert.ok(asc.some(e => e.kind === "build" && e.fields.some(f => f.name === "next")));
+  assert.ok(asc.some(e => e.kind === "beta" && e.fields.some(f => f.name === "next")));
+
+  const gcpSource = `
+    open Std
+    type alert = { summary: string }
+    let fired: Events.kind<alert> = Events.kind("gcp", "fired")
+    let resolved: Events.kind<alert> = Events.kind("gcp", "resolved")
+    Events.events(fired, ~source="gcp:xmatrix-hk-edge")
+      ->or(Events.events(resolved, ~source="gcp:xmatrix-hk-edge"))
+      ->forEach(~each=Latest, ev => {
+        let msg = switch ev { | First(e) => e.data.summary | Second(e) => e.data.summary }
+        ignore(run(@auto, "handle " ++ msg, ~by=1h)->wait)
+      })
+  `;
+  const checkedGcp = checkNornProgram(gcpSource);
+  assert.ok(!("refusal" in checkedGcp), "refusal" in checkedGcp ? checkedGcp.refusal : "");
+  const gcpProg = makeProgram(gcpSource);
+  const waits = gcpProg.step().write.waits;
+  assert.equal(waits.filter(eventsStream("gcp", "fired", "gcp:xmatrix-hk-edge")).length, 1);
+  assert.equal(waits.filter(eventsStream("gcp", "resolved", "gcp:xmatrix-hk-edge")).length, 1);
+});
+
+test("AppStoreConnect built-in library drives real-time AI fixes from TestFlight crash reports and filters out screenshots", () => {
+  const source = `
+    AppStoreConnect.testflightCrash("sh.xmatrix.app")
+      ->forEach(~each=Queue, report =>
+        run(@auto, "Fix TestFlight crash " ++ report.feedbackId ++ " on build " ++ report.build ++ " (" ++ report.device ++ "): " ++ report.comment, ~by=4h)->wait)
+  `;
+  const prog = makeProgram(source);
+  const streams = prog.step().write.waits.filter(eventsStream("appstoreconnect", "feedback", "appstoreconnect:sh.xmatrix.app"));
+  assert.equal(streams.length, 1);
+
+  const feedbackOccurrence = (id, feedbackKind, feedbackId, comment) => ({
+    id,
+    streams,
+    what: `sh.xmatrix.app: TestFlight ${feedbackKind}`,
+    cloudEvent: {
+      app: "appstoreconnect",
+      kind: "feedback",
+      source: "appstoreconnect:sh.xmatrix.app",
+      id: `appstoreconnect:${id}`,
+      data: {
+        type: "record",
+        fields: {
+          summary: text(`sh.xmatrix.app: TestFlight ${feedbackKind}`),
+          feedbackKind: text(feedbackKind),
+          feedbackId: text(feedbackId),
+          app: text("sh.xmatrix.app"),
+          build: text("48842105188"),
+          device: text("iPhone18,4"),
+          os: text("IOS 27.2.1"),
+          comment: text(comment),
+        },
+      },
+    },
+  });
+
+  // Screenshot feedback is ignored by testflightCrash -> 0 dispatches.
+  const shotStep = prog.step(undefined, feedbackOccurrence("evt-shot-1", "screenshot", "shot-1", "Layout shift"));
+  assert.equal(shotStep.write.requests.length, 0);
+
+  // Crash report dispatches @auto immediately with exact feedbackId, build, device, and comment.
+  const crashEvent = feedbackOccurrence("evt-crash-1", "crash", "AMzLqmV7_D7FitD4WeCZSH4", "Crash when opening notification");
+  const crashStep = prog.step(undefined, crashEvent);
+  assert.equal(crashStep.write.requests.length, 1);
+  assert.equal(
+    prog.state.ledger.requests[crashStep.write.requests[0].requestId].text,
+    "Fix TestFlight crash AMzLqmV7_D7FitD4WeCZSH4 on build 48842105188 (iPhone18,4): Crash when opening notification",
+  );
+
+  // Redelivery with same CloudEvent id is deduplicated.
+  assert.equal(prog.step(undefined, crashEvent).write, null);
 });
 
 test("cross-page Space libraries resolve transitively in dependency order, isolate broken unrelated libs, and detect collisions or cycles", () => {

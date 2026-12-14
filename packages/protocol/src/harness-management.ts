@@ -1,5 +1,5 @@
 import { plainRecord as record } from "./plain-record.js";
-import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
+import { hasControlCharacter, postgresJsonText, replaceControlCharacters, sliceCodeUnitsSafe } from "./field-validation.js";
 
 /** Upstream recipes are documentation data. Executing one requires owner approval. */
 export interface HarnessCommand {
@@ -84,6 +84,8 @@ export interface HarnessManagement {
    * releases need `quotaRead` (OpenCode before 2.2.0). The daemon reports
    * `quotaAccess` only for a release that needs the grant. */
   quotaReadBefore?: string;
+  /** Whether this harness supports redeeming earned quota reset credits via its official protocol. */
+  quotaReset?: boolean;
   /** Official registry that publishes this harness; absent means its latest version is not knowable. */
   latest?: { kind: "npm" | "pypi"; package: string };
   sources: string[];
@@ -141,6 +143,16 @@ export interface HarnessInventory {
 const AUTO_UPDATE_STATES = new Set(["enabled", "disabled", "unknown"]);
 const STATUSES = new Set(["ok", "missing", "unsupported", "timeout", "failed", "unrecognized"]);
 const ID = /^[a-z][a-z0-9-]{0,63}$/u;
+const LOGIN_DETAIL_MAX = 300;
+const LOGIN_DETAIL_RAW_MAX = 2048;
+
+function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok: false } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || value.length > LOGIN_DETAIL_RAW_MAX) return { ok: false };
+  const line = replaceControlCharacters(value, " ").replace(/\s+/gu, " ").trim();
+  const detail = sliceCodeUnitsSafe(postgresJsonText(line), LOGIN_DETAIL_MAX);
+  return { ok: true, ...(detail ? { detail } : {}) };
+}
 
 /** Fail closed, strip unknown keys, and keep daemon output out of persisted metadata. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u;
@@ -161,10 +173,12 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
     if (item.autoUpdate !== undefined && !AUTO_UPDATE_STATES.has(item.autoUpdate as string)) return undefined;
     if (item.login !== undefined && !(HARNESS_LOGIN_STATES as readonly unknown[]).includes(item.login)) return undefined;
     if (item.quotaAccess !== undefined && !(HARNESS_QUOTA_ACCESS_STATES as readonly unknown[]).includes(item.quotaAccess)) return undefined;
-    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160], ["loginDetail", 300]] as const) {
+    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160]] as const) {
       if (item[key] !== undefined && (typeof item[key] !== "string" ||
           item[key].length === 0 || item[key].length > max || hasControlCharacter(item[key]))) return undefined;
     }
+    const loginDetail = parseLoginDetail(item.loginDetail);
+    if (!loginDetail.ok) return undefined;
     if (!item.installed && (item.path !== undefined || item.version !== undefined) ||
         item.probeStatus === "ok" && (!item.installed || item.version === undefined) ||
         item.probeStatus === "missing" && item.installed) return undefined;
@@ -178,7 +192,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
       ...(item.login === undefined ? {} : { login: item.login as HarnessLoginState }),
       ...(item.loginAccount === undefined || !item.installed || item.login === "signed_out"
         ? {} : { loginAccount: item.loginAccount as string }),
-      ...(item.loginDetail === undefined || item.login !== "signed_out" ? {} : { loginDetail: item.loginDetail as string }),
+      ...(loginDetail.detail === undefined || item.login !== "signed_out" ? {} : { loginDetail: loginDetail.detail }),
       ...(item.quotaAccess === undefined ? {} : { quotaAccess: item.quotaAccess as HarnessQuotaAccess }),
       ...(item.quotaAccess === "granted" && item.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),
       ...(typeof item.observedAt === "string" && TIMESTAMP.test(item.observedAt) && Number.isFinite(Date.parse(item.observedAt))
@@ -209,7 +223,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * no official quota interface (`management.quotaRead`).
  */
 export const HARNESS_ACTIONS = ["install", "update", "uninstall", "auto_update_on", "auto_update_off", "refresh", "release",
-  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off"] as const;
+  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off", "quota_reset"] as const;
 export type HarnessAction = typeof HARNESS_ACTIONS[number];
 export const MACHINE_HARNESS_ACTION_CAPABILITY = "machine_harness_action_v1";
 /** Cursor updates must bind the vendor launcher, never an unrelated `agent` on PATH. */
@@ -228,6 +242,8 @@ export const MACHINE_HARNESS_LOGOUT_CAPABILITY = "machine_harness_logout_v1";
 export const MACHINE_HARNESS_CHECK_CAPABILITY = "machine_harness_check_v1";
 /** A daemon without it cannot parse a `quota_access_*` command, so none is issued or leased to it. */
 export const MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY = "machine_harness_quota_access_v1";
+/** A daemon without it cannot parse a `quota_reset` command, so none is issued or leased to it. */
+export const MACHINE_HARNESS_QUOTA_RESET_CAPABILITY = "machine_harness_quota_reset_v1";
 export const HARNESS_QUOTA_ACCESS_ACTIONS: readonly HarnessAction[] = ["quota_access_on", "quota_access_off"];
 export const HARNESS_LOGIN_ACTIONS: readonly HarnessAction[] = ["login_start", "login_finish", "login_cancel"];
 /** A harness action no daemon claimed within this long expires and never runs later. */
@@ -393,6 +409,8 @@ export function harnessActionAvailable(management: HarnessManagement | undefined
     case "quota_access_on":
     case "quota_access_off":
       return management.quotaRead === "sign_in_grant";
+    case "quota_reset":
+      return management.quotaReset === true;
     case "auto_update_on":
     case "auto_update_off":
       return management.autoUpdate.controls.length > 0 ||

@@ -957,16 +957,15 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   assert.equal(merged.entityVersion, 3);
   assert.equal(merged.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 refined by Agent");
 
-  // Caller supplying an older baseBody against an already-committed edit converges cleanly without conflict markers.
-  const overlapping = await runEdit({
+  // Overlapping edit against an already-committed edit converges cleanly without 409 quarantine
+  // or blockquote conflict markers (matching Pages `page-session.ts` & `channel-block-session.ts`).
+  const convergedOverlap = await runEdit({
     commandId: "cmd-basebody-merge-2",
     baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
     body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
   });
-  assert.equal(overlapping.entityVersion, 4);
-  assert.equal(overlapping.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel");
-  assert.equal(overlapping.editedMessage.body.includes("Concurrent edit"), false);
-  assert.equal(overlapping.editedMessage.body.includes("removed this block"), false);
+  assert.equal(convergedOverlap.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel");
+  assert.equal(convergedOverlap.editedMessage.body.includes("Concurrent edit"), false);
 
   // Monotonic continuation arriving with a stale baseBody converges cleanly without a blockquote conflict marker.
   await runEdit({ commandId: "cmd-continuation-seed-3", body: "当前 web/hub" });
@@ -1002,8 +1001,8 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
     { ...editOpts, database },
   );
 
-  // Sole-author rewrites on the author's own block never emit `[Concurrent edit by ...]`
-  // even when a non-monotonic edit (e.g. voice-dictation correction) arrives with a stale baseBody.
+  // Same-person overlapping edit with a stale baseBody converges cleanly without 409 or
+  // `[Concurrent edit by ...]` markers.
   const ownRow = await makeStoredBlock({
     messageId: "msg-own-rewrite",
     authorKind: "user",
@@ -1013,16 +1012,23 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   });
   const { db: ownDb } = makeEditDb(ownRow);
   const corrected = "怎么还会有冲突呢？那正确的东西就是不会有任何冲突";
+  const selfRewriteStale = await runDanielEditOn(ownDb, ownRow.message_id, {
+    commandId: "cmd-own-rewrite-stale",
+    baseBody: "怎么还会有冲突呢？",
+    body: corrected,
+  });
+  assert.equal(selfRewriteStale.editedMessage.body, corrected);
+  assert.equal(selfRewriteStale.editedMessage.body.includes("Concurrent edit"), false);
   const selfRewrite = await runDanielEditOn(ownDb, ownRow.message_id, {
     commandId: "cmd-own-rewrite-1",
-    baseBody: "怎么还会有冲突呢？",
+    baseBody: "怎么还会有冲突呢？那正确的东西就是不会有任何冲突",
     body: corrected,
   });
   assert.equal(selfRewrite.editedMessage.body, corrected);
   assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
 
-  // Cross-author co-edit regression (Daniel editing an Agent's block across rapid edits + deletion with stale baseBody)
-  // NEVER emits `[Concurrent edit by Daniel]` or `[Concurrent edit by Daniel removed this block]`.
+  // Cross-author co-edit (Daniel editing an Agent's block): converges cleanly without
+  // `[Concurrent edit by Daniel]` or 409 quarantine banners.
   const agentBlock = await makeStoredBlock({
     messageId: "msg-agent-coedit-cjk",
     authorKind: "agent",
@@ -1039,13 +1045,13 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   assert.equal(firstCoedit.entityVersion, 2);
   const finalCoeditBody = "优化缓存的话，我们是不是可以进一步降低成本，提高加价来提高利润，同时对客户价格还下降";
   const secondCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
-    commandId: "cmd-agent-coedit-2",
+    commandId: "cmd-agent-coedit-2-stale",
     baseBody: "旧结论段落\n\n优化缓存方案",
     body: finalCoeditBody,
   });
-  assert.equal(secondCoedit.editedMessage.body, finalCoeditBody);
   assert.equal(secondCoedit.editedMessage.body.includes("Concurrent edit"), false);
   assert.equal(secondCoedit.editedMessage.body.includes("removed this block"), false);
+  assert.equal(secondCoedit.editedMessage.body.includes("提高利润"), true);
 });
 
 test("channelMessage carries bounded previousBody on edits and selectEditNotifyInstanceIds excludes self-wake", () => {

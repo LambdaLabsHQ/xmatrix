@@ -1,5 +1,6 @@
 "use client";
 
+import { plainPreviewText } from "@xmatrix/protocol";
 import { commentBodyForPreview } from "./reduction-request";
 import type {
   WorkspaceSearchResult,
@@ -441,7 +442,7 @@ export function buildWorkspaceSearchResults({
   for (const channel of channels) {
     const last = channel.lastMessage;
     if (!last?.messageId || seenMessages.has(last.messageId)) continue;
-    const preview = commentBodyForPreview(last.bodyPreview ?? "");
+    const preview = plainPreviewText(last.bodyPreview ?? "");
     const searchable = normalizeChannelSearchText([
       preview,
       last.from?.label,
@@ -696,16 +697,6 @@ export function channelHasUnreadMention(
   if (channel.attention) return unreadAttentionIsMention(channel.attention);
   if (unreadCount <= 0) return false;
   return latestChannelMentionTimestampMs(channel.id, events) > (mentionClearedAt[channel.id] || 0);
-}
-
-export function channelUnreadMentionJumpId(
-  channel: ChannelSnapshot,
-  events: readonly ObservabilityEvent[],
-  mentionClearedAt: Record<string, number>,
-  unreadCount: number,
-): string | undefined {
-  if (!channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount)) return undefined;
-  return channel.attention?.lastMessageId;
 }
 
 export function latestChannelMentionTimestampMs(channelId: string, events: readonly ObservabilityEvent[]): number {

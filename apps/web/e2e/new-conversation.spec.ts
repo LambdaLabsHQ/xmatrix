@@ -1,7 +1,7 @@
 import { expectDraft } from "./composer-draft";
 import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, routeHumanSocket, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
 // A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
 test.describe("on a desktop", () => {
@@ -48,6 +48,38 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   expect(Math.abs(newEditorBox.x - createdProseBox.x)).toBeLessThanOrEqual(2);
   expect(Math.abs(newEditorBox.width - createdProseBox.width)).toBeLessThanOrEqual(2);
   expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
+});
+
+test("a new flow allows an optional custom title, desktop media attach, and renders calm draft details", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "Launch checklist" });
+  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: { messageId: "m-custom-title" } }, { method: "POST" });
+
+  const composer = await startNewConversation(page);
+  await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
+  const draftDetails = page.getByTestId("draft-flow-details");
+  await expect(draftDetails).toBeVisible();
+  await expect(draftDetails).toContainText("Collaborators");
+  await expect(draftDetails).not.toContainText("Summary");
+  await expect(draftDetails).not.toContainText("Durable decisions automatically crystallize into Memory.");
+
+  // Click header title to assign an explicit custom name before sending the first message.
+  await composer.getByTestId("draft-flow-title").click();
+  const titleInput = composer.getByRole("textbox", { name: "Flow title" });
+  await expect(titleInput).toBeFocused();
+  await titleInput.fill("Launch checklist");
+  await titleInput.press("Enter");
+  await expect(composer.getByTestId("draft-flow-title")).toHaveText("Launch checklist");
+
+  const editor = composer.getByLabel("What should happen");
+  await editor.click();
+  await page.keyboard.type("Verify beta release notes");
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
+  const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
+  expect(createdPayload).toMatchObject({ name: "Launch checklist" });
 });
 
 async function setupSeamlessNewConversation(
@@ -217,15 +249,11 @@ for (const { label, disableMoveBefore } of [
 
     await page.keyboard.type("帮我排查登录偶发超时");
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
-      .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: false })]);
+      .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: true })]);
 
     const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-autosummon"]');
     await expect(liveEdit).toBeVisible({ timeout: 5_000 });
     await expect(liveEdit).toBeFocused();
-
-    // Wait for calm 1.5s auto-summon settle PATCH with notifyAgents:true.
-    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
-      .toContainEqual(expect.objectContaining({ body: "帮我排查登录偶发超时", notifyAgents: true }));
 
     // Resolve the actual created channel ID from the URL and push live auto-summon + Agent presence + Agent reply.
     const createdChannelId = await page.evaluate(() => {
@@ -375,6 +403,63 @@ test("a new conversation opens at once, its first message pending while the Hub 
     .toEqual([expect.objectContaining({ body: "@auto check the deploy" })]);
 });
 
+test("retrying an unconfirmed opening save preserves later typing in the same block", async ({ page }) => {
+  const firstBody = "打开文档时查看更改";
+  const editedBody = `${firstBody}，按最近修改排序`;
+  const messageId = "opening-retry";
+  await setupSeamlessNewConversation(page, { firstBody, editedBody, messageId, delayMs: 0 });
+  const append = new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u");
+  await fixtureJson(page, "opening-send-first", append, { error: "Opening send was interrupted" },
+    { method: "POST", status: 409 });
+
+  const composer = await startNewConversation(page);
+  const editor = composer.getByLabel("What should happen");
+  await editor.fill(firstBody);
+  await expect(composer.getByText(/retry the first save/u)).toBeVisible();
+  await expect(editor).toContainText(firstBody);
+  await fixtureJson(page, "opening-send-retry", append, {
+    message: { messageId, channelId: "echoed", body: firstBody, sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: "2026-07-01T00:00:00.000Z" },
+  }, { method: "POST", echoChannelId: true });
+  await editor.press("End");
+  await page.keyboard.insertText("，按最近修改排序");
+  await expect(editor).toContainText(editedBody);
+  await editor.press("ControlOrMeta+Enter");
+
+  const liveEdit = page.locator(`[data-live-block-editor="edit"][data-live-block-id="${messageId}"]`);
+  await expect(liveEdit).toContainText(editedBody);
+  const first = await fixtureRequestBodies(page, "opening-send-first");
+  expect(first).toEqual([expect.objectContaining({ body: firstBody, clientMessageId: expect.any(String) })]);
+  expect(await fixtureRequestBodies(page, "opening-send-retry")).toEqual([
+    expect.objectContaining({ body: firstBody, clientMessageId: first[0]!.clientMessageId }),
+  ]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-first-message-edit")).at(-1))
+    .toEqual(expect.objectContaining({ body: editedBody }));
+});
+
+test("a lost create receipt keeps the opening text and appends it to the original channel", async ({ page }) => {
+  const body = "打开文档时显示最近的更改";
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureChannelCreate(page, "opening-create", { ...E2E_CHANNEL, name: body }, { loseFirstReceipt: true });
+  await fixtureJson(page, "opening-send", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"), {
+    message: { messageId: "opening-block", channelId: "echoed", sequence: 1, entityVersion: 1,
+      body, from: E2E_USER_SENDER, sentAt: "2026-07-01T00:00:00.000Z" },
+  }, { method: "POST", echoChannelId: true });
+
+  const composer = await startNewConversation(page);
+  await composer.getByLabel("What should happen").fill(body);
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect.poll(() => fixtureRequestBodies(page, "opening-send")).toEqual([
+    expect.objectContaining({ body }),
+  ]);
+  const creates = await fixtureCreatedChannelIds(page, "opening-create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1]).toBe(creates[0]);
+  await expect(page).toHaveURL(new RegExp(`--${creates[0]}$`, "u"));
+  await expect(page.locator(".app-message-timeline")).toContainText(body);
+});
+
 test("an open draft gives way to every other rail destination and does not come back", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
@@ -469,7 +554,7 @@ test.describe("on a phone", () => {
     // Back from the conversation its first message made is its Space's list, not the conversation again.
     await page.goBack();
     await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/channels$/);
-    await expect(page.locator(".app-mobile-channel-list-pane")).toBeVisible();
+    await expect(page.getByTestId("mobile-flow-list")).toBeVisible();
   });
 
   test("new conversation opens as a clean document surface on mobile with topbar controls and seamless paper", async ({ page }) => {
@@ -484,14 +569,15 @@ test.describe("on a phone", () => {
     await expect(composer).toBeVisible();
     await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
     await expect(composer.getByText(/to paste images/u)).toHaveCount(0);
-    // Paper canvas stays pure: no floating visibility pill or Photo / Video row inside the blank document.
-    await expect(composer.getByTestId("live-block-attach-button")).toHaveCount(0);
+    // Paper canvas stays pure: no floating visibility pill or Photo / Video label;
+    // the inline attach icon reuses LiveBlockEditor's single unified attachment path.
+    await expect(composer.getByTestId("live-block-attach-button")).toBeVisible();
     await expect(composer.getByTestId("mobile-new-conversation-visibility")).toHaveCount(0);
     await expect(composer).not.toContainText("Photo / Video");
     await expect(composer).not.toContainText("Open");
-    // Attach and visibility controls sit cleanly as quiet icons in the top bar right slot.
+    // Top bar holds only the visibility toggle (no duplicate topbar attach button).
     const topbar = page.locator(".app-topbar:not([aria-hidden=true])");
-    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toBeVisible();
+    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toHaveCount(0);
     const visibilityButton = topbar.getByTestId("mobile-new-conversation-visibility");
     await expect(visibilityButton).toBeVisible();
     await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");

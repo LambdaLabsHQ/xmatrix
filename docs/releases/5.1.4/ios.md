@@ -1,0 +1,2 @@
+- **Fix crash when opening from push notifications.** Replaces Swift 6 `nonisolated async` `UNUserNotificationCenterDelegate` bridges with synchronous main-thread completion handlers so tapping a push notification delivers the destination and completes UIKit state restoration safely on the main thread.
+- **Direct `xmatrix.page` launch origin.** Switches the default iOS workspace launch URL directly to `https://xmatrix.page/app` while retaining dual-domain trust for `xmatrix.sh` and `auth.xmatrix.page`, removing the extra `.sh` redirect on startup.

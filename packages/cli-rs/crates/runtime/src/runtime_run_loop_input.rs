@@ -22,6 +22,22 @@ use crate::{
 type ConnectionEvent = agent_instance_connection::AgentInstanceConnectionEvent;
 use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
 
+/// Drains already-arrived relay events into `pending` and reports whether any
+/// interactive human/peer-Agent channel delivery is waiting (ignoring passive
+/// app/webhook notifications so they do not suppress automatic recovery or
+/// non-final inline-call continuation).
+pub(crate) fn has_queued_interactive_channel_delivery(
+    rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending: &mut VecDeque<ConnectionEvent>,
+) -> bool {
+    while let Ok(event) = rx.try_recv() {
+        pending.push_back(event);
+    }
+    pending
+        .iter()
+        .any(is_interactive_channel_delivery_connection_event)
+}
+
 /// A runtime whose model, effort and harness parameters the channel controls.
 pub(crate) trait ChannelControlledRuntime {
     /// Switch to the requested model, answering with what was selected.
@@ -125,11 +141,14 @@ pub(crate) struct RunLoopEvents<'a> {
     termination_signals: Option<TerminationSignals>,
     /// The channel whose last turn ended cancelled, until something answers it.
     interrupted_turn: Option<String>,
+    /// The channel whose most recent turn completed, used to scope switch
+    /// continuations after queued or immediate self-reconfigure switches.
+    last_turn_channel_id: Option<String>,
     /// A resume owed to `interrupted_turn` once a switch landed, with what was
     /// selected. Only for a Hub that does not decide continuations.
     owed_resume: Option<(String, Vec<String>)>,
-    /// The turn a switch cancelled, by channel and the switches since, while
-    /// this loop waits for the Hub's continuation instruction.
+    /// The turn a switch cancelled or a settled switch awaiting a matching
+    /// Hub `agent_switch_continuation` frame, keyed by channel and switch ids.
     awaiting_continuation: Option<(String, Vec<String>)>,
 }
 
@@ -150,6 +169,7 @@ impl<'a> RunLoopEvents<'a> {
             watch_termination,
             termination_signals: watch_termination.then(TerminationSignals::new),
             interrupted_turn: None,
+            last_turn_channel_id: None,
             owed_resume: None,
             awaiting_continuation: None,
         }
@@ -172,6 +192,7 @@ impl<'a> RunLoopEvents<'a> {
     /// Record how the loop's last turn in `channel_id` ended. Only a cancelled
     /// turn can be resumed after a switch; any other outcome settles it.
     pub(crate) fn turn_ended(&mut self, channel_id: &str, interrupted: bool) {
+        self.last_turn_channel_id = Some(channel_id.to_string());
         self.interrupted_turn = interrupted.then(|| channel_id.to_string());
     }
 
@@ -179,12 +200,7 @@ impl<'a> RunLoopEvents<'a> {
     /// queued locally (ignoring passive app/webhook notifications such as GitHub
     /// CI status updates so they do not suppress automatic ACP turn recovery).
     pub(crate) fn has_queued_interactive_channel_delivery(&mut self) -> bool {
-        while let Ok(event) = self.rx.try_recv() {
-            self.pending.push_back(event);
-        }
-        self.pending
-            .iter()
-            .any(is_interactive_channel_delivery_connection_event)
+        has_queued_interactive_channel_delivery(&mut self.rx, &mut self.pending)
     }
 
     /// The resume owed after a switch, once no other event is waiting. Waiting
@@ -273,6 +289,11 @@ impl<'a> RunLoopEvents<'a> {
             .is_some_and(|(awaited, switches)| {
                 awaited == channel_id && switches.iter().any(|id| request_ids.contains(id))
             });
+        // Drain any already-buffered socket events so a newer channel message
+        // sitting directly behind this continuation frame always supersedes it.
+        while let Ok(event) = self.rx.try_recv() {
+            self.pending.push_back(event);
+        }
         let superseded = self
             .pending
             .iter()
@@ -356,15 +377,29 @@ impl<'a> RunLoopEvents<'a> {
         self.pending = retained;
 
         let mut applied_any_switch = false;
+        let mut applied_request_ids: Vec<String> = Vec::new();
+        let mut any_switch_failed = false;
         if let Some((switch_request_id, requested)) = queued_model {
             applied_any_switch = true;
-            self.commit_queued_switch(runtime, true, switch_request_id, requested)
-                .await;
+            if self
+                .commit_queued_switch(runtime, true, switch_request_id.clone(), requested)
+                .await
+            {
+                applied_request_ids.push(switch_request_id);
+            } else {
+                any_switch_failed = true;
+            }
         }
         if let Some((switch_request_id, requested)) = queued_effort {
             applied_any_switch = true;
-            self.commit_queued_switch(runtime, false, switch_request_id, requested)
-                .await;
+            if self
+                .commit_queued_switch(runtime, false, switch_request_id.clone(), requested)
+                .await
+            {
+                applied_request_ids.push(switch_request_id);
+            } else {
+                any_switch_failed = true;
+            }
         }
         if applied_any_switch || !settled_interrupts.is_empty() {
             send_presence(
@@ -392,6 +427,19 @@ impl<'a> RunLoopEvents<'a> {
                     },
                 );
             }
+        } else if applied_any_switch {
+            if any_switch_failed {
+                // Never auto-continue when any queued switch failed to apply.
+                self.awaiting_continuation = None;
+            } else if self.relay.hub_accepts(SWITCH_CONTINUATION)
+                && !applied_request_ids.is_empty()
+                && let Some(channel_id) = self
+                    .last_turn_channel_id
+                    .clone()
+                    .or_else(|| self.auto_join_channel_id.map(str::to_string))
+            {
+                self.awaiting_continuation = Some((channel_id, applied_request_ids));
+            }
         }
     }
 
@@ -401,12 +449,13 @@ impl<'a> RunLoopEvents<'a> {
         is_model: bool,
         switch_request_id: String,
         requested: String,
-    ) {
+    ) -> bool {
         let outcome = if is_model {
             runtime.request_model_switch(&requested).await
         } else {
             runtime.request_effort_switch(&requested).await
         };
+        let succeeded = outcome.is_ok();
         let (current, error) = match outcome {
             Ok(selected) => {
                 crate::write_current_run_status(
@@ -443,6 +492,7 @@ impl<'a> RunLoopEvents<'a> {
                 },
             );
         }
+        succeeded
     }
 
     /// The next input for the loop, or `None` once the event stream closes or
@@ -521,15 +571,24 @@ impl<'a> RunLoopEvents<'a> {
             let interrupted = self.interrupted_turn.is_some();
             let event = match answer_switch_request(relay, runtime, event, interrupted).await {
                 SwitchAnswer::NotASwitch(event) => *event,
-                // The Hub decides whether the cancelled turn continues and
-                // words its input; this loop waits for that instruction.
-                SwitchAnswer::Switched { request_id, .. }
-                    if relay.hub_accepts(SWITCH_CONTINUATION) =>
-                {
+                // The Hub decides whether the cancelled turn or self-reconfigure
+                // continues and words its input; this loop accepts only a matching
+                // request_id continuation frame.
+                SwitchAnswer::Switched {
+                    request_id,
+                    selection,
+                } if relay.hub_accepts(SWITCH_CONTINUATION) => {
                     if let Some(channel_id) = self.interrupted_turn.take() {
                         self.awaiting_continuation = Some((channel_id, vec![request_id]));
                     } else if let Some((_, switches)) = self.awaiting_continuation.as_mut() {
                         switches.push(request_id);
+                    } else if selection.is_some()
+                        && let Some(channel_id) = self
+                            .last_turn_channel_id
+                            .clone()
+                            .or_else(|| self.auto_join_channel_id.map(str::to_string))
+                    {
+                        self.awaiting_continuation = Some((channel_id, vec![request_id]));
                     }
                     continue;
                 }
@@ -1105,7 +1164,7 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             crate::active_turn_steer_message(event, channel_id, agent, interrupt_history_replay)
     {
         interrupter.cancel_questions().await;
-        let (input, inbound_images) =
+        let (input, inbound_images, newly_joined_source_id) =
             crate::prepare_steered_turn_input(&message, agent, relay, runtime_state).await;
         let steer_blocks = build_steer_blocks(
             &input,
@@ -1118,7 +1177,7 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             materialized_inbound_images.push(files);
         }
         match interrupter
-            .steer_active_turn_event(event, Some(message.message_id.as_str()), steer_blocks)
+            .steer_active_turn_event(event, newly_joined_source_id.as_deref(), steer_blocks)
             .await
         {
             Ok(true) => {
@@ -1130,11 +1189,20 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
                 }
                 return true;
             }
-            Ok(false) => {}
-            Err(err) => eprintln!(
-                "{} {harness_label} steer failed: {err}; interrupting instead",
-                "⚠".yellow().bold()
-            ),
+            Ok(false) => {
+                if let Some(msg_id) = newly_joined_source_id.as_deref() {
+                    runtime_state.unjoin_message_turn_source(msg_id);
+                }
+            }
+            Err(err) => {
+                if let Some(msg_id) = newly_joined_source_id.as_deref() {
+                    runtime_state.unjoin_message_turn_source(msg_id);
+                }
+                eprintln!(
+                    "{} {harness_label} steer failed: {err}; interrupting instead",
+                    "⚠".yellow().bold()
+                );
+            }
         }
     }
     if crate::event_requests_active_turn_interrupt_with_replay(

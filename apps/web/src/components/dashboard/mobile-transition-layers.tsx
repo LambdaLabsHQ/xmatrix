@@ -72,7 +72,8 @@ export function SlidingCreateFab({
   actionForSlot: (slot: number) => CreateAction | null;
 }) {
   const pendingSlot = useSyncExternalStore(slide.pending.subscribe, slide.pending.get, noServerSnapshot);
-  const resolved = action ?? (pendingSlot !== null ? actionForSlot(pendingSlot) : null);
+  const pendingAction = pendingSlot !== null ? actionForSlot(pendingSlot) : null;
+  const resolved = pendingAction ?? action;
   return <CreateFab action={resolved} />;
 }
 

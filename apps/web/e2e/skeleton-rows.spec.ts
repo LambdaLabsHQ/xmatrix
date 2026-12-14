@@ -375,7 +375,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       }
 
       // On phones Overview lives in its own dock tab (no inline overview row in Memory);
-      // on desktop Overview sits above Flow while Memory renders compact single-line rows below its section band.
+      // on desktop Overview sits above Flow while Memory defaults to 2-line Recent rows below its section band.
       const pagesSkeleton = page.getByRole("status", { name: "Loading memory" }).locator("visible=true");
       await expect(pagesSkeleton).toBeVisible();
       await waitForSettledAnimations(pagesSkeleton);
@@ -385,7 +385,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         list: pagesSkeleton,
         rowSelector: ".app-page-row",
         titleSelector: ".app-page-row-title",
-        ...(device === "mobile" ? { metaSelector: ".app-list-row-meta" } : {}),
+        metaSelector: ".app-list-row-meta",
         firstLabel: "Architecture",
         heading: "Memory",
         hasHeading: device === "mobile",

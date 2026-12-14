@@ -54,3 +54,12 @@ test("a mid-channel block names its write-time anchor and structural parent in t
     "xMatrix channel c1 messageId=m1 afterMessageId=m0 parentMessageId=p0 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello",
   );
 });
+
+test("a sequenced block or async wake carries its #seq handle alongside messageId and replyToMessageId", () => {
+  const wake = { ...base, sequence: 19, messageId: "norn-end:norn-ask:1", replyToMessageId: "norn-ask:1",
+    from: { kind: "system", label: "xMatrix" }, body: "Answered: Yes" };
+  assert.equal(
+    renderAgentTurnMessage(wake, {}, AT),
+    "xMatrix channel c1 #19 messageId=norn-end:norn-ask:1 replyToMessageId=norn-ask:1 deliveredAt=2026-10-25T22:00:00.000Z from xMatrix [system]:Answered: Yes",
+  );
+});

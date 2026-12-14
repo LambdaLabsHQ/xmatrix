@@ -1,4 +1,8 @@
 import {
+  isActiveWorkingPresenceVerb,
+  type WorkingPresenceRecord,
+} from "@xmatrix/protocol";
+import {
   LIVE_OUTPUT_APPEND_MAX_CHARS,
   LIVE_OUTPUT_STATES,
   LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS,
@@ -30,6 +34,10 @@ export type InstanceLive = Readonly<{
   toolDetail?: string;
   /** With `tool`: sanitized unified diff for a file modification. */
   toolDiff?: string;
+  /** When the current live phase (`thinking`, `writing`, or current `tool`) began, in ms. */
+  phaseSince: number;
+  /** True when `phaseSince` came from Hub's authoritative `phaseSince` stamp. */
+  authoritativePhaseSince: boolean;
   /** When this reader saw the Instance begin the stretch of work it is in, in ms. */
   workSince: number;
   /** Tools begun in that stretch. */
@@ -56,6 +64,10 @@ function optionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === "string";
 }
 
+function optionalNonNegativeInt(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+}
+
 /** The frame is what the protocol says it is. The Hub bounds it; a reader still never trusts a shape it did not check. */
 export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveMessage {
   if (!value || typeof value !== "object") return false;
@@ -70,7 +82,8 @@ export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveM
     optionalString(frame.toolName) && optionalString((frame as { toolDetail?: unknown }).toolDetail) &&
     optionalString((frame as { toolDiff?: unknown }).toolDiff) &&
     optionalString((frame as { workMessageId?: unknown }).workMessageId) &&
-    optionalString((frame as { anchorMessageId?: unknown }).anchorMessageId);
+    optionalString((frame as { anchorMessageId?: unknown }).anchorMessageId) &&
+    optionalNonNegativeInt((frame as { phaseSince?: unknown }).phaseSince);
 }
 
 function withInstance(
@@ -117,6 +130,22 @@ export function applyInstanceLive(
     && Boolean(last?.detail)
     && Boolean(toolDetail)
     && last!.detail !== toolDetail;
+  const samePhase = Boolean(
+    held
+    && !newStretch
+    && held.state === frame.state
+    && (frame.state !== "tool" || (held.toolName === frame.toolName && !targetChanges)),
+  );
+  const incomingPhaseSince = typeof frame.phaseSince === "number" && Number.isSafeInteger(frame.phaseSince) && frame.phaseSince >= 0
+    ? frame.phaseSince
+    : undefined;
+  const authoritativePhaseSince = incomingPhaseSince !== undefined
+    || (samePhase && Boolean(held?.authoritativePhaseSince));
+  const phaseSince = incomingPhaseSince !== undefined
+    ? incomingPhaseSince
+    : samePhase
+      ? held!.phaseSince
+      : now;
   const toolBegins = frame.state === "tool"
     && (held?.state !== "tool" || !sameSegment || held.toolName !== frame.toolName || targetChanges);
   const actions = (held && !newStretch ? held.actions : 0) + (toolBegins ? 1 : 0);
@@ -146,6 +175,8 @@ export function applyInstanceLive(
     seq: frame.seq,
     segmentId: frame.segmentId,
     state: frame.state,
+    phaseSince,
+    authoritativePhaseSince,
     workSince,
     actions,
     steps,
@@ -158,44 +189,25 @@ export function applyInstanceLive(
   });
 }
 
-/** Finalizes an Instance's current work stretch, or steps an active writer back to thinking on block commit. */
+/** Finalizes an Instance's current work stretch when its legacy `work` row commits (never fabricates state transitions). */
 export function clearLiveWork(
   state: InstanceLiveState,
   messageId: string,
   now: number = Date.now(),
-  senderInstanceId?: string,
 ): InstanceLiveState {
   const worker = [...state.instances.values()].find((entry) => entry.workMessageId === messageId);
-  if (worker) {
-    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
-      ...worker,
-      workSince: now,
-      actions: 0,
-      steps: [],
-      workEnded: messageId,
-    };
-    delete next.workMessageId;
-    delete next.toolDetail;
-    delete next.toolDiff;
-    return withInstance(state, worker.instanceId, next);
-  }
-  const writer = senderInstanceId ? state.instances.get(senderInstanceId) : undefined;
-  if (writer && writer.state === "writing") {
-    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
-      ...writer,
-      state: "thinking",
-      workSince: now,
-      actions: 0,
-      steps: [],
-      anchorMessageId: messageId,
-    };
-    delete next.workMessageId;
-    delete next.toolName;
-    delete next.toolDetail;
-    delete next.toolDiff;
-    return withInstance(state, writer.instanceId, next);
-  }
-  return state;
+  if (!worker) return state;
+  const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
+    ...worker,
+    workSince: now,
+    actions: 0,
+    steps: [],
+    workEnded: messageId,
+  };
+  delete next.workMessageId;
+  delete next.toolDetail;
+  delete next.toolDiff;
+  return withInstance(state, worker.instanceId, next);
 }
 
 /** Drops live work progress for any Instance no longer present in the focused Channel. */
@@ -209,11 +221,17 @@ export function keepLiveInstances(
   };
 }
 
-/** What an Instance's work popover says now: the step, then how far the stretch has come. */
+/** What an Instance's cursor and work popover say now: its current phase, phase clock, and stretch steps. */
 export type InstanceLiveProgress = Readonly<{
+  state: LiveOutputState;
   label: string;
   detail?: string;
   actions: number;
+  /** Epoch ms when the current phase (`Thinking`, `Writing`, or current tool) started. */
+  phaseSince: number;
+  /** True when `phaseSince` was stamped authoritatively by Hub. */
+  authoritativePhaseSince: boolean;
+  /** Epoch ms when the current work stretch began (for cumulative popover totals). */
   since: number;
   steps: readonly LiveWorkStep[];
   /** The Channel work activity message id this live stretch belongs to, when known. */
@@ -226,14 +244,42 @@ export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceL
   const label = instanceLiveLabel(entry);
   if (!entry || !label) return undefined;
   return {
+    state: entry.state,
     label,
     actions: entry.actions,
+    phaseSince: entry.phaseSince,
+    authoritativePhaseSince: entry.authoritativePhaseSince,
     since: entry.workSince,
     steps: entry.steps,
     ...(entry.toolDetail ? { detail: entry.toolDetail } : {}),
     ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
     ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}),
   };
+}
+
+function liveStateMatchesWorkingVerb(state: LiveOutputState, verb: string): boolean {
+  if (state === "writing") return verb === "writing" || verb === "editing";
+  return state === verb;
+}
+
+/**
+ * Single pure phase-clock selector for live Agent cursors, off-viewport pills, and collaborator rows:
+ *   1. Hub-stamped `progress.phaseSince` (identical to `working_presence.since`),
+ *   2. `workingCursor.since` when active and matching the live phase (or before `instance_live` arrives),
+ *   3. `progress.phaseSince` (local phase clock fallback when no matching `working_presence` exists).
+ * Never substitutes persisted whole-turn `WorkSpan.startedAt`.
+ */
+export function resolveLivePhaseSince(
+  progress: Pick<InstanceLiveProgress, "state" | "phaseSince" | "authoritativePhaseSince"> | undefined,
+  workingCursor: Pick<WorkingPresenceRecord, "verb" | "since"> | undefined,
+): number | undefined {
+  if (progress?.authoritativePhaseSince) return progress.phaseSince;
+  if (workingCursor && isActiveWorkingPresenceVerb(workingCursor.verb)) {
+    if (!progress || liveStateMatchesWorkingVerb(progress.state, workingCursor.verb)) {
+      return workingCursor.since;
+    }
+  }
+  return progress?.phaseSince;
 }
 
 /** What the work row says an Instance is doing: thinking, writing, or the tool it runs. */

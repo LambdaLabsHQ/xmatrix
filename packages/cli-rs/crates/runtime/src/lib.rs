@@ -63,6 +63,7 @@ use runtime_goal_inbox::{
     goal_inbox_path_of_this_run, publish_bound_goal_state, spawn_goal_inbox_poller,
 };
 mod runtime_daemon_harness_action;
+mod runtime_daemon_harness_native;
 pub use runtime_daemon_harness_action::{apply_local, local_inventory};
 mod runtime_daemon_codex_voice;
 mod runtime_daemon_harness_inventory;

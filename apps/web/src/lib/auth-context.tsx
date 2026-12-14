@@ -146,12 +146,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const stateRef = useRef(state);
   const sessionLoadInFlightRef = useRef<Promise<Omit<AuthState, "loading">> | null>(null);
 
-  const loadSessionStateOnce = useCallback(async (): Promise<Omit<AuthState, "loading">> => {
-    if (sessionLoadInFlightRef.current) {
+  const loadSessionStateOnce = useCallback(async (options?: { forceRefresh?: boolean }): Promise<Omit<AuthState, "loading">> => {
+    if (!options?.forceRefresh && sessionLoadInFlightRef.current) {
       return sessionLoadInFlightRef.current;
     }
 
-    const request = loadSessionState();
+    const request = loadSessionState(options);
     sessionLoadInFlightRef.current = request;
     try {
       return await request;
@@ -232,9 +232,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let transientRetries = 0;
     let transientRetryTimer: number | undefined;
 
-    async function refreshSessionState() {
+    async function refreshSessionState(options?: { forceRefresh?: boolean }) {
       try {
-        const next = await loadSessionStateOnce();
+        const next = await loadSessionStateOnce(options);
         if (cancelled) return;
         if (
           !shouldApplySessionRead({
@@ -278,7 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const now = Date.now();
       if (now - lastRejectionRefresh < 10_000) return;
       lastRejectionRefresh = now;
-      void refreshSessionState();
+      void refreshSessionState({ forceRefresh: true });
     }
 
     refreshWhenVisible();
@@ -498,6 +498,10 @@ export function useAuthToken(): string | null {
   return useContext(AuthContext)?.session?.access_token ?? null;
 }
 
+export function useOptionalAuthUserId(): string | null {
+  return useContext(AuthContext)?.user?.id ?? null;
+}
+
 export function useAuth(): AuthContextValue {
   const context = useContext(AuthContext);
   if (!context) {
@@ -507,11 +511,11 @@ export function useAuth(): AuthContextValue {
   return context;
 }
 
-async function loadSessionState(): Promise<Omit<AuthState, "loading">> {
+async function loadSessionState(options?: { forceRefresh?: boolean }): Promise<Omit<AuthState, "loading">> {
   const embedParent = extensionEmbedParent();
   if (embedParent) return loadEmbedSessionState(embedParent);
   let transientError: unknown;
-  const nativeState = await loadNativeSessionState().catch((error) => {
+  const nativeState = await loadNativeSessionState(options).catch((error) => {
     if (isTransientSessionLoadError(error)) {
       transientError = error;
       return null;
@@ -627,12 +631,15 @@ async function clearNativeSession(): Promise<void> {
   }).catch(() => null);
 }
 
-async function loadNativeSessionState(): Promise<Omit<AuthState, "loading">> {
+async function loadNativeSessionState(options?: { forceRefresh?: boolean }): Promise<Omit<AuthState, "loading">> {
   if (!isNativeShell()) {
     return { session: null, user: null };
   }
 
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.native_session, {
+  const nativeUrl = options?.forceRefresh
+    ? `${WEB_PROXY_ROUTES.native_session}?forceRefresh=1`
+    : WEB_PROXY_ROUTES.native_session;
+  const response = await xmatrixRawResponse(nativeUrl, {
     cache: "no-store",
     signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MS),
   }).catch((error) => {

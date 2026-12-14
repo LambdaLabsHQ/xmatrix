@@ -1,11 +1,13 @@
 # Google Cloud operations connector
 
-The `gcp` connection gives Agents bounded operations context: projects, Cloud
-Asset Inventory, Cloud Run readiness/revisions/traffic, Logging entries,
-Monitoring metrics and alert policies, plus billing account/export discovery
-and cost analysis. Monitoring incidents reach Channels and page Automations.
-Resource data actions are reads; creating a temporary cost report and enabling
-a supported API are separate policy-controlled writes.
+The `gcp` connection gives Agents bounded operations context and policy-controlled
+writes across projects: Cloud Asset Inventory, Cloud Run readiness/revisions/traffic,
+Cloud DNS managed zones and records (including Geo/WRR routing policies), Compute
+Engine instances/metadata and VPC firewall rules, Logging entries, Monitoring
+metrics, uptime checks, notification channels and alert policies, plus billing
+account/export discovery and cost analysis. Monitoring incidents reach Channels
+and page Automations. Resource reads and mutating writes are separated by action
+`effect` and governed by the Channel's app permission and Google IAM.
 
 ## Result retention (Google Cloud terms)
 
@@ -354,3 +356,86 @@ References: [consumed API credential labels](https://docs.cloud.google.com/monit
 [secret-free ListKeys](https://docs.cloud.google.com/api-keys/docs/reference/rest/v2/projects.locations.keys/list),
 [key metadata](https://docs.cloud.google.com/api-keys/docs/reference/rest/v2/projects.locations.keys),
 and [API Keys audit methods](https://docs.cloud.google.com/api-keys/docs/audit-logging).
+
+## Cloud DNS, Compute Engine, and Monitoring operations
+
+All actions below reuse the connector's existing `https://www.googleapis.com/auth/cloud-platform`
+OAuth grant; Google IAM and API enablement (`dns.googleapis.com`, `compute.googleapis.com`,
+`monitoring.googleapis.com`) remain independently authoritative, and `enable_api`
+supports enabling those APIs (plus `iap.googleapis.com` and `osconfig.googleapis.com`).
+
+### Cloud DNS
+
+```text
+@gcp:list_dns_zones:my-project
+@gcp:create_dns_zone:my-project/geo-zone {"dnsName":"geo.example.com.","visibility":"public"}
+@gcp:list_dns_records:my-project/geo-zone {"name":"edge.geo.example.com.","type":"CNAME"}
+@gcp:upsert_dns_record:my-project/geo-zone {"name":"edge.geo.example.com.","type":"CNAME","ttl":300,"routingPolicy":{"geo":{"items":[{"location":"asia-east2","rrdatas":["hk-edge.geo.example.com."]},{"location":"us-east1","rrdatas":["origin.example.org."]}]}}}
+@gcp:delete_dns_record:my-project/geo-zone {"name":"test.geo.example.com.","type":"CNAME"}
+@gcp:delete_dns_zone:my-project/geo-zone
+```
+
+`upsert_dns_record` creates or patches an RRSet with explicit TTL (`5–604800s`) and
+either `rrdatas` or a typed `routingPolicy` (`geo` or `wrr`). `SOA` records are
+refused on write and delete to protect zone apex integrity.
+
+### Compute Engine and the IAP SSH boundary
+
+```text
+@gcp:list_instances:my-project
+@gcp:list_instances:my-project/asia-east2-a
+@gcp:read_instance:my-project/asia-east2-a/hk-edge-1
+@gcp:start_instance:my-project/asia-east2-a/hk-edge-1
+@gcp:stop_instance:my-project/asia-east2-a/hk-edge-1
+@gcp:reset_instance:my-project/asia-east2-a/hk-edge-1
+@gcp:set_instance_metadata:my-project/asia-east2-a/hk-edge-1 {"set":{"startup-script":"…"},"remove":["old-key"]}
+@gcp:list_firewalls:my-project
+@gcp:upsert_firewall:my-project/allow-https {"direction":"INGRESS","priority":1000,"sourceRanges":["0.0.0.0/0"],"targetTags":["hk-edge"],"allowed":[{"IPProtocol":"tcp","ports":["443"]}]}
+@gcp:delete_firewall:my-project/allow-https
+```
+
+`read_instance` and `set_instance_metadata` never echo metadata values into Channel
+receipts (only key names and character lengths). `set_instance_metadata` fetches the
+current `metadata.fingerprint`, preserves untouched keys, and submits an optimistic
+`setMetadata` write.
+
+**IAP SSH / remote command boundary**: The Hub runs inside stateless Cloudflare
+Workers with bounded request timeouts and cannot host interactive IAP TCP
+Forwarding WebSocket tunnels (`relay.tunnel.cloudproxy.app`) + SSH-2 sessions.
+Declarative host script and config updates belong in `set_instance_metadata`
+(paired with `startup-script` / metadata-server polling or `reset_instance`). If
+interactive `gcloud compute ssh --tunnel-through-iap` is ever required without
+long-lived service-account keys, it should run on a designated ops machine using
+OS Login rather than inside the Hub Worker.
+
+### Cloud Monitoring uptime checks, notification channels, and alert-driven failover
+
+```text
+@gcp:list_uptime_checks:my-project
+@gcp:create_uptime_check:my-project {"displayName":"hk-edge tcp 443","host":"34.150.2.121","protocol":"tcp","port":443,"period":"60s","timeout":"10s"}
+@gcp:update_uptime_check:my-project/<uptime-check-id> {"period":"60s","timeout":"10s"}
+@gcp:delete_uptime_check:my-project/<uptime-check-id>
+@gcp:list_notification_channels:my-project
+@gcp:create_notification_channel:my-project {"type":"webhook_tokenauth","displayName":"xMatrix alerts","target":"xmatrix"}
+@gcp:delete_notification_channel:my-project/<channel-id> {"force":false}
+@gcp:create_alert_policy:my-project {"displayName":"hk-edge down","uptimeCheckId":"<uptime-check-id>","duration":"120s","notificationChannels":["projects/my-project/notificationChannels/<id>"]}
+@gcp:update_alert_policy:my-project/<policy-id> {"enabled":false}
+@gcp:delete_alert_policy:my-project/<policy-id>
+```
+
+Uptime checks accept only public hostnames or public IPv4 addresses (private,
+loopback and link-local addresses are refused). For xMatrix webhook notifications,
+pass `"target":"xmatrix"` instead of a URL so the Hub assembles this Space's
+authenticated ingress URL (`?auth_token=…`) at execution time; manual `url`
+values with query strings or embedded credentials are refused, and channel lists
+and receipts redact both ingress keys and query strings so credentials never
+enter Channel history.
+
+**Automated failover loop without Cloud DNS CNAME health checks**: Google Cloud DNS
+public health-checked routing policies do not support `CNAME` targets directly.
+With these actions, operators can close the loop natively inside xMatrix at zero
+additional infrastructure cost: create a TCP/HTTPS uptime check (`create_uptime_check`),
+create a `webhook_tokenauth` channel pointing at this Space's GCP ingress
+(`create_notification_channel`), bind an alert policy (`create_alert_policy`), and
+attach an xMatrix Automation (`--on gcp:fired:<project>`) that invokes
+`@gcp:upsert_dns_record` to fail over the Geo target back to Cloudflare.

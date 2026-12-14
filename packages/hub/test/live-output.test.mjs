@@ -40,7 +40,7 @@ function personSocket(
   const at = new Date().toISOString();
   return new AttachedSocket({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { user: { id: userId, email: `${userId}@example.test` }, connectedAt: at, lastSeenAt: at, focusedChannelId,
-      deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2,
+      deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2,
       ...(capable ? { instanceLive: true } : {}),
       ...(workingPresence ? { workingPresence: true } : {}),
       ...(liveBlockDraft ? { liveBlockDraft: true } : {}) } });
@@ -150,7 +150,11 @@ test("a watch granted in the watcher's cell reaches the owner's cell, and the In
   await owner.write(reporting, { seq: 1, append: "Hel", instanceId: "instance-forged", toolInput: { secret: true } });
   await owner.write(reporting, { seq: 2, append: "lo" });
   await hub.settled();
-  assert.deepEqual(of(screen, "instance_live"), [
+  const relayedLive = of(screen, "instance_live");
+  assert.equal(relayedLive.length, 2);
+  assert.equal(typeof relayedLive[0].phaseSince, "number");
+  assert.equal(relayedLive[1].phaseSince, relayedLive[0].phaseSince, "same writing phase preserves Hub-stamped phaseSince");
+  assert.deepEqual(relayedLive.map(({ phaseSince: _phaseSince, ...rest }) => rest), [
     { type: "instance_live", channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", append: "Hel", instanceId: "instance-1", actorName: "Agent:1" },
     { type: "instance_live", channelId: "channel-1", seq: 2, segmentId: "segment-1", state: "writing", append: "lo", instanceId: "instance-1", actorName: "Agent:1" },
   ], "the Instance is the session's, and a field the protocol does not name goes no further");
@@ -324,7 +328,7 @@ async function connectAndRehydrateHuman(capabilities) {
   const socket = new AttachedSocket();
   awake.accept(socket);
   await awake.handleFrame(socket, JSON.stringify({ type: "human_connect", requestId: "connect", token: "test-token",
-    device: { client: "web", version: "1.8.0", protocolVersion: 2, capabilities } }));
+    device: { client: "web", version: "5.0.2", protocolVersion: 2, capabilities } }));
   await awake.handleFrame(socket, JSON.stringify({ type: "user_focus_channel", requestId: "focus", channelId: "channel-1" }));
   const woken = new HumanRuntimeTransport(backend);
   assert.equal(woken.rehydrate(socket, awake.hibernationAttachment(socket)), true);
@@ -483,7 +487,7 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
   const { delivered, live } = createLocalLiveOutput();
   const watch = (userId) => ({ channelId: "channel-1", spaceId: "space-1", userId });
 
-  // Agent starts working at t=1_000 and switches tools at t=5_000 (since stays 1_000).
+  // Agent starts working at t=1_000 and switches tools at t=5_000 (phase clock resets to 5_000).
   live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "claude:7" }, {
     channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "tool", toolName: "Read", toolDetail: "foo.ts", workMessageId: "work-1",
   }, 1_000);
@@ -504,7 +508,7 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
       blockId: "work-1",
       verb: "tool",
       object: "Bash · pnpm test",
-      since: 1_000,
+      since: 5_000,
     },
   };
 
@@ -546,6 +550,46 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
   assert.deepEqual(live.activeWorkingPresence("channel-1", 1_202_000), []);
 });
 
+test("ChannelLiveOutput stamps authoritative per-phase since on both working_presence and instance_live, ignoring legacy stretch since", () => {
+  const { delivered, live } = createLocalLiveOutput();
+  live.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 1_000);
+  // Message delivery starts a `reading` cursor at t=1_000 (simulating startup/queue time).
+  live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" },
+    { blockId: "msg-1", verb: "reading", source: "work_delivery" },
+    1_000,
+  );
+  delivered.length = 0;
+
+  // Legacy CLI enters Thinking at t=10_000 carrying an old workingPresence.since=1_000 (startup/stretch).
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "thinking",
+    workingPresence: { blockId: "msg-1", verb: "thinking", since: 1_000 },
+  }, 10_000);
+  // Same-phase tool runs starting at t=15_000, then returns to Thinking at t=45_000
+  // while still carrying legacy workingPresence.since=10_000.
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 2, segmentId: "seg-1", state: "tool", toolName: "Bash", toolDetail: "cargo test",
+    workingPresence: { blockId: "msg-1", verb: "tool", object: "Bash · cargo test", since: 10_000 },
+  }, 15_000);
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 3, segmentId: "seg-1", state: "thinking",
+    workingPresence: { blockId: "msg-1", verb: "thinking", since: 10_000 },
+  }, 45_000);
+
+  const flat = delivered.flatMap(([, frames]) => frames);
+  const presenceFrames = flat.filter((f) => f.type === "working_presence");
+  const liveFrames = flat.filter((f) => f.type === "instance_live");
+  assert.deepEqual(
+    presenceFrames.map((f) => [f.record.verb, f.record.since]),
+    [["thinking", 10_000], ["tool", 15_000], ["thinking", 45_000]],
+  );
+  assert.deepEqual(
+    liveFrames.map((f) => [f.state, f.phaseSince]),
+    [["thinking", 10_000], ["tool", 15_000], ["thinking", 45_000]],
+  );
+});
+
 test("late-joining cross-cell watcher receives active Agent working_presence snapshot, and human updates bind authenticated actor", async () => {
   const hub = runtime({ owners: ["owner-1"], readers: ["viewer-1", "owner-1"] });
   const reporting = instanceSocket("owner-1", "instance-1");
@@ -557,6 +601,7 @@ test("late-joining cross-cell watcher receives active Agent working_presence sna
     seq: 1,
     state: "writing",
     anchorMessageId: "old-block-7",
+    phaseSince: 10_000,
     workingPresence: { blockId: "old-block-7", verb: "editing", since: 10_000 },
   });
 
@@ -652,22 +697,32 @@ test("resolveAgentWaitingPresence prioritizes user card > admin card > agent wai
   );
 });
 
-test("waiting Agent with pending card to user A sends waitingOn { kind: user, id: A } in BOTH incremental and late-joiner snapshot", async () => {
+async function watchWaitingChannel(hub, userId, capabilities = { workingPresence: true }) {
+  const screen = personSocket(userId, capabilities);
+  const cell = hub.cell(userId, [screen]);
+  await cell.watch(screen);
+  await hub.settled();
+  return screen;
+}
+
+function waitingRuntime(signals) {
   const hub = runtime({
     owners: ["owner-1"],
     readers: ["user-A", "user-B", "owner-1"],
-    resolveAgentWaiting: async ({ activeMessageId }) => resolveAgentWaitingPresence({
-      pendingCards: [{ blockId: "card-msg-42", userId: "user-A", object: "Confirm production release" }],
-    }, activeMessageId),
+    resolveAgentWaiting: async ({ activeMessageId }) => resolveAgentWaitingPresence(signals, activeMessageId),
   });
   const reporting = instanceSocket("owner-1", "instance-1");
   const owner = hub.cell("owner-1", [reporting]);
+  return { hub, reporting, owner };
+}
+
+test("waiting Agent with pending card to user A sends waitingOn { kind: user, id: A } in BOTH incremental and late-joiner snapshot", async () => {
+  const { hub, reporting, owner } = waitingRuntime({
+    pendingCards: [{ blockId: "card-msg-42", userId: "user-A", object: "Confirm production release" }],
+  });
 
   // Live watcher user-A is already watching BEFORE the Agent enters waiting state.
-  const screenA = personSocket("user-A", { workingPresence: true });
-  const cellA = hub.cell("user-A", [screenA]);
-  await cellA.watch(screenA);
-  await hub.settled();
+  const screenA = await watchWaitingChannel(hub, "user-A");
 
   // Agent enters waiting state via presence_update.
   await owner.send(reporting, "presence_update", {
@@ -697,10 +752,7 @@ test("waiting Agent with pending card to user A sends waitingOn { kind: user, id
   );
 
   // Late-joining watcher user-B opens the Channel AFTER the Agent is already waiting.
-  const screenB = personSocket("user-B", { workingPresence: true });
-  const cellB = hub.cell("user-B", [screenB]);
-  await cellB.watch(screenB);
-  await hub.settled();
+  const screenB = await watchWaitingChannel(hub, "user-B");
 
   assert.deepEqual(
     of(screenB, "working_presence"),
@@ -1046,4 +1098,232 @@ test("InstanceLiveOutbox.flushImmediate dispatches urgent cursor snapshots witho
   assert.equal(outbox.flushImmediate("viewer-1", [JSON.stringify({ seq: 2 })]), true);
   await Promise.all(tasks);
   assert.deepEqual(sent, [[{ seq: 1 }, { seq: 2 }]], "urgent flush drains pending batch immediately in FIFO order");
+});
+
+test("an urgent first word survives a full cursor batch and stays behind the in-flight delivery", async () => {
+  const sent = [];
+  const tasks = [];
+  const held = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const outbox = new InstanceLiveOutbox(async (_user, body) => {
+    sent.push(JSON.parse(body).frames);
+    if (sent.length === 1) {
+      started.resolve();
+      await held.promise;
+    }
+  }, (task) => tasks.push(task), 5_000);
+  outbox.flushImmediate("reader", ["0"]);
+  await started.promise;
+  const cursors = Array.from({ length: INSTANCE_LIVE_BATCH_FRAMES }, (_, i) => i + 1);
+  for (const n of cursors) outbox.add("reader", String(n));
+  const first = { type: "channel_block_state", body: "首字" };
+  const accepted = outbox.flushImmediate("reader", [JSON.stringify(first)]);
+  const tail = cursors.slice(1);
+  for (const n of tail) outbox.flushImmediate("reader", [String(n)]);
+  assert.equal(outbox.flushImmediate("reader", ["999"]), false, "a stalled cell cannot accumulate unbounded urgent batches");
+  assert.deepEqual(sent, [[0]]);
+  held.resolve();
+  await Promise.all(tasks);
+  assert.equal(accepted, true);
+  assert.deepEqual(sent, [[0], cursors, [first, ...tail]]);
+});
+
+test("idle Agent with runtimeState.waiting emits verb=waiting (not idle), resists late live_output idle frames, and rests when waiting clears", async () => {
+  const { hub, reporting, owner } = waitingRuntime({
+    ciSubscriptions: [{ sourceKind: "workflow_run", sourceRef: "github:run:LambdaLabsHQ/xmatrix#5903" }],
+  });
+  const screenA = await watchWaitingChannel(hub, "user-A", { workingPresence: true, instanceLive: true });
+
+  // Agent is busy working on block-9.
+  await owner.send(reporting, "presence_update", {
+    status: "busy",
+    runtimeState: { status: "running", activeMessageId: "block-9" },
+  });
+  await owner.send(reporting, "live_output", {
+    channelId: "channel-1",
+    seq: 1,
+    segmentId: "seg-1",
+    state: "writing",
+    editMessageId: "block-9",
+  });
+  await hub.settled();
+  screenA.sent.length = 0;
+
+  // Turn finishes with a background task still running: status is "idle" with runtimeState.waiting.
+  await owner.send(reporting, "presence_update", {
+    status: "idle",
+    runtimeState: {
+      status: "idle",
+      waiting: { kind: "background", count: 1, sinceMillis: 60_000 },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await hub.settled();
+
+  const expectedWaiting = {
+    actor: { kind: "agent", id: "instance-1", name: "Agent:1" },
+    blockId: "block-9",
+    verb: "waiting",
+    object: "CI run #5903",
+    waitingOn: { kind: "ci", id: "LambdaLabsHQ/xmatrix#run-5903" },
+    since: 60_000,
+  };
+  assert.deepEqual(
+    of(screenA, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedWaiting }],
+    "status=idle with runtimeState.waiting must emit waiting (preserving prior block anchor), not idle",
+  );
+
+  // A racing turn-end live_output(state=idle) must clear live progress without clobbering verb=waiting.
+  screenA.sent.length = 0;
+  await owner.send(reporting, "live_output", {
+    channelId: "channel-1",
+    seq: 2,
+    segmentId: "seg-1",
+    state: "idle",
+  });
+  await hub.settled();
+  assert.deepEqual(
+    of(screenA, "working_presence"),
+    [],
+    "late live_output idle frame must not downgrade active waiting cursor to idle",
+  );
+  assert.equal(
+    of(screenA, "instance_live").some((frame) => frame.state === "idle"),
+    true,
+    "instance_live idle frame still forwards so turn streaming progress clears",
+  );
+
+  // Late-joining watcher sees verb=waiting in snapshot.
+  const screenB = await watchWaitingChannel(hub, "user-B");
+  assert.deepEqual(
+    of(screenB, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedWaiting }],
+    "late-joining watcher receives waiting snapshot for idle+background-waiting Agent",
+  );
+
+  // When the background task finishes while still idle, cursor transitions cleanly to resting idle.
+  screenA.sent.length = 0;
+  await owner.send(reporting, "presence_update", {
+    status: "idle",
+    runtimeState: { status: "idle" },
+  });
+  await hub.settled();
+  const rested = of(screenA, "working_presence");
+  assert.equal(rested.length, 1);
+  assert.equal(rested[0].record.verb, "idle");
+  assert.equal(rested[0].record.blockId, "block-9");
+});
+
+test("inactive Durable Object synchronous storage throws do not crash live output or attention persistence", async () => {
+  const inactiveError = () => new Error(
+    "Connection closed: this Durable Object instance is no longer active. Reconnect or retry the request.",
+  );
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    let throwSync = false;
+    const background = [];
+    const output = new ChannelLiveOutput({
+      want() {},
+      deliverLocal() {},
+      storage: {
+        async get() { return undefined; },
+        put() {
+          if (throwSync) throw inactiveError();
+          return Promise.resolve();
+        },
+        delete() {
+          if (throwSync) throw inactiveError();
+          return Promise.resolve(true);
+        },
+      },
+      keepAlive(task) {
+        background.push(task);
+        if (throwSync) throw inactiveError();
+      },
+    });
+    output.seedAgentResting({
+      instanceId: "instance-1",
+      channelId: "channel-1",
+      actorName: "Agent:1",
+      blockId: "block-1",
+    });
+    output.grant({ userId: "viewer-1", channelId: "channel-1", spaceId: "space-1", expiresAt: Date.now() + WATCH_MS });
+    await Promise.all(background.splice(0));
+
+    // Simulate DO inactivation during socket disconnect cleanup: storage.delete/put
+    // and keepAlive throw synchronously instead of returning a rejected promise.
+    throwSync = true;
+    assert.doesNotThrow(() => output.clearAgentByInstanceId("instance-1"));
+    assert.doesNotThrow(() => output.forgetSpace("space-1"));
+    await Promise.all(background.splice(0));
+
+    assert.equal(
+      warnings.some(([msg]) => msg === "Live agent attention could not be persisted"),
+      true,
+    );
+    assert.equal(
+      warnings.some(([msg]) => msg === "Live output watches could not be persisted"),
+      true,
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("monotonic live trace resists legacy trigger fallback and preserves charOffset across DO hydration", async () => {
+  const store = new Map();
+  const background = [];
+  const makeOutput = () => new ChannelLiveOutput({
+    want() {},
+    deliverLocal() {},
+    storage: {
+      async get(key) { return store.get(key); },
+      async put(key, value) { store.set(key, structuredClone(value)); },
+      async delete(key) { return store.delete(key); },
+    },
+    keepAlive(task) { background.push(task); },
+  });
+
+  const out1 = makeOutput();
+  // Agent edits block-2 near the bottom (char 1200).
+  out1.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "block-2", charOffset: 1200, charEnd: 1200, verb: "editing", source: "explicit_write" },
+    1_000,
+  );
+  // Legacy CLI emits a tool frame whose workingPresence.blockId falls back to activeMessageId ("block-1").
+  out1.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1", activeMessageId: "block-1" },
+    {
+      channelId: "ch-1",
+      seq: 1,
+      segmentId: "seg-1",
+      state: "tool",
+      toolName: "Bash",
+      toolDetail: "playwright",
+      workingPresence: { blockId: "block-1", verb: "tool", object: "Bash · playwright" },
+    },
+    2_000,
+  );
+  const traceAfterTool = out1.activeWorkingPresence("ch-1", 2_000).find((r) => r.actor.id === "inst-1");
+  assert.equal(traceAfterTool?.blockId, "block-2");
+  assert.equal(traceAfterTool?.charOffset, 1200);
+  assert.equal(traceAfterTool?.charEnd, 1200);
+  assert.equal(traceAfterTool?.verb, "tool");
+
+  // Transition to resting idle preserves block-2 and charOffset 1200.
+  out1.clearAgent("inst-1", "ch-1", 3_000, { preserveRestingTrace: true });
+  await Promise.all(background.splice(0));
+
+  // Hydrate into a fresh DO instance: charOffset/charEnd must survive restart!
+  const out2 = makeOutput();
+  await out2.hydrate(4_000, new Set(["inst-1"]));
+  const hydrated = out2.activeWorkingPresence("ch-1", 4_000).find((r) => r.actor.id === "inst-1");
+  assert.equal(hydrated?.blockId, "block-2");
+  assert.equal(hydrated?.charOffset, 1200);
+  assert.equal(hydrated?.charEnd, 1200);
+  assert.equal(hydrated?.verb, "idle");
 });

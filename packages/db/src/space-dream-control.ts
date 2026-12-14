@@ -25,6 +25,11 @@ export interface SpaceDreamSnapshotPage {
   readonly governance: boolean;
   readonly agentSuggestOnly: boolean;
   readonly canEdit: boolean;
+  /**
+   * Names of top-level `norn run` fences still on this Page whose latest program
+   * row is terminal (`completed` or `failed`). Safe candidates for Dream cleanup.
+   */
+  readonly spentOneShotPrograms: readonly string[];
 }
 
 export interface DueSpaceDreamCandidate {
@@ -64,6 +69,7 @@ function emptyMetrics(): SpaceDreamMetrics {
     missingSummaryPages: 0,
     duplicateTitleClusters: 0,
     stalePages: 0,
+    spentOneShotPrograms: 0,
   };
 }
 
@@ -83,6 +89,7 @@ function normalizeMetrics(raw: unknown): SpaceDreamMetrics {
     missingSummaryPages: num("missingSummaryPages"),
     duplicateTitleClusters: num("duplicateTitleClusters"),
     stalePages: num("stalePages"),
+    spentOneShotPrograms: num("spentOneShotPrograms"),
   };
 }
 
