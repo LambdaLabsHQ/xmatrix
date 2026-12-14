@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 const assets = "dist/worker/assets";
 function sentry(...args) {
-  execFileSync("pnpm", ["exec", "sentry-cli", "sourcemaps", ...args, assets], { stdio: "inherit" });
+  execFileSync(process.execPath, [require.resolve("@sentry/cli/bin/sentry-cli"), "sourcemaps", ...args, assets], { stdio: "inherit" });
 }
 
 try {

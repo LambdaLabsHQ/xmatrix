@@ -5,7 +5,7 @@ import { before, test } from "node:test";
 
 // Isolate from pooled tests that warm module-level R2 pointer caches in release-download.mjs.
 before(() => {});
-import { CLIENT_COMPATIBILITY_POLICY, HUB_ROUTES } from "@xmatrix/protocol";
+import { CLIENT_COMPATIBILITY_POLICY, HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import {
   APP_COMPATIBILITY_COOKIE,
   NATIVE_ACCESS_COOKIE,
@@ -228,11 +228,33 @@ test("external middleware blocks internal render prefixes, redirects retired com
   }
 });
 
-test("xmatrix-routes.mjs maintains 100% route pattern parity with src/lib/xmatrix-proxy-routes.ts", () => {
-  const extensionRouteSource = readFileSync(new URL("../src/lib/xmatrix-proxy-routes.ts", import.meta.url), "utf8");
-  const extensionPatterns = [...extensionRouteSource.matchAll(/^\s*\["([^"]+)",/gmu)].map((m) => m[1]);
-  assert.ok(extensionPatterns.length > 100, "expected full route table");
-  assert.deepEqual([...XMATRIX_PROXY_ROUTE_PATTERNS], extensionPatterns);
+test("xmatrix-routes.mjs maintains 100% route pattern parity with src/lib/xmatrix-proxy-routes.ts and covers WEB_PROXY_ROUTES", async () => {
+  const registrySource = readFileSync(new URL("../src/lib/xmatrix-proxy-routes.ts", import.meta.url), "utf8");
+  const registryPatterns = [...registrySource.matchAll(/^\s*\["([^"]+)",/gmu)].map((m) => m[1]);
+  assert.ok(registryPatterns.length > 100, "expected full route table");
+  assert.deepEqual([...XMATRIX_PROXY_ROUTE_PATTERNS], registryPatterns);
+
+  // Every protocol WEB_PROXY_ROUTES builder must resolve to a registered native Worker API route (never 404).
+  const env = {
+    XMATRIX_HUB_ORIGIN: "https://hub.example",
+    XMATRIX_HUB: { fetch: async () => Response.json({ ok: true }) },
+  };
+  const missing = [];
+  for (const [name, build] of Object.entries(WEB_PROXY_ROUTES)) {
+    const rawPath = typeof build === "function"
+      ? build(...Array.from({ length: build.length }, (_, i) => `arg${i}`))
+      : build;
+    const pathname = name === "native_auth" ? `${rawPath}/get-session` : rawPath;
+    const req = new Request(`https://xmatrix.page${pathname}`, {
+      headers: { cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}` },
+    });
+    const res = await runWithWorkerRequestContext(
+      { request: req, env, ctx: { waitUntil() {} } },
+      () => handleWorkerApiRequest(req, new URL(req.url), env),
+    );
+    if (!res || res.status === 404) missing.push([name, pathname, res?.status]);
+  }
+  assert.deepEqual(missing, []);
 });
 
 test("native API router handles misc, compatibility, defects, avatar, uploads, native-session, native-auth, and xmatrix proxy routes", async () => {

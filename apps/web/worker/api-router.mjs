@@ -31,6 +31,7 @@ const fixedRoutes = new Map([
     (request, _url, env, _ctx, options) => handleSecretRequestRoute(request, action, { ...options, env }),
   ]),
 ]);
+/** @testonly */
 export const standaloneApiPaths = Object.freeze([...fixedRoutes.keys(), "/api/xmatrix/native-auth/[...path]"]);
 
 function decodeSegments(rawPath) {
