@@ -226,14 +226,13 @@ type ReductionAnchorReference
 } from "./reduction-request";
 import { parsePresentedRoutingDecision,RoutingDecisionBoard } from "./routing-decision-board";
 import {
+DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
 MESSAGE_AUTHOR_NAME_CLASS_NAME,
 MESSAGE_COLUMN_CLASS_NAME,
 MESSAGE_HEAD_CLASS_NAME,
 MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
 MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,MESSAGE_META_CLASS_NAME,
-MESSAGE_ROW_CLASS_NAME,
-MESSAGE_ROW_CONTINUATION_CLASS_NAME,
-MESSAGE_ROW_HEADED_CLASS_NAME
+MESSAGE_ROW_CLASS_NAME
 } from "./row-frames";
 import {
 SecretAccessRequestCardView,
@@ -2250,7 +2249,7 @@ export const MessageRow = memo(function MessageRow({
         compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
-          : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
+          : DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
         isJumpHighlighted && hasCardBody && MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
         !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",

@@ -1,5 +1,6 @@
 "use client";
 
+import { DOCUMENT_EDITOR_PLACEHOLDER_CLASS } from "@/components/document/document-layout-contract";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
@@ -1265,7 +1266,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.65] text-muted-foreground/45 select-none"
+            className={DOCUMENT_EDITOR_PLACEHOLDER_CLASS}
           >
             {props.placeholder}
           </div>

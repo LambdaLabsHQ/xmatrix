@@ -22,6 +22,7 @@ import { useAuth } from "@/lib/auth-context";
 import { pageApi, type WaitingRequest } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
+import { isEnterSubmitKeyDown, isImeKeyDown } from "@/lib/ime-keydown";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
@@ -371,7 +372,8 @@ function Write({ placeholder, busy, onSend, onCancel, face }: { placeholder: str
       <input autoFocus value={words} disabled={busy} placeholder={placeholder} aria-label={placeholder}
         onChange={(event) => setWords(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && text) { event.preventDefault(); onSend(text); }
+          if (isImeKeyDown(event.nativeEvent)) return;
+          if (isEnterSubmitKeyDown(event) && !busy && text) { event.preventDefault(); onSend(text); }
           if (event.key === "Escape") onCancel();
         }}
         className="h-7 min-w-0 flex-1 border-0 bg-transparent p-0 text-sm outline-none placeholder:text-muted-foreground" />

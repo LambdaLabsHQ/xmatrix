@@ -25,6 +25,7 @@ import {
 
 import { AskCard, AskError, HandleInSidePanelButton, type AskCardVisualState } from "./ask-card";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { errorFromResponse } from "@/lib/query/api-client";
@@ -516,6 +517,16 @@ export function NornRequestCard({
   const questionTone = request.verb === "run" || asked.length > 160 ? "body" : "headline";
 
   const canSubmitMulti = multiSelected.length > 0 || otherText.trim().length > 0;
+  const canSubmitRevision = !busy && (options.length > 0 ? (reviseSelected.length > 0 || Boolean(reviseText.trim())) : Boolean(reviseText.trim()));
+
+  function handleSubmitRevision() {
+    if (!canSubmitRevision) return;
+    const parts = [
+      ...options.filter((opt) => reviseSelected.includes(opt.value)).map((opt) => opt.value),
+      ...(reviseText.trim() ? [reviseText.trim()] : []),
+    ];
+    submitRevision(parts.join(", "), reviseSelected);
+  }
 
   function beginRevision() {
     setReviseSelected(settledSelectedValues);
@@ -718,10 +729,11 @@ export function NornRequestCard({
                           disabled={busy}
                           onChange={(event) => setOtherText(event.target.value)}
                           onKeyDown={(event) => {
-                            if (event.key === "Enter" && !isMultiple && otherText.trim()) {
+                            if (!isEnterSubmitKeyDown(event) || busy) return;
+                            if (!isMultiple && otherText.trim()) {
                               event.preventDefault();
                               void send("answered", otherText.trim(), undefined, undefined, { kind: "other" });
-                            } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && isMultiple && canSubmitMulti) {
+                            } else if (isMultiple && canSubmitMulti) {
                               event.preventDefault();
                               submitMulti();
                             }
@@ -805,8 +817,9 @@ export function NornRequestCard({
                     rows={1}
                     onChange={(event) => setWords(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && words.trim()) {
-                        event.preventDefault();
+                      if (!isEnterSubmitKeyDown(event)) return;
+                      event.preventDefault();
+                      if (!busy && words.trim()) {
                         void send("answered", words.trim(), undefined, undefined, { kind: "words" });
                       }
                     }}
@@ -974,6 +987,11 @@ export function NornRequestCard({
                       disabled={busy}
                       rows={2}
                       onChange={(event) => setReviseText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (!isEnterSubmitKeyDown(event)) return;
+                        event.preventDefault();
+                        handleSubmitRevision();
+                      }}
                       placeholder={options.length > 0 ? "其他回答（可选）" : "输入修订后的回答…"}
                       aria-label="Revised answer"
                       className="rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 py-2 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
@@ -984,6 +1002,11 @@ export function NornRequestCard({
                     value={reviseReason}
                     disabled={busy}
                     onChange={(event) => setReviseReason(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!isEnterSubmitKeyDown(event)) return;
+                      event.preventDefault();
+                      handleSubmitRevision();
+                    }}
                     placeholder="修订原因（可选，将同步通知提问的 Agent）"
                     aria-label="Revision reason"
                     className="h-8 rounded-md border border-border bg-transparent px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground"
@@ -991,14 +1014,8 @@ export function NornRequestCard({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={busy || (options.length > 0 ? (reviseSelected.length === 0 && !reviseText.trim()) : !reviseText.trim())}
-                      onClick={() => {
-                        const parts = [
-                          ...options.filter((opt) => reviseSelected.includes(opt.value)).map((opt) => opt.value),
-                          ...(reviseText.trim() ? [reviseText.trim()] : []),
-                        ];
-                        submitRevision(parts.join(", "), reviseSelected);
-                      }}
+                      disabled={!canSubmitRevision}
+                      onClick={handleSubmitRevision}
                       className={actionClass({ variant: "primary", size: "sm" })}
                     >
                       {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
@@ -1388,6 +1405,13 @@ function MultiQuestionForm({
                     value={others[question.id] ?? ""}
                     disabled={busy}
                     onChange={(event) => setOthers((cur) => ({ ...cur, [question.id]: event.target.value }))}
+                    onKeyDown={(event) => {
+                      if (!isEnterSubmitKeyDown(event)) return;
+                      if (!busy && allAnswered) {
+                        event.preventDefault();
+                        submitForm();
+                      }
+                    }}
                     placeholder="其他，直接输入…"
                     aria-label={`${question.header ?? question.label} other`}
                     className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-[var(--app-panel-ink-faint,var(--muted-foreground))] focus:outline-none"
