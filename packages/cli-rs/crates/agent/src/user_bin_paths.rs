@@ -113,6 +113,9 @@ fn collect_unix_toolchain_paths(
 
     let bun_install = env_dir(env_lookup, "BUN_INSTALL").unwrap_or_else(|| home.join(".bun"));
     push_dir(bun_install.join("bin"));
+    if let Some(uv_bin) = env_dir(env_lookup, "UV_TOOL_BIN_DIR") {
+        push_dir(uv_bin);
+    }
     push_dir(home.join(".yarn").join("bin"));
 
     // Keg-only Homebrew Node formulas (e.g. `brew install node@22`), sbin, MacPorts, and Nix.
@@ -156,6 +159,12 @@ fn collect_windows_toolchain_paths(
     }
     let bun_install = env_dir(env_lookup, "BUN_INSTALL").unwrap_or_else(|| home.join(".bun"));
     push_dir(bun_install.join("bin"));
+    if let Some(npm_prefix) = env_dir(env_lookup, "NPM_CONFIG_PREFIX") {
+        push_dir(npm_prefix);
+    }
+    if let Some(uv_bin) = env_dir(env_lookup, "UV_TOOL_BIN_DIR") {
+        push_dir(uv_bin);
+    }
     if let Some(program_files) = env_dir(env_lookup, "ProgramFiles") {
         push_dir(program_files.join("nodejs"));
     }
