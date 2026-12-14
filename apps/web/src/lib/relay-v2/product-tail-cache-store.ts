@@ -5,6 +5,12 @@ import {
   type ProductTailCacheEntry,
 } from "./product-tail-cache";
 import type { ChannelSnapshot, PageDocument, PageSummary } from "@xmatrix/protocol";
+import {
+  listScopedStorageKeys,
+  readScopedStorage,
+  removeScopedStorage,
+  writeScopedStorage,
+} from "../user-space-local-state";
 
 const DB_NAME_PREFIX = "xmatrix-product-tail-cache";
 const DB_VERSION = 4;
@@ -105,30 +111,19 @@ function writeSyncStartupCatalogMirror(
   spaceId: string | null,
   channels: readonly ChannelSnapshot[],
 ): void {
-  if (!userId || channels.length === 0 || typeof window === "undefined") return;
-  try {
-    const bounded = channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk);
-    window.localStorage.setItem(
-      syncStartupCatalogKey(userId, spaceId),
-      JSON.stringify({ userId, spaceId: spaceId || null, cachedAt: Date.now(), channels: bounded }),
-    );
-  } catch {
-    // Quota or private browsing: IDB and live Hub paths continue unaffected.
-  }
+  if (!userId || channels.length === 0) return;
+  const bounded = channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk);
+  writeScopedStorage(
+    syncStartupCatalogKey(userId, spaceId),
+    JSON.stringify({ userId, spaceId: spaceId || null, cachedAt: Date.now(), channels: bounded }),
+  );
 }
 
 function clearSyncStartupCatalogMirrors(userId: string): void {
-  if (!userId || typeof window === "undefined") return;
-  try {
-    const prefix = `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:`;
-    const toRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i += 1) {
-      const key = window.localStorage.key(i);
-      if (key && key.startsWith(prefix)) toRemove.push(key);
-    }
-    for (const key of toRemove) window.localStorage.removeItem(key);
-  } catch {
-    // Ignore storage cleanup errors.
+  if (!userId) return;
+  const prefix = `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:`;
+  for (const key of listScopedStorageKeys(prefix)) {
+    removeScopedStorage(key);
   }
 }
 
@@ -227,12 +222,12 @@ export class ProductTailCacheStore {
    * user's Space so cold launch paints immediately before IndexedDB opens.
    */
   static readSyncStartupCatalog(userId: string, spaceId?: string | null): ChannelSnapshot[] {
-    if (!userId || typeof window === "undefined") return [];
+    if (!userId) return [];
     const candidates = spaceId ? [spaceId, null] : [null];
     for (const keySpace of candidates) {
+      const raw = readScopedStorage(syncStartupCatalogKey(userId, keySpace));
+      if (!raw) continue;
       try {
-        const raw = window.localStorage.getItem(syncStartupCatalogKey(userId, keySpace));
-        if (!raw) continue;
         const parsed = JSON.parse(raw) as {
           userId?: unknown;
           spaceId?: unknown;

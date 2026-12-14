@@ -145,6 +145,12 @@ async function waitForStableFrames(page: Page, frameCount = 5) {
   }, frameCount);
 }
 
+async function selectChannelRow(page: Page, device: "desktop" | "mobile", id: string) {
+  if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
+  const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+  await page.locator(`[${row}="${id}"]`).click();
+}
+
 async function setupBundledChannel(
   page: Page,
   opts: {
@@ -358,12 +364,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       await expect.poll(async () => (await fixtureRequests(page, "unavailable")).length).toBeGreaterThan(0);
-      const select = async (id: string) => {
-        if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
-        const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
-        await page.locator(`[${row}="${id}"]`).click();
-      };
-      await select(other.id);
+      await selectChannelRow(page, device, other.id);
       const quiet = page.locator('[id="message:quiet"]');
       await expect(quiet).toBeVisible();
       await releaseFixture(page, "unavailable");
@@ -371,7 +372,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(quiet).toBeVisible();
       const first = page.locator('[id="message:sample"]');
       await expect(first).toHaveCount(0);
-      await select(E2E_CHANNEL.id);
+      await selectChannelRow(page, device, E2E_CHANNEL.id);
       await expect(first).toBeVisible();
       await conversationOpened(page);
       await expect(first).toContainText("Start of document.");
@@ -786,12 +787,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await conversationOpened(page);
 
       // Leave channel-general for channel-quiet.
-      const selectChannel = async (id: string) => {
-        if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
-        const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
-        await page.locator(`[${row}="${id}"]`).click();
-      };
-      await selectChannel(other.id);
+      await selectChannelRow(page, device, other.id);
       await expect(page.locator('[id="message:quiet-1"]')).toBeVisible();
 
       // Advance channel-general's catalog head to 6 while away, and hold the catch-up fetch.
@@ -850,7 +846,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         requestAnimationFrame(tick);
       });
 
-      await selectChannel(E2E_CHANNEL.id);
+      await selectChannelRow(page, device, E2E_CHANNEL.id);
       await expect.poll(async () => (await fixtureRequests(page, "fresh-general-catchup")).length).toBeGreaterThan(0);
       await waitForStableFrames(page, 3);
 

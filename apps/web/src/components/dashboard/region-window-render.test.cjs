@@ -230,14 +230,13 @@ test("pointerdown edit intent prevents cross-document touch hijack and resolves 
 });
 
 test("flowOpeningRegionGate holds stale/sparse/untargeted/unmeasured openings hidden and prevents Virtuoso mount until ready", () => {
-  // Stale disk/warm cache behind catalog head MUST hold hidden and NOT mount Virtuoso
-  const stale = flowOpeningRegionGate({
+  const readyBase = {
     hasRows: true,
     skipTailOpening: false,
     listAlreadyOpen: false,
     inPageMargin: false,
     knownHeadSeq: 120,
-    windowTailSeq: 100,
+    windowTailSeq: 120,
     isSparseTail: false,
     hasOpeningTarget: false,
     targetInRows: false,
@@ -248,7 +247,10 @@ test("flowOpeningRegionGate holds stale/sparse/untargeted/unmeasured openings hi
     needsOlderFetch: false,
     visibleLayoutPending: false,
     readFailedOrTimedOut: false,
-  });
+  };
+
+  // Stale disk/warm cache behind catalog head MUST hold hidden and NOT mount Virtuoso
+  const stale = flowOpeningRegionGate({ ...readyBase, windowTailSeq: 100 });
   assert.equal(stale.phase, "hold_hidden");
   assert.equal(stale.hideOpeningTail, true);
   assert.equal(stale.showOpeningSkeleton, true);
@@ -256,69 +258,25 @@ test("flowOpeningRegionGate holds stale/sparse/untargeted/unmeasured openings hi
   assert.equal(stale.freezeOpeningAnchor, false);
 
   // Unloaded preview/deep-link target MUST hold hidden until target loads
-  const missingTarget = flowOpeningRegionGate({
-    hasRows: true,
-    skipTailOpening: false,
-    listAlreadyOpen: false,
-    inPageMargin: false,
-    knownHeadSeq: 120,
-    windowTailSeq: 120,
-    isSparseTail: false,
-    hasOpeningTarget: true,
-    targetInRows: false,
-    targetSeekExhausted: false,
-    viewportMeasured: true,
-    viewportHasHeight: true,
-    needsLocalExpansion: false,
-    needsOlderFetch: false,
-    visibleLayoutPending: false,
-    readFailedOrTimedOut: false,
-  });
+  const missingTarget = flowOpeningRegionGate({ ...readyBase, hasOpeningTarget: true });
   assert.equal(missingTarget.phase, "hold_hidden");
   assert.equal(missingTarget.mountVirtualList, false);
 
   // Unmeasured Frame 0 MUST hold hidden even for short complete channels
   const frame0Unmeasured = flowOpeningRegionGate({
-    hasRows: true,
-    skipTailOpening: false,
-    listAlreadyOpen: false,
-    inPageMargin: false,
+    ...readyBase,
     knownHeadSeq: 3,
     windowTailSeq: 3,
-    isSparseTail: false,
     hasOpeningTarget: true,
     targetInRows: true,
-    targetSeekExhausted: false,
     viewportMeasured: false,
-    viewportHasHeight: true,
-    needsLocalExpansion: false,
-    needsOlderFetch: false,
-    visibleLayoutPending: false,
-    readFailedOrTimedOut: false,
   });
   assert.equal(frame0Unmeasured.phase, "hold_hidden");
   assert.equal(frame0Unmeasured.mountVirtualList, false);
 
   // Once head matches, target is loaded, viewport is measured & full, and layout deps settled:
   // exclusively reveals opening tail while Virtuoso mounts hidden behind it and anchor freezes.
-  const reveal = flowOpeningRegionGate({
-    hasRows: true,
-    skipTailOpening: false,
-    listAlreadyOpen: false,
-    inPageMargin: false,
-    knownHeadSeq: 120,
-    windowTailSeq: 120,
-    isSparseTail: false,
-    hasOpeningTarget: true,
-    targetInRows: true,
-    targetSeekExhausted: false,
-    viewportMeasured: true,
-    viewportHasHeight: true,
-    needsLocalExpansion: false,
-    needsOlderFetch: false,
-    visibleLayoutPending: false,
-    readFailedOrTimedOut: false,
-  });
+  const reveal = flowOpeningRegionGate({ ...readyBase, hasOpeningTarget: true, targetInRows: true });
   assert.equal(reveal.phase, "reveal_handover");
   assert.equal(reveal.hideOpeningTail, false);
   assert.equal(reveal.showOpeningSkeleton, false);
@@ -328,8 +286,7 @@ test("flowOpeningRegionGate holds stale/sparse/untargeted/unmeasured openings hi
 });
 
 test("coldStartListPaintPolicy eliminates Frame-0 skeleton flash and blank virtual-list frames", () => {
-  // Frame 0 before skeleton delay: never flashes skeleton while local/IDB cache loads
-  const wait = coldStartListPaintPolicy({
+  const coldBase = {
     liveLoaded: false,
     liveCount: 0,
     hasHeldRows: false,
@@ -339,38 +296,29 @@ test("coldStartListPaintPolicy eliminates Frame-0 skeleton flash and blank virtu
     skeletonDelayElapsed: false,
     virtualScrollRootReady: false,
     directRowLimit: 40,
-  });
+  };
+
+  // Frame 0 before skeleton delay: never flashes skeleton while local/IDB cache loads
+  const wait = coldStartListPaintPolicy(coldBase);
   assert.equal(wait.source, "loading_wait");
   assert.equal(wait.showSkeleton, false);
   assert.equal(wait.renderMode, "none");
 
   // Large cached list before scrollRoot attaches: renders DirectFirstScreen (never blank!)
-  const firstScreen = coldStartListPaintPolicy({
-    liveLoaded: false,
-    liveCount: 0,
-    hasHeldRows: false,
-    heldCount: 0,
-    cachedCount: 85,
-    loadingOrAuthPending: true,
-    skeletonDelayElapsed: true,
-    virtualScrollRootReady: false,
-    directRowLimit: 40,
-  });
+  const firstScreen = coldStartListPaintPolicy({ ...coldBase, cachedCount: 85, skeletonDelayElapsed: true });
   assert.equal(firstScreen.source, "cached");
   assert.equal(firstScreen.renderMode, "direct_first_screen");
   assert.equal(firstScreen.showSkeleton, false);
 
   // Live catalog takeover is monotonic
   const live = coldStartListPaintPolicy({
+    ...coldBase,
     liveLoaded: true,
     liveCount: 85,
-    hasHeldRows: false,
-    heldCount: 0,
     cachedCount: 85,
     loadingOrAuthPending: false,
     skeletonDelayElapsed: true,
     virtualScrollRootReady: true,
-    directRowLimit: 40,
   });
   assert.equal(live.source, "live");
   assert.equal(live.renderMode, "virtual_list");
