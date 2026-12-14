@@ -579,8 +579,18 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(localFlag).toBeVisible();
     await expect(firstRow.locator('[data-live-block-editor="edit"][data-local-human-caret="true"]')).toHaveCount(1);
 
-    await page.keyboard.press("End");
-    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "inline");
+    // Measure after the caret has reached the actual end of the text, not mid-glide.
+    const moveTo = async (key: "Home" | "End") => {
+      await page.keyboard.press(key);
+      await expect.poll(() => localBar.evaluate((bar, key) => {
+        const range = document.createRange();
+        range.selectNodeContents(bar.closest("[data-local-human-cursor]")!.parentElement!.querySelector("p")!);
+        const text = range.getBoundingClientRect();
+        return Math.abs(bar.getBoundingClientRect().left - (key === "Home" ? text.left : text.right));
+      }, key)).toBeLessThan(2);
+      await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "above");
+    };
+    await moveTo("End");
     const localGeom = await localCursor.evaluate((root) => {
       const bar = root.querySelector<HTMLElement>('[data-local-human-cursor-bar="true"]')!;
       const flag = root.querySelector<HTMLElement>('[data-local-human-cursor-flag="true"]')!;
@@ -590,6 +600,8 @@ test.describe("Track B2 desktop borderless live editing", () => {
       const avatarBox = avatar.getBoundingClientRect();
       const radius = flagBox.height / 2;
       return {
+        rise: (barBox.top + barBox.bottom - flagBox.top - flagBox.bottom) / 2,
+        halfLine: parseFloat(getComputedStyle(root.parentElement!.querySelector("p")!).lineHeight) / 2,
         barWidth: barBox.width,
         flagHeight: flagBox.height,
         flagColor: getComputedStyle(flag).color,
@@ -599,6 +611,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
         dy: Math.abs((avatarBox.top + avatarBox.height / 2) - (flagBox.top + radius)),
       };
     });
+    expect(Math.abs(localGeom.rise - localGeom.halfLine)).toBeLessThan(1);
     expect(localGeom.barWidth).toBeGreaterThanOrEqual(2);
     expect(localGeom.barWidth).toBeLessThanOrEqual(3);
     expect(Math.abs(localGeom.flagHeight - 24)).toBeLessThanOrEqual(1);
@@ -608,13 +621,15 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(localGeom.dx).toBeLessThanOrEqual(0.75);
     expect(localGeom.dy).toBeLessThanOrEqual(0.75);
 
-    // Moving to the start of a non-empty line lifts the pill above so adjacent text is never obscured.
-    await page.keyboard.press("Home");
-    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "above");
+    const box = (await localFlag.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(localFlag).toHaveCSS("opacity", "0");
+    await moveTo("Home");
+    await expect(localFlag).toHaveCSS("opacity", "1");
+    await page.mouse.move(0, 0);
 
     // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.
-    await page.keyboard.press("End");
-    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "inline");
+    await moveTo("End");
     await page.keyboard.press("Enter");
     await page.keyboard.type("```ts");
     await page.keyboard.press("Enter");

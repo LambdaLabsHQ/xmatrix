@@ -117,7 +117,6 @@ function buildExternalCursorWidget(
   el.dataset.cursorActorKey = actorKey;
   el.dataset.cursorState = cursor.showCaret ? "active" : "idle";
   el.dataset.externalWorkingCursor = "true";
-  el.dataset.pillPlacement = "inline";
   syncPageCursorStatusNode(el, cursor.showCaret ? (cursor.verbText || undefined) : undefined);
 
   if (onClick) {

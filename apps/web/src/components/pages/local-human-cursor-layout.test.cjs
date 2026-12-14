@@ -12,62 +12,58 @@ const {
 const BAR_WIDTH_PX = 2.5;
 const PILL_HEIGHT_PX = 24;
 const INLINE_GAP_PX = 4;
-const ABOVE_GAP_PX = 3;
+const BELOW_GAP_PX = 3;
 const MIN_BAR_HEIGHT_PX = 16;
 
-test("computeLocalHumanCursorLayout places the solid 24px pill inline beside the 2.5px bar at line end", () => {
+test("computeLocalHumanCursorLayout places the flag half a line above the bar center", () => {
   const layout = computeLocalHumanCursorLayout({
     caretLeft: 180,
     caretTop: 32,
     caretHeight: 22,
     containerWidth: 680,
     pillWidth: 86,
-    hasContentAfterCaretOnLine: false,
-    hasPlaceholder: false,
+    lineHeight: 28,
     availableSpaceAbove: 120,
   });
 
-  assert.equal(layout.placement, "inline");
+  assert.equal(layout.placement, "above");
   assert.equal(layout.barHeight, 22);
   // Centered around caretLeft (`180 - 1.25 = 178.75` rounded to half-px `179`)
   assert.equal(layout.barLeft, 179);
   assert.equal(layout.barTop, 32);
   assert.equal(layout.pillLeft, layout.barLeft + BAR_WIDTH_PX + INLINE_GAP_PX);
-  // Vertically centered against the 22px caret bar: `32 + (22 - 24) / 2 = 31`
-  assert.equal(layout.pillTop, 31);
+  assert.equal(layout.pillTop + PILL_HEIGHT_PX / 2, 32 + 22 / 2 - 28 / 2);
 });
 
-test("computeLocalHumanCursorLayout lifts the pill above the caret during mid-line edits so adjacent text is never covered", () => {
+test("computeLocalHumanCursorLayout uses the actual line height in larger text", () => {
   const layout = computeLocalHumanCursorLayout({
     caretLeft: 140,
     caretTop: 64,
-    caretHeight: 22,
+    caretHeight: 30,
     containerWidth: 680,
     pillWidth: 90,
-    hasContentAfterCaretOnLine: true,
-    hasPlaceholder: false,
+    lineHeight: 42,
     availableSpaceAbove: 100,
   });
 
   assert.equal(layout.placement, "above");
-  assert.equal(layout.pillTop, 64 - PILL_HEIGHT_PX - ABOVE_GAP_PX);
-  assert.equal(layout.pillLeft, layout.barLeft - 1);
+  assert.equal(layout.pillTop, 64 + 15 - 21 - PILL_HEIGHT_PX / 2);
+  assert.equal(layout.pillLeft, layout.barLeft + 6.5);
 });
 
-test("computeLocalHumanCursorLayout lifts above when empty-editor placeholder is visible or right edge is tight", () => {
+test("computeLocalHumanCursorLayout keeps flags inside empty and right-aligned lines", () => {
   const placeholderLayout = computeLocalHumanCursorLayout({
     caretLeft: 0,
     caretTop: 2,
     caretHeight: 22,
     containerWidth: 680,
     pillWidth: 90,
-    hasContentAfterCaretOnLine: false,
-    hasPlaceholder: true,
+    lineHeight: 28,
     availableSpaceAbove: 60,
   });
   assert.equal(placeholderLayout.placement, "above");
   assert.equal(placeholderLayout.barLeft, 0);
-  assert.equal(placeholderLayout.pillLeft, 0);
+  assert.equal(placeholderLayout.pillLeft, 6.5);
 
   const rightEdgeLayout = computeLocalHumanCursorLayout({
     caretLeft: 620,
@@ -75,8 +71,7 @@ test("computeLocalHumanCursorLayout lifts above when empty-editor placeholder is
     caretHeight: 22,
     containerWidth: 680,
     pillWidth: 96,
-    hasContentAfterCaretOnLine: false,
-    hasPlaceholder: false,
+    lineHeight: 28,
     availableSpaceAbove: 80,
   });
   assert.equal(rightEdgeLayout.placement, "above");
@@ -90,14 +85,13 @@ test("computeLocalHumanCursorLayout flips below when floating above would clip p
     caretHeight: 12,
     containerWidth: 600,
     pillWidth: 90,
-    hasContentAfterCaretOnLine: true,
-    hasPlaceholder: false,
+    lineHeight: 28,
     availableSpaceAbove: 8,
   });
 
   assert.equal(layout.placement, "below");
   assert.equal(layout.barHeight, MIN_BAR_HEIGHT_PX);
-  assert.equal(layout.pillTop, 4 + MIN_BAR_HEIGHT_PX + ABOVE_GAP_PX);
+  assert.equal(layout.pillTop, 4 + MIN_BAR_HEIGHT_PX + BELOW_GAP_PX);
 });
 
 test("shouldShowLocalHumanCursor and shouldUseCustomLocalCaret preserve native carets during IME and coarse touch", () => {
@@ -174,8 +168,7 @@ test("computeLocalHumanCursorLayout clips and clamps cursor inside horizontal ta
     caretHeight: 22,
     containerWidth: 760,
     pillWidth: 88,
-    hasContentAfterCaretOnLine: false,
-    hasPlaceholder: false,
+    lineHeight: 28,
     availableSpaceAbove: 100,
     horizontalClip: { left: 0, right: 760 },
     ...overrides,

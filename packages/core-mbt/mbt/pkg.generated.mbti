@@ -394,7 +394,7 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
-pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
+pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
 
 pub fn local_cursor_should_show(Bool, Bool) -> Bool
 
