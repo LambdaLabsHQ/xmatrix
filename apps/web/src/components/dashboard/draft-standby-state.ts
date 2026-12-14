@@ -1,19 +1,85 @@
-import type {
-  AgentRegistrationSummary,
-  SpaceStandbyCollaborator,
+import {
+  standbyCollaboratorKeyEquals,
+  type AgentRegistrationSummary,
+  type SpaceStandbyCollaborator,
+  type StandbyCollaboratorState,
 } from "@xmatrix/protocol";
+
+const VALID_STANDBY_STATES = new Set<StandbyCollaboratorState>(["ready", "warming", "online"]);
+
+function isValidStandbyCollaborator(value: unknown): value is SpaceStandbyCollaborator {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.ownerUserId === "string" && item.ownerUserId.trim().length > 0
+    && typeof item.machineId === "string" && item.machineId.trim().length > 0
+    && typeof item.harness === "string" && item.harness.trim().length > 0
+    && typeof item.agentName === "string" && item.agentName.trim().length > 0
+    && typeof item.standbyState === "string" && VALID_STANDBY_STATES.has(item.standbyState as StandbyCollaboratorState)
+    && typeof item.warmCapable === "boolean"
+  );
+}
+
+export type ParsedStandbyResponse =
+  | { readonly ok: false }
+  | { readonly ok: true; readonly kind: "empty" }
+  | {
+      readonly ok: true;
+      readonly kind: "active";
+      readonly collaborator: SpaceStandbyCollaborator;
+      readonly candidates: readonly [SpaceStandbyCollaborator, ...SpaceStandbyCollaborator[]];
+    };
+
+/**
+ * Validates raw Hub/proxy payloads at the boundary so `{}` or contradictory
+ * payloads (`collaborator: null` with non-empty `candidates`) are rejected as
+ * errors and can never enter the `loaded_empty` / `unconnected` branch.
+ */
+export function parseStandbyCollaboratorResponse(raw: unknown): ParsedStandbyResponse {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
+  const record = raw as Record<string, unknown>;
+  if (!("collaborator" in record) || !Array.isArray(record.candidates)) return { ok: false };
+
+  const candidates: SpaceStandbyCollaborator[] = [];
+  for (const entry of record.candidates) {
+    if (!isValidStandbyCollaborator(entry)) return { ok: false };
+    candidates.push(entry);
+  }
+
+  if (record.collaborator === null) {
+    if (candidates.length > 0) return { ok: false };
+    return { ok: true, kind: "empty" };
+  }
+
+  if (!isValidStandbyCollaborator(record.collaborator)) return { ok: false };
+  const collaborator = record.collaborator;
+  const hasSelected = candidates.some((entry) => standbyCollaboratorKeyEquals(entry, collaborator));
+  const normalizedCandidates: [SpaceStandbyCollaborator, ...SpaceStandbyCollaborator[]] = hasSelected
+    ? [candidates[0]!, ...candidates.slice(1)]
+    : [collaborator, ...candidates];
+  return {
+    ok: true,
+    kind: "active",
+    collaborator,
+    candidates: normalizedCandidates,
+  };
+}
 
 /**
  * Orthogonal input 1: the live standby-collaborator query against Hub.
+ *
+ * Contradictory states (`collaborator: null` with non-empty `candidates`) are
+ * unrepresentable by construction via disjoint `loaded_empty` / `loaded_active`.
  */
 export type StandbyQuerySnapshot =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "error" }
+  | { readonly kind: "loaded_empty" }
   | {
-      readonly kind: "loaded";
-      readonly collaborator: SpaceStandbyCollaborator | null;
-      readonly candidates: readonly SpaceStandbyCollaborator[];
+      readonly kind: "loaded_active";
+      readonly collaborator: SpaceStandbyCollaborator;
+      readonly candidates: readonly [SpaceStandbyCollaborator, ...SpaceStandbyCollaborator[]];
     };
 
 /**
@@ -41,33 +107,40 @@ export type SpaceAgentCatalogSnapshot =
  * Total, exhaustive UI state for the New Flow standby collaborator slot.
  *
  * Formal invariants (verified exhaustively across the finite product space):
- * 1. `kind === "unconnected"` iff `standby.kind === "loaded" && collaborator === null`
+ * 1. `kind === "unconnected"` iff `standby.kind === "loaded_empty"`
  *    AND `catalog.kind === "loaded" && catalog.registeredCount === 0`.
- * 2. `standby.kind === "loaded" && collaborator !== null` always resolves to `active`.
+ * 2. `standby.kind === "loaded_active"` always resolves to `active`.
  * 3. Any query or catalog failure without an active collaborator resolves to `error`
  *    (never misreporting `unconnected`).
  * 4. A Space with registered agents that have no auto-assignable online candidate
- *    resolves to `manual_mention_only` or `registered_unavailable` (never `unconnected`).
+ *    resolves to `manual_mention_only` (reporting exact `manualOnlyOnlineCount`)
+ *    or `registered_unavailable` (never `unconnected`).
  */
 export type DraftStandbyPanelState =
   | {
       readonly kind: "active";
       readonly collaborator: SpaceStandbyCollaborator;
-      readonly candidates: readonly SpaceStandbyCollaborator[];
+      readonly candidates: readonly [SpaceStandbyCollaborator, ...SpaceStandbyCollaborator[]];
       readonly canSwitch: boolean;
     }
   | { readonly kind: "loading" }
   | { readonly kind: "error" }
   | {
+      /** Space has online enabled agents that only accept explicit machine dispatch (`autoAssign: false`). */
       readonly kind: "manual_mention_only";
-      readonly enabledCount: number;
+      readonly manualOnlyOnlineCount: number;
+      readonly offlineCount: number;
     }
   | {
+      /** Space already has registered agents, but none can auto-reply right now (offline / disabled / signed out / blocked). */
       readonly kind: "registered_unavailable";
       readonly registeredCount: number;
       readonly enabledCount: number;
     }
-  | { readonly kind: "unconnected" }
+  | {
+      /** PROVEN: both standby query AND registration catalog succeeded with 0 registered agents in this Space. */
+      readonly kind: "unconnected";
+    }
   | { readonly kind: "hidden" };
 
 export function summarizeSpaceAgentRegistrations(input: {
@@ -113,20 +186,23 @@ export function buildStandbyQuerySnapshot(input: {
   readonly loaded: boolean;
 }): StandbyQuerySnapshot {
   if (input.collaborator) {
+    const hasSelected = input.candidates.some((entry) => standbyCollaboratorKeyEquals(entry, input.collaborator!));
+    const normalizedCandidates: [SpaceStandbyCollaborator, ...SpaceStandbyCollaborator[]] = hasSelected
+      ? [input.candidates[0]!, ...input.candidates.slice(1)]
+      : [input.collaborator, ...input.candidates];
     return {
-      kind: "loaded",
+      kind: "loaded_active",
       collaborator: input.collaborator,
-      candidates: input.candidates,
+      candidates: normalizedCandidates,
     };
   }
   if (input.loading) return { kind: "loading" };
   if (input.error) return { kind: "error" };
   if (!input.loaded) return { kind: "idle" };
-  return {
-    kind: "loaded",
-    collaborator: null,
-    candidates: input.candidates,
-  };
+  // Contradictory props (`collaborator === null` while `candidates` is non-empty)
+  // must fail safe into `error`, never `loaded_empty`.
+  if (input.candidates.length > 0) return { kind: "error" };
+  return { kind: "loaded_empty" };
 }
 
 export function resolveDraftStandbyPanelState(input: {
@@ -142,15 +218,14 @@ export function resolveDraftStandbyPanelState(input: {
       return { kind: "loading" };
     case "error":
       return { kind: "error" };
-    case "loaded": {
-      if (standby.collaborator) {
-        return {
-          kind: "active",
-          collaborator: standby.collaborator,
-          candidates: standby.candidates,
-          canSwitch: allowSwitch && standby.candidates.length > 1,
-        };
-      }
+    case "loaded_active":
+      return {
+        kind: "active",
+        collaborator: standby.collaborator,
+        candidates: standby.candidates,
+        canSwitch: allowSwitch && standby.candidates.length > 1,
+      };
+    case "loaded_empty": {
       switch (catalog.kind) {
         case "loading":
           return { kind: "loading" };
@@ -167,7 +242,8 @@ export function resolveDraftStandbyPanelState(input: {
           ) {
             return {
               kind: "manual_mention_only",
-              enabledCount: catalog.enabledCount,
+              manualOnlyOnlineCount: catalog.manualOnlyOnlineCount,
+              offlineCount: Math.max(0, catalog.registeredCount - catalog.onlineEnabledCount),
             };
           }
           return {

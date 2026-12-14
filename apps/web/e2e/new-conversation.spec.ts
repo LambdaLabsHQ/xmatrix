@@ -35,10 +35,11 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   await expect(composer.locator(".app-panel-header")).toBeVisible();
   const editor = composer.getByLabel("What should happen");
   await expect(editor).toBeFocused();
-  await expect(composer).toContainText("Write, or @agent…");
+  await expect(composer.getByTestId("composer-hint")).toBeVisible();
+  await expect(composer.getByTestId("composer-hint")).toContainText(/@ to summon an agent|\[\[ for pages|# for channels/);
   const newEditorBox = (await editor.boundingBox())!;
   await page.keyboard.type("hello");
-  await expect(composer).not.toContainText("Write, or @agent…");
+  await expect(composer.getByTestId("composer-hint")).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(composer).toBeHidden();
   const createdProse = page.locator(".app-message-timeline .rich-message").filter({ hasText: "hello" }).first();

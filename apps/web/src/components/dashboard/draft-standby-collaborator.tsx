@@ -239,9 +239,9 @@ function RegisteredNoAutoStandbySection({
   readonly onConnectAgent?: () => void;
 }) {
   const manualOnly = state.kind === "manual_mention_only";
-  const count = manualOnly ? state.enabledCount : state.registeredCount;
+  const count = manualOnly ? state.manualOnlyOnlineCount : state.registeredCount;
   const title = manualOnly
-    ? (locale === "zh" ? `已有 ${count} 位 AI（未开自动派工）` : `${count} AI ${count === 1 ? "agent" : "agents"} (manual dispatch)`)
+    ? (locale === "zh" ? `已有 ${count} 位在线 AI（未开自动派工）` : `${count} online AI ${count === 1 ? "agent" : "agents"} (manual dispatch)`)
     : (locale === "zh" ? `已有 ${count} 位 AI（当前暂不可用）` : `${count} AI ${count === 1 ? "agent" : "agents"} unavailable`);
   const description = manualOnly
     ? (locale === "zh"
@@ -345,34 +345,32 @@ function StandbySwitchErrorAlert({
 
 function StandbyActivePickerSlot({
   open,
-  canSwitch,
+  view,
   locale,
-  collaborator,
-  candidates,
-  className,
-  rowClassName,
+  variant,
   onSelect,
   onClose,
 }: {
   readonly open: boolean;
-  readonly canSwitch: boolean;
+  readonly view: Extract<DraftStandbyPanelState, { kind: "active" }>;
   readonly locale: OnboardingLocale;
-  readonly collaborator: SpaceStandbyCollaborator;
-  readonly candidates: readonly SpaceStandbyCollaborator[];
-  readonly className: string;
-  readonly rowClassName: string;
+  readonly variant: "rail" | "bar";
   readonly onSelect?: (candidate: SpaceStandbyCollaborator) => void;
   readonly onClose: () => void;
 }) {
-  if (!open || !canSwitch) return null;
+  if (!open || !view.canSwitch) return null;
   return (
     <StandbyCandidatePicker
       locale={locale}
-      collaborator={collaborator}
-      candidates={candidates}
+      collaborator={view.collaborator}
+      candidates={view.candidates}
       testId="draft-standby-picker"
-      className={className}
-      rowClassName={rowClassName}
+      className={variant === "bar" ? "mt-1 border-b border-border/45 pb-1.5" : "mt-1"}
+      rowClassName={
+        variant === "bar"
+          ? "-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors"
+          : "flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors"
+      }
       onSelect={(candidate) => {
         onSelect?.(candidate);
         onClose();
@@ -459,7 +457,7 @@ export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorP
       );
 
     case "active": {
-      const { collaborator, candidates, canSwitch } = view;
+      const { collaborator, canSwitch } = view;
       const meta = statusMeta(collaborator);
       return (
         <div data-testid="draft-standby-collaborator">
@@ -498,17 +496,7 @@ export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorP
             {switchError && <StandbySwitchErrorAlert locale={locale} className="mt-1 pl-7" />}
           </div>
 
-          <StandbyActivePickerSlot
-            open={pickerOpen}
-            canSwitch={canSwitch}
-            locale={locale}
-            collaborator={collaborator}
-            candidates={candidates}
-            className="mt-1"
-            rowClassName="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors"
-            onSelect={onSelectCollaborator}
-            onClose={() => setPickerOpen(false)}
-          />
+          <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="rail" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
         </div>
       );
     }
@@ -547,9 +535,9 @@ export function DraftStandbyCollaboratorBar(
     case "manual_mention_only":
     case "registered_unavailable": {
       const manualOnly = view.kind === "manual_mention_only";
-      const count = manualOnly ? view.enabledCount : view.registeredCount;
+      const count = manualOnly ? view.manualOnlyOnlineCount : view.registeredCount;
       const summary = manualOnly
-        ? (locale === "zh" ? `已有 ${count} 位 AI（关闭了自动分配）` : `${count} AI agents (auto-assign off)`)
+        ? (locale === "zh" ? `已有 ${count} 位在线 AI（关闭了自动分配）` : `${count} online AI ${count === 1 ? "agent" : "agents"} (auto-assign off)`)
         : (locale === "zh" ? `已有 ${count} 位 AI，当前暂不可用` : `${count} AI agents currently unavailable`);
       return (
         <div data-testid="draft-standby-bar" className={cn("relative", className)}>
@@ -618,7 +606,7 @@ export function DraftStandbyCollaboratorBar(
       );
 
     case "active": {
-      const { collaborator, candidates, canSwitch } = view;
+      const { collaborator, canSwitch } = view;
       return (
         <div data-testid="draft-standby-bar" className={cn("relative", className)}>
           <div className="flex items-center gap-2 py-1.5 text-[12px]">
@@ -648,17 +636,7 @@ export function DraftStandbyCollaboratorBar(
 
           {switchError && <StandbySwitchErrorAlert locale={locale} className="pb-1" />}
 
-          <StandbyActivePickerSlot
-            open={pickerOpen}
-            canSwitch={canSwitch}
-            locale={locale}
-            collaborator={collaborator}
-            candidates={candidates}
-            className="mt-1 border-b border-border/45 pb-1.5"
-            rowClassName="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors"
-            onSelect={onSelectCollaborator}
-            onClose={() => setPickerOpen(false)}
-          />
+          <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="bar" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
         </div>
       );
     }

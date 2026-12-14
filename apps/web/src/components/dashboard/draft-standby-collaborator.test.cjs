@@ -9,10 +9,13 @@ const {
   DraftStandbyCollaboratorSection,
 } = require("./draft-standby-collaborator.tsx");
 const {
+  buildStandbyQuerySnapshot,
+  parseStandbyCollaboratorResponse,
   resolveDraftStandbyPanelState,
   summarizeSpaceAgentRegistrations,
 } = require("./draft-standby-state.ts");
 const {
+  downgradeExpiredReadySnapshot,
   projectScopedStandbyState,
 } = require("./use-standby-collaborator.ts");
 
@@ -44,12 +47,12 @@ const EMPTY_CATALOG = {
   manualOnlyOnlineCount: 0,
 };
 
-const MANUAL_ONLY_CATALOG = {
+const MANUAL_ONLY_MIXED_CATALOG = {
   kind: "loaded",
   registeredCount: 3,
   enabledCount: 3,
-  onlineEnabledCount: 3,
-  manualOnlyOnlineCount: 3,
+  onlineEnabledCount: 1,
+  manualOnlyOnlineCount: 1,
 };
 
 const OFFLINE_REGISTERED_CATALOG = {
@@ -71,14 +74,55 @@ const baseProps = {
   onRetry: () => {},
 };
 
+test("parseStandbyCollaboratorResponse rejects empty objects and contradictory payloads", () => {
+  assert.deepEqual(parseStandbyCollaboratorResponse(null), { ok: false });
+  assert.deepEqual(parseStandbyCollaboratorResponse({}), { ok: false });
+  assert.deepEqual(parseStandbyCollaboratorResponse({ collaborator: null }), { ok: false });
+  assert.deepEqual(parseStandbyCollaboratorResponse({ candidates: [] }), { ok: false });
+  // Contradictory: collaborator is null while candidates is non-empty -> MUST fail as error, never empty.
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: null, candidates: [CODEX] }),
+    { ok: false },
+  );
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: { harness: "codex" }, candidates: [] }),
+    { ok: false },
+  );
+
+  // Valid proven empty
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: null, candidates: [] }),
+    { ok: true, kind: "empty" },
+  );
+
+  // Valid active
+  const active = parseStandbyCollaboratorResponse({ collaborator: CODEX, candidates: [CODEX, CLAUDE] });
+  assert.equal(active.ok, true);
+  assert.equal(active.kind, "active");
+  assert.equal(active.collaborator.agentName, "codex");
+  assert.equal(active.candidates.length, 2);
+
+  // Defensive guard at buildStandbyQuerySnapshot too
+  assert.deepEqual(
+    buildStandbyQuerySnapshot({
+      collaborator: null,
+      candidates: [CODEX],
+      loading: false,
+      error: false,
+      loaded: true,
+    }),
+    { kind: "error" },
+  );
+});
+
 test("resolveDraftStandbyPanelState satisfies all formal safety invariants across the entire finite state space", () => {
   const standbyCases = [
     { kind: "idle" },
     { kind: "loading" },
     { kind: "error" },
-    { kind: "loaded", collaborator: null, candidates: [] },
-    { kind: "loaded", collaborator: CODEX, candidates: [CODEX] },
-    { kind: "loaded", collaborator: CODEX, candidates: [CODEX, CLAUDE] },
+    { kind: "loaded_empty" },
+    { kind: "loaded_active", collaborator: CODEX, candidates: [CODEX] },
+    { kind: "loaded_active", collaborator: CODEX, candidates: [CODEX, CLAUDE] },
   ];
 
   const catalogCases = [
@@ -87,7 +131,7 @@ test("resolveDraftStandbyPanelState satisfies all formal safety invariants acros
     EMPTY_CATALOG,
     { kind: "loaded", registeredCount: 2, enabledCount: 0, onlineEnabledCount: 0, manualOnlyOnlineCount: 0 },
     OFFLINE_REGISTERED_CATALOG,
-    MANUAL_ONLY_CATALOG,
+    MANUAL_ONLY_MIXED_CATALOG,
     { kind: "loaded", registeredCount: 3, enabledCount: 3, onlineEnabledCount: 2, manualOnlyOnlineCount: 1 },
   ];
 
@@ -101,10 +145,8 @@ test("resolveDraftStandbyPanelState satisfies all formal safety invariants acros
         const result = resolveDraftStandbyPanelState({ standby, catalog, allowSwitch });
 
         // Invariant 1 (Soundness & Completeness of `unconnected`):
-        // `unconnected` is reachable IFF both standby and catalog loaded cleanly with 0 registered agents and 0 candidates.
         const shouldBeUnconnected =
-          standby.kind === "loaded"
-          && standby.collaborator === null
+          standby.kind === "loaded_empty"
           && catalog.kind === "loaded"
           && catalog.registeredCount === 0;
         assert.equal(
@@ -114,26 +156,29 @@ test("resolveDraftStandbyPanelState satisfies all formal safety invariants acros
         );
 
         // Invariant 2 (Active Precedence):
-        // Whenever Hub returns a live collaborator, UI always enters `active` regardless of catalog status.
-        if (standby.kind === "loaded" && standby.collaborator !== null) {
+        if (standby.kind === "loaded_active") {
           assert.equal(result.kind, "active");
           assert.equal(result.canSwitch, allowSwitch && standby.candidates.length > 1);
         }
 
         // Invariant 3 (No False Unconnected on Error or Pending):
-        if (standby.kind === "error" || (standby.kind === "loaded" && !standby.collaborator && catalog.kind === "error")) {
+        if (standby.kind === "error" || (standby.kind === "loaded_empty" && catalog.kind === "error")) {
           assert.equal(result.kind, "error");
         }
-        if (standby.kind === "loading" || (standby.kind === "loaded" && !standby.collaborator && catalog.kind === "loading")) {
+        if (standby.kind === "loading" || (standby.kind === "loaded_empty" && catalog.kind === "loading")) {
           assert.equal(result.kind, "loading");
         }
 
-        // Invariant 4 (Registered Space Never Shows Unconnected):
-        if (standby.kind === "loaded" && !standby.collaborator && catalog.kind === "loaded" && catalog.registeredCount > 0) {
+        // Invariant 4 (Registered Space Never Shows Unconnected & Exact Online Manual Count):
+        if (standby.kind === "loaded_empty" && catalog.kind === "loaded" && catalog.registeredCount > 0) {
           assert.ok(
             result.kind === "manual_mention_only" || result.kind === "registered_unavailable",
             `expected registered non-unconnected state, got ${result.kind}`,
           );
+          if (result.kind === "manual_mention_only") {
+            assert.equal(result.manualOnlyOnlineCount, catalog.manualOnlyOnlineCount);
+            assert.equal(result.offlineCount, catalog.registeredCount - catalog.onlineEnabledCount);
+          }
         }
       }
     }
@@ -168,21 +213,15 @@ test("summarizeSpaceAgentRegistrations distinguishes loading, error, zero, manua
       isError: false,
       registrations: [
         { state: "enabled", live: { machine: { online: true, autoAssign: false }, running: [] } },
-        { state: "enabled", live: { machine: { online: true, autoAssign: false }, running: [] } },
-        { state: "disabled", live: { machine: { online: false }, running: [] } },
+        { state: "enabled", live: { machine: { online: false }, running: [] } },
+        { state: "enabled", live: { machine: { online: false }, running: [] } },
       ],
     }),
-    {
-      kind: "loaded",
-      registeredCount: 3,
-      enabledCount: 2,
-      onlineEnabledCount: 2,
-      manualOnlyOnlineCount: 2,
-    },
+    MANUAL_ONLY_MIXED_CATALOG,
   );
 });
 
-test("projectScopedStandbyState synchronously drops stale collaborator on Space or draft scope switch", () => {
+test("projectScopedStandbyState synchronously drops stale collaborator and downgradeExpiredReadySnapshot updates both active and candidate rows", () => {
   const previous = {
     scopeKey: "space-a\u0000draft-1",
     collaborator: CODEX,
@@ -205,12 +244,18 @@ test("projectScopedStandbyState synchronously drops stale collaborator on Space 
   const nextDraft = projectScopedStandbyState(previous, "space-a\u0000draft-2", true);
   assert.equal(nextDraft.collaborator, null);
   assert.equal(nextDraft.loaded, false);
+
+  const downgraded = downgradeExpiredReadySnapshot(CODEX, [CODEX, CLAUDE]);
+  assert.equal(downgraded.collaborator?.standbyState, "online");
+  assert.equal(downgraded.candidates[0]?.standbyState, "online");
+  assert.equal(downgraded.candidates[1]?.standbyState, "warming");
 });
 
-test("DraftStandbyCollaboratorSection and Bar show retry state on load or catalog error, never connect-agent onboarding", () => {
+test("DraftStandbyCollaboratorSection and Bar show retry state on load, catalog, or contradictory payload error", () => {
   for (const props of [
     { ...baseProps, error: true, loaded: false },
     { ...baseProps, error: false, loaded: true, catalog: { kind: "error" } },
+    { ...baseProps, error: false, loaded: true, collaborator: null, candidates: [CODEX], catalog: EMPTY_CATALOG },
   ]) {
     const sectionHtml = renderToStaticMarkup(React.createElement(DraftStandbyCollaboratorSection, props));
     assert.match(sectionHtml, /draft-standby-error/);
@@ -225,27 +270,29 @@ test("DraftStandbyCollaboratorSection and Bar show retry state on load or catalo
   }
 });
 
-test("DraftStandbyCollaboratorSection and Bar never show unconnected onboarding when Space has registered agents", () => {
+test("DraftStandbyCollaboratorSection and Bar report exact online manual-only count and never misreport unconnected", () => {
   const manualSection = renderToStaticMarkup(
     React.createElement(DraftStandbyCollaboratorSection, {
       ...baseProps,
       loaded: true,
-      catalog: MANUAL_ONLY_CATALOG,
+      catalog: MANUAL_ONLY_MIXED_CATALOG,
     }),
   );
   assert.match(manualSection, /draft-standby-manual-only/);
+  assert.match(manualSection, /已有 1 位在线 AI/);
+  assert.doesNotMatch(manualSection, /已有 3 位/);
   assert.doesNotMatch(manualSection, /draft-standby-empty/);
-  assert.doesNotMatch(manualSection, /接入我的 Agent/);
 
   const manualBar = renderToStaticMarkup(
     React.createElement(DraftStandbyCollaboratorBar, {
       ...baseProps,
       loaded: true,
-      catalog: MANUAL_ONLY_CATALOG,
+      catalog: MANUAL_ONLY_MIXED_CATALOG,
     }),
   );
   assert.match(manualBar, /draft-standby-manual-only/);
-  assert.doesNotMatch(manualBar, /接入 Agent/);
+  assert.match(manualBar, /已有 1 位在线 AI/);
+  assert.doesNotMatch(manualBar, /已有 3 位/);
 
   const offlineSection = renderToStaticMarkup(
     React.createElement(DraftStandbyCollaboratorSection, {
@@ -256,7 +303,6 @@ test("DraftStandbyCollaboratorSection and Bar never show unconnected onboarding 
   );
   assert.match(offlineSection, /draft-standby-registered-unavailable/);
   assert.doesNotMatch(offlineSection, /draft-standby-empty/);
-  assert.doesNotMatch(offlineSection, /接入我的 Agent/);
 
   const offlineBar = renderToStaticMarkup(
     React.createElement(DraftStandbyCollaboratorBar, {
