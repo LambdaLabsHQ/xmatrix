@@ -468,6 +468,42 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   };
 }
 
+/**
+ * Resolves `hasOlderMessages` when a newer tail page merges into a held window.
+ *
+ * A sparse realtime/cache tail does not prove channel start, so either source's
+ * `hasOlderMessages` is preserved when there could be an unseen range. However,
+ * when the held window already proved channel start (`heldHasOlder === false`)
+ * with a contiguous position cursor strictly earlier than the incoming page AND
+ * overlaps the incoming page's boundary message (proving zero middle gap), a
+ * slower tail refresh (`incomingHasOlder: true`) must not flip `hasOlderMessages`
+ * back to `true` and trigger a redundant fetch before message #1.
+ */
+export function resolveAppliedChannelHasOlder(input: {
+  readonly heldMessages: readonly Pick<ChannelHistoryLike, "messageId">[];
+  readonly heldHasOlder: boolean | undefined;
+  readonly heldOlderCursor: HistoryPositionCursor | undefined;
+  readonly incomingMessages: readonly Pick<ChannelHistoryLike, "messageId" | "position" | "sequence">[];
+  readonly incomingHasOlder: boolean;
+  readonly incomingOlderCursor?: HistoryPositionCursor;
+  readonly sameContentRevision?: boolean;
+}): boolean {
+  if (input.heldHasOlder) return true;
+  if (!input.incomingHasOlder) return false;
+  if (input.sameContentRevision === false) return true;
+  const incomingCursor = input.incomingOlderCursor ?? earliestPositionCursor(input.incomingMessages);
+  if (
+    input.heldHasOlder === false
+    && input.heldOlderCursor
+    && incomingCursor?.beforeMessageId
+    && comparePositionCursors(input.heldOlderCursor, incomingCursor) < 0
+    && input.heldMessages.some((message) => message.messageId === incomingCursor.beforeMessageId)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function compactChannelHistoryWindow<T extends ChannelHistoryLike>(
   channelId: string,
   messages: T[],

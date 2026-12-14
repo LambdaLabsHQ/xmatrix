@@ -866,20 +866,24 @@ for (const { device, context } of VIEWPORT_TARGETS) {
     test("prewarmed switch into short folded channels (88, 91, 99, and 100 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
-        { id: "warm-cap-88", firstPageProse: 12, callCount: 88 },
-        { id: "warm-cap-91", firstPageProse: 9, callCount: 91 },
-        { id: "warm-cap-99", firstPageProse: 1, callCount: 99 },
-        { id: "warm-cap-100", firstPageProse: 0, callCount: 100 },
+        { id: "warm-cap-88", firstPageProse: 12, callCount: 88, tailDelayMs: 40, olderDelayMs: 350 },
+        { id: "warm-cap-91", firstPageProse: 9, callCount: 91, tailDelayMs: 40, olderDelayMs: 350 },
+        { id: "warm-cap-99", firstPageProse: 1, callCount: 99, tailDelayMs: 40, olderDelayMs: 350 },
+        { id: "warm-cap-99-mid-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 450, olderDelayMs: 200 },
+        { id: "warm-cap-99-late-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 900, olderDelayMs: 200 },
+        { id: "warm-cap-100", firstPageProse: 0, callCount: 100, tailDelayMs: 40, olderDelayMs: 350 },
       ]) {
+        const channelId = `channel-${scenario.id}`;
+        const channelName = `health-${scenario.callCount}`;
         const { totalCount, firstPage, remainingPage } = buildShortFoldScenarioPages(
           scenario.firstPageProse,
           scenario.callCount,
-          "channel-health",
+          channelId,
         );
         const healthChannel = {
           ...E2E_CHANNEL,
-          id: "channel-health",
-          name: "health",
+          id: channelId,
+          name: channelName,
           messageCount: totalCount,
           lastMessageSequence: totalCount,
           historyHeadSequence: totalCount,
@@ -902,7 +906,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await fixtureJson(page, `${scenario.id}-tails`, "**/api/xmatrix/channels/tails", {
           tails: [
             {
-              channelId: "channel-health",
+              channelId,
               messages: firstPage,
               hasMore: true,
               historyHeadSequence: totalCount,
@@ -919,19 +923,19 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         }, { method: "POST" });
         await fixtureRule(page, {
           id: `${scenario.id}-health-tail`,
-          pattern: "**/api/xmatrix/channels/channel-health/history**",
+          pattern: `**/api/xmatrix/channels/${channelId}/history**`,
           responder: {
             kind: "static",
-            delayMs: 40,
+            delayMs: scenario.tailDelayMs,
             json: { messages: firstPage, hasMore: true, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
           },
         });
         await fixtureRule(page, {
           id: `${scenario.id}-health-older`,
-          pattern: /\/api\/xmatrix\/channels\/channel-health\/history\?.*(?:beforePosition|beforeSequence)=/u,
+          pattern: new RegExp(`/api/xmatrix/channels/${channelId}/history\\?.*(?:beforePosition|beforeSequence)=`, "u"),
           responder: {
             kind: "static",
-            delayMs: 350,
+            delayMs: scenario.olderDelayMs,
             json: { messages: remainingPage, hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
           },
         });
@@ -941,18 +945,25 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           await conversationOpened(page);
           await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-tails`)).length).toBeGreaterThan(0);
           await page.evaluate(() => { (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples.length = 0; });
-          await page.locator('[data-channel-row-id="channel-health"]').click();
+          await page.locator(`[data-channel-row-id="${channelId}"]`).click();
         } else {
           await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
           const listPane = page.locator(".app-mobile-channel-list-pane");
           await expect(listPane).toBeVisible();
           await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-tails`)).length).toBeGreaterThan(0);
           await page.evaluate(() => { (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples.length = 0; });
-          await listPane.getByText("health", { exact: true }).first().tap();
+          await listPane.getByText(channelName, { exact: true }).first().tap();
         }
         await expect(page.locator('[id="message:prose-1"]')).toBeVisible();
         await expect(page.getByText(`${scenario.callCount} calls`)).toBeVisible();
         await conversationOpened(page);
+        if (scenario.tailDelayMs > scenario.olderDelayMs) {
+          // Wait past the slower tail refresh so any late `hasMore=true` merge
+          // has already completed before checking frames and request count.
+          await page.waitForTimeout(scenario.tailDelayMs - scenario.olderDelayMs + 250);
+          const olderReqs = await fixtureRequests(page, `${scenario.id}-health-older`);
+          expect(olderReqs.filter((url) => new URL(url, "http://e2e.test").searchParams.get("beforeMessageId") === "prose-1")).toEqual([]);
+        }
         await waitForStableFrames(page);
         const frames = await page.evaluate(
           () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,

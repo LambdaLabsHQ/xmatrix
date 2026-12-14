@@ -89,6 +89,7 @@ import {
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
   mergeChannelHistory,
+  resolveAppliedChannelHasOlder,
   resolveEffectivePresentedHead,
   type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
@@ -1112,11 +1113,21 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         current.filter((item) => !incomingIds.has(item.clientMessageId))
       );
     }
-    const heldCursor = historyBook.get(channelId)?.olderPositionCursor;
+    const held = historyBook.get(channelId);
+    const heldCursor = held?.olderPositionCursor;
     if (heldCursor && incoming.some((message) => isMessageBeforePositionCursor(message, heldCursor))) {
       olderHistoryPrefetcher.invalidateChannel(channelId);
     }
-    mergeAndRememberChannelHistory(channelId, incoming, nextHasOlderMessages || undefined, true);
+    const resolvedRemoteHasOlder = nextHasOlderMessages
+      ? resolveAppliedChannelHasOlder({
+          heldMessages: held?.messages ?? [],
+          heldHasOlder: held?.hasOlderMessages,
+          heldOlderCursor: heldCursor,
+          incomingMessages: incoming,
+          incomingHasOlder: true,
+        })
+      : undefined;
+    mergeAndRememberChannelHistory(channelId, incoming, resolvedRemoteHasOlder, true);
     if (user?.id && selectedChannelIdRef.current === channelId) {
       historyChannelIdRef.current = channelId;
       setLoadingHistory(false);
@@ -1161,16 +1172,21 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    sameContentRevision?: boolean,
   ) => {
     const held = historyBook.get(channelId);
     commitChannelHistory(
       channelId,
       mergeChannelHistory(channelId, held?.messages ?? [], messages),
-      // A sparse realtime/cache tail does not prove that this complete
-      // history page has reached the beginning of the channel. Preserve
-      // either source's older-page evidence so pagination can fill every
-      // unseen middle range.
-      Boolean(held?.hasOlderMessages) || nextHasOlderMessages,
+      resolveAppliedChannelHasOlder({
+        heldMessages: held?.messages ?? [],
+        heldHasOlder: held?.hasOlderMessages,
+        heldOlderCursor: held?.olderPositionCursor,
+        incomingMessages: messages,
+        incomingHasOlder: nextHasOlderMessages,
+        incomingOlderCursor: olderPositionCursor,
+        sameContentRevision,
+      }),
       true,
       olderPositionCursor,
     );

@@ -33,6 +33,7 @@ export interface ChannelHistoryReadContext {
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    sameContentRevision?: boolean,
   ) => void;
   replaceChannelHistoryWindow?: (
     channelId: string,
@@ -288,11 +289,16 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           // way resync with a full latest page.
           tailContiguity.forget(channelId);
         }
+        const heldRevisionBeforeTailRead = latestChannelContentRevision(channelId);
         const markFullTailRead = beginHistoryTailRead();
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
+        const sameContentRevision =
+          heldRevisionBeforeTailRead === undefined
+          || onlinePage.contentRevision === undefined
+          || onlinePage.contentRevision === heldRevisionBeforeTailRead;
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,
@@ -306,6 +312,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            sameContentRevision,
           );
         }
         productTailCacheGapRef.current.delete(channelId);
