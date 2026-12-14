@@ -12,7 +12,7 @@ import {
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
 import { scanMoonBitFormalHygiene } from "./check-formal-verification-hygiene.mjs";
-import { generateMutantsForSource, selectStratifiedMutants } from "./formal-mutation-coverage.mjs";
+import { classifyMutationProof, generateMutantsForSource, selectStratifiedMutants } from "./formal-mutation-coverage.mjs";
 import {
   aggregateV8CoverageDir,
   computeFileLineCoverage,
@@ -23,6 +23,20 @@ import {
 } from "./dual-coverage.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("mutation evidence distinguishes solver unknown, counterexample, timeout and tool failure", () => {
+  const evidence = (result, summary = { unknown: 1 }, attempts = [{ prover: "Z3", result }]) => ({
+    summary, failures: [{ goal: "task_checkbox_replacement'vc", result, attempts }],
+  });
+  const undecided = "Unknown\n(unknown)";
+  assert.deepEqual(classifyMutationProof(evidence(undecided)), { status: "inconclusive", reason: "unknown" });
+  assert.equal(classifyMutationProof(evidence("Unknown\n(sat)")).status, "killed");
+  assert.deepEqual(classifyMutationProof(evidence("Timeout", { timeout: 1 }), "task_checkbox_replacement"),
+    { status: "inconclusive", targetVcTimeout: true });
+  assert.equal(classifyMutationProof(evidence(undecided, { unknown: 1 }, [])).status, "tool_error");
+  assert.equal(classifyMutationProof(evidence(undecided, { unknown: 1, oom: 1 })).status, "tool_error");
+  assert.equal(classifyMutationProof(evidence("unrecognized")).status, "tool_error");
+});
 
 test("checkPreconditionVacuity detects UNSAT contradictory proof_require via Z3", () => {
   const syntheticPkg = {
