@@ -96,15 +96,21 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         app.warm_up_session(cwd.as_deref(), prewarm_inference).await;
         *STANDBY_ACP_SESSION.lock_unpoisoned() = Some(app);
     } else if env_flag("XMATRIX_CLAUDE_PRINT") {
-        // Started as a launch without a model of its own would start it; a
-        // launch that asks for anything else starts its own.
+        let standby_model = xmatrix_cli_core::run_env::var("XMATRIX_STANDBY_CLAUDE_MODEL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let standby_effort = xmatrix_cli_core::run_env::var("XMATRIX_STANDBY_CLAUDE_EFFORT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         let launch = crate::runtime_claude_stream_io::ClaudeStreamLaunch {
             cmd,
             cmd_args,
             cwd: cwd.as_deref(),
             resume_id: None,
-            model: None,
-            effort: None,
+            model: standby_model.as_deref(),
+            effort: standby_effort.as_deref(),
         };
         let mut child = crate::runtime_claude_stream_io::spawn_claude_stream_child(&launch)?;
         child.initialize_ahead().await;

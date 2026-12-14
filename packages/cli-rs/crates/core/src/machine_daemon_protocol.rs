@@ -1234,6 +1234,8 @@ pub const MACHINE_WARM_STANDBY_CAPABILITY: &str = "machine_warm_standby_v1";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStandbySlotSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
     pub harness: String,
     pub agent_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
