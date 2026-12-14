@@ -158,6 +158,17 @@ retryable code `service_restarting`. Everything else is a real rejection.
 - The Machine Daemon's first registration waits out transient failures in
   credential enrollment, the socket connect and the handshake within its
   60-second ready budget instead of failing; a refusal still fails it at once.
+- Enrollment lets the local brokers start. The selected profile stays
+  `starting` until the Hub confirms a socket with a positive connection epoch.
+  A stop or restart interrupts pending enrollment and retires its dial. Each
+  admitted connection replays outstanding results. The first live connection
+  starts the periodic Agent inventory task once, so a slow handshake cannot
+  lose the first report or multiply probes after a reconnect.
+- After an interactive login that starts or reloads the daemon, and after a
+  signed-in `xmatrix setup daemon`, the CLI checks that profile through local
+  daemon control for up to 12 seconds. An unconfirmed connection prints a
+  next step and leaves the saved login and startup entry intact. The Desktop
+  seed installation and its JSON response are unchanged.
 - A session refresh that met an outage is reported as transient and says the
   session was kept; only the Hub's refusal reads `Session refresh failed`.
 

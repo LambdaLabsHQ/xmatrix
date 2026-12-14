@@ -1099,7 +1099,7 @@ async fn run_profile_runtime(
         profile_manager.set_runtime_state(
             &context.id,
             ProfileRuntimeLifecycleState::Starting,
-            None,
+            Some("Opening a daemon session with the Hub".into()),
         )?;
         let session_source_before = saved_daemon_session_source(&context.hub_origin).await;
         let connected = if update_authority {
@@ -2193,21 +2193,25 @@ async fn run_daemon_connection(
     if let Some(activation) = activation.clone() {
         relay.set_activation(activation);
     }
-    let daemon = register_long_lived_machine_daemon(&mut relay).await?;
-    println!(
-        "{} xMatrix daemon online as {} ({})",
-        "✓".green().bold(),
-        daemon.name,
-        daemon.id.dimmed()
-    );
-    println!("  host: {}", host_id);
-    if let Some(profile) = config::active_profile_context() {
-        profile_manager.set_runtime_state(
-            &profile.id,
-            ProfileRuntimeLifecycleState::Ready,
-            None,
-        )?;
+    let starting = |detail: &str| -> error::Result<()> {
+        if let Some(profile) = config::active_profile_context() {
+            profile_manager.set_runtime_state(
+                &profile.id,
+                ProfileRuntimeLifecycleState::Starting,
+                Some(detail.into()),
+            )?;
+        }
+        Ok(())
+    };
+    starting("Checking the Machine name and requesting enrollment")?;
+    // A profile restart must interrupt even the very first enrollment. The
+    // client owns the pending dial and cmd_daemon_connected ends the session.
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(ProfileRuntimeExit::LocalShutdown),
+        registered = register_long_lived_machine_daemon(&mut relay) => { registered?; }
     }
+    starting("Machine enrolled. Waiting for the Hub to confirm the connection")?;
     let _sleep_guard = MacosSleepGuard::acquire("xMatrix daemon");
 
     let mut event_rx = relay.event_rx.take().unwrap();
@@ -2215,17 +2219,6 @@ async fn run_daemon_connection(
     let command_results =
         DaemonCommandResults::new(config::profile_state_dir().join("daemon-command-results"));
     remove_retired_command_effect_journal();
-    match replay_unconfirmed_command_results(&command_results, &relay) {
-        Ok(count) if count > 0 => println!(
-            "{} replayed {count} unconfirmed daemon command result(s)",
-            "✓".green().bold()
-        ),
-        Ok(_) => {}
-        Err(error) => eprintln!(
-            "{} failed to replay unconfirmed daemon command results: {error}",
-            "⚠".yellow().bold()
-        ),
-    }
     crate::runtime_machine_network::configure(hub_url.to_string());
     let run_registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::new()));
     let handoff_p2p = runtime_handoff_p2p::HandoffTransferServer::new();
@@ -2322,17 +2315,10 @@ async fn run_daemon_connection(
         );
     }
     let run_report_maintenance_active = Arc::new(AtomicBool::new(false));
-    let _inventory_report = runtime_daemon_harness_inventory::spawn_inventory_report(relay.clone());
-    // Historical run recovery is best-effort maintenance. A large run-log
-    // backlog must not delay the ready receipt used by daemon update handoff
-    // or prevent the daemon from entering its command event loop.
-    spawn_daemon_run_report_maintenance(
-        run_registry.clone(),
-        relay.clone(),
-        auth_broker.clone(),
-        request_broker.clone(),
-        run_report_maintenance_active.clone(),
-    );
+    // A probe completed after the connect frame was sent but before the
+    // handshake was acknowledged would be cached until the next reconnect.
+    // Start one periodic task on the first live connection.
+    let mut inventory_report = None;
     let mut control_offline_since: Option<tokio::time::Instant> = None;
     let exit = loop {
         tokio::select! {
@@ -2692,17 +2678,20 @@ async fn run_daemon_connection(
                             persist_daemon_ready_state(profile_manager)?;
                         }
                     }
-                    MachineDaemonConnectionEvent::Reconnected { daemon: agent } => {
+                    MachineDaemonConnectionEvent::Connected { daemon, epoch } => {
+                        // Broker startup may have outlived the first socket.
+                        if relay.connection_epoch() != Some(epoch) {
+                            continue;
+                        }
                         control_offline_since = None;
-                        // On the diagnostic stream, beside the disconnect it
-                        // ends: the two are read together and only this
-                        // stream carries times.
                         eprintln!(
-                            "{} daemon reconnected as {} ({})",
+                            "{} xMatrix daemon online as {} ({})",
                             "✓".green().bold(),
-                            agent.name,
-                            agent.id.dimmed()
+                            daemon.name,
+                            daemon.id.dimmed()
                         );
+                        inventory_report.get_or_insert_with(||
+                            runtime_daemon_harness_inventory::spawn_inventory_report(relay.clone()));
                         if let Some(profile) = config::active_profile_context() {
                             profile_manager.set_runtime_state(
                                 &profile.id,

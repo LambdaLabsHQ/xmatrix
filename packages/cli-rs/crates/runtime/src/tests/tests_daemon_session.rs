@@ -2427,6 +2427,54 @@ async fn the_offline_deadline_runs_only_while_the_control_connection_is_down() {
     assert_eq!(lost.elapsed(), CONTROL_OFFLINE_RUNTIME_RESTART);
 }
 
+// A restart used to wait forever inside the initial registration retry loop.
+// Exercise the real profile and its status endpoint while the name check stalls.
+#[tokio::test]
+async fn a_stalled_first_enrollment_can_be_diagnosed_and_stopped() {
+    use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let root = TempDir::new("daemon-first-enrollment");
+    let installation = InstallationRoot::new(root.to_path_buf());
+    let profiles = ProfileStore::new(installation.clone());
+    let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", hub.local_addr().unwrap());
+    let registry = profiles.load_or_bootstrap().unwrap();
+    let registry = profiles.create(registry.revision, "offline", &url, true).unwrap();
+    let profile = profiles.context_for_selector(&registry, "offline", false).unwrap();
+    profiles.prepare_context_state_root(&profile).unwrap();
+    let manager = ProfileManager::load(installation.clone()).unwrap();
+    let (_server, _commands) = DaemonHostControlServer::spawn(manager.clone()).await.unwrap();
+    manager.set_runtime_state(&registry.default_profile_id, ProfileRuntimeLifecycleState::Ready, None).unwrap();
+    let (stop, mut shutdown) = tokio::sync::watch::channel(false);
+    let mut session = daemon_test_session("fixture");
+    session.hub_url = url.clone();
+    let state = Arc::new(tokio::sync::RwLock::new(DaemonSessionValue {
+        session, source: None, generation: 0,
+        saved_session_reload_gate: Arc::new(AsyncMutex::new(())),
+    }));
+    let runtime = config::scope_profile_context(profile.clone(), run_daemon_connection(
+        &url, None, None, None, &manager, false, &mut shutdown, Some(state),
+    ));
+    tokio::pin!(runtime);
+    let check = async {
+        let (mut stream, _) = hub.accept().await.unwrap();
+        let request = read_daemon_local_http_request(&mut stream).await.unwrap();
+        assert!(request.path.ends_with("/name"));
+        let advice = xmatrix_cli_account::pending_connection_advice(&installation, &profile)
+            .await.expect("a ready sibling must not hide an offline profile");
+        assert!(advice.contains("daemon profile-status") && advice.contains("daemon restart-profile"));
+        stop.send(true).unwrap();
+        stream
+    };
+    let _held = tokio::select! {
+        result = &mut runtime => panic!("startup ended before shutdown: {result:?}"),
+        stream = tokio::time::timeout(Duration::from_secs(18), check) => stream.unwrap(),
+    };
+    let exit = tokio::time::timeout(Duration::from_secs(2), runtime)
+        .await.expect("restart interrupts enrollment").unwrap();
+    assert_eq!(exit, ProfileRuntimeExit::LocalShutdown);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_rebuilt_runtime_does_not_wait_forever_for_its_session_exchange() {
     use tokio::io::AsyncReadExt;
