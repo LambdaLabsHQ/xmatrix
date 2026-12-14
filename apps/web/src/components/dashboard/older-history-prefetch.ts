@@ -361,5 +361,7 @@ export function createOlderHistoryPrefetcher(
     invalidateAll,
     hasReady: (channelId: string, cursor: HistoryPositionCursor, contentRevision: number): boolean =>
       Boolean(takeReadyOlderPage(readyByChannel.get(channelId), cursor, contentRevision, now(), ttlMs)),
+    hasInFlight: (channelId: string, cursor: HistoryPositionCursor, contentRevision: number): boolean =>
+      inFlight.has(`${channelId}\0${contentRevision}\0${olderHistoryCursorKey(cursor)}`),
   };
 }

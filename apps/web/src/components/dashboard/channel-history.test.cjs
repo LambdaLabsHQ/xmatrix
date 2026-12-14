@@ -13,6 +13,7 @@ const {
   historyPageProvesSequenceHead,
   laterPositionCursor,
   mergeChannelHistory,
+  resolveAppliedChannelHasOlder,
   resolveEffectivePresentedHead,
   resolveIncrementalCatchUpWatermark,
   sortChannelHistory,
@@ -457,4 +458,79 @@ test("mergeChannelHistory preserves held attachments when an edit response omits
     attachments: [],
   }]);
   assert.deepEqual(afterRecall.attachments, []);
+});
+
+test("resolveAppliedChannelHasOlder keeps channel-start proven when a slower overlapping tail page arrives, while preserving sparse gap filling", () => {
+  const makeMsg = (id, seq) => ({ messageId: id, sequence: seq, sentAt: "2026-12-14T20:00:00.000Z" });
+  const fullWindow = [
+    ...Array.from({ length: 13 }, (_, idx) => makeMsg(`prose-${idx + 1}`, idx + 1)),
+    ...Array.from({ length: 99 }, (_, idx) => makeMsg(`call-${idx + 1}`, idx + 14)),
+  ];
+  const lateTail = [makeMsg("prose-13", 13), ...Array.from({ length: 99 }, (_, idx) => makeMsg(`call-${idx + 1}`, idx + 14))];
+  const fullCursor = earliestPositionCursor(fullWindow);
+  const tailCursor = earliestPositionCursor(lateTail);
+
+  // Late tail page arriving after older-page fetch already reached channel start (prose-1):
+  // held window starts strictly earlier and overlaps prose-13, so hasOlderMessages stays false.
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: false,
+    heldOlderCursor: fullCursor,
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+  }), false);
+
+  // Even when a new message arrived after prewarm so the tail shifted forward by 1 (call-1..call-100),
+  // held window still starts strictly earlier and overlaps call-1.
+  const shiftedTail = Array.from({ length: 100 }, (_, idx) => makeMsg(`call-${idx + 1}`, idx + 14));
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: false,
+    heldOlderCursor: fullCursor,
+    incomingMessages: shiftedTail,
+    incomingHasOlder: true,
+  }), false);
+
+  // Sparse realtime WS tail has no olderPositionCursor: must keep incoming hasMore=true.
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: [makeMsg("call-99", 112)],
+    heldHasOlder: false,
+    heldOlderCursor: undefined,
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+  }), true);
+
+  // Sparse cache with a real middle gap (no overlap on incoming boundary prose-13): must keep true.
+  const gappedHeld = Array.from({ length: 5 }, (_, idx) => makeMsg(`prose-${idx + 1}`, idx + 1));
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: gappedHeld,
+    heldHasOlder: false,
+    heldOlderCursor: earliestPositionCursor(gappedHeld),
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+  }), true);
+
+  // Content revision changed: must re-verify history integrity even when IDs overlap.
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: false,
+    heldOlderCursor: fullCursor,
+    incomingMessages: lateTail,
+    incomingHasOlder: true,
+    incomingOlderCursor: tailCursor,
+    sameContentRevision: false,
+  }), true);
+
+  // Held window still has older pages: stays true.
+  assert.equal(resolveAppliedChannelHasOlder({
+    heldMessages: fullWindow,
+    heldHasOlder: true,
+    heldOlderCursor: fullCursor,
+    incomingMessages: lateTail,
+    incomingHasOlder: false,
+    incomingOlderCursor: tailCursor,
+  }), true);
 });
