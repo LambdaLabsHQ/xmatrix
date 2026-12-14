@@ -338,12 +338,12 @@ function collectOwnedNornCards(timeline: readonly TimelineItem[]): {
 }
 
 /** Whether a message is a standalone connector call that can collapse into a consecutive call group. */
-function isFoldableConnectorCall(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
+function isFoldableConnectorCall(item: TimelineItem, commandsWithFix?: ReadonlySet<string>): boolean {
   if (item.senderKind === "app" || item.recalledAt || item.editedAt || item.isEvent || item.writing) return false;
   if (item.sendStatus === "unconfirmed" || item.sendStatus === "failed") return false;
   if (item.attachments?.length || (item.threadReplyCount && item.threadReplyCount > 0)) return false;
   if (item.provenance || item.linkOrigin || item.reservedSystemAgent) return false;
-  if (item.messageId && commandsWithFix.has(item.messageId)) return false;
+  if (item.messageId && commandsWithFix?.has(item.messageId)) return false;
   const invocation = parseConnectorInvocation(item.body);
   if (!invocation) return false;
   return item.body.slice(invocation.end).trim().length === 0
@@ -368,6 +368,18 @@ function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
     connectorCalls: items,
     connectorResults: undefined,
   };
+}
+
+/** Whether a visible timeline row is purely folded/foldable machine activity
+ *  (a connector-call fold group, a standalone foldable connector call, or a bare
+ *  PR slip) rather than prose, attachments, threaded discussion, or a fix card. */
+export function isFoldOnlyTimelineRow(row: TimelineItem): boolean {
+  if (row.connectorCalls?.length) return true;
+  if (timelineItemPullRequest(row)) return true;
+  if (row.connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0)) {
+    return false;
+  }
+  return isFoldableConnectorCall(row);
 }
 
 /** Whether a connector call is a runtime-recorded read-only call (Proof Term, not prose). */
