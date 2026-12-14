@@ -49,7 +49,7 @@ import { sameValue,shareByKey } from "../../lib/same-value";
 import { channelTitle } from "./channel-links";
 import { channelWaitingMessageId } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
-import { buildConversationRows, timelineItemActivity, timelineItemPullRequest } from "./conversation-activity-rows";
+import { buildConversationRows, isFoldOnlyTimelineRow, timelineItemActivity } from "./conversation-activity-rows";
 import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
 import {
   buildBoundEditOptions,
@@ -1329,7 +1329,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     && hasOlderMessages
     && !olderLoadFailed
     && rows.length > 0
-    && rows.every((row) => Boolean(row.connectorCalls?.length || timelineItemPullRequest(row)))
+    && rows.every(isFoldOnlyTimelineRow)
     && !(openingFoldFillExhaustedChannelId === channel?.id && !olderLoading);
   const revealTimelineContent = hasTimelineContent && !foldOnlyOpeningWindow;
   const showOpeningSkeleton = loading || foldOnlyOpeningWindow;
