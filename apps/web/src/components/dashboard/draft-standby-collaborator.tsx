@@ -112,6 +112,16 @@ function StandbyCandidatePicker({
   );
 }
 
+interface DraftStandbyCollaboratorProps {
+  readonly locale: OnboardingLocale;
+  readonly collaborator: SpaceStandbyCollaborator | null;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly loading: boolean;
+  readonly switching: boolean;
+  readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onConnectAgent?: () => void;
+}
+
 /**
  * Live standby AI collaborator row + switcher rendered inside `DraftFlowDetailsDrawer`
  * right below the human author, so every new Flow opens with a real AI waiting.
@@ -124,15 +134,7 @@ export function DraftStandbyCollaboratorSection({
   switching,
   onSelectCollaborator,
   onConnectAgent,
-}: {
-  readonly locale: OnboardingLocale;
-  readonly collaborator: SpaceStandbyCollaborator | null;
-  readonly candidates: readonly SpaceStandbyCollaborator[];
-  readonly loading: boolean;
-  readonly switching: boolean;
-  readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
-  readonly onConnectAgent?: () => void;
-}) {
+}: DraftStandbyCollaboratorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const canSwitch = Boolean(onSelectCollaborator && candidates.length > 1);
 
@@ -260,14 +262,7 @@ export function DraftStandbyCollaboratorBar({
   onSelectCollaborator,
   onConnectAgent,
   className,
-}: {
-  readonly locale: OnboardingLocale;
-  readonly collaborator: SpaceStandbyCollaborator | null;
-  readonly candidates: readonly SpaceStandbyCollaborator[];
-  readonly loading: boolean;
-  readonly switching: boolean;
-  readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
-  readonly onConnectAgent?: () => void;
+}: DraftStandbyCollaboratorProps & {
   readonly className?: string;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
