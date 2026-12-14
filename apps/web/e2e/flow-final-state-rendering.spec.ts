@@ -503,7 +503,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         email: "",
       };
       const connectorCallAt = (n: number) => ({
-        ...message(`call-${n}`, n, `@cloudflare:query_database:62f1e0f5/agent-router SELECT ${n}`),
+        ...message(`call-${n}`, n, `@cloudflare:query_database:acct-123/demo-db SELECT ${n}`),
         from: agentFrom,
         position: String(n).padStart(6, "0"),
       });

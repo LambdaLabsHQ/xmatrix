@@ -31,7 +31,7 @@ test("selectFoldAwareHistoryRows scans past trailing connector calls while keepi
   const connectorRowsNewestFirst = [
     ...Array.from({ length: 20 }, (_, i) => ({
       id: `call-${20 - i}`,
-      body: "@cloudflare:query_database:62f1e0f5/agent-router SELECT 1",
+      body: "@cloudflare:query_database:acct-123/demo-db SELECT 1",
       from: agent,
     })),
     ...Array.from({ length: 15 }, (_, i) => ({

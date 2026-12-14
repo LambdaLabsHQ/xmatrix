@@ -23,7 +23,7 @@ const prose = (id) => ({
 
 const connectorCall = (id, instanceId = "ins-1") => ({
   messageId: id,
-  body: "@cloudflare:query_database:62f1e0f5/agent-router SELECT 1",
+  body: "@cloudflare:query_database:acct-123/demo-db SELECT 1",
   from: agentSender(instanceId),
 });
 
@@ -43,9 +43,9 @@ const prFact = (id) => ({
     [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: {
       version: 1,
       event: "ci_passed",
-      repository: "LambdaLabsHQ/agent-router",
+      repository: "acme/service",
       number: 402,
-      url: "https://github.com/LambdaLabsHQ/agent-router/pull/402",
+      url: "https://github.com/acme/service/pull/402",
     },
   },
 });
@@ -66,7 +66,7 @@ test("selectFoldAwareHistoryWindow keeps ordinary prose Channels at exact target
 });
 
 test("selectFoldAwareHistoryWindow expands past dense connector calls and PR facts to fill the viewport in one scan", () => {
-  // Mirrors # 线上健康 · health · Agent Router 与 xMatrix AI:
+  // Mirrors a connector-heavy health channel:
   // older prose blocks followed by 17 connector calls, PR status facts, and 20 trailing connector calls.
   const ordered = [
     ...Array.from({ length: 12 }, (_, idx) => prose(`older-${idx + 1}`)),
