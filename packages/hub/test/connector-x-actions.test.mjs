@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { X_ACTIONS } from "../src/connectors/actions/x.ts";
+import { ConnectorRemedy } from "../src/connectors/http.ts";
 
 const company = { id: "101", username: "company", generation: "company-grant-1" };
 const personal = { id: "202", username: "personal", generation: "personal-grant-1" };
@@ -8,15 +9,17 @@ const personal = { id: "202", username: "personal", generation: "personal-grant-
 function fixture(response = { data: { id: "303", text: "Posted" } }) {
   const calls = [], events = [];
   let connected = [{ ...company }, { ...personal }];
+  let retired = [];
   const context = { credentials: { neverExpose: "provider-secret" }, authorizeWrite: async () => { events.push("authorize"); }, x: {
     accounts: async () => { events.push("accounts"); return connected; },
+    retiredAccounts: async () => { events.push("retiredAccounts"); return retired; },
     request: async (account, method, path, body) => {
       events.push("request"); calls.push({ account, method, path, body });
       if (response instanceof Error) throw response;
       return response;
     },
   } };
-  return { context, calls, events, connect: values => { connected = values; } };
+  return { context, calls, events, connect: values => { connected = values; }, retire: values => { retired = values; } };
 }
 
 function parse(action, target, text = "") {
@@ -261,4 +264,62 @@ test("X edit_post sends edit_options.previous_post_id and delete_post sends DELE
 
   const unconfirmed = fixture({ data: { deleted: false } });
   await assert.rejects(X_ACTIONS.delete_post.execute(unconfirmed.context, parse("delete_post", "202/505")), /did not confirm post deletion/u);
+});
+
+test("X actions surface retired OAuth 2.0 accounts and empty-account remedies instead of misleading selector errors", async () => {
+  const f = fixture();
+  f.connect([]);
+  f.retire([{ id: "2673673434", username: "Danniel_hu" }, { id: "2099857942833229824", username: "xMatrix_hq" }]);
+
+  const listedRetiredOnly = await X_ACTIONS.accounts.execute(f.context, parse("accounts", "*"));
+  assert.match(listedRetiredOnly.summary, /no active OAuth 1\.0a X accounts/u);
+  assert.match(listedRetiredOnly.summary, /@Danniel_hu \(2673673434\)/u);
+  assert.match(listedRetiredOnly.summary, /@xMatrix_hq \(2099857942833229824\)/u);
+  assert.match(listedRetiredOnly.summary, /OAuth 1\.0a keys in Apps → X/u);
+
+  for (const target of ["@Danniel_hu", "@danniel_hu", "2673673434"]) {
+    await assert.rejects(
+      X_ACTIONS.timeline.execute(f.context, parse("timeline", target)),
+      (err) => err instanceof ConnectorRemedy
+        && err.status === 401
+        && err.fix?.kind === "reconnect"
+        && /retired OAuth 2\.0/u.test(err.message)
+        && /OAuth 1\.0a keys in Apps → X/u.test(err.message)
+        && !err.message.includes("Danniel_hu")
+        && !err.message.includes("2673673434"),
+    );
+  }
+
+  await assert.rejects(
+    X_ACTIONS.timeline.execute(f.context, parse("timeline", "@someone_else")),
+    (err) => err instanceof ConnectorRemedy
+      && err.status === 401
+      && err.fix?.kind === "reconnect"
+      && /Your X accounts used retired OAuth 2\.0/u.test(err.message),
+  );
+
+  f.connect([company]);
+  const listedMixed = await X_ACTIONS.accounts.execute(f.context, parse("accounts", "*"));
+  assert.match(listedMixed.summary, /Your connected X accounts:\n@company \(101\)/u);
+  assert.match(listedMixed.summary, /Retired OAuth 2\.0 X accounts[\s\S]*@Danniel_hu \(2673673434\)/u);
+
+  await assert.rejects(
+    X_ACTIONS.timeline.execute(f.context, parse("timeline", "@Danniel_hu")),
+    (err) => err instanceof ConnectorRemedy && err.status === 401 && err.fix?.kind === "reconnect",
+  );
+  await assert.rejects(
+    X_ACTIONS.timeline.execute(f.context, parse("timeline", "@other")),
+    (err) => !(err instanceof ConnectorRemedy) && err.status === 409 && /Select exactly one/u.test(err.message),
+  );
+
+  f.connect([]);
+  f.retire([]);
+  await assert.rejects(
+    X_ACTIONS.timeline.execute(f.context, parse("timeline", "@Danniel_hu")),
+    (err) => err instanceof ConnectorRemedy
+      && err.status === 409
+      && err.fix?.kind === "reconnect"
+      && /You have no connected X accounts/u.test(err.message),
+  );
+  assert.equal(f.calls.length, 0);
 });
