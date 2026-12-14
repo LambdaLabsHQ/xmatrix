@@ -303,12 +303,12 @@ test("projectMemoryCursorTrail deduplicates editing trail entries already embedd
 });
 
 test("projectMemoryCursorTrail keeps older unloaded editing trail entries off the paginated tail and attaches them once their turn loads", () => {
-  const pageId = "edbde89a-9879-56c6-9b77-582219933637";
+  const pageId = "44444444-4444-4444-8444-444444444444";
   const trailEntries = [
     makeEntry({
       pageId,
-      pageTitle: "Agent Router 与 xMatrix AI",
-      blockId: "现状",
+      pageTitle: "Service Health",
+      blockId: "status",
       actorId: "ch:8",
       verb: "editing",
       scope: "section",
@@ -316,8 +316,8 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
     }),
     makeEntry({
       pageId,
-      pageTitle: "Agent Router 与 xMatrix AI",
-      blockId: "待决定",
+      pageTitle: "Service Health",
+      blockId: "decisions",
       actorId: "ch:8",
       verb: "editing",
       scope: "section",
@@ -325,8 +325,8 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
     }),
     makeEntry({
       pageId,
-      pageTitle: "Agent Router 与 xMatrix AI",
-      blockId: "线上健康",
+      pageTitle: "Service Health",
+      blockId: "health",
       actorId: "ch:12",
       verb: "editing",
       scope: "section",
@@ -355,7 +355,7 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
       id: "m-623",
       sentAt: "2026-12-14T17:05:06.000Z",
       editedAt: "2026-12-14T17:07:15.000Z",
-      body: `Resolved and updated page:${pageId}#线上健康`,
+      body: `Resolved and updated page:${pageId}#health`,
       isAgent: true,
       senderInstanceId: "ch:12",
       canOwnMemory: true,
@@ -367,16 +367,16 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
     liveMemoryCursors: [],
     messages: tailWindow,
     hasOlderMessages: true,
-    embeddedSectionKeys: new Set([`${pageId}#线上健康`]),
+    embeddedSectionKeys: new Set([`${pageId}#health`]),
   });
 
   // Historical edits from 16:07–16:08 must NOT attach to activity:pr-414 or m-588 while older history is unloaded,
   // and must still mark trailCoveredPageIds so legacy page_links fallback does not resurrect them onto the tail.
   assert.equal(tailProjection.slicesByMessageId.size, 0);
   assert.equal(tailProjection.trailCoveredPageIds.has(pageId), true);
-  assert.equal(tailProjection.updatedTargetKeys.has(`${pageId}#线上健康`), true);
+  assert.equal(tailProjection.updatedTargetKeys.has(`${pageId}#health`), true);
 
-  // Once the older page containing ch:8's turn loads, 现状 and 待决定 attach directly to m-450 (zero teleport from m-588).
+  // Once the older page containing ch:8's turn loads, status and decisions attach directly to m-450 (zero teleport from m-588).
   const expandedProjection = projectMemoryCursorTrail({
     trailEntries,
     liveMemoryCursors: [],
@@ -393,12 +393,12 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
       ...tailWindow,
     ],
     hasOlderMessages: true,
-    embeddedSectionKeys: new Set([`${pageId}#线上健康`]),
+    embeddedSectionKeys: new Set([`${pageId}#health`]),
   });
 
   assert.deepEqual(
     (expandedProjection.slicesByMessageId.get("m-450") ?? []).map((item) => item.blockId),
-    ["现状", "待决定"],
+    ["status", "decisions"],
   );
   assert.equal(expandedProjection.slicesByMessageId.has("activity:pr-414"), false);
   assert.equal(expandedProjection.slicesByMessageId.has("m-588"), false);

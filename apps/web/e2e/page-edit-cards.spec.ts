@@ -876,33 +876,33 @@ test("Flow hides all read cursor-trail receipts, Jev auto-links, and unedited se
 test("paginated Flow keeps older Memory trail edits off the tail window and keeps untouched section cards out of unrelated latest-page diffs", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const multiSectionBefore = [
-    "# Agent Router 与 xMatrix AI",
+    "# Service Health Playbook",
     "",
-    "## 现状",
-    "旧状态说明。",
+    "## Status",
+    "Previous status summary.",
     "",
-    "## 待决定",
-    "待决事项。",
+    "## Decisions",
+    "Pending decisions.",
     "",
-    "## 线上健康",
-    "线上健康全部通过。",
+    "## Health",
+    "All production health checks green.",
   ].join("\n");
   const multiSectionAfter = [
-    "# Agent Router 与 xMatrix AI",
+    "# Service Health Playbook",
     "",
-    "## 现状",
-    "图片和视频按预估成本过滤余额不足线路的功能已上线。",
+    "## Status",
+    "Shipped cost-aware route filtering for media requests.",
     "",
-    "## 待决定",
-    "待决事项。",
+    "## Decisions",
+    "Pending decisions.",
     "",
-    "## 线上健康",
-    "线上健康全部通过。",
+    "## Health",
+    "All production health checks green.",
   ].join("\n");
   const productPage = {
     ...PAGE,
-    pageId: "edbde89a-9879-56c6-9b77-582219933637",
-    title: "Agent Router 与 xMatrix AI",
+    pageId: "77777777-7777-4777-8777-777777777777",
+    title: "Service Health Playbook",
     headRevision: 494,
   };
   const TAIL_AGENT = {
@@ -926,7 +926,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         messageId: "m-tail-1",
         channelId: E2E_CHANNEL.id,
         sequence: 24,
-        body: "### 根因与修复推进\n\n正在核验价格源同步。",
+        body: "### Root cause and rollout\n\nVerifying price sync recovery.",
         sentAt: "2026-12-14T16:58:28.000Z",
         from: TAIL_AGENT,
       },
@@ -934,7 +934,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         messageId: "m-tail-2",
         channelId: E2E_CHANNEL.id,
         sequence: 25,
-        body: `### 已闭环\n\n已原位更新 page:${productPage.pageId}#线上健康（r491）。`,
+        body: `### Closed loop\n\nUpdated page:${productPage.pageId}#health (r491).`,
         sentAt: "2026-12-14T17:05:06.000Z",
         editedAt: "2026-12-14T17:07:15.000Z",
         from: TAIL_AGENT,
@@ -951,7 +951,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         linkId: "l-product-edit",
         conversationId: E2E_CHANNEL.id,
         pageId: productPage.pageId,
-        blockId: "现状",
+        blockId: "status",
         source: "edit",
         createdAt: "2026-12-14T16:07:57.000Z",
         lastSeenAt: "2026-12-14T16:08:26.000Z",
@@ -962,7 +962,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
     spaceId: E2E_SPACE.id,
     entries: [
       makeTrailEntry("ev-old-status", productPage, {
-        blockId: "现状",
+        blockId: "status",
         verb: "editing",
         actorId: "channel-general:8",
         actorName: "antigravity:8",
@@ -970,7 +970,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         createdAt: "2026-12-14T16:07:57.000Z",
       }),
       makeTrailEntry("ev-old-decision", productPage, {
-        blockId: "待决定",
+        blockId: "decisions",
         verb: "editing",
         actorId: "channel-general:8",
         actorName: "antigravity:8",
@@ -978,7 +978,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         createdAt: "2026-12-14T16:08:26.000Z",
       }),
       makeTrailEntry("ev-tail-health", productPage, {
-        blockId: "线上健康",
+        blockId: "health",
         verb: "editing",
         actorId: "channel-general:12",
         actorName: "antigravity:12",
@@ -997,7 +997,7 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
         authors: [],
         conversationIds: ["other-channel"],
         createdAt: "2026-12-14T17:16:02.000Z",
-        result: { kind: "shipped", text: "图片和视频按预估成本过滤余额不足线路的功能已上线。" },
+        result: { kind: "shipped", text: "Shipped cost-aware route filtering for media requests." },
       },
     },
   });
@@ -1013,19 +1013,19 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline).toContainText("已闭环");
+  await expect(timeline).toContainText("Closed loop");
 
-  // 1. Historical edits from unloaded older turns (现状, 待决定) MUST NOT dump onto m-tail-1 or m-tail-2.
+  // 1. Historical edits from unloaded older turns (Status, Decisions) MUST NOT dump onto m-tail-1 or m-tail-2.
   const allMemoryWindows = timeline.locator(`[data-testid="memory-live-window"][data-page-id="${productPage.pageId}"]`);
   await expect(allMemoryWindows).toHaveCount(1);
-  await expect(allMemoryWindows.first()).toContainText("线上健康");
+  await expect(allMemoryWindows.first()).toContainText("Health");
   await expect(timeline.getByTestId("flow-linked-memory")).toHaveCount(0);
 
-  // 2. Because r493 -> r494 only modified 现状 (not 线上健康), the 线上健康 card stays on live section prose
+  // 2. Because r493 -> r494 only modified Status (not Health), the Health card stays on live section prose
   //    instead of auto-opening an unrelated "latest page changes" diff or unrelated revision banner.
   await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toHaveCount(0);
-  await expect(allMemoryWindows.first().getByTestId("memory-live-window-body")).toContainText("线上健康全部通过。");
-  await expect(allMemoryWindows.first()).not.toContainText("图片和视频按预估成本过滤余额不足线路的功能已上线");
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-body")).toContainText("All production health checks green.");
+  await expect(allMemoryWindows.first()).not.toContainText("Shipped cost-aware route filtering for media requests.");
 
   // 3. Manual Diff click still lets the reader inspect r493 -> r494 on demand.
   await allMemoryWindows.first().getByTestId("memory-live-window-diff-toggle").click();
