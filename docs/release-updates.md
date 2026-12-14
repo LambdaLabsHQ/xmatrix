@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — keep document interactions within the selected page or passage
+
+Opening a different Memory page starts a fresh reading view and closes Find.
+Links to a section still open at that section. Find skips inline comment cards,
+and selecting Flow paragraphs across a card now quotes only the selected prose.
+The live session pool still reuses warm documents. Web only. To roll back,
+revert the change and ship a verified Web beta.
+
 ## Unreleased — load bundled Android styles and scripts for public pages
 
 Android now loads Astro assets whose generated filenames contain consecutive

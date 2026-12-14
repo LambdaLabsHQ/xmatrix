@@ -18,6 +18,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
 import { searchPanelPlacement, visibleSearchAnchor } from "@/components/dashboard/workspace-search-panel";
+import { DOCUMENT_MOUNT_SELECTOR } from "../document/document-prose-dom";
 import { pageFindFirstFrom, pageFindMatches, pageFindStep } from "./page-find-model";
 
 const MATCHES = "page-find";
@@ -35,11 +36,11 @@ function findIn(scope: HTMLElement, query: string): Found {
   let text = "";
   let block: Element | null = null;
   for (const root of Array.from(scope.querySelectorAll<HTMLElement>(".page-document"))) {
-    if (root.getClientRects().length === 0) continue;
+    if (root.getClientRects().length === 0 || root.closest(DOCUMENT_MOUNT_SELECTOR)) continue;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
       const parent = node.parentElement;
-      if (!parent || !node.data || parent.closest("[aria-hidden='true']")) continue;
+      if (!parent || !node.data || parent.closest(`[aria-hidden='true'], ${DOCUMENT_MOUNT_SELECTOR}`)) continue;
       const owner = parent.closest(BLOCK) ?? root;
       if (owner !== block && text) text += "\n";
       block = owner;

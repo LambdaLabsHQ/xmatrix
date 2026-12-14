@@ -3,6 +3,8 @@
  * importing ProseMirror into the initial channel bundle.
  */
 
+import { EXCLUDED_PROSE_OFFSET_SELECTOR, readProseFragment } from "../document/document-prose-dom";
+
 export function isInlineEditBypassTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(
@@ -49,9 +51,6 @@ export interface CapturedReadCaretAnchor {
   readonly offset: number;
   readonly anchorViewportTop: number;
 }
-
-const EXCLUDED_PROSE_OFFSET_SELECTOR =
-  "[data-flow-embed-slot-key], [data-testid='flow-paragraph-inline-embeds'], [data-inline-comment-slot], [data-page-cursor], [data-working-cursor-flag], [data-memory-embed='true'], [contenteditable='false']";
 
 function caretPositionAtPoint(
   doc: Document,
@@ -125,18 +124,10 @@ function extractPassageVisibleTextBefore(
     afterRange.selectNodeContents(passage);
     afterRange.setStart(targetNode, targetOffset);
 
-    const readClean = (range: Range): string => {
-      const frag = range.cloneContents();
-      for (const excluded of frag.querySelectorAll(EXCLUDED_PROSE_OFFSET_SELECTOR)) {
-        excluded.remove();
-      }
-      for (const rawEl of frag.querySelectorAll<HTMLElement>("[data-comment-raw-text]")) {
-        const raw = rawEl.dataset.commentRawText;
-        if (raw) rawEl.textContent = raw;
-      }
-      return frag.textContent ?? "";
+    return {
+      before: readProseFragment(beforeRange.cloneContents(), "offset"),
+      after: readProseFragment(afterRange.cloneContents(), "offset"),
     };
-    return { before: readClean(beforeRange), after: readClean(afterRange) };
   } catch {
     return null;
   }
