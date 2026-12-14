@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-const CACHE_SCHEMA_VERSION = 3;
+const CACHE_SCHEMA_VERSION = 4;
 const IGNORED_DIRS = new Set([
   ".git",
   ".next",
@@ -21,13 +21,24 @@ const ESM_IMPORT_RE = /\bimport\s+(?:(type)\s+)?(?:(\*\s+as\s+[A-Za-z_$][A-Za-z0
 const ESM_EXPORT_FROM_RE = /\bexport\s+(?:(type)\s+)?(?:(\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?)|(\{[^}]*\}))\s*from\s*["']([^"']+)["']/gu;
 const CALL_IMPORT_RE = /(import|require)\s*\(\s*["']([^"']+)["']/gu;
 const URL_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/gu;
+const URL_ROOT_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*(?:root|repoRoot|rootDir|REPO_ROOT)\s*\)/gu;
+const URL_TEMPLATE_PREFIX_RE = /new\s+URL\(\s*`([^`$]+)\$\{[^`]*`\s*,\s*import\.meta\.url\s*\)/gu;
+const READ_REPO_FILE_RE = /\breadRepoFile\s*\(\s*["']([^"']+)["']\s*\)/gu;
+const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+const PATH_JOIN_ROOT_RE = /(?:\bpath\.)?(?:join|resolve)\s*\(\s*(rootDir|repoRoot|repositoryRoot|REPO_ROOT|root)\s*,([^)\n]+)/gu;
+const ROOT_FROM_META_RE = /\b(?:const|let|var)\s+root\s*=\s*[^;\n]*import\.meta\.url/u;
+const LOAD_TS_MODULE_RE = /\bloadTsModule\s*\(\s*["']([^"']+)["']\s*\)/gu;
+const GITHUB_LITERAL_RE = /["']((?:\.\.\/)*\.github\/[A-Za-z0-9_./-]*[A-Za-z0-9_-])["']/gu;
+const WRANGLER_LITERAL_RE = /["']((?:packages|apps)\/[A-Za-z0-9_./-]*wrangler[A-Za-z0-9_.-]*\.(?:toml|jsonc))["']/gu;
+const SCRIPT_NAME_LITERAL_RE = /["']([A-Za-z0-9_.-]+\.(?:mjs|js|sh))["']/gu;
 const CJS_SOURCE_RE = /compileCommonJsSourceModule\s*\([^,]+,\s*["']([^"']+)["']/gu;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'])/u;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'])/gu;
 const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'])/u;
 const OPAQUE_IO_RE = /\b(?:readFileSync|readdirSync|readFile|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/u;
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
 const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
-const REPO_META_RE = /\.github\/|workflows\/ci\.yml|turbo\.json|git\s+ls-files|readdirSync\s*\(/u;
+const WHOLE_REPO_SCAN_RE = /\b(?:scanWholeRepo\w*|scanRepo\w*|collectFormalCoverageReport)\s*\(/u;
+const GIT_LS_FILES_RE = /\bgit\s+ls-files\b/u;
 const EXPORT_DECL_RE = /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|var|class|enum|type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gu;
 const EXPORT_LOCAL_LIST_RE = /\bexport\s+(?:type\s+)?\{([^}]+)\}(?!\s*from\b)/gu;
 
@@ -103,58 +114,154 @@ function saveTestContentCache(cacheFile, entriesMap) {
   }
 }
 
-function stripJsComments(source) {
-  if (!source.includes("//") && !source.includes("/*")) return source;
+function maskPreservingNewlines(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    out += text.charCodeAt(i) === 10 ? "\n" : " ";
+  }
+  return out;
+}
+
+function skipQuotedLiteral(source, start, quote) {
+  const len = source.length;
+  let i = start + 1;
+  while (i < len) {
+    const c = source.charCodeAt(i);
+    if (c === 92) {
+      i += 2;
+      continue;
+    }
+    if (c === quote) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+function isModuleSpecifierContext(prefix) {
+  return /(?:^|[^\w$])(?:from|import)\s*$/u.test(prefix)
+    || /(?:^|[^\w$.])(?:import|require)\s*\(\s*$/u.test(prefix)
+    || /\bnew\s+URL\s*\(\s*$/u.test(prefix)
+    || /\bcompileCommonJsSourceModule\s*\([^,]+,\s*$/u.test(prefix);
+}
+
+function canStartRegexLiteral(prefix) {
+  const trimmed = prefix.trimEnd();
+  if (!trimmed) return true;
+  const last = trimmed.charCodeAt(trimmed.length - 1);
+  if (
+    last === 40 || last === 44 || last === 61 || last === 58 || last === 59
+    || last === 91 || last === 123 || last === 125 || last === 33 || last === 38
+    || last === 124 || last === 63 || last === 43 || last === 45 || last === 42
+    || last === 37 || last === 94 || last === 126 || last === 60 || last === 62
+  ) {
+    return true;
+  }
+  return /(?:^|[^\w$])(?:return|case|throw|typeof|void|delete|in|of|yield|await|else|do)\s*$/u.test(trimmed);
+}
+
+function stripJsSource(source, { maskStrings = false } = {}) {
+  if (!maskStrings && !source.includes("//") && !source.includes("/*")) return source;
   const chunks = [];
-  let chunkStart = 0;
   let i = 0;
   const len = source.length;
+  const recentPrefix = () => {
+    let acc = "";
+    for (let k = chunks.length - 1; k >= 0 && acc.length < 96; k -= 1) {
+      acc = chunks[k] + acc;
+    }
+    return acc.slice(-96);
+  };
   while (i < len) {
     const ch = source.charCodeAt(i);
     if (ch === 39 || ch === 34 || ch === 96) {
-      i += 1;
-      while (i < len) {
-        const c = source.charCodeAt(i);
-        if (c === 92) {
-          i += 2;
-          continue;
-        }
-        if (c === ch) {
-          i += 1;
-          break;
-        }
-        i += 1;
+      const end = skipQuotedLiteral(source, i, ch);
+      const raw = source.slice(i, end);
+      if (!maskStrings) {
+        chunks.push(raw);
+      } else if (ch === 96) {
+        chunks.push(`\`${maskPreservingNewlines(raw.slice(1, -1))}\``);
+      } else {
+        const keep = isModuleSpecifierContext(recentPrefix());
+        chunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       }
+      i = end;
       continue;
     }
     if (ch === 47) {
       const next = source.charCodeAt(i + 1);
       if (next === 47) {
-        if (i > chunkStart) chunks.push(source.slice(chunkStart, i));
+        const start = i;
         i += 2;
         while (i < len && source.charCodeAt(i) !== 10) i += 1;
-        chunkStart = i;
+        chunks.push(maskPreservingNewlines(source.slice(start, i)));
         continue;
       }
       if (next === 42) {
-        if (i > chunkStart) chunks.push(source.slice(chunkStart, i));
+        const start = i;
         i += 2;
-        let newlines = "";
-        while (i < len && !(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)) {
-          if (source.charCodeAt(i) === 10) newlines += "\n";
+        while (i < len && !(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)) i += 1;
+        i = Math.min(len, i + 2);
+        chunks.push(maskPreservingNewlines(source.slice(start, i)));
+        continue;
+      }
+      if (canStartRegexLiteral(recentPrefix())) {
+        const start = i;
+        i += 1;
+        let inClass = false;
+        while (i < len) {
+          const c = source.charCodeAt(i);
+          if (c === 92) {
+            i += 2;
+            continue;
+          }
+          if (c === 91) inClass = true;
+          else if (c === 93) inClass = false;
+          else if (c === 47 && !inClass) {
+            i += 1;
+            break;
+          } else if (c === 10) {
+            break;
+          }
           i += 1;
         }
-        if (newlines) chunks.push(newlines);
-        i += 2;
-        chunkStart = i;
+        const raw = source.slice(start, i);
+        chunks.push(maskStrings ? maskPreservingNewlines(raw) : raw);
         continue;
       }
     }
+    const start = i;
     i += 1;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (c === 39 || c === 34 || c === 96 || c === 47) break;
+      i += 1;
+    }
+    chunks.push(source.slice(start, i));
   }
-  if (chunkStart === 0) return source;
-  if (chunkStart < len) chunks.push(source.slice(chunkStart));
   return chunks.join("");
+}
+
+function stripJsComments(source) {
+  return stripJsSource(source, { maskStrings: false });
+}
+
+function stripJsCommentsAndOpaqueStrings(source) {
+  return stripJsSource(source, { maskStrings: true });
+}
+
+function hasUnsafeDynamicImport(codeStripped, commentStripped) {
+  DYNAMIC_IMPORT_RE.lastIndex = 0;
+  let match;
+  while ((match = DYNAMIC_IMPORT_RE.exec(codeStripped)) !== null) {
+    const rawTail = commentStripped.slice(match.index);
+    if (/^\bimport\s*\(\s*(?:`data:|pathToFileURL\s*\()/u.test(rawTail)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function isWhitespaceOrSemicolons(text) {
@@ -897,21 +1004,61 @@ function createTestHasher(rootDir) {
         relativeImports: [],
         workspaceImports: [],
         workspaceManifests: [],
+        repoAssetFiles: [],
+        repoAssetDirs: [],
         unresolvedRelative: true,
         dynamicImport: false,
         opaqueIo: false,
         fullHub: false,
         postgres: false,
-        repoMeta: false,
+        wholeRepoScan: false,
       };
       fileAnalysisCache.set(absFile, empty);
       return empty;
     }
-    const stripped = stripJsComments(source);
+    const commentStripped = stripJsComments(source);
+    const stripped = stripJsCommentsAndOpaqueStrings(source);
     const relativeImports = new Set();
     const workspaceImports = new Set();
     const workspaceManifests = new Set();
+    const repoAssetFiles = new Set();
+    const repoAssetDirs = new Set();
     let unresolvedRelative = false;
+
+    const recordExistingRepoTarget = (absTarget, { allowRootDir = false, filesOnly = false, shallowWorkspaceRoot = false } = {}) => {
+      const resolved = path.resolve(absTarget);
+      if (resolved !== rootDir && !resolved.startsWith(`${rootDir}${path.sep}`)) return false;
+      if (resolved === rootDir && !allowRootDir) return false;
+      const rel = relPosix(resolved);
+      if (rel.split("/").includes("node_modules")) return false;
+      try {
+        const st = statSync(resolved);
+        if (st.isFile()) {
+          if (/\.(?:[cm]?[jt]sx?)$/u.test(resolved)) {
+            relativeImports.add(resolved);
+          } else {
+            repoAssetFiles.add(resolved);
+          }
+          return true;
+        }
+        if (st.isDirectory() && !filesOnly) {
+          if (shallowWorkspaceRoot && workspaceByDir.has(resolved)) {
+            for (const entry of readdirSync(resolved, { withFileTypes: true })) {
+              if (!entry.isFile() || /\.(?:test|spec|e2e)\./u.test(entry.name)) continue;
+              const child = path.join(resolved, entry.name);
+              if (/\.(?:[cm]?js)$/u.test(child)) relativeImports.add(child);
+              else repoAssetFiles.add(child);
+            }
+            return true;
+          }
+          repoAssetDirs.add(resolved);
+          return true;
+        }
+      } catch {
+        // Ignore non-existent fixture paths.
+      }
+      return false;
+    };
 
     const addTarget = (resolved, namedSymbols = null) => {
       if (resolved.kind === "unresolved") {
@@ -999,10 +1146,106 @@ function createTestHasher(rootDir) {
       addTarget(resolveSpecifier(absFile, spec), destructNames);
     }
 
-    for (const re of [URL_ASSET_RE, CJS_SOURCE_RE]) {
-      re.lastIndex = 0;
-      while ((match = re.exec(stripped)) !== null) {
-        addTarget(resolveSpecifier(absFile, match[1]), null);
+    URL_ASSET_RE.lastIndex = 0;
+    while ((match = URL_ASSET_RE.exec(stripped)) !== null) {
+      const spec = match[1].split("?")[0].split("#")[0];
+      if (!spec || spec.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(spec)) continue;
+      const absUrlTarget = path.resolve(path.dirname(absFile), spec);
+      if (!recordExistingRepoTarget(absUrlTarget)) {
+        const fileMatch = resolvePathWithExtensions(absUrlTarget, spec);
+        if (fileMatch) addTarget({ kind: "file", target: fileMatch, pkgName: null }, null);
+      }
+    }
+
+    CJS_SOURCE_RE.lastIndex = 0;
+    while ((match = CJS_SOURCE_RE.exec(stripped)) !== null) {
+      addTarget(resolveSpecifier(absFile, match[1]), null);
+    }
+
+    const relFile = relPosix(absFile);
+    if (relFile.startsWith("scripts/") && relFile !== "scripts/test-content-cache.mjs") {
+      const hasRepoRootBinding = ROOT_FROM_META_RE.test(commentStripped);
+      const hasLoadTsModule = /\bloadTsModule\s*\(/u.test(commentStripped);
+
+      URL_ROOT_ASSET_RE.lastIndex = 0;
+      while ((match = URL_ROOT_ASSET_RE.exec(commentStripped)) !== null) {
+        const clean = match[1].split("?")[0].split("#")[0];
+        if (clean && !clean.startsWith("/") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(clean)) {
+          recordExistingRepoTarget(path.resolve(rootDir, clean));
+        }
+      }
+
+      URL_TEMPLATE_PREFIX_RE.lastIndex = 0;
+      while ((match = URL_TEMPLATE_PREFIX_RE.exec(commentStripped)) !== null) {
+        const rawPrefix = match[1];
+        const slashIdx = rawPrefix.lastIndexOf("/");
+        if (slashIdx !== -1) {
+          const dirPrefix = rawPrefix.slice(0, slashIdx + 1);
+          recordExistingRepoTarget(path.resolve(path.dirname(absFile), dirPrefix), { shallowWorkspaceRoot: true });
+        }
+      }
+
+      READ_REPO_FILE_RE.lastIndex = 0;
+      while ((match = READ_REPO_FILE_RE.exec(commentStripped)) !== null) {
+        recordExistingRepoTarget(path.resolve(rootDir, match[1]));
+      }
+      READ_REPO_ALIAS_RE.lastIndex = 0;
+      while ((match = READ_REPO_ALIAS_RE.exec(commentStripped)) !== null) {
+        const aliasRe = new RegExp(`\\b${match[1]}\\s*\\(\\s*["']([^"']+)["']\\s*\\)`, "gu");
+        let aliasMatch;
+        while ((aliasMatch = aliasRe.exec(commentStripped)) !== null) {
+          recordExistingRepoTarget(path.resolve(rootDir, aliasMatch[1]));
+        }
+      }
+
+      PATH_JOIN_ROOT_RE.lastIndex = 0;
+      while ((match = PATH_JOIN_ROOT_RE.exec(commentStripped)) !== null) {
+        const rootVar = match[1];
+        if (rootVar === "root" && !hasRepoRootBinding) continue;
+        const argsTail = match[2];
+        const rawArgs = argsTail.split(",");
+        const segments = [];
+        for (const rawArg of rawArgs) {
+          const lit = /^\s*["']([^"']+)["']\s*$/u.exec(rawArg);
+          if (!lit) break;
+          segments.push(lit[1]);
+        }
+        if (segments.length > 0) {
+          const joined = path.resolve(rootDir, ...segments);
+          if (hasLoadTsModule && segments.length < rawArgs.length && relPosix(joined) === "apps/web/src") {
+            continue;
+          }
+          recordExistingRepoTarget(joined);
+        }
+      }
+
+      LOAD_TS_MODULE_RE.lastIndex = 0;
+      while ((match = LOAD_TS_MODULE_RE.exec(commentStripped)) !== null) {
+        recordExistingRepoTarget(path.resolve(rootDir, match[1]));
+      }
+
+      GITHUB_LITERAL_RE.lastIndex = 0;
+      while ((match = GITHUB_LITERAL_RE.exec(commentStripped)) !== null) {
+        const cleaned = match[1].replace(/^(?:\.\.\/)+/u, "");
+        recordExistingRepoTarget(path.resolve(rootDir, cleaned), { filesOnly: true });
+      }
+
+      WRANGLER_LITERAL_RE.lastIndex = 0;
+      while ((match = WRANGLER_LITERAL_RE.exec(commentStripped)) !== null) {
+        recordExistingRepoTarget(path.resolve(rootDir, match[1]), { filesOnly: true });
+      }
+
+      if (commentStripped.includes("`scripts/${")) {
+        SCRIPT_NAME_LITERAL_RE.lastIndex = 0;
+        while ((match = SCRIPT_NAME_LITERAL_RE.exec(commentStripped)) !== null) {
+          recordExistingRepoTarget(path.resolve(rootDir, "scripts", match[1]), { filesOnly: true });
+        }
+      }
+
+      // Tests that walk `.github/workflows` and dynamically read listed scripts from `root`
+      // (such as `sparse-checkout-imports.test.mjs`) depend on non-test scripts as well.
+      if (hasRepoRootBinding && repoAssetDirs.has(path.join(rootDir, ".github/workflows")) && /\breadFileSync\s*\(\s*(?:path\.)?join\s*\(\s*root\s*,/u.test(commentStripped)) {
+        repoAssetDirs.add(path.join(rootDir, "scripts"));
       }
     }
 
@@ -1010,12 +1253,15 @@ function createTestHasher(rootDir) {
       relativeImports: [...relativeImports],
       workspaceImports: [...workspaceImports].sort(),
       workspaceManifests: [...workspaceManifests].sort(),
+      repoAssetFiles: [...repoAssetFiles].sort(),
+      repoAssetDirs: [...repoAssetDirs].sort(),
       unresolvedRelative,
-      dynamicImport: DYNAMIC_IMPORT_RE.test(stripped),
+      dynamicImport: hasUnsafeDynamicImport(stripped, source),
       opaqueIo: OPAQUE_IO_RE.test(stripped) || DYNAMIC_REQUIRE_RE.test(stripped),
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
       postgres: POSTGRES_OR_MIGRATION_RE.test(source),
-      repoMeta: REPO_META_RE.test(source),
+      wholeRepoScan: relFile.startsWith("scripts/")
+        && (WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped)),
     };
     fileAnalysisCache.set(absFile, analysis);
     return analysis;
@@ -1039,9 +1285,12 @@ function createTestHasher(rootDir) {
     const workspacePkgs = new Set();
     const workspaceManifests = new Set();
     const fallbackDirs = new Set();
+    const repoAssetFiles = new Set();
+    const repoAssetDirs = new Set();
     let needsFullHub = testRelPath.endsWith(".e2e.mjs");
     let needsPostgres = forcePostgres;
     let needsRepoMeta = false;
+    const isScriptEntry = toPosix(path.relative(rootDir, absEntry)).startsWith("scripts/");
 
     while (queue.length > 0) {
       const current = queue.pop();
@@ -1052,6 +1301,9 @@ function createTestHasher(rootDir) {
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
       if (ownerMeta) workspaceManifests.add(ownerMeta.name);
       const analysis = analyzeFile(current);
+      if (isScriptEntry && analysis.wholeRepoScan) {
+        return null;
+      }
       if (skipOpaqueIo && analysis.opaqueIo && !ignoreOpaqueSet?.has(relPosix(current))) {
         return null;
       }
@@ -1060,11 +1312,10 @@ function createTestHasher(rootDir) {
       }
       for (const pkg of analysis.workspaceImports) workspacePkgs.add(pkg);
       for (const pkg of analysis.workspaceManifests) workspaceManifests.add(pkg);
+      for (const assetFile of analysis.repoAssetFiles) repoAssetFiles.add(assetFile);
+      for (const assetDir of analysis.repoAssetDirs) repoAssetDirs.add(assetDir);
       if (analysis.fullHub) needsFullHub = true;
       if (analysis.postgres) needsPostgres = true;
-      if (analysis.repoMeta && toPosix(path.relative(rootDir, absEntry)).startsWith("scripts/")) {
-        needsRepoMeta = true;
-      }
       if (analysis.unresolvedRelative || analysis.dynamicImport) {
         if (ownerDir) fallbackDirs.add(ownerDir);
         else needsRepoMeta = true;
@@ -1130,6 +1381,13 @@ function createTestHasher(rootDir) {
       parts.push(`pg-migrations:${hashDirectory(path.join(rootDir, "packages/db/migrations"))}`);
       parts.push(`pg-migrate:${hashFile(path.join(rootDir, "packages/db/scripts/migrate.mjs"))}`);
     }
+    for (const assetFile of [...repoAssetFiles].sort()) {
+      parts.push(`asset-file:${relPosix(assetFile)}=${hashFile(assetFile)}`);
+    }
+    for (const assetDir of [...repoAssetDirs].sort()) {
+      parts.push(`asset-dir:${relPosix(assetDir)}=${hashDirectory(assetDir)}`);
+    }
+
     if (needsRepoMeta) {
       parts.push(`github:${hashDirectory(path.join(rootDir, ".github"))}`);
       parts.push(`scripts:${hashDirectory(path.join(rootDir, "scripts"), { excludeTests: true })}`);
