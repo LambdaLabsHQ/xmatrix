@@ -30,6 +30,9 @@ export function agentFailureEvidence(detail: string | undefined | null): AgentFa
   ) {
     codes.push("acp_turn_stalled");
   }
+  if (/\bresource_exhausted\b/iu.test(text) && !codes.some((code) => code.toLowerCase() === "resource_exhausted")) {
+    codes.push("resource_exhausted");
+  }
   const requestIds = values(/\b(?:request[_ -]?id|x-request-id|cf-ray)["']?\s*[:=]\s*["']?([a-z0-9_-]{1,128})/giu);
   const websocketCloseCodes = numbers(/\bwebsocket close code\s*[:=]\s*(?:Some\()?(\d{4})\b/giu);
   const exitCodes = numbers(/\b(?:exit(?:ed with)? (?:status|code)|exitCode)(?:\s*[:=]\s*|\s*)(-?\d{1,10})\b/giu);
