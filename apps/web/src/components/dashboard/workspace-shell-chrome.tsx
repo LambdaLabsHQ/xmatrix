@@ -740,7 +740,6 @@ export function TopWorkspaceBar({
       className={cn(
         "app-topbar flex h-12 shrink-0 items-center gap-2 bg-background px-3 text-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,36rem)_minmax(0,1fr)]",
         showBack && "app-mobile-channel-detail-bar",
-        composingOpen && "[--app-wood-plank-cast:none]",
         conversationOpen && hasConversationHead && "app-mobile-channel-head-bar",
         tabRoot && "app-mobile-tab-root-bar",
         ghost
