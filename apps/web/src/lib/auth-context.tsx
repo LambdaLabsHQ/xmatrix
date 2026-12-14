@@ -258,7 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             transientRetries += 1;
             if (transientRetryTimer !== undefined) window.clearTimeout(transientRetryTimer);
             transientRetryTimer = window.setTimeout(() => {
-              if (!cancelled) void refreshSessionState();
+              if (!cancelled) void refreshSessionState().catch(() => undefined);
             }, Math.min(30_000, 1_500 * 2 ** (transientRetries - 1)));
           }
           throw error;

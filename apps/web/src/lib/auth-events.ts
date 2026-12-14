@@ -138,11 +138,11 @@ export function createSessionTokenRenewer(deps: {
 }): (rejectedToken: string, options: { forceRefresh: boolean }) => Promise<string | null> {
   const now = deps.now ?? (() => Date.now());
   const cooldownMs = deps.forceRefreshCooldownMs ?? 10_000;
-  let inFlight: Promise<string | null> | null = null;
+  let inFlight: { forceRefresh: boolean; promise: Promise<string | null> } | null = null;
   let lastForceRefreshSuccessAt = -Infinity;
 
-  const runLoad = (forceRefresh: boolean): Promise<string | null> => {
-    const task = deps.loadSession({ forceRefresh }).then(
+  const runLoad = (forceRefresh: boolean): Promise<string | null> =>
+    deps.loadSession({ forceRefresh }).then(
       (token) => {
         if (forceRefresh) lastForceRefreshSuccessAt = now();
         return token;
@@ -153,16 +153,11 @@ export function createSessionTokenRenewer(deps: {
         }
         return null;
       },
-    ).finally(() => {
-      if (inFlight === task) inFlight = null;
-    });
-    inFlight = task;
-    return task;
-  };
+    );
 
   return async function renewToken(rejectedToken, options): Promise<string | null> {
-    const nowSeconds = Math.floor(now() / 1000);
     const matches = (candidate: string | null | undefined, requireStrictlyLaterExp: boolean): string | null => {
+      const nowSeconds = Math.floor(now() / 1000);
       if (!rejectedToken.trim()) return candidate?.trim() || null;
       return sameSubjectReplacementJwt(rejectedToken, candidate, { requireStrictlyLaterExp, nowSeconds });
     };
@@ -170,24 +165,39 @@ export function createSessionTokenRenewer(deps: {
     const existing = matches(deps.getCurrentToken(), !options.forceRefresh);
     if (existing) return existing;
 
+    // Concurrent callers share one complete renewal pipeline (including non-forced -> forced
+    // escalation), so every waiter sees the final outcome and transient errors never cascade.
     if (inFlight) {
-      const shared = await inFlight;
-      const fromShared = matches(shared ?? deps.getCurrentToken(), !options.forceRefresh);
+      const shared = inFlight;
+      const token = await shared.promise;
+      const fromShared = matches(token ?? deps.getCurrentToken(), !options.forceRefresh);
       if (fromShared) return fromShared;
-      if (!options.forceRefresh) return null;
+      if (!options.forceRefresh || shared.forceRefresh) return null;
+      if (inFlight) {
+        const joined = await inFlight.promise;
+        return matches(joined ?? deps.getCurrentToken(), false);
+      }
     }
 
-    if (!options.forceRefresh) {
-      const nonForced = await runLoad(false);
-      const upgraded = matches(nonForced ?? deps.getCurrentToken(), true);
-      if (upgraded) return upgraded;
-    }
+    const attempt = { forceRefresh: options.forceRefresh, promise: null as unknown as Promise<string | null> };
+    attempt.promise = (async () => {
+      if (!options.forceRefresh) {
+        const nonForced = await runLoad(false);
+        const upgraded = matches(nonForced ?? deps.getCurrentToken(), true);
+        if (upgraded) return upgraded;
+      }
+      if (now() - lastForceRefreshSuccessAt < cooldownMs) {
+        return matches(deps.getCurrentToken(), false);
+      }
+      attempt.forceRefresh = true;
+      const forced = await runLoad(true);
+      return forced ?? deps.getCurrentToken();
+    })().finally(() => {
+      if (inFlight === attempt) inFlight = null;
+    });
+    inFlight = attempt;
 
-    if (now() - lastForceRefreshSuccessAt < cooldownMs) {
-      return matches(deps.getCurrentToken(), false);
-    }
-
-    const forced = await runLoad(true);
-    return matches(forced ?? deps.getCurrentToken(), !options.forceRefresh);
+    const result = await attempt.promise;
+    return matches(result ?? deps.getCurrentToken(), !options.forceRefresh);
   };
 }

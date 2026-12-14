@@ -39,11 +39,16 @@ test("before the app is admitted, a read goes through the Web", async (t) => {
   assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
 });
 
-test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, falling back cleanly to direct Hub and Web", async (t) => {
+async function admitStandardApp(t) {
   freshWindow();
   const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
   serve(t, () => Response.json(evaluateClientCompatibility(identity)));
   await admitAppCompatibility(identity);
+  return identity;
+}
+
+test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, falling back cleanly to direct Hub and Web", async (t) => {
+  const identity = await admitStandardApp(t);
 
   // 1. Primary path on app origin: same-origin /_hub/api/* (0 CORS OPTIONS preflights, credentials: "omit").
   let edge = () => Response.json({ pages: ["from the Edge Hub proxy"] }, {
@@ -151,11 +156,8 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
 });
 
 test("ordinary JSON, raw and Query reads take the same admitted path without moving writes or session work", async (t) => {
-  freshWindow();
+  const identity = await admitStandardApp(t);
   const { xmatrixApiRequest, xmatrixRawResponse, xmatrixQueryRawResponse } = require("./api-client.ts");
-  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
-  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
-  await admitAppCompatibility(identity);
   const token = "token-1";
   const headers = { Authorization: "Bearer token-1" };
   const requests = serve(t, () => Response.json({}, { headers: { "x-xmatrix-edge-hub-proxy": "1" } }));
@@ -193,12 +195,9 @@ test("ordinary JSON, raw and Query reads take the same admitted path without mov
 });
 
 test("each edge command is sent once if its response is lost, including ordinary message appends", async (t) => {
-  freshWindow();
+  await admitStandardApp(t);
   const { xmatrixRawResponse } = require("./api-client.ts");
   const { HUB_TRANSPORT_ROUTES } = require("@xmatrix/protocol/hub-transport");
-  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
-  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
-  await admitAppCompatibility(identity);
   const requests = serve(t, () => { throw new TypeError("connection lost"); });
   for (const [method, transport, pattern] of HUB_TRANSPORT_ROUTES) {
     if (transport !== "command") continue;
@@ -212,11 +211,8 @@ test("each edge command is sent once if its response is lost, including ordinary
 });
 
 test("a stale bearer can renew via cookies without an extra failed edge hop or a fallback loop", async (t) => {
-  freshWindow();
+  await admitStandardApp(t);
   const { xmatrixApiRequest } = require("./api-client.ts");
-  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
-  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
-  await admitAppCompatibility(identity);
   const events = [];
   window.dispatchEvent = (e) => events.push(e.type);
   const requests = serve(t, (url) => url.startsWith("/_hub/")
@@ -235,12 +231,9 @@ function jwtToken(claims) {
 }
 
 test("stale JWT closures upgrade in 0 ms and concurrent expired requests share one renewal without hitting OpenNext", async (t) => {
-  freshWindow();
+  await admitStandardApp(t);
   const { registerLiveSessionTokenBridge } = require("../auth-events.ts");
   const { xmatrixApiRequest } = require("./api-client.ts");
-  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
-  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
-  await admitAppCompatibility(identity);
 
   const nowSec = Math.floor(Date.now() / 1000);
   const expiredU1 = jwtToken({ sub: "u1", exp: nowSec - 120 });
