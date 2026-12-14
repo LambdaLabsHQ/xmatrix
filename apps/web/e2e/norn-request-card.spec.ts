@@ -60,6 +60,40 @@ test("a request for words says it waits for the reader's answer, and leads with 
   await page.screenshot({ path: test.info().outputPath("norn-request-words.png") });
 });
 
+test("pressing Enter in a freeform ask card submits the answer while Shift+Enter inserts a newline and IME Enter does not submit", async ({ page }) => {
+  const asked = await openCard(page, card(request({
+    verb: "ask",
+    by: null,
+    about: null,
+    asker: "codex:1",
+    header: "确认截图中的问题",
+    text: "你是想让我排查并修复：输入尚未结束时，前一段文字被提前保存吗？",
+  })));
+  const textarea = asked.getByLabel("Your answer");
+  await expect(textarea).toBeVisible({ timeout: 20_000 });
+  await textarea.click();
+  await textarea.fill("Yes");
+  await textarea.press("Shift+Enter");
+  await page.keyboard.type("please fix");
+  await expect(textarea).toHaveValue("Yes\nplease fix");
+  expect(await fixtureRequestBodies(page, "answer")).toEqual([]);
+
+  // IME composition commit (isComposing / keyCode 229) must not prematurely submit.
+  await textarea.evaluate((el) => {
+    const composingEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
+    el.dispatchEvent(composingEnter);
+    const webkitImeEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, keyCode: 229 });
+    el.dispatchEvent(webkitImeEnter);
+  });
+  expect(await fixtureRequestBodies(page, "answer")).toEqual([]);
+
+  await textarea.press("Enter");
+  await expect(asked).toHaveAttribute("data-ask-card", "settled");
+  await expect(asked).toContainText("You answered");
+  await expect.poll(() => fixtureRequestBodies(page, "answer"))
+    .toEqual([{ outcome: "answered", text: "Yes\nplease fix" }]);
+});
+
 test("an option that takes words is completed before it is sent, and a request can be declined with a reason", async ({ page }) => {
   const asked = await openCard(page, card(request({ verb: "choose", options: ["Low", "High(say why)"], by: null })));
   await asked.getByRole("button", { name: "High(say why)" }).click({ timeout: 20_000 });

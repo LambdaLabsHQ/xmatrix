@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: submit question card freeform answers on Enter while keeping Shift+Enter for newlines
+
+Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the reply directly (previously it only submitted on `Cmd/Ctrl + Enter`), while `Shift + Enter` inserts a newline and active IME composition (`isComposing` / `keyCode === 229`) is ignored so CJK candidate confirmation never submits prematurely. Extends the same `isEnterSubmitKeyDown` Enter-to-submit and IME guard to `NornRequestCard` "Other", revision, and multi-question inputs, `QuestionnaireMessage` freeform/other inputs, and Overview's inline `Write` input. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: uniform 8px document block spacing across Channel flows
 
 Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so consecutive blocks (same-author, cross-author Human/Agent turns, inline/remote insert slots, and the tail `Write, or @agent…` editor and trigger) all use the uniform `8px` `.page-document` paragraph rhythm (`pt-1 pb-0.5` + `.rich-message` `mt-0.5`, with `pt-1.5` and `leading-[1.65]` on the tail trigger and editor placeholder). Web only (desktop, mobile WebViews, and extension). To roll back, revert the change and ship a CI-validated Web beta.
