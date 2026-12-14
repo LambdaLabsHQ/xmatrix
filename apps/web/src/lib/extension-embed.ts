@@ -22,7 +22,9 @@ import {
   postgresJsonText, sliceCodeUnitsSafe, type AgentInvocationSelections, type AuthUser, type SerializedChannel,
 } from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json" with { type: "json" };
-import { EXTENSION_EMBED_ORIGINS, EXTENSION_ID } from "./extension-embed-origins";
+import { extensionEmbedParent, EXTENSION_ID } from "./extension-embed-origins";
+
+export { extensionEmbedParent };
 
 const PROTOCOL = "xmatrix-embed/1";
 /** The platform this app names itself as when it runs in the extension. */
@@ -31,13 +33,6 @@ const MAX_PASSAGE_CHARS = 20_000;
 const MAX_PASSAGE_HTML_CHARS = 64 * 1024;
 const MAX_LABEL_CHARS = 300;
 const MAX_HREF_CHARS = 2_000;
-
-/** The extension origin this app is packaged in and framed by, or null when it is not in the side panel. */
-export function extensionEmbedParent(): string | null {
-  if (typeof window === "undefined" || window.parent === window) return null;
-  const origin = window.location.ancestorOrigins?.[0];
-  return origin && origin === window.location.origin && EXTENSION_EMBED_ORIGINS.includes(origin) ? origin : null;
-}
 
 /** Only the framing extension's own messages, in this protocol. */
 function fromParent(event: MessageEvent, parent: string): Record<string, unknown> | null {

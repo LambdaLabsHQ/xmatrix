@@ -11,6 +11,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./hub-transport": {
+      "types": "./dist/hub-transport.d.ts",
+      "default": "./dist/hub-transport.js"
+    },
     "./connections/human": {
       "types": "./dist/connections/human.d.ts",
       "default": "./dist/connections/human.js"
