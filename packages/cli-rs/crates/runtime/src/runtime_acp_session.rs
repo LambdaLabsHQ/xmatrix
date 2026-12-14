@@ -1170,6 +1170,9 @@ impl AcpSession {
         shared_goal.set_current_goal(self.current_goal.clone());
         shared_goal.clear_pending_steered();
         let _active_goal_guard = shared_goal.begin_turn_goal_command(goal_command.cloned());
+        let stderr_revision_before = self.stderr_tail.revision();
+        let require_non_empty =
+            runtime_state.is_some_and(AgentRuntimeStateTracker::active_turn_is_norn_request);
         self.write_message(&request).await?;
         crate::runtime_wake_metrics::record_acp_prompt_sent();
         // Whether this turn's own prompt has answered; a prompt joined to the
@@ -1257,6 +1260,9 @@ impl AcpSession {
         let mut next_subagent_poll = last_event_at;
         let mut saw_output = false;
         let mut saw_tool_call = false;
+        let mut saw_thought = false;
+        let mut saw_plan = false;
+        let mut last_error_notice: Option<String> = None;
         let mut saw_command_wait_extension = false;
         let mut last_disk_progress_nanos = self
             .read_antigravity_disk_activity()
@@ -1835,13 +1841,29 @@ impl AcpSession {
                     self.presentation.model = Some(model);
                 }
                 let cancellation_detail = acp_turn_cancellation_detail(&display_name, &result);
-                // A turn the agent ended before finishing its work is a failed turn,
-                // and so is one the program answered with its account's refusal.
+                let saw_any_activity = saw_output || saw_tool_call || saw_thought || saw_plan;
+                let stderr_changed = self.stderr_tail.revision() > stderr_revision_before;
+                // A turn the agent ended before finishing its work, answered with
+                // an account/quota refusal, or terminated empty after an error or
+                // on a required-reply Norn request is a failed turn rather than a
+                // silent `completed`.
+                let empty_turn_detail = cancellation_detail.is_none().then(|| {
+                    acp_empty_turn_failure_detail(
+                        &display_name,
+                        &result,
+                        saw_any_activity,
+                        last_error_notice.as_deref(),
+                        stderr_changed,
+                        require_non_empty,
+                        &self.stderr_tail,
+                    )
+                }).flatten();
                 let incomplete_detail = cancellation_detail
                     .is_none()
                     .then(|| {
                         acp_turn_incomplete_detail(&display_name, &result)
                             .or_else(|| acp_account_refusal_detail(&display_name, &output))
+                            .or_else(|| empty_turn_detail.clone())
                     })
                     .flatten();
                 if let Some(goal) = self.poll_goal_transcript() {
@@ -1952,7 +1974,7 @@ impl AcpSession {
                 return Ok(CodexTurnResult {
                     failure_reported_by_hub: false,
                     local_output: output,
-                    restart_after_turn: false,
+                    restart_after_turn: empty_turn_detail.is_some(),
                     failed: cancellation_detail.is_some() || incomplete_detail.is_some(),
                     failure_detail: cancellation_detail.or(incomplete_detail),
                     usage: latest_usage,
@@ -1977,8 +1999,29 @@ impl AcpSession {
             let session_update = update.get("sessionUpdate").and_then(Value::as_str);
             match session_update {
                 Some("notice") => {
+                    if let Some(err_notice) = acp_session_error_notice_detail(update) {
+                        last_error_notice = Some(err_notice);
+                    }
                     if let Some(payload) = acp_session_notice_payload(update) {
                         trace.send("runtime_event", None, latest_model.clone(), turn_ids.payload(payload)).await;
+                    }
+                }
+                Some("error" | "turn_error" | "stream_error" | "agent_error") => {
+                    let detail = acp_error_message(update);
+                    if !detail.is_empty() {
+                        last_error_notice = Some(detail.clone());
+                        trace
+                            .send(
+                                "runtime_event",
+                                None,
+                                latest_model.clone(),
+                                turn_ids.payload(serde_json::json!({
+                                    "category": "error",
+                                    "status": "error",
+                                    "summary": truncate_chars(&detail, 240),
+                                })),
+                            )
+                            .await;
                     }
                 }
                 Some("agent_message_chunk") => {
@@ -2069,6 +2112,9 @@ impl AcpSession {
                         .and_then(|content| content.get("text"))
                         .and_then(Value::as_str)
                     {
+                        if !delta.is_empty() {
+                            saw_thought = true;
+                        }
                         trace
                             .send(
                                 "runtime_event",
@@ -2080,6 +2126,7 @@ impl AcpSession {
                     }
                 }
                 Some("plan") => {
+                    saw_plan = true;
                     trace
                         .send(
                             "runtime_event",
@@ -2735,34 +2782,97 @@ fn acp_turn_cancellation_detail(display_name: &str, result: &Value) -> Option<St
     })
 }
 
-/// ACP's stop reasons for a turn the agent ended before its work was done:
-/// out of output tokens, out of the requests it may make in one turn, or a
-/// refusal. Each is a failed turn, said in the agent's own terms.
+/// ACP's stop reasons and error payloads for a turn the agent ended before its
+/// work was done: embedded error fields, out of output tokens, out of turn
+/// requests, refusal, or any unexpected non-`end_turn` stop reason.
 fn acp_turn_incomplete_detail(display_name: &str, result: &Value) -> Option<String> {
+    if let Some(error) = result.get("error").filter(|value| !value.is_null()) {
+        let detail = acp_error_message(error);
+        return Some(if detail.is_empty() {
+            format!("{display_name} ACP turn failed")
+        } else {
+            format!("{display_name} ACP turn failed: {detail}")
+        });
+    }
+    let flagged_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || result
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| {
+                let lower = status.trim().to_ascii_lowercase();
+                lower == "error" || lower == "failed"
+            });
+    if flagged_error {
+        let detail = acp_error_message(result);
+        return Some(if detail.is_empty() {
+            format!("{display_name} ACP turn failed")
+        } else {
+            format!("{display_name} ACP turn failed: {detail}")
+        });
+    }
     let reason = result
         .get("stopReason")
         .and_then(Value::as_str)
-        .map(|reason| reason.trim().to_ascii_lowercase())?;
+        .map(|reason| reason.trim().to_ascii_lowercase())
+        .filter(|reason| !reason.is_empty())?;
     let why = match reason.as_str() {
+        "end_turn" | "cancelled" | "canceled" | "interrupted" | "mid_turn_abort" => return None,
         "max_tokens" => "it reached its output token limit",
         "max_turn_requests" => "it reached the number of model requests one turn may make",
         "refusal" => "the model refused to continue",
-        _ => return None,
+        _ => {
+            return Some(format!(
+                "{display_name} stopped this turn before finishing: unexpected stop reason (stopReason {reason})"
+            ));
+        }
     };
     Some(format!(
         "{display_name} stopped this turn before finishing: {why} (stopReason {reason})"
     ))
 }
 
-/// The program's own account refusal, sent as the turn's whole reply text
-/// with an ordinary `end_turn`. Observed: Cursor CLI answers every prompt with
-/// "Add a payment method to continue" when its account has no payment method
-/// or credit left. That text stayed local, so the Channel saw nothing at all.
-/// Only a short reply that is the refusal counts, never a model discussing it.
+/// The program's own account, quota, or credential refusal, sent as the turn's
+/// whole reply text with an ordinary `end_turn`. Observed: Cursor CLI answers
+/// prompts with "Add a payment method to continue" or resource/quota errors
+/// while returning `stopReason: "end_turn"`. That text stayed local, so the
+/// Channel saw nothing at all. Only a short unmarked reply that is the refusal
+/// counts, never a model discussing it or posting a Channel block.
 fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String> {
-    const REFUSALS: &[&str] = &["add a payment method to continue"];
+    const REFUSALS: &[&str] = &[
+        "add a payment method to continue",
+        "[resource_exhausted]",
+        "resource_exhausted",
+        "resource exhausted",
+        "usage limit",
+        "usage_limit",
+        "usagelimitexceeded",
+        "hit your limit",
+        "hit your session limit",
+        "hit your weekly limit",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "quota exceeded",
+        "exhausted your daily quota",
+        "insufficient balance",
+        "insufficient credits",
+        "credit balance is too low",
+        "余额不足",
+        "not logged in",
+        "please run /login",
+        "authentication required",
+        "login required",
+        "invalid api key",
+        "missing api key",
+    ];
     let reply = output.trim();
-    if reply.is_empty() || reply.chars().count() > 300 {
+    if reply.is_empty()
+        || reply.chars().count() > 300
+        || reply.contains("⟦doc")
+        || reply.contains("⟦say")
+    {
         return None;
     }
     let lower = reply.to_ascii_lowercase();
@@ -2770,6 +2880,81 @@ fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String
         .iter()
         .any(|refusal| lower.contains(refusal))
         .then(|| format!("{display_name} refused the turn for its account: {reply}"))
+}
+
+fn acp_session_error_notice_detail(update: &Value) -> Option<String> {
+    let severity = update.get("severity")?.as_str()?.trim();
+    if !severity.eq_ignore_ascii_case("error") {
+        return None;
+    }
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let description = update
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (title, description) {
+        (Some(title), Some(desc)) => Some(format!("{title}: {desc}")),
+        (Some(title), None) => Some(title.to_string()),
+        (None, Some(desc)) => Some(desc.to_string()),
+        (None, None) => None,
+    }
+}
+
+/// Detect an ACP turn that returned with zero output, zero thought, zero plan,
+/// and zero tool calls because an upstream error was swallowed into an empty
+/// completion (e.g. Cursor ACP returning `end_turn` in ~2s after
+/// `resource_exhausted`). Legitimate silent turns on live human blocks (which
+/// return `stopReason: "end_turn"` with no new stderr and no error notice on a
+/// non-Norn message) still complete cleanly.
+fn acp_empty_turn_failure_detail(
+    display_name: &str,
+    result: &Value,
+    saw_any_activity: bool,
+    last_error_notice: Option<&str>,
+    stderr_changed: bool,
+    require_non_empty: bool,
+    stderr_tail: &StderrTail,
+) -> Option<String> {
+    if saw_any_activity {
+        return None;
+    }
+    if let Some(notice) = last_error_notice
+        .map(str::trim)
+        .filter(|notice| !notice.is_empty())
+    {
+        return Some(with_stderr_tail(
+            format!("{display_name} ACP turn ended without output after error: {notice}"),
+            stderr_tail,
+        ));
+    }
+    if stderr_changed {
+        return Some(with_stderr_tail(
+            format!("{display_name} ACP turn ended without output"),
+            stderr_tail,
+        ));
+    }
+    let missing_stop_reason = result
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .is_none_or(|reason| reason.trim().is_empty());
+    if missing_stop_reason {
+        return Some(with_stderr_tail(
+            format!("{display_name} ACP turn ended without stopReason or output"),
+            stderr_tail,
+        ));
+    }
+    if require_non_empty {
+        return Some(with_stderr_tail(
+            format!("{display_name} ACP turn ended with no output or tool calls"),
+            stderr_tail,
+        ));
+    }
+    None
 }
 
 fn acp_turn_result_is_cancelled(turn: &CodexTurnResult) -> bool {

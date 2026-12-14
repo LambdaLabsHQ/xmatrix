@@ -794,6 +794,23 @@ impl AgentRuntimeStateTracker {
             .then(|| (channel_id.clone(), execution.execution_id.clone()))
     }
 
+    /// Whether the active turn is answering a Norn program request (`norn:*`),
+    /// which always requires an explicit action/reply and can never legitimately
+    /// finish with zero output, zero thought, and zero tool calls.
+    fn active_turn_is_norn_request(&self) -> bool {
+        self.inner.lock().ok().is_some_and(|inner| {
+            inner
+                .active_message_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("norn:"))
+                || inner.execution.as_ref().is_some_and(|exec| {
+                    exec.sources
+                        .iter()
+                        .any(|source| source.message_id.starts_with("norn:"))
+                })
+        })
+    }
+
     /// Capture the current task identity in its prompt; never infer it at send time.
     fn final_reply_instruction(&self, channel_id: Option<&str>) -> Option<String> {
         self.final_reply_instruction_for(

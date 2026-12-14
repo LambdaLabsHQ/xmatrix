@@ -1202,3 +1202,70 @@ async fn cursor_turn_silent_on_background_shell_reports_wait_and_outlives_turn_t
 async fn cursor_turn_silent_without_background_shell_still_times_out() {
     assert_silent_turn_times_out("cursor-silent", "cursor-agent").await;
 }
+
+async fn run_cursor_empty_turn_fixture(
+    name: &str,
+    mode: &str,
+    norn_message_id: Option<&str>,
+) -> CodexTurnResult {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(
+            name,
+            "cursor-agent",
+            mode,
+            AcpVendorConfig::generic("cursor-agent"),
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("cursor_acp");
+        let _turn_guard = match norn_message_id {
+            Some(id) => runtime_state.begin_message_turn(Some("channel-1"), Some(id), 1, vec![]),
+            None => runtime_state.begin_turn(Some("channel-1"), None),
+        };
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("empty cursor turn result");
+        app.shutdown().await;
+        turn
+    })
+    .await
+    .expect("cursor empty turn fixture must not hang")
+}
+
+#[tokio::test]
+async fn cursor_empty_end_turn_on_norn_request_fails_instead_of_silent_completed() {
+    let turn = run_cursor_empty_turn_fixture(
+        "cursor-empty-norn",
+        "empty-end-turn",
+        Some("norn:r7zrsj9qt7e:1"),
+    )
+    .await;
+    assert!(turn.failed, "empty Norn turn must fail rather than complete silently");
+    assert!(turn.restart_after_turn, "empty turn should restart wedged ACP subprocess");
+    assert!(
+        turn.failure_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("no output or tool calls")),
+        "unexpected failure detail: {:?}",
+        turn.failure_detail
+    );
+}
+
+#[tokio::test]
+async fn cursor_empty_end_turn_with_stderr_resource_exhausted_surfaces_failure() {
+    let turn = run_cursor_empty_turn_fixture(
+        "cursor-empty-stderr",
+        "empty-end-turn-stderr-error",
+        None,
+    )
+    .await;
+    assert!(turn.failed, "empty turn with new stderr must fail");
+    assert!(turn.restart_after_turn);
+    assert!(
+        turn.failure_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("[resource_exhausted] Error")),
+        "stderr detail must reach Hub for usage-limit classification: {:?}",
+        turn.failure_detail
+    );
+}
