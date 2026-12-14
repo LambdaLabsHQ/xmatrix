@@ -1393,9 +1393,9 @@ export function StartupShell({
             </>
           ) : view === "pages" ? (
             <>
-              <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
-                <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-                  <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">
+              <div className="app-mobile-chat-pane app-mobile-page-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
+                <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y">
+                  <div className="app-material-scroll-content app-mobile-page-list min-h-full w-full max-w-full shrink-0 overflow-x-hidden pb-4 text-base">
                     <PageListSkeleton label="Loading pages" rows={6} includeOverview={false} />
                     <StartupStatus />
                   </div>
