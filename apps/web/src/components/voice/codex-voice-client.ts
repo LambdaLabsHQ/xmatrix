@@ -10,6 +10,7 @@ import {
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
   type CodexVoiceDynamicTool,
+  type CodexVoiceEventKind,
   type CodexVoiceInitialItem,
   type CodexVoicePreference,
   type CodexVoiceRole,
@@ -21,6 +22,7 @@ import {
   CODEX_VOICE_CONTEXT_MAX_BYTES,
   chunkVoiceContextUtf8,
   parseVoiceServerEvent,
+  type ParsedVoiceServerEvent,
 } from "./codex-voice-protocol";
 import { observePeerMicrophoneLevel } from "./microphone-level";
 import {
@@ -34,6 +36,8 @@ const POLL_TIMEOUT_MS = 25_000;
 const ICE_GATHER_TIMEOUT_MS = 1_500;
 const ICE_GATHER_SRFLX_GRACE_MS = 200;
 const TRANSPORT_READY_TIMEOUT_MS = 12_000;
+const PICKUP_LISTEN_MS = 300;
+const OPENING_SPEECH_GRACE_MS = 2_000;
 const CONTEXT_BATCH_WINDOW_MS = 180;
 const CONTEXT_BATCH_MAX_CHARS = 4_800;
 
@@ -83,6 +87,12 @@ export interface VoiceClientCallbacks {
 }
 
 type AnnouncementKind = "opening_greeting_sent" | "agent_reply_speech_sent" | "agent_question_speech_sent" | "proactive_speech_sent";
+
+function startsConversation(kind: ParsedVoiceServerEvent["kind"] | CodexVoiceEventKind): boolean {
+  return kind === "speech_started" || kind === "turn_started" || kind === "output_audio_started" ||
+    kind === "user_delta" || kind === "assistant_delta" || kind === "user_done" ||
+    kind === "assistant_done" || kind === "delegation";
+}
 
 export interface VoiceSessionTransport {
   getDiagnostics(): VoiceCallDiagnosticsSnapshot;
@@ -415,6 +425,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private sawDataChannelServerEvent = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private speechAvailableAt = 0;
+  private conversationStarted = false;
   private sidebandNextSeq = 0;
   private pendingContextRole: CodexVoiceRole | null = null;
   private pendingContextTexts: string[] = [];
@@ -524,7 +535,10 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         pc,
         audioTracks[0],
         this.callbacks.onMicrophoneLevel,
-        () => { this.speechAvailableAt = Date.now() + 700; },
+        (source) => {
+          this.speechAvailableAt = Date.now() + 700;
+          if (source === "remote") this.conversationStarted = true;
+        },
         (level) => { this.callbacks.onRemoteAudioLevel?.(level); },
       );
 
@@ -738,15 +752,15 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   /**
    * `codex app-server`'s sideband (`runSidebandEventLoop`) is the single
    * authoritative owner of completed transcripts (`user_done` / `assistant_done`)
-   * and delegations. The `oai-events` DataChannel only marks direct outbound
-   * capability (`sawDataChannelServerEvent`) and surfaces transport errors so
-   * turns are never emitted twice across DataChannel + sideband.
+   * and delegations. DataChannel activity can preempt a pending greeting
+   * before a transcript is complete, without emitting a second transcript.
    */
   private handleServerEvent(raw: unknown): void {
     this.diagnostics.recordDataChannelEvent(raw);
     const event = parseVoiceServerEvent(raw);
     if (event.kind !== "ignore") {
       this.sawDataChannelServerEvent = true;
+      if (startsConversation(event.kind)) this.conversationStarted = true;
     }
     if (
       event.kind === "speech_started" ||
@@ -816,6 +830,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
           for (const ev of outcome.events ?? []) {
             this.diagnostics.recordSidebandEvent(ev.kind);
             if (ev.seq > this.sidebandNextSeq) this.sidebandNextSeq = ev.seq;
+            if (startsConversation(ev.kind)) this.conversationStarted = true;
             if (ev.kind === "user_done") {
               this.callbacks.onTranscript({
                 id: crypto.randomUUID(),
@@ -983,12 +998,24 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (!trimmed || this.closed || task?.aborted) return null;
     const signal = task ? AbortSignal.any([task, this.abortController.signal]) : this.abortController.signal;
     await this.flushPendingContext();
-    // Prefer a pause on both sides of the call. If conversation continues,
-    // leave the update in the UI instead of interrupting with stale news.
-    const deadline = Date.now() + 15_000;
-    while (!signal.aborted && this.speechAvailableAt > Date.now()) {
-      if (Date.now() >= deadline) return null;
-      await new Promise((resolve) => setTimeout(resolve, 150));
+    if (kind === "opening_greeting_sent") {
+      // Listen through the pickup chime. A hot mic gets extra time for the
+      // first speech event to arrive, but room noise cannot renew this wait.
+      await new Promise((resolve) => setTimeout(resolve, PICKUP_LISTEN_MS));
+      if (!signal.aborted && !this.conversationStarted && this.speechAvailableAt > Date.now()) {
+        await new Promise((resolve) => setTimeout(resolve, OPENING_SPEECH_GRACE_MS - PICKUP_LISTEN_MS));
+      }
+      if (this.conversationStarted) {
+        this.diagnostics.recordEvent("opening_greeting_skipped");
+        return null;
+      }
+    } else {
+      // Optional updates still need a pause on both sides of the call.
+      const deadline = Date.now() + 15_000;
+      while (!signal.aborted && this.speechAvailableAt > Date.now()) {
+        if (Date.now() >= deadline) return null;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
     }
     if (signal.aborted || this.closed || this.disconnectTimer) return null;
     const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
@@ -1018,6 +1045,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       );
       if (signal.aborted) return null;
       if (outcome.status === "failed") {
+        if (kind === "opening_greeting_sent" && this.conversationStarted) return null;
         const msg = (outcome.error ?? "").toLowerCase();
         // Smooth compatibility fallback when an older daemon has not yet been updated for `append_speech`.
         if (msg.includes("unsupported") || msg.includes("unknown") || msg.includes("invalid codex voice action")) {
