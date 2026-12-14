@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
+import { fetchXMatrixHub } from "@/lib/xmatrix-server-hub";
 import { NATIVE_REFRESH_COOKIE, replaceNativeSessionToken } from "@/lib/native-session";
 import { nativeAccountCall } from "@/lib/native-account-proxy";
 
@@ -15,7 +16,7 @@ async function forward(request: Request, context: { params: Promise<{ path: stri
   const refreshToken = (await cookies()).get(NATIVE_REFRESH_COOKIE)?.value?.trim();
   const target = new URL(`/api/auth/${call.path}`, getXMatrixHubUrl());
   target.search = new URL(request.url).search;
-  const response = await fetch(target, {
+  const { response } = await fetchXMatrixHub(target, {
     method: request.method,
     headers: {
       accept: "application/json",

@@ -35,12 +35,12 @@ const HUB_KEYS = new Set([
 ]);
 const WEB_KEYS = new Set([
   "config", "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
-  "legacyOrigins", "externalDnsOrigins", "workersDev", "previewUrls", "omitBindings", "beta",
+  "legacyOrigins", "externalDnsOrigins", "hubServiceBinding", "workersDev", "previewUrls", "omitBindings", "beta",
 ]);
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set([
   "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
-  "legacyOrigins", "externalDnsOrigins", "workersDev", "previewUrls",
+  "legacyOrigins", "externalDnsOrigins", "hubServiceBinding", "workersDev", "previewUrls",
 ]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
 const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "LEGACY_HUB_URLS", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
@@ -179,6 +179,7 @@ export function resolveProfile(profile, env = process.env) {
     beta = {
       workerName: resolveValue(betaProfile.workerName, "web.beta.workerName", env),
       ...resolveOrigin(betaProfile.origin, "web.beta.origin", env),
+      hubServiceBinding: betaProfile.hubServiceBinding === true,
       workersDev: betaProfile.workersDev,
       previewUrls: betaProfile.previewUrls,
     };
@@ -249,6 +250,11 @@ export function resolveProfile(profile, env = process.env) {
       if (value[key] !== undefined && typeof value[key] !== "boolean") fail(`${where}.${key} must be a boolean`);
     }
   }
+  for (const [where, value] of [["web", profile.web], ["web.beta", betaProfile ?? {}]]) {
+    if (value.hubServiceBinding !== undefined && typeof value.hubServiceBinding !== "boolean") {
+      fail(`${where}.hubServiceBinding must be a boolean`);
+    }
+  }
   for (const where of ["hub", "web"]) {
     const omit = profile[where].omitBindings ?? [];
     if (!Array.isArray(omit) || omit.some((name) => typeof name !== "string")) {
@@ -280,6 +286,7 @@ export function resolveProfile(profile, env = process.env) {
       config: profile.web.config ?? "apps/web/wrangler.jsonc",
       workerName: resolveValue(profile.web.workerName, "web.workerName", env),
       ...webOrigin,
+      hubServiceBinding: profile.web.hubServiceBinding === true,
       workersDev: profile.web.workersDev,
       previewUrls: profile.web.previewUrls,
       omitBindings: profile.web.omitBindings ?? [],
@@ -304,7 +311,7 @@ function assertNoDeploymentIdentity(config, where) {
 
 function omitBindings(config, omit, where) {
   const known = new Set();
-  for (const key of ["r2_buckets", "hyperdrive", "d1_databases", "analytics_engine_datasets", "send_email"]) {
+  for (const key of ["r2_buckets", "hyperdrive", "d1_databases", "analytics_engine_datasets", "send_email", "services"]) {
     if (!Array.isArray(config[key])) continue;
     for (const entry of config[key]) known.add(entry.binding ?? entry.name);
     config[key] = config[key].filter((entry) => !omit.includes(entry.binding ?? entry.name));
@@ -407,6 +414,13 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
   };
   const vars = Object.keys(runtimeVars).length > 0 ? { ...config.vars, ...runtimeVars } : undefined;
+  const existingServices = Array.isArray(config.services) ? config.services : [];
+  if (web.hubServiceBinding && !existingServices.some((entry) => entry.binding === "XMATRIX_HUB")) {
+    config.services = [
+      ...existingServices,
+      { binding: "XMATRIX_HUB", service: resolved.hub.workerName },
+    ];
+  }
   return {
     name: web.workerName,
     account_id: resolved.accountId,

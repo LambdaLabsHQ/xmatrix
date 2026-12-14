@@ -70,6 +70,7 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
   assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.xmatrix.page");
   assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL, "https://xmatrix-hub.xmatrix.sh");
   assert.equal(stableEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(web.services, undefined);
 });
 
 test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatrix.sh mounted", async () => {
@@ -89,4 +90,5 @@ test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatr
   assert.equal(betaEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
   assert.equal(beta.workers_dev, false);
   assert.equal(beta.preview_urls, false);
+  assert.deepEqual(beta.services, [{ binding: "XMATRIX_HUB", service: "xmatrix-hub" }]);
 });

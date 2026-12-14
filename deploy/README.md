@@ -23,6 +23,7 @@ environment at render time and rendering fails if it is unset.
 | `hub.workerName`, `web.workerName` | Worker script names. |
 | `hub.origin`, `web.origin` | Bare `https://` origins. By default they become the custom-domain routes and the Hub's `HUB_URL` / `APP_URL`, and the Web build's `NEXT_PUBLIC_*` URLs. |
 | `hub.externalDnsOrigins`, `web.externalDnsOrigins`, `web.beta.externalDnsOrigins` | Optional list of distinct origins already declared on the same Worker (primary, auth, site or legacy). Wrangler omits these custom domains so that an external router can manage their DNS. All origin variables and trust settings stay unchanged. |
+| `web.hubServiceBinding`, `web.beta.hubServiceBinding` | Optional boolean. When `true`, renders a Cloudflare Worker Service Binding (`XMATRIX_HUB`) pointing directly to `hub.workerName` so server-side Web → Hub subrequests bypass public DNS/TLS and same-zone SaaS recursion while keeping `XMATRIX_HUB_ORIGIN` as the canonical URL/fallback. |
 | `hub.placementRegion` | Optional Smart Placement region, normally the database's region. |
 | `hub.workersDev`, `hub.previewUrls`, `web.workersDev`, `web.previewUrls` | Optional `workers.dev` and preview URL switches. |
 | `hub.hyperdrive` | Hyperdrive config id for every `[[hyperdrive]]` binding the deployment keeps. A single-database deployment binds only `RELAY_POSTGRES` and omits `RELAY_POSTGRES_SHARD_1`. |

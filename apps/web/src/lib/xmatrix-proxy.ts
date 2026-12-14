@@ -8,6 +8,12 @@ import {
 } from "@xmatrix/protocol";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import {
+  HUB_TRANSPORT_HEADER,
+  appendServerTiming,
+  fetchXMatrixHub,
+  formatHubServerTiming,
+} from "@/lib/xmatrix-server-hub";
+import {
   requestAuthorizationNeedsRefresh,
   resolveProxyAuthorization,
 } from "@/lib/xmatrix-proxy-auth";
@@ -75,7 +81,7 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       ? undefined
       : await getProxyAuthorization(input.authorization, fetchSignal)
           .catch((cause) => { throw new ProxySessionRefreshError(cause); });
-    const response = await fetch(withRoute(getXMatrixHubUrl(), input.route), {
+    const hop = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), input.route), {
       method: input.method,
       headers: {
         ...(authorization ? { authorization } : {}),
@@ -87,6 +93,7 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       cache: "no-store",
       signal: fetchSignal,
     });
+    const response = hop.response;
 
     if (input.signal?.aborted && !controller.signal.aborted) {
       void response.body?.cancel().catch(() => undefined);
@@ -145,10 +152,22 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       const value = response.headers.get(name);
       if (value) headers[name] = value;
     }
-    return new NextResponse(body, {
+    const outgoing = new NextResponse(body, {
       status: response.status,
       headers,
     });
+    outgoing.headers.set(HUB_TRANSPORT_HEADER, hop.transport);
+    appendServerTiming(
+      outgoing.headers,
+      formatHubServerTiming({
+        phase: "web-proxy",
+        totalMs: Date.now() - startedAt,
+        hubDurationMs: hop.hubDurationMs,
+        transport: hop.transport,
+        placement: hop.placement,
+      }),
+    );
+    return outgoing;
   } catch (cause) {
     if (input.signal?.aborted && !controller.signal.aborted) {
       return new NextResponse(null, { status: 499 });
@@ -253,7 +272,7 @@ async function getBetterAuthCookieAuthorization(signal?: AbortSignal): Promise<s
     .join("; ");
   if (!cookieHeader) return undefined;
 
-  const response = await fetch(withRoute(getXMatrixHubUrl(), "/api/auth/token"), {
+  const { response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), "/api/auth/token"), {
     headers: {
       cookie: cookieHeader,
     },
