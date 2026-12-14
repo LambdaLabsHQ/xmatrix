@@ -1,2 +1,3 @@
 - Swipe up or down to browse your page list or read a page. Even a diagonal swipe keeps the page in place horizontally.
 - Swipe sideways inside a wide table or code block to see the rest of it without moving the whole page.
+- In Memory, opening a page from Recent now works when edits have been undone since your last visit. You can still open Recent changes to confirm there are no differences.
