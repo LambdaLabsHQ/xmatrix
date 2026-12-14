@@ -178,7 +178,7 @@ import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import {
 DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
-DOCUMENT_COLUMN_CLASS_NAME,MESSAGE_COLUMN_CLASS_NAME,MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,MESSAGE_ROW_CLASS_NAME,TIMELINE_TOP_PADDING_CLASS_NAME
+DOCUMENT_COLUMN_CLASS_NAME,MESSAGE_COLUMN_CLASS_NAME,MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,MESSAGE_ROW_CLASS_NAME,MESSAGE_ROW_HEADED_CLASS_NAME,TIMELINE_TOP_PADDING_CLASS_NAME
 } from "./row-frames";
 import {
 applyAutoFoldToTimelineRows,
@@ -2787,7 +2787,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-live-insert-slot={message.messageId}
             data-document-placement={activeLiveInsert.placement}
             className={cn(
-              compactLayout ? "px-4 py-1.5" : cn(MESSAGE_ROW_CLASS_NAME, "py-1.5"),
+              compactLayout ? cn("px-4", MESSAGE_ROW_HEADED_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
             )}
           >
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
@@ -3646,13 +3646,13 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div
           className={cn(
             !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            compactLayout ? "px-5 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            compactLayout ? "px-5 pt-1.5" : "px-[var(--mobile-content-inset,1.75rem)] pt-1.5 md:px-[var(--app-doc-inset,1.25rem)]",
             "flex items-center justify-between gap-2",
           )}
         >
           <span
             className={cn(
-              "block min-w-0 flex-1 text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
+              "block min-w-0 flex-1 text-[15px] leading-[1.65] text-muted-foreground/45 select-none",
               !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:block",
             )}
           >
@@ -3684,7 +3684,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   openTailMediaPicker();
                 }}
                 className={cn(
-                  "-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
+                  "-my-1 -mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
                   !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >

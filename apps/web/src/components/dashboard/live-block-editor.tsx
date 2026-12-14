@@ -1263,7 +1263,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.75] text-muted-foreground/45 select-none"
+            className="pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.65] text-muted-foreground/45 select-none"
           >
             {props.placeholder}
           </div>

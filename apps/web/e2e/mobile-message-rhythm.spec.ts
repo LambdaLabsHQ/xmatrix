@@ -44,8 +44,9 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
   });
   expect(gap).toBeLessThanOrEqual(8);
 
-  // Document-rhythm spacing aligned with `.page-document`: a new speaker opens with 14px (`pt-3.5`),
-  // a continuation with 2px (`pt-0.5`), and every block ends with 2px (`pb-0.5`).
+  // Uniform document-rhythm spacing aligned with `.page-document` (`8px` paragraph gap):
+  // every block opens with 4px (`pt-1`) and ends with 2px (`pb-0.5`), plus `.rich-message` `mt-0.5` (2px) = 8px,
+  // with no extra speaker-switch gap.
   const second = rows.nth(1);
   await expect(second).toHaveAttribute("data-continuation", "true");
   const mobileRhythm = await Promise.all([first, second].map((row) =>
@@ -54,8 +55,8 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
       return { pt: parseFloat(cs.paddingTop), pb: parseFloat(cs.paddingBottom) };
     }),
   ));
-  expect(mobileRhythm[0]).toEqual({ pt: 14, pb: 2 });
-  expect(mobileRhythm[1]).toEqual({ pt: 2, pb: 2 });
+  expect(mobileRhythm[0]).toEqual({ pt: 4, pb: 2 });
+  expect(mobileRhythm[1]).toEqual({ pt: 4, pb: 2 });
 
   await page.screenshot({ path: test.info().outputPath("mobile-message-rhythm.png") });
 
