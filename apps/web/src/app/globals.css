@@ -3538,6 +3538,9 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
    the row takes the conversation's paper. A conversation row still carries
    the shared glass classes, whose layered !important recipe is keyed on
    these tokens, so the tone and the missing edge go in through them too.
+   For offscreen Flow and Memory rows, min-height already reserves the
+   border box. An intrinsic content height would add the padding again
+   until content-visibility reveals the row, changing the scroll range.
    Rows set their own inline start (a page's depth, an agent's machines'
    indent), so only the block padding is forced. */
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row {
