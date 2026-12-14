@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { publishedReleaseNotes, releaseNotesPath } from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json";
 import { appUrl, siteUrl } from "./site-url";
+import { getWorkerEnv } from "./worker-request-context";
 import {
   ReleaseRangeNotSatisfiableError,
   findAndroidReleaseAssetByAlias as findAndroidReleaseAssetByAliasImpl,
@@ -109,6 +110,10 @@ async function fetchGitHubReleaseJson<T>(url: string): Promise<T> {
 }
 
 function getRuntimeEnv(name: string) {
+  const workerValue = getWorkerEnv()?.[name];
+  if (typeof workerValue === "string" && workerValue.length > 0) {
+    return workerValue;
+  }
   try {
     const env = getCloudflareContext().env as Record<string, unknown>;
     const value = env[name];
@@ -123,6 +128,8 @@ function getRuntimeEnv(name: string) {
 }
 
 function getReleaseBucket() {
+  const workerBucket = getWorkerEnv()?.RELEASE_ASSETS as ReleaseBucket | undefined;
+  if (workerBucket && typeof workerBucket.get === "function") return workerBucket;
   try {
     const env = getCloudflareContext().env as Record<string, unknown>;
     const bucket = env.RELEASE_ASSETS as ReleaseBucket | undefined;

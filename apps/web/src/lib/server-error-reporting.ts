@@ -1,5 +1,6 @@
 import { isClientDisconnect } from "./error-noise";
 import { currentWebRelease } from "./web-release-meta";
+import { getRuntimeEnvVar } from "./worker-request-context";
 
 /**
  * The web Worker's error reporting, started on first use. `register()` in
@@ -9,11 +10,12 @@ import { currentWebRelease } from "./web-release-meta";
  * a DSN (local, self-hosted) reports nothing.
  */
 export async function webErrorReporting() {
-  if (!process.env.NEXT_PUBLIC_SENTRY_DSN) return null;
+  const dsn = getRuntimeEnvVar("XMATRIX_SENTRY_DSN") || getRuntimeEnvVar("NEXT_PUBLIC_SENTRY_DSN");
+  if (!dsn) return null;
   const reporting = await import("@xmatrix/protocol/error-reporting");
   reporting.startErrorReporting({
-    dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-    release: currentWebRelease() || undefined,
+    dsn,
+    release: getRuntimeEnvVar("XMATRIX_SENTRY_RELEASE") || currentWebRelease() || undefined,
     component: "web",
     ignore: isClientDisconnect,
   });
