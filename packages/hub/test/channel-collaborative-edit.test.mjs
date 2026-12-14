@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
-import { addedSummonTexts, selectEditNotifyInstanceIds, selectEditRestingWakePlan } from "../src/channel-messages.ts";
+import { addedSummonTexts, promoteDeferredEditMutationNotify, selectEditNotifyInstanceIds, selectEditRestingWakePlan } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { channelMessage, WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
@@ -1194,4 +1194,87 @@ test("edit-message canonicalizes attachment UUIDs against committed attachments 
   assert.equal(Array.isArray(result.attachments), true);
   assert.equal(result.attachments.length, 1);
   assert.equal(result.attachments[0].id, uploadUuid);
+});
+
+test("defer_to_jev edits commit notifyAgents=false and set editNotifyDeferredToJev so joining Agents never wake before Jev decides", async () => {
+  const row = await makeStoredBlock({
+    messageId: "msg-jev-defer",
+    body: "Please inspect the launch window timeout behavior in detail.",
+  });
+  const insertedMutations = [];
+  const { db } = makeEditDb(row);
+  const spyDb = {
+    cacheMode: db.cacheMode,
+    openSession: () => spyDb,
+    close: async () => {},
+    transaction: (meta, fn) => db.transaction(meta, (tx) => fn({
+      query: async (spec) => {
+        if (spec.text.includes("INSERT INTO data.message_mutations")) {
+          const jsonArg = spec.values.find((v) => typeof v === "string" && v.startsWith("{"));
+          if (jsonArg) insertedMutations.push(JSON.parse(jsonArg));
+        }
+        return tx.query(spec);
+      },
+    })),
+  };
+  const jevEnv = { ...ENV_BASE, JEV_AI_GATEWAY_API_KEY: "test-jev-key" };
+  const editScope = { database: spyDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } };
+  const runEdit = (commandId, expectedEntityVersion, body) =>
+    postgresMessageMutation(jevEnv, "edit-message", {
+      commandId, channelId: "ch-1", messageId: row.message_id, expectedEntityVersion, body, notifyAgents: true,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+    }, editScope);
+
+  // Ambiguous small typo edit with Jev configured -> committed with notifyAgents=false + editNotifyDeferredToJev=true + canonical empty scope.
+  const deferredResult = await runEdit("cmd-jev-defer-1", 1, "Please inspect the launch window timeout behavior in details.");
+  assert.equal(deferredResult.editNotifyDeferredToJev, true);
+  assert.equal(insertedMutations.at(-1)?.notifyAgents, false);
+  assert.equal(insertedMutations.at(-1)?.wakeMentionScope, "");
+
+  // Directed edit -> persists canonical exact mention token even when body equals scope.
+  await runEdit("cmd-jev-directed-2", 2, "@antigravity:1 please review");
+  assert.equal(insertedMutations.at(-1)?.notifyAgents, true);
+  assert.equal(insertedMutations.at(-1)?.wakeMentionScope, "@antigravity:1");
+
+  // Substantial deterministic edit -> committed with notifyAgents=true immediately, without Jev deferral.
+  const substantialResult = await runEdit(
+    "cmd-jev-subst-3",
+    3,
+    "Please inspect the launch window timeout behavior in details and also fix the reconnect clock-skew cursor bug, hibernation attachment validation, SQL pre-limit snapshot filtering, and wakeEntityVersion deduplication across reconnects.",
+  );
+  assert.equal(substantialResult.editNotifyDeferredToJev, undefined);
+  assert.equal(insertedMutations.at(-1)?.notifyAgents, true);
+  assert.equal(insertedMutations.at(-1)?.wakeMentionScope, "");
+
+  // Deferred Jev notify promotion retries transient PG lock failures, falls back to lock-free outbox, and emits diagnostic when exhausted.
+  const runPromote = (overrides) => promoteDeferredEditMutationNotify({
+    env: ENV_BASE, spaceId: "sp-1", channelId: "ch-1", messageId: "m-1", entityVersion: 2,
+    database: spyDb, sleep: async () => {}, ...overrides,
+  });
+  let attempts = 0;
+  assert.equal(await runPromote({
+    write: async () => {
+      attempts += 1;
+      if (attempts < 3) throw new Error("canceling statement due to lock timeout");
+    },
+  }), true);
+  assert.equal(attempts, 3);
+
+  let fallbackCalls = 0;
+  const alwaysLockTimeout = async () => { throw new Error("persistent lock timeout"); };
+  assert.equal(await runPromote({
+    write: alwaysLockTimeout,
+    writeFallback: async () => { fallbackCalls += 1; },
+  }), true);
+  assert.equal(fallbackCalls, 1);
+
+  const diagnostics = [];
+  assert.equal(await runPromote({
+    write: alwaysLockTimeout,
+    writeFallback: async () => { throw new Error("outbox unavailable"); },
+    reportDiagnostic: (stage, _err, meta) => diagnostics.push({ stage, meta }),
+  }), false);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].stage, "edit_message.promote_notify_failed");
 });

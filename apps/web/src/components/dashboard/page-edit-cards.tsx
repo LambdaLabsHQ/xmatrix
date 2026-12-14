@@ -183,13 +183,14 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
     if (cached?.body) {
       documentSessionPool?.pool.warmParsedDoc(cached.body);
-    } else if (latestPage) {
-      // Seed stale-while-revalidate document cache so PagesView paints on Frame 0 with zero skeleton.
+    } else if (latestPage && latestRevision === latestPage.headRevision) {
+      // A historical read carries today's headRevision even when its body
+      // belongs to an older edit. Only the head can seed the live document.
       queryClient.setQueryData(pageDocumentKey, latestPage, { updatedAt: 0 });
       documentSessionPool?.pool.warmParsedDoc(latestPage.body);
     }
     onOpen(blockId, focusTexts);
-  }, [documentSessionPool, edit.pageId, latestPage, onOpen, pageDocumentKey, queryClient]);
+  }, [documentSessionPool, edit.pageId, latestPage, latestRevision, onOpen, pageDocumentKey, queryClient]);
   const glimpses = useMemo<PageEditGlimpse[] | null>(() => {
     // Before the first revision a page was empty.
     const body = (revision: number) => revision > 0 ? read.bodies[revisions.indexOf(revision)] : "";

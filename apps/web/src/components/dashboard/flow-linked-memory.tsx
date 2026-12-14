@@ -85,6 +85,8 @@ export function useTimelineMemoryEmbeds({
   token,
   inPageMargin,
   timeline,
+  hasOlderMessages = false,
+  ownerEligibleIds,
   pageEditsByMessage,
   linkedMemoryPages,
   liveMemoryCursors = EMPTY_LIVE_CURSORS,
@@ -93,6 +95,8 @@ export function useTimelineMemoryEmbeds({
   readonly token?: string | null;
   readonly inPageMargin: boolean;
   readonly timeline: readonly TimelineMemoryMessageLike[];
+  readonly hasOlderMessages?: boolean;
+  readonly ownerEligibleIds?: ReadonlySet<string>;
   readonly pageEditsByMessage: ReadonlyMap<string, readonly PageMessageEdit[]>;
   readonly linkedMemoryPages?: readonly ConversationPage[];
   readonly liveMemoryCursors?: readonly PlacedMemoryCursor[];
@@ -156,9 +160,10 @@ export function useTimelineMemoryEmbeds({
           senderInstanceId: item.senderInstanceId ?? null,
           editedPageIds: edits?.map((edit) => edit.pageId),
           embeddedKeys: embeds?.map((embed) => embed.key),
+          canOwnMemory: ownerEligibleIds ? ownerEligibleIds.has(key) : true,
         };
       }),
-    [inlineMemoryEmbedsByMessage, pageEditsByMessage, timeline],
+    [inlineMemoryEmbedsByMessage, ownerEligibleIds, pageEditsByMessage, timeline],
   );
 
   const pageTitleLookup = useMemo(() => {
@@ -210,12 +215,13 @@ export function useTimelineMemoryEmbeds({
       trailEntries,
       liveMemoryCursors,
       messages: flowMessages,
+      hasOlderMessages,
       editedWholePageIds,
       editedPageIdsByMessage,
       embeddedSectionKeys,
       pageTitleLookup,
     });
-  }, [channelId, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
+  }, [channelId, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, hasOlderMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
 
   const attributedInlineMemoryEmbedsByMessage = useMemo(() => {
     if (inlineMemoryEmbedsByMessage.size === 0) return inlineMemoryEmbedsByMessage;
@@ -261,7 +267,7 @@ export function useTimelineMemoryEmbeds({
       );
     });
     const legacy = uncoveredLinks.length > 0
-      ? assignFlowLinkedMemoryEntries(uncoveredLinks, flowMessages)
+      ? assignFlowLinkedMemoryEntries(uncoveredLinks, flowMessages, { hasOlderMessages })
       : { headerEntries: EMPTY_LINKED_HEADER, byMessageId: new Map<string, readonly ConversationPage[]>() };
 
     const messageIds = new Set<string>([
@@ -280,7 +286,7 @@ export function useTimelineMemoryEmbeds({
       headerEntries: legacy.headerEntries,
       byMessageId,
     };
-  }, [channelId, flowMessages, linkedMemoryPages, trailProjection]);
+  }, [channelId, flowMessages, hasOlderMessages, linkedMemoryPages, trailProjection]);
 
   return {
     inlineMemoryEmbedsByMessage: attributedInlineMemoryEmbedsByMessage,

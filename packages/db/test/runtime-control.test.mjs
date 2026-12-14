@@ -687,7 +687,7 @@ test("a registered Run's exit report records its message execution under its Ins
     state: "completed", startedAtMillis: now - 1000, updatedAtMillis: now, finishedAtMillis: now } };
   await new PostgresMachineLifecycleRepository(db).apply(machineReport("exit-1", "machine_run_exited",
     { runId: "run-1", executionKey: "execution-1", taskExecution }));
-  const upsert = db.calls.find(q => q.name === "runtime_message_execution_upsert_v4");
+  const upsert = db.calls.find(q => q.name === "runtime_message_execution_upsert_v5");
   assert.ok(upsert, "the execution is recorded");
   const [entry] = JSON.parse(upsert.values[0]);
   assert.deepEqual([entry.instance_id, entry.agent_name], ["instance-1", "Codex"]);
@@ -924,7 +924,7 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
   const priorCalls = db.calls.filter(q => q.name === "runtime_message_execution_prior_v3");
   assert.equal(priorCalls.length, 1);
   assert.equal(priorCalls[0].values[0].length, 14);
-  const upsertCalls = db.calls.filter(q => q.name === "runtime_message_execution_upsert_v4");
+  const upsertCalls = db.calls.filter(q => q.name === "runtime_message_execution_upsert_v5");
   assert.equal(upsertCalls.length, 1);
   assert.deepEqual(JSON.parse(upsertCalls[0].values[0]).map(entry => entry.execution_id), ["r1-live", "r2-live"]);
   // One batched Run/Instance update and one batched wait release.

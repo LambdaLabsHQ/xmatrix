@@ -63,7 +63,14 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
   const savedSelection = activeComposer
     ? { start: activeComposer.selectionStart, end: activeComposer.selectionEnd }
     : null;
-  // A move keeps the row's focus, selection, hover and running animations;
+  // A DOM Range follows the removal and collapses in the old slot. Snapshot
+  // the actual endpoints instead, including the direction of a drag.
+  const selection = activeInHost && active?.isContentEditable
+    ? doc.getSelection() : null;
+  const bookmark = selection && active && active.contains(selection.anchorNode) && active.contains(selection.focusNode)
+    ? { anchor: selection.anchorNode, from: selection.anchorOffset, focus: selection.focusNode, to: selection.focusOffset }
+    : null;
+  // A move keeps the row's focus, hover and running animations;
   // where the browser has none, or the host is not in the page yet, it is
   // appended.
   const movable = slot as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void };
@@ -99,6 +106,13 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
       } else if (activeInHost && active instanceof HTMLElement) {
         active.focus({ preventScroll: true });
       }
+    }
+    // Chromium can keep focus but strand the selection in the empty opening
+    // row. Leave intact selections, including live composition, untouched.
+    if (bookmark && selection && active && doc.activeElement === active
+      && bookmark.anchor && bookmark.focus && active.contains(bookmark.anchor) && active.contains(bookmark.focus)
+      && (!active.contains(selection.anchorNode) || !active.contains(selection.focusNode))) {
+      selection.setBaseAndExtent(bookmark.anchor, bookmark.from, bookmark.focus, bookmark.to);
     }
   } finally {
     if (activeInHost) host.removeAttribute?.(TIMELINE_HOST_REPARENTING_ATTR);

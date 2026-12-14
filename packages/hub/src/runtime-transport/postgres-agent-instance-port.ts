@@ -20,9 +20,11 @@ import { INSTANCE_IDLE_SLEEP_MS, presenceRests } from "../instance-idle-sleep";
 import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
 import { reportPullRequestSubscriptionFailure, subscribeConversationToPullRequest } from "../github-pull-request-subscription";
 import { RuntimeAuthorityOperationError, RuntimeClientOperationError } from "./runtime-operation-failure";
+import { sanitizeRunLaunchContextWatermark } from "./agent-instance-hibernation";
 import type { InstanceRecordCache } from "./instance-record-cache";
 import {
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+  AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
   AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_RUNTIME_TURN_INTERRUPT,
   type AgentInstanceClientMessage,
@@ -128,7 +130,8 @@ import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
 import { normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
-import { ControlError, type RegistrationUsageLimit } from "@xmatrix/db";
+import { ControlError, readRunLaunchContextWatermark, type RegistrationUsageLimit, type RunLaunchContextWatermark } from "@xmatrix/db";
+import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
 import { resolveHubHandshakeIdentity, type HubHandshakeIdentity } from "./hub-handshake-metadata";
 
 type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
@@ -159,7 +162,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
 export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "block_evaluation_trace_v1", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
-  AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+  AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY, AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
   BLOCK_STREAM_V1_CAPABILITY] as const;
@@ -227,6 +230,8 @@ export interface PostgresAgentInstancePortDependencies {
   /** Runtime cells of a Human, for Human-visible join_birth metrics (Room emitObservabilityEvent). */
   runtimeCells?(ownerUserId: string): readonly { fetch(request: Request): Promise<Response> }[];
   atomicInstanceConnect?: boolean;
+  /** Reads the lock-free launch-context snapshot watermark persisted for a starting Run (for legacy-CLI join catch-up). */
+  readLaunchWatermark?(input: { spaceId: string; runId: string }): Promise<RunLaunchContextWatermark | undefined>;
   /** Keep work alive past the socket operation that started it. */
   runInBackground?(task: Promise<unknown>): void;
   /** Subscribe the conversation to a pull request its Run opened (conversation-activity.md §3.6). */
@@ -297,6 +302,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
       authenticate: (token) => verifyAuthToken(token, input.env),
+      readLaunchWatermark: ({ spaceId, runId }) => readRunLaunchContextWatermark(
+        createPostgresAuthorityDatabase(input.env, {
+          applicationName: "xmatrix-launch-context-watermark-read",
+          statementTimeoutMs: 3_000,
+          transactionTimeoutMs: 5_000,
+          lockTimeoutMs: 1_000,
+        }),
+        { requestId: `launch-watermark-read:${runId}`.slice(0, 200), spaceId, runId },
+      ).catch(() => undefined),
       messages: input.messages ?? runtimeMessages(
         input.env,
         input.scheduleBackground,
@@ -793,6 +807,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     const value = recordValue(response.run, "run");
     const metadata = recordValue(value.metadata, "run.metadata");
     liveRunStatus(value.status);
+    const wasStarting = value.status === "starting";
+    const runCreatedAt = typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt))
+      ? value.createdAt
+      : undefined;
     const snapshotMismatch = liveRunAdmissionMismatches(snapshotLiveRunFromProductGateway(value), principal,
       LIVE_RUN_ROUTED_FIELDS)[0];
     if (snapshotMismatch) {
@@ -875,6 +893,25 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       : typeof metadata.canonicalCwd === "string" && metadata.canonicalCwd.trim()
         ? metadata.canonicalCwd.trim()
         : undefined;
+    let initialJoinWatermark = connectMessage && wasStarting
+      ? sanitizeRunLaunchContextWatermark(metadata.launchContextWatermark)
+      : undefined;
+    if (
+      connectMessage &&
+      wasStarting &&
+      !initialJoinWatermark &&
+      !connectMessage.joinChannel?.editedAfter &&
+      this.dependencies.readLaunchWatermark
+    ) {
+      const stored = await this.dependencies.readLaunchWatermark({
+        spaceId: principal.spaceId,
+        runId: principal.runId,
+      }).catch(() => undefined);
+      initialJoinWatermark = sanitizeRunLaunchContextWatermark(stored);
+    }
+    const initialJoinSince = connectMessage && wasStarting
+      ? (initialJoinWatermark?.snapshotAt ?? runCreatedAt)
+      : undefined;
     const run: AgentInstanceAuthorityRunBinding = {
       runId: requiredString(value.runId ?? value.id, "run.runId"),
       // A Run acts as its Instance.
@@ -895,6 +932,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...(cwd ? { cwd } : {}),
       ...(typeof metadata.remoteRepo === "string" && repoSummonReference(metadata.remoteRepo)
         ? { repository: repoSummonReference(metadata.remoteRepo) } : {}),
+      ...(initialJoinSince ? { initialJoinSince } : {}),
+      ...(initialJoinWatermark ? { initialJoinWatermark } : {}),
     };
     const bindingMismatch = run.runId !== principal.runId ? "runId"
       : liveRunAdmissionMismatches(run, principal, LIVE_RUN_ROUTED_FIELDS)[0];

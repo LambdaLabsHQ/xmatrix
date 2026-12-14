@@ -1,19 +1,22 @@
-import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
+import {
+  MessageAuthorityError,
+  PostgresNornProgramRepository,
+  recordEditMutationNotifyFallback,
+  setEditMutationNotify,
+  type MessageLiveRouting,
+  type ResolvedMessageWorkTarget,
+} from "@xmatrix/db";
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
   computeEditCursorSpan,
   diffBirthplaceSummonDelta,
-  existingInstanceMentionScanner,
-  filterOperationalMentions,
   hasBirthplaceDeclarationCandidates,
   isChannelResidentInstance,
   messagePublicationEvidence,
   parseConnectorInvocation,
   parseMessageInteraction,
-  selectionLaunchConditions,
-  summonMentions,
   SYSTEM_ANNOTATION_AUTHOR,
   type BirthplaceLiveInstance,
   type BlockEvaluationTraceRecord,
@@ -29,12 +32,13 @@ import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { evaluateEditWakeGate } from "./edit-wake-gate";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
-  hasBroadcastMention,
-  hasExactInstanceMention,
+  addedSummonTexts,
+  effectiveEditMentionScope,
   stripCallerWorkTargetMetadata,
   WORK_TARGET_INSTANCE_KEY,
   workTargetMetadataValue,
 } from "./runtime-transport/channel-message-frame";
+export { addedSummonTexts } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
 import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
@@ -77,6 +81,7 @@ import {
   postgresMessageAnnotations,
   postgresMessageAppend,
   postgresMessageErrorResponse,
+  postgresMessageEditedSince,
   postgresMessageHistory,
   postgresMessageOutline,
   postgresMessageLiveAgentPresence,
@@ -269,70 +274,6 @@ function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readon
   return sorted[0] ?? null;
 }
 
-function operationalExactMentionCounts(body: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  if (!body) return counts;
-  const raw = [...body.matchAll(existingInstanceMentionScanner())].map((match) => {
-    const token = match[1]!;
-    const start = match.index! + match[0].length - token.length - 1;
-    return { start, end: start + token.length + 1, token: token.trim().toLowerCase() };
-  });
-  for (const mention of filterOperationalMentions(body, raw)) {
-    counts.set(mention.token, (counts.get(mention.token) ?? 0) + 1);
-  }
-  return counts;
-}
-
-/**
- * Resolves the effective operational `@` mention text for an in-place block edit:
- * - Newly introduced `@all` or `@name:N` tokens always take precedence over pre-existing mentions;
- * - When an edit adds no new `@` mention on an Agent-authored block (whose original prose may mention
- *   other peers), stale `@peer:N` tokens inside the Agent's reply never hijack or suppress wakeup;
- * - When an edit refines a Human-authored block without adding a new `@`, its existing `@name:N`
- *   address continues targeting that recipient.
- */
-function effectiveEditMentionScope(
-  edited: Record<string, unknown>,
-  previousBody?: string,
-): { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean } {
-  const nextBody = typeof edited.body === "string" ? edited.body : "";
-  if (previousBody === undefined) {
-    return {
-      body: nextBody,
-      hasBroadcast: hasBroadcastMention(nextBody),
-      hasExact: hasExactInstanceMention(nextBody),
-    };
-  }
-  const addedBroadcast = hasBroadcastMention(nextBody) && !hasBroadcastMention(previousBody);
-  const prevCounts = operationalExactMentionCounts(previousBody);
-  const nextCounts = operationalExactMentionCounts(nextBody);
-  const addedTokens: string[] = [];
-  for (const [token, count] of nextCounts) {
-    if (count > (prevCounts.get(token) ?? 0)) addedTokens.push(token);
-  }
-  if (addedBroadcast) {
-    return { body: "@all", hasBroadcast: true, hasExact: addedTokens.length > 0 };
-  }
-  if (addedTokens.length > 0) {
-    return {
-      body: addedTokens.map((token) => `@${token}`).join(" "),
-      hasBroadcast: false,
-      hasExact: true,
-    };
-  }
-  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
-    ? edited.from as { kind?: unknown }
-    : undefined;
-  if (from?.kind === "agent") {
-    return { body: "", hasBroadcast: false, hasExact: false };
-  }
-  return {
-    body: nextBody,
-    hasBroadcast: hasBroadcastMention(nextBody),
-    hasExact: hasExactInstanceMention(nextBody),
-  };
-}
-
 function instanceMatchesEditScope(
   scopeBody: string,
   record: EditNotifyInstanceCandidate,
@@ -351,34 +292,6 @@ function editWakesAllLiveAgents(
   if (scope.hasBroadcast) return true;
   if (scope.hasExact) return false;
   return !options?.hasNewInstanceSummon;
-}
-
-/**
- * Returns operational new-instance summon phrases (`@harness`, `@auto`,
- * `@harness machine:...`, etc.) that were newly added by an edit from
- * `previousBody` to `nextBody`.
- */
-export function addedSummonTexts(previousBody: string, nextBody: string): string[] {
-  const previousCounts = new Map<string, number>();
-  for (const mention of summonMentions(previousBody)) {
-    const full = previousBody.slice(mention.start, selectionLaunchConditions(previousBody, mention).end).trim();
-    if (!full) continue;
-    const key = full.toLowerCase();
-    previousCounts.set(key, (previousCounts.get(key) ?? 0) + 1);
-  }
-  const added: string[] = [];
-  for (const mention of summonMentions(nextBody)) {
-    const full = nextBody.slice(mention.start, selectionLaunchConditions(nextBody, mention).end).trim();
-    if (!full) continue;
-    const key = full.toLowerCase();
-    const prev = previousCounts.get(key) ?? 0;
-    if (prev > 0) {
-      previousCounts.set(key, prev - 1);
-    } else {
-      added.push(full);
-    }
-  }
-  return added;
 }
 
 /**
@@ -682,7 +595,15 @@ export async function channelMessageCommand(
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, liveRouting, ...receipt } = result;
+    const {
+      tombstoneMessage,
+      editedMessage,
+      fanoutSpaceId,
+      previousBody,
+      liveRouting,
+      editNotifyDeferredToJev,
+      ...receipt
+    } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
@@ -734,6 +655,26 @@ export async function channelMessageCommand(
           })
         : { wake: input.notifyAgents === true, reason: "explicit_or_summon" as const };
       const effectiveNotifyAgents = input.notifyAgents === true && editWakeDecision.wake;
+      if (
+        editNotifyDeferredToJev === true &&
+        effectiveNotifyAgents &&
+        typeof fanoutSpaceId === "string" &&
+        typeof edited.messageId === "string" &&
+        typeof edited.entityVersion === "number"
+      ) {
+        // Persist `notifyAgents: true` BEFORE live broadcast so any Agent that
+        // joins right after Jev approves wakes via catch-up (with live/catch-up
+        // dedup guaranteeing at most one turn), while any Agent that joined
+        // before Jev approved is already connected and receives the live broadcast.
+        await promoteDeferredEditMutationNotify({
+          env,
+          spaceId: fanoutSpaceId,
+          channelId,
+          messageId: edited.messageId,
+          entityVersion: edited.entityVersion,
+          database: scope.database,
+        });
+      }
       // Both Human and Agent unmentioned edits with `notifyAgents: true` use
       // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
       // `agent-instance-port.ts` always excludes the editing Agent itself.
@@ -1999,6 +1940,81 @@ export async function channelMessageHistory(
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
+}
+
+const PROMOTE_EDIT_NOTIFY_BACKOFF_MS = [100, 300] as const;
+
+export async function promoteDeferredEditMutationNotify(input: {
+  env: Env;
+  spaceId: string;
+  channelId: string;
+  messageId: string;
+  entityVersion: number;
+  database?: Parameters<typeof setEditMutationNotify>[0];
+  write?: typeof setEditMutationNotify;
+  writeFallback?: typeof recordEditMutationNotifyFallback;
+  sleep?: (ms: number) => Promise<void>;
+  reportDiagnostic?: typeof captureServerErrorDiagnostic;
+}): Promise<boolean> {
+  const write = input.write ?? setEditMutationNotify;
+  const writeFallback = input.writeFallback ?? recordEditMutationNotifyFallback;
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const report = input.reportDiagnostic ?? captureServerErrorDiagnostic;
+  const maxAttempts = PROMOTE_EDIT_NOTIFY_BACKOFF_MS.length + 1;
+  const resolveDb = () => input.database ?? createPostgresAuthorityDatabase(input.env, {
+    applicationName: "xmatrix-edit-promote-notify",
+    statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 10_000,
+    lockTimeoutMs: 2_000,
+  });
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await write(resolveDb(), {
+        requestId: `edit-promote-notify:${input.messageId}:${input.entityVersion}:a${attempt}`.slice(0, 200),
+        spaceId: input.spaceId,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        entityVersion: input.entityVersion,
+        notifyAgents: true,
+      });
+      return true;
+    } catch (error) {
+      lastError = error;
+      if (attempt < PROMOTE_EDIT_NOTIFY_BACKOFF_MS.length) {
+        await sleep(PROMOTE_EDIT_NOTIFY_BACKOFF_MS[attempt]!);
+      }
+    }
+  }
+  // Inline `UPDATE data.message_mutations` exhausted retries (e.g. row-lock contention).
+  // Persist a lock-free durable promotion record in `data.outbox` so `readChannelEditedMessagesSince`
+  // still recovers the wake for joining Agents without losing the notification.
+  try {
+    await writeFallback(resolveDb(), {
+      requestId: `edit-promote-fallback:${input.messageId}:${input.entityVersion}`.slice(0, 200),
+      spaceId: input.spaceId,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      entityVersion: input.entityVersion,
+    });
+    return true;
+  } catch (fallbackError) {
+    report("edit_message.promote_notify_failed", fallbackError, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      entityVersion: input.entityVersion,
+      attempts: maxAttempts,
+      primaryError: lastError instanceof Error ? lastError.message : String(lastError),
+    });
+    return false;
+  }
+}
+
+export async function channelEditedMessagesSince(
+  env: Env,
+  input: Parameters<typeof postgresMessageEditedSince>[1],
+): ReturnType<typeof postgresMessageEditedSince> {
+  return withPostgresMessageRequestScope(env, (scope) => postgresMessageEditedSince(env, input, scope));
 }
 
 function recordObject(value: unknown): Record<string, unknown> | undefined {

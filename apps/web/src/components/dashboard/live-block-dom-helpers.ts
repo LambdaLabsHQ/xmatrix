@@ -252,6 +252,11 @@ export function captureReadCaretAnchor(
   if (!markdown) return null;
   const doc = container.ownerDocument;
   if (!doc) return null;
+  // A cell's Markdown span can start at the preceding pipe, and an empty
+  // cell has no text to disambiguate it. Keep the click coordinates for the
+  // editor's cell-aware posAtDOM path after its table scroll is restored.
+  const cell = doc.elementFromPoint?.(clientX, clientY)?.closest("td, th");
+  if (cell && container.contains(cell)) return null;
   const hit = caretPositionAtPoint(doc, clientX, clientY);
   if (!hit || !container.contains(hit.node) || isInsideExcludedProseOverlay(hit.node, container)) {
     return null;

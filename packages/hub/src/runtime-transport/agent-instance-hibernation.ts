@@ -58,6 +58,47 @@ export function serializeAgentInstanceHibernationAttachment(
   return parsed;
 }
 
+export function sanitizeRunLaunchContextWatermark(
+  value: unknown,
+): AgentInstanceRuntimeSession["run"]["initialJoinWatermark"] | undefined {
+  if (!hibernationRecord(value) ||
+      !hibernationHasOnlyKeys(value, ["snapshotAt", "contentRevision", "snapshotFromSequence", "editedVersions"]) ||
+      !hibernationValidDate(value.snapshotAt)) {
+    return undefined;
+  }
+  const contentRevision = value.contentRevision === undefined
+    ? undefined
+    : (Number.isSafeInteger(value.contentRevision) && (value.contentRevision as number) >= 0
+        ? (value.contentRevision as number)
+        : null);
+  const snapshotFromSequence = value.snapshotFromSequence === undefined
+    ? undefined
+    : (Number.isSafeInteger(value.snapshotFromSequence) && (value.snapshotFromSequence as number) >= 0
+        ? (value.snapshotFromSequence as number)
+        : null);
+  if (contentRevision === null || snapshotFromSequence === null) return undefined;
+  let editedVersions: Record<string, number> | undefined;
+  if (value.editedVersions !== undefined) {
+    if (!hibernationRecord(value.editedVersions)) return undefined;
+    const entries = Object.entries(value.editedVersions);
+    if (entries.length > 256) return undefined;
+    const clean: Record<string, number> = {};
+    for (const [id, ver] of entries) {
+      if (!hibernationBoundedString(id, 300) || !Number.isSafeInteger(ver) || (ver as number) < 1) {
+        return undefined;
+      }
+      clean[id] = ver as number;
+    }
+    if (Object.keys(clean).length > 0) editedVersions = clean;
+  }
+  return {
+    snapshotAt: value.snapshotAt,
+    ...(contentRevision !== undefined ? { contentRevision } : {}),
+    ...(snapshotFromSequence !== undefined ? { snapshotFromSequence } : {}),
+    ...(editedVersions ? { editedVersions } : {}),
+  };
+}
+
 export function parseAgentInstanceHibernationAttachment(value: unknown): AgentInstanceHibernationAttachment | undefined {
   if (!hibernationRecord(value) || !hibernationHasExactKeys(value, ["version", "domain", "expiresAt", "session"]) ||
       value.version !== 1 || value.domain !== "agent_instance" || !hibernationValidExpiry(value.expiresAt) || !hibernationBoundedJson(value)) return undefined;
@@ -92,7 +133,7 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
   const optionalPrincipalKeys = ["hostId", "runKind", "channelWriteAllowed"] as const;
   const requiredRunKeys = ["runId", "agentId", "instanceId", "executionKey", "channelId", "machineId", "status", "instanceStatus"] as const;
   const optionalRunKeys = ["hostId", "kind", "channelDeliveryEnabled", "channelInstanceId", "cwd", "repository", "connectionVersion",
-    "presenceSequence"] as const;
+    "presenceSequence", "initialJoinSince", "initialJoinWatermark"] as const;
   if (!hibernationRecord(principal) ||
       !hibernationHasOnlyKeys(principal, [...principalKeys, ...optionalPrincipalKeys]) ||
       !principalKeys.every((key) => Object.prototype.hasOwnProperty.call(principal, key)) ||
@@ -109,6 +150,8 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
         Number.isSafeInteger(run.connectionVersion) && (run.connectionVersion as number) > 0) ||
       !(run.presenceSequence === undefined ||
         Number.isSafeInteger(run.presenceSequence) && (run.presenceSequence as number) > 0) ||
+      !(run.initialJoinSince === undefined || hibernationValidDate(run.initialJoinSince)) ||
+      (run.initialJoinWatermark !== undefined && !sanitizeRunLaunchContextWatermark(run.initialJoinWatermark)) ||
       !(run.kind === undefined || run.kind === "channel-instance") ||
       !(principal.runKind === undefined || principal.runKind === "channel-instance") ||
       !(principal.channelWriteAllowed === undefined || principal.channelWriteAllowed === true) ||
@@ -132,6 +175,10 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
     ...(typeof run.channelInstanceId === "string" ? { channelInstanceId: run.channelInstanceId } : {}),
     ...(typeof run.cwd === "string" ? { cwd: run.cwd } : {}),
     ...(typeof run.repository === "string" ? { repository: run.repository } : {}),
+    ...(typeof run.initialJoinSince === "string" ? { initialJoinSince: run.initialJoinSince } : {}),
+    ...(run.initialJoinWatermark !== undefined
+      ? { initialJoinWatermark: sanitizeRunLaunchContextWatermark(run.initialJoinWatermark)! }
+      : {}),
   };
   const presentation = session.presentation === undefined
     ? undefined

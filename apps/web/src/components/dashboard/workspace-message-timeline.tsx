@@ -1170,8 +1170,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     workingCursorColors,
     viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
+  const memoryOwnerEligibleIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (row.connectorCalls?.length || row.autoFold || row.githubSlip || row.id.startsWith("activity:")) continue;
+      ids.add(row.messageId || row.id);
+    }
+    return ids;
+  }, [rows]);
   const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
-    channelId: channel?.id ?? null, token, inPageMargin, timeline, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
+    channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
   });
 
   const remoteInsertDraftsMap = useMemo(

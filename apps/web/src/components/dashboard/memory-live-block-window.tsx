@@ -1,5 +1,6 @@
 "use client";
 
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
   createContext,
   useCallback,
@@ -269,7 +270,7 @@ export function MemoryLiveBlockWindow({
   }, []);
 
   const pageQuery = useQuery<PageDocument>({
-    queryKey: xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+    ...currentPageDocumentQuery(identity, spaceId, pageId),
     enabled: Boolean(spaceId && pageId && token && !placedBlock),
     staleTime: 15_000,
     retry: false,
@@ -572,6 +573,7 @@ export function MemoryLiveBlockWindow({
     activity: effectiveActivity,
     diffLoadFailed: previousPageQuery.isError,
     diffLoadedEmpty,
+    sectionDiffState,
   });
   // Z3-proved per-block reveal isolation: when the region bundle already hydrated
   // both `page-document` and `previousPageQuery`, this window paints directly in
@@ -617,7 +619,7 @@ export function MemoryLiveBlockWindow({
 
   const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
   const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
-  const revisionResult = !embeddedInEditCard && (effectiveActivity === "updated" || diffOpen)
+  const revisionResult = !embeddedInEditCard && (diffOpen || (effectiveActivity === "updated" && sectionDiffState !== "unscoped"))
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
 

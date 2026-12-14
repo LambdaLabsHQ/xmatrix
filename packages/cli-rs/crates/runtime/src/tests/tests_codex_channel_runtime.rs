@@ -349,6 +349,7 @@ fn inbound_drain_ignores_attachment_bearing_slash_messages() {
             interrupt_requested,
             steer_allowed: None,
             delivery_intent: None,
+            wake_entity_version: None,
         },
     ))
     .unwrap();
@@ -1386,4 +1387,75 @@ fn a_message_from_the_chrome_side_panel_names_the_page_beside_it() {
         None,
     );
     assert!(!prompt.contains("Viewing in Chrome"));
+}
+
+#[tokio::test]
+async fn a_catchup_task_keeps_the_newer_block_as_context() {
+    use futures_util::SinkExt as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let agent = test_serialized_agent("edit-catchup");
+    let mut updated = test_channel_message("m1", "ch-catchup-review", "Latest contextual edit");
+    updated.entity_version = Some(3);
+    updated.edited_at = Some("2026-12-14T15:00:37.000Z".into());
+    let mut task = updated.clone();
+    task.entity_version = Some(2);
+    task.edited_at = Some("2026-12-14T15:00:36.000Z".into());
+    task.body = "Please review the database change".into();
+    let frames = vec![
+        serde_json::json!({"type":"channel_message_updated", "channelId":updated.channel_id, "message":updated}),
+        serde_json::json!({"type":"channel_message_received", "message":task, "prompt":task.body,
+            "ackRequired":true, "interruptRequested":true, "wakeEntityVersion":2}),
+    ];
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut socket = trace_fixture_socket::registered_agent_socket(
+            &listener,
+            AgentInstanceServerMessage::AgentInstanceConnected {
+                agent,
+                peers: Vec::new(),
+                hub_version: None,
+                hub_release_channel: None,
+                hub_capabilities: None,
+            },
+        )
+        .await;
+        for frame in frames {
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    frame.to_string().into(),
+                ))
+                .await
+                .unwrap();
+        }
+        let _ = finished.await;
+    });
+    let mut relay = AgentInstanceConnectionClient::new(
+        format!("ws://{address}/ws/agent-instances"),
+        "test".into(),
+        "codex".into(),
+        "codex".into(),
+        None,
+    );
+    let mut events = relay.event_rx.take().unwrap();
+    relay.register().await.unwrap();
+    let work = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = events.recv().await {
+            if let Ok(message) = inbound_channel_message_from_event(event) {
+                return message;
+            }
+        }
+        panic!("missing work");
+    })
+    .await
+    .unwrap();
+    let prompt = inbound_channel_batch_prompt(&[work], &test_agent_record());
+    let _ = done.send(());
+    relay.disconnect();
+    server.await.unwrap();
+    assert!(prompt.contains("Please review the database change"), "{prompt}");
+    assert!(
+        prompt.contains("Latest contextual edit"),
+        "newer context discarded: {prompt}"
+    );
 }

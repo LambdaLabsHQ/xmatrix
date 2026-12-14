@@ -5,6 +5,7 @@ import type { Env } from "../types";
 import {
   acknowledgeChannelMessage,
   appendChannelMessage,
+  channelEditedMessagesSince,
   channelMessageHistory,
   committedLiveRouting,
   committedWorkTarget,
@@ -231,6 +232,14 @@ export function channelHistoryAs(
   input: Parameters<typeof channelMessageHistory>[1],
 ): Promise<Record<string, unknown>> {
   return messageCall("channel-history", () => channelMessageHistory(env, input));
+}
+
+/** Edited messages at or below `maxSequence` committed since `editedAfter`. */
+export function channelEditedMessagesSinceAs(
+  env: Env,
+  input: Parameters<typeof channelEditedMessagesSince>[1],
+): ReturnType<typeof channelEditedMessagesSince> {
+  return messageCall("channel-edited-since", () => channelEditedMessagesSince(env, input));
 }
 
 function requiredChannelId(family: string, input: Record<string, unknown>): string {

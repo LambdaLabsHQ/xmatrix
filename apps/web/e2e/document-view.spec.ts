@@ -1,6 +1,6 @@
 import { defaultMessagePosition, messagePositionBetween } from "@xmatrix/protocol";
 import { expectDraft } from "./composer-draft";
-import { expect, test } from "./fixtures";
+import { expect, test, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
@@ -33,7 +33,7 @@ const agentSender = {
   email: "",
 };
 
-test("desktop REPL document view: tail paper draft, positioned under/after flow, Edit!=Eval, and /goal receipts + rerun", async ({ page }, testInfo) => {
+async function openPositionedDocument(page: Page) {
   await page.clock.install();
   const waitingSince = Date.now() - 2 * 60_000 - 10_000;
   const channel = {
@@ -157,6 +157,11 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   await expect(page.locator(".app-message-timeline .app-message-row").first()).toBeVisible();
   await conversationOpened(page);
 
+  return channel;
+}
+
+test("desktop REPL document view: tail paper draft, positioned under/after flow, Edit!=Eval, and /goal receipts + rerun", async ({ page }, testInfo) => {
+  const channel = await openPositionedDocument(page);
   // 1. Desktop removes bottom floating input capsule AND hides the tail draft at rest until the person types or clicks.
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
   const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
@@ -273,12 +278,16 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
 
   const inlineEditor = inlineSlot.locator('[data-live-block-editor="insert"]').first();
   await expect(inlineEditor).toBeFocused();
+  // Exercise the explicit first write. On a busy browser a round trip to
+  // inspect requests can otherwise let the prose-only autosave fire first.
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await page.keyboard.type("@claude 精简第二节措辞");
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("保持无阴影纯纸面");
   expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(0);
 
   await page.keyboard.press("ControlOrMeta+Enter");
+  await page.clock.resume();
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
     body: String(b.body).trim(),
     underMessageId: b.underMessageId,
@@ -331,6 +340,40 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   ]);
   await expect(tailSlot).toHaveCount(0);
 });
+test("Write here keeps the pending mention focused when autosave binds the row before confirmation", async ({ page }) => {
+  const channel = await openPositionedDocument(page);
+  const saved = {
+    messageId: "saved-inline", channelId: channel.id, underMessageId: "m-result-4",
+    from: E2E_USER_SENDER, sentAt: at(6), sequence: 6, entityVersion: 1,
+    body: "Check the report", reactions: [], annotations: [], attachments: [],
+  };
+  const confirmed = { ...saved, entityVersion: 2, body: `@claude ${saved.body}` };
+  const path = `**/api/xmatrix/channels/${channel.id}/messages`;
+  await fixtureJson(page, "inline-autosave", path, { message: saved }, { method: "POST" });
+  await fixtureJson(page, "inline-confirm", `${path}/${saved.messageId}`, { message: confirmed }, { method: "PATCH" });
+  const row = page.locator('[id="message:m-result-4"]');
+  await row.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
+  const editor = row.getByRole("textbox", { name: "Write under block" });
+  await expect(editor).toBeFocused();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
+  await page.keyboard.type(confirmed.body);
+  await page.clock.runFor(850);
+  await page.clock.resume();
+  await expect.poll(() => fixtureRequestBodies(page, "inline-autosave")).toEqual([
+    expect.objectContaining({ body: saved.body, underMessageId: saved.underMessageId }),
+  ]);
+  await expect(editor).toHaveAttribute("data-live-block-editor", "edit");
+  await expect(editor).toBeFocused();
+  await expect(editor.locator('[data-command-state="editing"]')).toHaveText("@claude");
+  expect(await fixtureRequestBodies(page, "inline-confirm")).toHaveLength(0);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "inline-confirm")).toEqual([
+    expect.objectContaining({ baseBody: saved.body, body: confirmed.body, notifyAgents: true }),
+  ]);
+  expect(await fixtureRequestBodies(page, "inline-autosave")).toHaveLength(1);
+});
+
 
 function buildNumberedDocumentFixture(
   count: number,

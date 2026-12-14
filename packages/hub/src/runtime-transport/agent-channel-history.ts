@@ -16,6 +16,8 @@ import {
   agentChannelMessageDeliveryIntent,
   agentChannelMessageMaySteer,
   agentChannelMessageRequestsInterrupt,
+  agentEditedMessageMaySteer,
+  agentEditedMessageShouldWake,
   channelMessage,
 } from "./channel-message-frame";
 import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
@@ -31,6 +33,12 @@ const MAX_HISTORY_MESSAGES = 100;
 const MAX_READ_MESSAGES = 50;
 /** historyLimit 0 still catches up after the stored cursor. */
 const DEFAULT_CATCHUP_LIMIT = 50;
+/** Max edited historical blocks fetched per page during join/reconnect catch-up. */
+const DEFAULT_EDITED_CATCHUP_LIMIT = 50;
+/** Upper bound on keyset pages drained during a single join/reconnect edit catch-up. */
+const MAX_EDITED_CATCHUP_PAGES = 10;
+/** Clock-skew margin applied when snapshot version filtering is exact. */
+const EDIT_CATCHUP_CLOCK_SKEW_MS = 10_000;
 const MAX_HISTORY_WINDOW_BYTES = 1024 * 1024;
 
 /** Observability attached to join/replay outputs for channel_history_replayed. */
@@ -72,7 +80,42 @@ export interface AgentChannelHistoryPage {
   headSequence: number;
   /** This Agent's durable acknowledged sequence in the Channel. */
   ackedSequence: number;
+  /** Monotonic Channel content revision when available from PostgreSQL. */
+  contentRevision?: number;
 }
+
+export interface AgentChannelEditedMessageNotifyVersion {
+  version: number;
+  mentionScope: string | null;
+  occurredAt: string;
+  body?: string | null;
+  bodyHash?: string | null;
+}
+
+export interface AgentChannelEditedMessageEntry {
+  message: ChannelMessage;
+  notifyAgentsMaxVersion: number | null;
+  notifyMentionScope?: string | null;
+  notifyingEdits?: readonly AgentChannelEditedMessageNotifyVersion[];
+}
+
+export interface AgentChannelEditedPage {
+  readonly entries: readonly AgentChannelEditedMessageEntry[];
+  readonly hasMore: boolean;
+  readonly nextCursor?: { readonly editedAt: string; readonly sequence: number };
+}
+
+export type ReadAgentChannelEditedSince = (read: {
+  channelId: string;
+  agentId: string;
+  editedAfter: string;
+  maxSequence: number;
+  limit: number;
+  snapshotFromSequence?: number;
+  editedVersions?: Record<string, number>;
+  afterEditedAt?: string;
+  afterSequence?: number;
+}) => Promise<readonly AgentChannelEditedMessageEntry[] | AgentChannelEditedPage>;
 
 export type ReadAgentChannelHistory = (read: AgentChannelHistoryRead) => Promise<AgentChannelHistoryPage>;
 
@@ -87,9 +130,12 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
   private readonly active = new WeakMap<object, string>();
   /** Last joined or replayed sequence per Agent session and Channel. */
   private readonly cursors = new WeakMap<object, Map<string, number>>();
+  /** Sessions whose initial-launch legacy edit fallback has already run. */
+  private readonly consumedInitialJoin = new WeakSet<object>();
 
   constructor(private readonly dependencies: {
     read: ReadAgentChannelHistory;
+    readEditedSince?: ReadAgentChannelEditedSince;
     serializeAgent(session: Readonly<AgentInstanceRuntimeSession>): SerializedAgent;
   }) {}
 
@@ -100,11 +146,13 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     const requestedLimit = historyLimit(message.historyLimit, true);
     assertRunChannelBinding(session, message.channelId);
     this.active.set(session, message.channelId);
+    const serverTime = new Date().toISOString();
     const output: AgentInstanceServerMessage[] = [{
       type: "channel_joined",
       requestId: message.requestId,
       channelId: message.channelId,
       agent: this.dependencies.serializeAgent(session),
+      serverTime,
     }];
     const clientAfter = message.afterSequence === undefined
       ? undefined
@@ -114,23 +162,21 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     // in-memory cursor below only lives as long as this socket, so without it a
     // new process — reconnect, reborn, live-update successor — would be served
     // the whole backlog it already acknowledged.
-    const { tail, ackedFloor } = await this.head(session, message.channelId);
+    const { tail, ackedFloor, contentRevision } = await this.head(session, message.channelId);
+    const isFirstJoin = !this.consumedInitialJoin.has(session);
+    this.consumedInitialJoin.add(session);
 
     // Explicit afterSequence + positive limit: load that history window.
     if (clientAfter !== undefined && requestedLimit > 0) {
       const storedCursor = Math.max(this.getCursor(session, message.channelId) ?? 0, ackedFloor);
       const effectiveAfter = Math.max(clientAfter, storedCursor);
-      const batch = await this.replayMessages(session, message.channelId, tail, {
-        mode: "after",
-        limit: requestedLimit,
-        afterSequence: effectiveAfter,
-      }, {
+      return this.joinAfterReplay(output, session, message, tail, contentRevision, {
         mode: "afterSequence",
+        limit: requestedLimit,
         requestedAfterSequence: clientAfter,
         effectiveAfterSequence: effectiveAfter,
+        isFirstJoin,
       });
-      output.push(...batch);
-      return Object.assign(output, { observability: batch.observability });
     }
 
     // historyLimit 0 (reconnect zero-history): catch up after the stored cursor
@@ -151,17 +197,13 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
       // catch-up turns hours-old `/kill all`, stops and summons into new work.
       const effectiveAfter = Math.max(Math.min(clientAfter ?? 0, tail), storedCursor);
       this.setCursor(session, message.channelId, effectiveAfter);
-      const batch = await this.replayMessages(session, message.channelId, tail, {
-        mode: "after",
-        limit: DEFAULT_CATCHUP_LIMIT,
-        afterSequence: effectiveAfter,
-      }, {
+      return this.joinAfterReplay(output, session, message, tail, contentRevision, {
         mode: "join_catchup",
+        limit: DEFAULT_CATCHUP_LIMIT,
         requestedAfterSequence: clientAfter ?? storedCursor,
         effectiveAfterSequence: effectiveAfter,
+        isFirstJoin,
       });
-      output.push(...batch);
-      return Object.assign(output, { observability: batch.observability });
     }
 
     // Join with a positive historyLimit for an agent that already acknowledged
@@ -224,7 +266,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     // A missing afterSequence falls back to the stored join cursor, and a stale
     // client waterline cannot rewind below it. Acknowledged messages are never
     // replayed again, whichever cursor the reconnecting client offers.
-    const { tail, ackedFloor } = await this.head(session, message.channelId);
+    const { tail, ackedFloor, contentRevision } = await this.head(session, message.channelId);
     const storedCursor = this.getCursor(session, message.channelId);
     const clientAfter = message.afterSequence === undefined
       ? undefined
@@ -233,7 +275,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     const effectiveAfter = Math.max(clientAfter ?? 0, storedCursor ?? 0, ackedFloor);
     // historyLimit 0 still catches up after the cursor.
     const catchUpLimit = requestedLimit === 0 ? DEFAULT_CATCHUP_LIMIT : requestedLimit;
-    return this.replayMessages(session, message.channelId, tail, {
+    const batch = await this.replayMessages(session, message.channelId, tail, {
       mode: "after",
       limit: catchUpLimit,
       afterSequence: effectiveAfter,
@@ -242,6 +284,14 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
       requestedAfterSequence: clientAfter ?? storedCursor ?? ackedFloor,
       effectiveAfterSequence: effectiveAfter,
     });
+    const editCatchup = await this.replayEditedMessages(
+      session, message.channelId, effectiveAfter, contentRevision, message, false,
+    );
+    if (editCatchup.frames.length === 0 && !editCatchup.truncated) return batch;
+    const observability = batch.observability && editCatchup.truncated
+      ? { ...batch.observability, truncated: true }
+      : batch.observability;
+    return Object.assign([...batch, ...editCatchup.frames], { observability });
   }
 
   async history(
@@ -259,14 +309,266 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     };
   }
 
+  private async joinAfterReplay(
+    output: AgentInstanceServerMessage[],
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"join_channel">,
+    tail: number,
+    contentRevision: number | undefined,
+    plan: {
+      mode: "afterSequence" | "join_catchup";
+      limit: number;
+      requestedAfterSequence: number;
+      effectiveAfterSequence: number;
+      isFirstJoin: boolean;
+    },
+  ): Promise<AgentChannelReplayBatch> {
+    const batch = await this.replayMessages(session, message.channelId, tail, {
+      mode: "after",
+      limit: plan.limit,
+      afterSequence: plan.effectiveAfterSequence,
+    }, {
+      mode: plan.mode,
+      requestedAfterSequence: plan.requestedAfterSequence,
+      effectiveAfterSequence: plan.effectiveAfterSequence,
+    });
+    const editCatchup = await this.replayEditedMessages(
+      session,
+      message.channelId,
+      plan.effectiveAfterSequence,
+      contentRevision,
+      message,
+      plan.isFirstJoin,
+    );
+    if (output[0]?.type === "channel_joined") {
+      if (editCatchup.truncated) {
+        const { serverTime: _holdServerTime, ...joinedWithoutServerTime } = output[0];
+        output[0] = {
+          ...joinedWithoutServerTime,
+          ...(editCatchup.frames.length > 0 ? { pendingEditCatchupCount: editCatchup.frames.length } : {}),
+          ...(editCatchup.nextCursor ? { editCatchupCursor: editCatchup.nextCursor } : {}),
+        };
+      } else if (editCatchup.frames.length > 0) {
+        output[0] = { ...output[0], pendingEditCatchupCount: editCatchup.frames.length };
+      }
+    }
+    output.push(...batch, ...editCatchup.frames);
+    const observability = batch.observability && editCatchup.truncated
+      ? { ...batch.observability, truncated: true }
+      : batch.observability;
+    return Object.assign(output, { observability });
+  }
+
   /** The Channel head and this Agent's ack floor, from a one-message read. */
   private async head(
     session: Readonly<AgentInstanceRuntimeSession>,
     channelId: string,
-  ): Promise<{ tail: number; ackedFloor: number }> {
+  ): Promise<{ tail: number; ackedFloor: number; contentRevision?: number }> {
     const page = await this.dependencies.read({ channelId, agentId: session.principal.agentId, limit: 1 });
     const tail = sequence(page.headSequence, "headSequence");
-    return { tail, ackedFloor: Math.min(sequence(page.ackedSequence, "ackedSequence"), tail) };
+    return {
+      tail,
+      ackedFloor: Math.min(sequence(page.ackedSequence, "ackedSequence"), tail),
+      ...(page.contentRevision !== undefined ? { contentRevision: page.contentRevision } : {}),
+    };
+  }
+
+  /**
+   * Catch up blocks at or below `effectiveAfter` that were edited in place
+   * between the Run's launch-context snapshot (or last reconnect observation)
+   * and this `join_channel` / `replay_channel_history`.
+   *
+   * Zero-cost fast path: when the client provides `afterContentRevision` and
+   * PostgreSQL's `contentRevision` has not advanced, no extra query runs.
+   */
+  private async replayEditedMessages(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    channelId: string,
+    effectiveAfter: number,
+    headContentRevision: number | undefined,
+    watermark: {
+      afterContentRevision?: number;
+      editedAfter?: string;
+      snapshotFromSequence?: number;
+      editedVersions?: Record<string, number>;
+      editCatchupCursor?: { editedAt: string; sequence: number };
+    },
+    isFirstJoin: boolean,
+  ): Promise<{
+    frames: AgentInstanceServerMessage[];
+    truncated: boolean;
+    nextCursor?: { readonly editedAt: string; readonly sequence: number };
+  }> {
+    const empty = { frames: [], truncated: false };
+    const readEditedSince = this.dependencies.readEditedSince;
+    if (!readEditedSince || effectiveAfter <= 0) return empty;
+
+    const initialCursor = parseValidEditCatchupCursor(watermark.editCatchupCursor);
+    const allowRunFallback = isFirstJoin || initialCursor !== undefined;
+    const runWatermark = !watermark.editedAfter && allowRunFallback
+      ? session.run.initialJoinWatermark
+      : undefined;
+    const effectiveWatermark = runWatermark
+      ? {
+          afterContentRevision: watermark.afterContentRevision ?? runWatermark.contentRevision,
+          editedAfter: runWatermark.snapshotAt,
+          snapshotFromSequence: runWatermark.snapshotFromSequence,
+          editedVersions: runWatermark.editedVersions,
+        }
+      : watermark;
+
+    const clientAfterRevision = typeof effectiveWatermark.afterContentRevision === "number" &&
+      Number.isSafeInteger(effectiveWatermark.afterContentRevision) && effectiveWatermark.afterContentRevision >= 0
+      ? effectiveWatermark.afterContentRevision
+      : undefined;
+    if (!initialCursor &&
+        clientAfterRevision !== undefined &&
+        headContentRevision !== undefined &&
+        headContentRevision <= clientAfterRevision) {
+      return empty;
+    }
+
+    const clientEditedAfterMs = typeof effectiveWatermark.editedAfter === "string"
+      ? Date.parse(effectiveWatermark.editedAfter)
+      : Number.NaN;
+    const hasExplicitSnapshot = Number.isFinite(clientEditedAfterMs);
+    const fallbackSince = !hasExplicitSnapshot && allowRunFallback && typeof session.run.initialJoinSince === "string"
+      ? session.run.initialJoinSince
+      : (!hasExplicitSnapshot && initialCursor ? initialCursor.editedAt : undefined);
+    const exactSinceMs = hasExplicitSnapshot
+      ? clientEditedAfterMs
+      : fallbackSince
+        ? Date.parse(fallbackSince)
+        : Number.NaN;
+    if (!Number.isFinite(exactSinceMs)) return empty;
+
+    const snapshotFromSeq = hasExplicitSnapshot &&
+      typeof effectiveWatermark.snapshotFromSequence === "number" &&
+      Number.isSafeInteger(effectiveWatermark.snapshotFromSequence) &&
+      effectiveWatermark.snapshotFromSequence >= 0
+      ? effectiveWatermark.snapshotFromSequence
+      : undefined;
+    const editedVersions = hasExplicitSnapshot &&
+      effectiveWatermark.editedVersions &&
+      typeof effectiveWatermark.editedVersions === "object" &&
+      !Array.isArray(effectiveWatermark.editedVersions)
+      ? effectiveWatermark.editedVersions
+      : undefined;
+
+    const querySinceMs = hasExplicitSnapshot
+      ? Math.max(0, exactSinceMs - EDIT_CATCHUP_CLOCK_SKEW_MS)
+      : exactSinceMs;
+    const querySinceIso = new Date(querySinceMs).toISOString();
+
+    const entries: AgentChannelEditedMessageEntry[] = [];
+    let cursor: { readonly editedAt: string; readonly sequence: number } | undefined = initialCursor;
+    let truncated = false;
+    for (let pageIndex = 0; pageIndex < MAX_EDITED_CATCHUP_PAGES; pageIndex += 1) {
+      const pageResult = await readEditedSince({
+        channelId,
+        agentId: session.principal.agentId,
+        editedAfter: querySinceIso,
+        maxSequence: effectiveAfter,
+        limit: DEFAULT_EDITED_CATCHUP_LIMIT,
+        ...(snapshotFromSeq !== undefined ? { snapshotFromSequence: snapshotFromSeq } : {}),
+        ...(editedVersions !== undefined ? { editedVersions } : {}),
+        ...(cursor ? { afterEditedAt: cursor.editedAt, afterSequence: cursor.sequence } : {}),
+      });
+      if (Array.isArray(pageResult)) {
+        entries.push(...pageResult);
+        break;
+      }
+      const page = pageResult as AgentChannelEditedPage;
+      entries.push(...page.entries);
+      if (!page.hasMore || !page.nextCursor) break;
+      cursor = page.nextCursor;
+      if (pageIndex === MAX_EDITED_CATCHUP_PAGES - 1) {
+        truncated = true;
+      }
+    }
+    if (entries.length === 0) {
+      return { frames: [], truncated, ...(truncated && cursor ? { nextCursor: cursor } : {}) };
+    }
+
+    const recipient = {
+      agentName: session.principal.agentName,
+      instanceId: session.run.instanceId,
+      agentId: session.principal.agentId,
+      channelInstanceId: session.run.channelInstanceId,
+    };
+    const frames: AgentInstanceServerMessage[] = [];
+    for (const entry of entries) {
+      const message = channelMessage(entry.message);
+      if (!message || !message.editedAt) continue;
+      if (message.sequence !== undefined && message.sequence > effectiveAfter) continue;
+
+      const currentVersion = typeof message.entityVersion === "number" &&
+        Number.isSafeInteger(message.entityVersion) && message.entityVersion >= 1
+        ? message.entityVersion
+        : 1;
+      const recordedVersion = editedVersions &&
+        typeof editedVersions[message.messageId] === "number" &&
+        Number.isSafeInteger(editedVersions[message.messageId]) &&
+        editedVersions[message.messageId]! >= 1
+        ? editedVersions[message.messageId]!
+        : undefined;
+
+      let seenVersion: number | undefined;
+      if (snapshotFromSeq !== undefined && message.sequence !== undefined && message.sequence >= snapshotFromSeq) {
+        seenVersion = recordedVersion ?? 1;
+        if (currentVersion <= seenVersion) continue;
+      } else if (recordedVersion !== undefined) {
+        if (currentVersion <= recordedVersion) continue;
+        seenVersion = recordedVersion;
+      } else {
+        const editedAtMs = Date.parse(message.editedAt);
+        // When a launch snapshot exists (`snapshotFromSeq !== undefined`) and this block sits below
+        // `snapshotFromSeq` without an entry in `editedVersions`, require strictly post-snapshot
+        // `editedAtMs > exactSinceMs` so an already-shown older block never re-wakes.
+        const useStrictCutoff = !hasExplicitSnapshot || snapshotFromSeq !== undefined;
+        const cutoffMs = useStrictCutoff ? exactSinceMs : querySinceMs;
+        if (!Number.isFinite(editedAtMs) || (useStrictCutoff ? editedAtMs <= cutoffMs : editedAtMs < cutoffMs)) continue;
+      }
+
+      const editor = message.editedBy ?? message.from;
+      if (editor.kind === "app" || editor.kind === "system") continue;
+      if (editor.kind === "agent" && isOwnEditActor(editor, session)) continue;
+      const relay = crossChannelReplyRelay(message.metadata);
+      if (relay?.replierInstanceId === session.run.instanceId) continue;
+
+      frames.push({ type: "channel_message_updated", channelId, message });
+
+      const resolvedWake = resolveCatchupEditWake(
+        entry,
+        message,
+        recipient,
+        seenVersion,
+        exactSinceMs,
+        hasExplicitSnapshot,
+        snapshotFromSeq,
+      );
+      if (resolvedWake) {
+        const wakeMessage = resolvedWake.version !== currentVersion && resolvedWake.body !== null
+          ? {
+              ...message,
+              body: resolvedWake.body,
+              entityVersion: resolvedWake.version,
+              ...(resolvedWake.editedAt ? { editedAt: resolvedWake.editedAt } : {}),
+              ...(resolvedWake.bodyHash ? { bodyHash: resolvedWake.bodyHash } : {}),
+            }
+          : message;
+        frames.push({
+          type: "channel_message_received",
+          message: wakeMessage,
+          prompt: renderAgentTurnMessage(wakeMessage, recipient, new Date().toISOString()),
+          ackRequired: true,
+          interruptRequested: true,
+          ...(resolvedWake.version !== currentVersion ? { wakeEntityVersion: resolvedWake.version } : {}),
+          ...(resolvedWake.steerAllowed ? { steerAllowed: true as const } : {}),
+        });
+      }
+    }
+    return { frames, truncated, ...(truncated && cursor ? { nextCursor: cursor } : {}) };
   }
 
   private async read(
@@ -417,6 +719,21 @@ function assertRunChannelBinding(session: Readonly<AgentInstanceRuntimeSession>,
   }
 }
 
+function isOwnEditActor(
+  editor: ChannelMessage["from"],
+  session: Readonly<AgentInstanceRuntimeSession>,
+): boolean {
+  if (editor.kind !== "agent") return false;
+  const instanceId = typeof editor.instanceId === "string" ? editor.instanceId.trim() : "";
+  if (instanceId) {
+    return instanceId === session.run.instanceId;
+  }
+  const agentId = session.principal.agentId;
+  return editor.identityId === agentId ||
+    editor.identityId === `agent:${agentId}` ||
+    (editor.userId === session.principal.ownerUserId && editor.agentName === session.principal.agentName);
+}
+
 function historyQuery(message: Message<"get_channel_history">): Omit<AgentChannelHistoryRead, "channelId" | "agentId"> {
   const limit = historyLimit(message.limit ?? 50, false);
   const order = message.order ?? "sequence";
@@ -480,6 +797,82 @@ function historyQuery(message: Message<"get_channel_history">): Omit<AgentChanne
     return { limit, before: message.before };
   }
   return { limit };
+}
+
+function parseValidEditCatchupCursor(
+  value: { editedAt: string; sequence: number } | undefined,
+): { readonly editedAt: string; readonly sequence: number } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const editedMs = typeof value.editedAt === "string" ? Date.parse(value.editedAt) : Number.NaN;
+  if (!Number.isFinite(editedMs) || typeof value.sequence !== "number" ||
+      !Number.isSafeInteger(value.sequence) || value.sequence < 0) {
+    return undefined;
+  }
+  return { editedAt: new Date(editedMs).toISOString(), sequence: value.sequence };
+}
+
+function resolveCatchupEditWake(
+  entry: AgentChannelEditedMessageEntry,
+  message: ChannelMessage,
+  recipient: {
+    agentName: string;
+    instanceId: string;
+    agentId: string;
+    channelInstanceId?: string;
+  },
+  seenVersion: number | undefined,
+  exactSinceMs: number,
+  hasExplicitSnapshot: boolean,
+  snapshotFromSeq: number | undefined,
+): { version: number; steerAllowed: boolean; body: string | null; bodyHash: string | null; editedAt: string | null } | null {
+  if (entry.notifyingEdits !== undefined) {
+    const useStrictOccurredCutoff = seenVersion === undefined && (!hasExplicitSnapshot || snapshotFromSeq !== undefined);
+    const latestNotifying = entry.notifyingEdits[entry.notifyingEdits.length - 1];
+    const latestNotifyingVersion = latestNotifying?.version ?? 0;
+    const latestNotifyingBody = typeof latestNotifying?.body === "string" ? latestNotifying.body : message.body;
+    const latestNotifyingMessage = latestNotifyingBody !== message.body
+      ? { ...message, body: latestNotifyingBody }
+      : message;
+    for (let i = entry.notifyingEdits.length - 1; i >= 0; i -= 1) {
+      const candidate = entry.notifyingEdits[i]!;
+      if (seenVersion !== undefined && candidate.version <= seenVersion) continue;
+      if (useStrictOccurredCutoff) {
+        const occurredMs = Date.parse(candidate.occurredAt);
+        if (Number.isFinite(occurredMs) && occurredMs <= exactSinceMs) continue;
+      }
+      const candidateBody = typeof candidate.body === "string" ? candidate.body : null;
+      const candidateMessage = candidateBody !== null && candidateBody !== message.body
+        ? { ...message, body: candidateBody }
+        : message;
+      if (!agentEditedMessageShouldWake(candidateMessage, recipient, candidate.mentionScope)) continue;
+      // Evaluate reassignment strictly against the latest notifying edit's body
+      // (never a subsequent silent draft), so silent saves neither cancel a kept
+      // assignment nor resurrect an already-reassigned one.
+      if (candidate.version < latestNotifyingVersion &&
+          !agentEditedMessageShouldWake(latestNotifyingMessage, recipient, latestNotifyingBody)) {
+        continue;
+      }
+      return {
+        version: candidate.version,
+        steerAllowed: agentEditedMessageMaySteer(candidateMessage, recipient, candidate.mentionScope),
+        body: candidateBody,
+        bodyHash: typeof candidate.bodyHash === "string" ? candidate.bodyHash : null,
+        editedAt: typeof candidate.occurredAt === "string" && candidate.occurredAt ? candidate.occurredAt : null,
+      };
+    }
+    return null;
+  }
+  const wakeVersion = entry.notifyAgentsMaxVersion;
+  if (wakeVersion === null) return null;
+  if (seenVersion !== undefined && wakeVersion <= seenVersion) return null;
+  if (!agentEditedMessageShouldWake(message, recipient, entry.notifyMentionScope)) return null;
+  return {
+    version: wakeVersion,
+    steerAllowed: agentEditedMessageMaySteer(message, recipient, entry.notifyMentionScope),
+    body: null,
+    bodyHash: null,
+    editedAt: null,
+  };
 }
 
 function historyLimit(value: number, allowZero: boolean): number {

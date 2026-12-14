@@ -1,5 +1,6 @@
 "use client";
 
+import { documentOutlineHeadings } from "../document/document-prose-dom";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useChannelForDetails } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
@@ -391,7 +392,7 @@ export const ChannelDetails = memo(function ChannelDetails({
         let headings = headingsByHost.get(entry.anchorId);
         if (headings === undefined) {
           const host = document.getElementById(entry.anchorId);
-          headings = host && container.contains(host) ? host.querySelectorAll<HTMLElement>("h1, h2, h3") : null;
+          headings = host && container.contains(host) ? documentOutlineHeadings(host) : null;
           headingsByHost.set(entry.anchorId, headings);
         }
         if (!headings) continue;
