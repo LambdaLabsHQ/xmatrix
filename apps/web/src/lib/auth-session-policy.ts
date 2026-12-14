@@ -39,6 +39,20 @@ export function jwtExpiresAtSeconds(token: string): number | undefined {
 }
 
 /**
+ * Whether an access token JWT is expired or within the proactive refresh margin.
+ * Non-JWT tokens without an `exp` claim return false so callers still verify them.
+ */
+export function accessTokenNeedsRefresh(
+  token: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  refreshMarginSeconds = AUTH_SESSION_REFRESH_MARGIN_SECONDS,
+): boolean {
+  const expiresAt = jwtExpiresAtSeconds(token);
+  if (!expiresAt) return false;
+  return expiresAt - nowSeconds < refreshMarginSeconds;
+}
+
+/**
  * Chromium reports a dead connection as `TypeError: Failed to fetch`.
  * Safari uses `Load failed`. Firefox uses `NetworkError when attempting to
  * fetch resource`. None of those are logout.

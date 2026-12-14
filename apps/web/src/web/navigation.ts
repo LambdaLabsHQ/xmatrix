@@ -1,16 +1,18 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 
 // Cross-document navigation also works in the extension, whose Navigation API
 // handler owns the boundary between the side panel and a browser tab.
-const router = {
+const browser = {
   push: (href: string) => window.location.assign(href),
   replace: (href: string) => window.location.replace(href),
   back: () => window.history.back(),
   forward: () => window.history.forward(),
 };
 
+export const Navigation = createContext(browser);
+
 export function useRouter() {
-  return router;
+  return useContext(Navigation);
 }
 
 function subscribeAddress(onChange: () => void) {

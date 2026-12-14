@@ -1,7 +1,8 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, RouterProvider, useParams } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { AppFailureScreen } from "@/components/app-failure/app-failure-screen";
-import type { documents } from "./routes";
+import { appDocument, type documents } from "./routes";
+import { Navigation } from "./navigation";
 
 const Workspace = lazyRouteComponent(() => import("@/app/(en)/workspace/layout"));
 const Invite = lazy(() => import("@/app/(en)/spaces/invite/[token]/invite-client")
@@ -59,6 +60,23 @@ const router = createRouter({
   defaultPreload: false,
 });
 
+// Preserve the native bridge and the active AuthProvider across sign-in.
+// Public documents and provider handoffs still require a document navigation.
+function navigate(href: string, replace: boolean) {
+  const url = new URL(href, location.href);
+  if (url.origin === location.origin && appDocument(url.pathname)) {
+    void router.navigate({ href: url.pathname + url.search + url.hash, replace });
+  } else if (replace) location.replace(url.href);
+  else location.assign(url.href);
+}
+
+const navigation = {
+  push: (href: string) => navigate(href, false),
+  replace: (href: string) => navigate(href, true),
+  back: () => router.history.back(),
+  forward: () => router.history.forward(),
+};
+
 export default function Application() {
-  return <Suspense><RouterProvider router={router} /></Suspense>;
+  return <Navigation value={navigation}><Suspense><RouterProvider router={router} /></Suspense></Navigation>;
 }
