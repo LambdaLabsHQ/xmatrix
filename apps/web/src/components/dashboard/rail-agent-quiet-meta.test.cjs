@@ -101,9 +101,11 @@ test("omits placeholder Unnamed machine and returns empty items when nothing is 
   assert.equal(meta.exceptionChip, null);
 });
 
-test("Collaborators rail uses quiet metadata + seamless right-rail drill-down without inline PaperPopover cards", () => {
+test("Collaborators rail uses quiet metadata + in-place inline expansion without sub-page drill-down or PaperPopover cards", () => {
   const railSrc = fs.readFileSync(path.join(__dirname, "channel-details-agents.tsx"), "utf8");
   assert.match(railSrc, /data-rail-agent-quiet-meta/u);
-  assert.match(railSrc, /data-rail-agent-back/u);
-  assert.doesNotMatch(railSrc, /<PaperPopover\b/u, "Collaborators rail drills down on flat warm paper instead of opening a bordered/shadowed PaperPopover card");
+  assert.match(railSrc, /data-rail-agent-expanded/u);
+  assert.match(railSrc, /aria-expanded=\{expanded\}/u);
+  assert.doesNotMatch(railSrc, /data-rail-agent-back/u, "Agent details expand in place inside Collaborators instead of replacing the rail with a back-navigated sub-page");
+  assert.doesNotMatch(railSrc, /<PaperPopover\b/u, "Collaborators rail expands inline on flat warm paper instead of opening a bordered/shadowed PaperPopover card");
 });

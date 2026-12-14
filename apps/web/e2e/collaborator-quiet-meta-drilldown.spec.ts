@@ -111,10 +111,10 @@ async function openQuietMetaChannel(page: Parameters<typeof installWorkspaceStub
   return openChannelDetails(page);
 }
 
-test.describe("desktop 1440px collaborator quiet metadata and right-rail drill-down", () => {
+test.describe("desktop 1440px collaborator quiet metadata and in-place inline expansion", () => {
   test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 2 });
 
-  test("renders quiet icon-text metadata, promotes strained metrics as paper tags, and drills down cleanly on flat paper", async ({ page }) => {
+  test("renders quiet icon-text metadata, promotes strained metrics as paper tags, and expands details in place inside Collaborators", async ({ page }) => {
     const rail = await openQuietMetaChannel(page);
     const healthyRow = rail.locator('[data-rail-agent="instance-agy-1"]');
     const strainedRow = rail.locator('[data-rail-agent="instance-codex-2"]');
@@ -145,11 +145,16 @@ test.describe("desktop 1440px collaborator quiet metadata and right-rail drill-d
 
     await rail.screenshot({ path: test.info().outputPath("desktop-collaborators-resting.png") });
 
-    // Clicking `...` drills the right rail seamlessly into flat warm-paper details (no PaperPopover card or shadow).
-    await healthyRow.locator('[data-rail-agent-details-trigger="instance-agy-1"]').click();
-    const details = rail.locator('[data-rail-agent-details="instance-agy-1"]');
+    // Clicking `...` expands details in place inside the row (no sub-page replacement, no back header, sibling rows stay visible).
+    const healthyTrigger = healthyRow.locator('[data-rail-agent-details-trigger="instance-agy-1"]');
+    await expect(healthyTrigger).toHaveAttribute("aria-expanded", "false");
+    await healthyTrigger.click();
+    await expect(healthyTrigger).toHaveAttribute("aria-expanded", "true");
+    await expect(healthyRow).toHaveAttribute("data-rail-agent-expanded", "true");
+    const details = healthyRow.locator('[data-rail-agent-details="instance-agy-1"]');
     await expect(details).toBeVisible();
-    await expect(details.locator('[data-rail-agent-back]')).toBeVisible();
+    await expect(rail.locator('[data-rail-agent-back]')).toHaveCount(0);
+    await expect(strainedRow).toBeVisible();
     await expect(details.locator('[data-status-chip="model"]')).toContainText("Claude Opus 5.5");
     await expect(details.locator('[data-status-chip="repo"]')).toContainText("LambdaLabsHQ/xmatrix");
     await expect(details.getByRole("toolbar", { name: "Controls for antigravity:1" })).toBeVisible();
@@ -161,34 +166,49 @@ test.describe("desktop 1440px collaborator quiet metadata and right-rail drill-d
     expect(detailsStyle.boxShadow).toBe("none");
     expect(detailsStyle.borderTopWidth).toBe("0px");
 
-    await rail.screenshot({ path: test.info().outputPath("desktop-collaborators-drilldown.png") });
+    await rail.screenshot({ path: test.info().outputPath("desktop-collaborators-expanded.png") });
 
-    // Clicking `< Collaborators` returns cleanly to the resting Collaborators list.
-    await details.locator('[data-rail-agent-back]').click();
+    // Clicking `...` on another visible row switches expansion directly in one click.
+    const strainedTrigger = strainedRow.locator('[data-rail-agent-details-trigger="instance-codex-2"]');
+    await strainedTrigger.click();
     await expect(details).toHaveCount(0);
+    await expect(healthyTrigger).toHaveAttribute("aria-expanded", "false");
+    await expect(strainedTrigger).toHaveAttribute("aria-expanded", "true");
+    const strainedDetails = strainedRow.locator('[data-rail-agent-details="instance-codex-2"]');
+    await expect(strainedDetails).toBeVisible();
     await expect(healthyRow).toBeVisible();
-    await expect(strainedRow).toBeVisible();
+
+    // Clicking `...` again on the expanded row collapses it cleanly back to resting height.
+    await strainedTrigger.click();
+    await expect(strainedDetails).toHaveCount(0);
+    await expect(strainedTrigger).toHaveAttribute("aria-expanded", "false");
+    expect((await strainedRow.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56);
   });
 });
 
-test.describe("mobile 390px collaborator quiet metadata and drill-down", () => {
+test.describe("mobile 390px collaborator quiet metadata and in-place inline expansion", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("mobile sheet renders quiet metadata and drills down and back cleanly", async ({ page }) => {
+  test("mobile sheet renders quiet metadata and expands and collapses in place cleanly", async ({ page }) => {
     const drawer = await openQuietMetaChannel(page);
     const healthyRow = drawer.locator('[data-rail-agent="instance-agy-1"]');
+    const strainedRow = drawer.locator('[data-rail-agent="instance-codex-2"]');
     await expect(healthyRow.locator('[data-quiet-meta="model"]')).toHaveText("Claude Opus 5.5");
     await expect(drawer.locator('[data-rail-agent-exception-chip="ctx"]')).toContainText("ctx 86%");
     await page.screenshot({ path: test.info().outputPath("mobile-collaborators-resting.png") });
 
-    await healthyRow.locator('[data-rail-agent-details-trigger="instance-agy-1"]').tap();
-    const details = drawer.locator('[data-rail-agent-details="instance-agy-1"]');
+    const healthyTrigger = healthyRow.locator('[data-rail-agent-details-trigger="instance-agy-1"]');
+    await healthyTrigger.tap();
+    const details = healthyRow.locator('[data-rail-agent-details="instance-agy-1"]');
     await expect(details).toBeVisible();
+    await expect(drawer.locator('[data-rail-agent-back]')).toHaveCount(0);
+    await expect(strainedRow).toBeVisible();
     await expect(details.getByRole("toolbar", { name: "Controls for antigravity:1" })).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath("mobile-collaborators-drilldown.png") });
+    await page.screenshot({ path: test.info().outputPath("mobile-collaborators-expanded.png") });
 
-    await details.locator('[data-rail-agent-back]').tap();
+    await healthyTrigger.tap();
     await expect(details).toHaveCount(0);
     await expect(healthyRow).toBeVisible();
+    await expect(strainedRow).toBeVisible();
   });
 });
