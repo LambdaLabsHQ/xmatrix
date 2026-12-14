@@ -935,7 +935,7 @@ const RailAgentRow = memo(function RailAgentRow({
         if (inlineStopArmed) setInlineStopArmed(false);
         onOpenTrace();
       }}
-      className="app-detail-agent-avatar-button shrink-0 rounded-full! border-0! bg-transparent! p-0! [box-shadow:none]! backdrop-filter-none! transform-none! before:content-none! after:content-none! focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-[color-mix(in_oklch,var(--ring)_52%,transparent)]!"
+      className="app-detail-agent-avatar-button inline-flex min-h-[26px] shrink-0 items-center justify-center rounded-full! border-0! bg-transparent! p-0! [box-shadow:none]! backdrop-filter-none! transform-none! before:content-none! after:content-none! focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-[color-mix(in_oklch,var(--ring)_52%,transparent)]!"
     >
       <Face of={face} status={displayStatus} size="xs" />
     </button>
