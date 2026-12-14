@@ -32,6 +32,12 @@ android {
     buildConfigField "String", "FIREBASE_PROJECT_ID", "\"${firebaseValue("xmatrixFirebaseProjectId", "XMATRIX_FIREBASE_PROJECT_ID")}\""
   }
 
+  androidResources {
+    // Keep the normal exclusions except <dir>_* so Astro's _astro directory
+    // reaches the APK and the base module of the Play bundle.
+    ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
+  }
+
   buildFeatures {
     buildConfig true
   }

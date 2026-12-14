@@ -24,6 +24,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { verifyWebDeployment } from "./web-postdeploy-smoke.mjs";
 import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 import { currentLedgerKey, HUB_SUITE_LEDGER_JOB, ledgerRef, remoteCommits } from "./ci-ledger.mjs";
 import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
@@ -97,14 +98,14 @@ export function resolveInlineWebSkipChecks({
   }
 }
 
-/** Canonical build env for inline beta Web fallback (SSOT with `web-beta-prebuild.yml` so Webpack cache stays warm). */
+/** Canonical build env for inline beta Web fallback (SSOT with `web-beta-prebuild.yml` so the compiler cache stays warm). */
 export function inlineWebBuildEnv({ profile, env = process.env, skipWebChecks = false }) {
   return {
     ...env,
     ...profileEnvironment(profile, "web-beta"),
     NEXT_PUBLIC_SENTRY_DSN: env.SENTRY_DSN_WEB ?? "",
     XMATRIX_WEB_SOURCE_MAPS: env.SENTRY_AUTH_TOKEN ? "1" : "",
-    XMATRIX_NEXT_BUILD_SKIP_CHECKS: skipWebChecks ? "1" : "",
+    XMATRIX_WEB_BUILD_SKIP_CHECKS: skipWebChecks ? "1" : "",
   };
 }
 
@@ -347,23 +348,6 @@ export async function claimAndTagServerBeta({
   throw new Error("Exhausted atomic beta version claim attempts");
 }
 
-async function fetchJsonWithRetry(url, check, { attempts = 20, delayMs = 1000, label = url } = {}) {
-  let lastError = null;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json();
-      if (check(payload)) return payload;
-      lastError = new Error(`unexpected response from ${label}: ${JSON.stringify(payload).slice(0, 200)}`);
-    } catch (error) {
-      lastError = error;
-    }
-    if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-  throw lastError ?? new Error(`Timed out verifying ${label}`);
-}
-
 /** Renders Hub and Beta Web configs from a resolved production profile with runtime release identity. */
 export async function renderServerBetaConfigs({ scope, profile, deploySha, tag, version, env = process.env, write = true }) {
   const components = parseServerBetaScope(Array.isArray(scope) ? scope.join(",") : scope);
@@ -569,7 +553,7 @@ async function runDeployCli(argv) {
         },
       });
       rmSync(webHandoffDir, { recursive: true, force: true });
-      rmSync(path.join(REPOSITORY_ROOT, "apps/web/.open-next"), { recursive: true, force: true });
+      rmSync(path.join(REPOSITORY_ROOT, "apps/web/dist/worker"), { recursive: true, force: true });
       const precheckedHandoffDir = env.XMATRIX_SERVER_BETA_WEB_HANDOFF_DIR || "";
       if (precheckedHandoffDir && existsSync(precheckedHandoffDir)) {
         try {
@@ -579,7 +563,7 @@ async function runDeployCli(argv) {
           return { prebuiltHit: true, contentKey };
         } catch {
           rmSync(precheckedHandoffDir, { recursive: true, force: true });
-          rmSync(path.join(REPOSITORY_ROOT, "apps/web/.open-next"), { recursive: true, force: true });
+          rmSync(path.join(REPOSITORY_ROOT, "apps/web/dist/worker"), { recursive: true, force: true });
         }
       }
       try {
@@ -593,15 +577,18 @@ async function runDeployCli(argv) {
         const skipWebChecks = resolveInlineWebSkipChecks({ treeKey: ledger.treeKey, cwd: REPOSITORY_ROOT });
         console.log(
           `[server-beta] prebuilt beta Web miss (${contentKey}); building inline ` +
-          `(skipChecks=${skipWebChecks}, cacheDir=${env.XMATRIX_NEXT_CACHE_DIR || "(default)"})`,
+          `(skipChecks=${skipWebChecks}, cacheDir=${env.XMATRIX_WEB_COMPILER_CACHE_DIR || "(default)"})`,
         );
         await runAsync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline", "--filter", "@xmatrix/web..."], {
           env: { ...env, ELECTRON_SKIP_BINARY_DOWNLOAD: "1" },
         });
         await runAsync(process.execPath, [
-          "scripts/next-build-cache.mjs", "--", "pnpm", "--filter", "@xmatrix/web", "build:cloudflare",
+          "scripts/web-build-cache.mjs", "--", "pnpm", "--filter", "@xmatrix/web", "build:cloudflare",
         ], {
           env: inlineWebBuildEnv({ profile, env, skipWebChecks }),
+        });
+        await runAsync(process.execPath, ["scripts/upload-browser-maps.mjs", tag], {
+          cwd: path.join(REPOSITORY_ROOT, "apps/web"), env,
         });
         return { prebuiltHit: false, contentKey };
       }
@@ -681,9 +668,7 @@ async function runDeployCli(argv) {
         }
       }
       await Promise.all([
-        fetchJsonWithRetry(`${webOrigin}/api/web-build`, (payload) => payload?.buildId === deploySha, {
-          attempts: 20, delayMs: 1000, label: `${webOrigin}/api/web-build`,
-        }),
+        verifyWebDeployment(webOrigin, deploySha),
         fetch(`${authOrigin}/api/auth/get-session`, { signal: AbortSignal.timeout(15_000) }).then((res) => {
           if (!res.ok) throw new Error(`Login preflight failed with HTTP ${res.status}`);
         }),

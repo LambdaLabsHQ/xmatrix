@@ -82,8 +82,8 @@ export default defineConfig({
   },
   webServer: {
     command: PREBUILT
-      ? `pnpm exec next start -p ${PORT}`
-      : `pnpm build && pnpm exec next start -p ${PORT}`,
+      ? `node scripts/serve.mjs -p ${PORT}`
+      : `pnpm e2e:build && node scripts/serve.mjs -p ${PORT}`,
     url: `http://localhost:${PORT}/app`,
     reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     // Prebuilt trees only need a few seconds to listen; full local build+start

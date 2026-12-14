@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/web/link";
 import { useQuery } from "@tanstack/react-query";
 import type { SerializedAgent } from "@xmatrix/protocol";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";

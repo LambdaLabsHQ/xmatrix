@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata } from "@/web/metadata";
 import { localizedPath, type NonDefaultSiteLocale, type SiteLocale } from "@/lib/site-locales";
 import { localizedSitePageMetadata } from "@/lib/site-metadata";
 import { adjacentPlatformEntries } from "./adjacent-platforms";
@@ -103,17 +103,6 @@ export const footerAlternativePages: readonly AlternativePage[] = FOOTER_ALTERNA
   return page;
 });
 
-/** Retired competitor routes that redirect permanently to their current page. */
-const legacyRouteRedirects: Readonly<Record<string, string>> = {
-  "superset-alternatives": "/paradev-alternatives",
-  "slock-alternatives": "/raft-alternatives",
-  "lobechat-alternatives": "/lobehub-alternatives",
-  "evermemos-alternatives": "/everos-alternatives",
-  "google-jules-alternatives": "/jules-alternatives",
-  // Claude Code is a harness xMatrix runs, not a competitor: send it to the guide for using it.
-  "claude-code-alternatives": "/docs/agents",
-};
-
 const bySlug = new Map<AlternativeSlug, AlternativeEntry>(allEntries.map((entry) => [entry.slug, entry]));
 const byRouteSlug = new Map<string, AlternativeEntry>(allEntries.map((entry) => [`${entry.slug}${ROUTE_SUFFIX}`, entry]));
 
@@ -129,10 +118,6 @@ export function alternativePageMetadata(routeSlug: string, locale: SiteLocale): 
   const page = findAlternativePageByRouteSlug(routeSlug, locale);
   if (!page) return {};
   return localizedSitePageMetadata(locale, page.basePath, page.metaTitle, page.metaDescription);
-}
-
-export function findAlternativeRedirect(routeSlug: string): string | undefined {
-  return legacyRouteRedirects[routeSlug];
 }
 
 export function relatedAlternatives(page: AlternativePage, locale: SiteLocale = "en"): AlternativePage[] {

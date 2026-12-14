@@ -629,7 +629,6 @@ export function InlineThreadCard({
             ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
             : "flex h-10 shrink-0 items-center gap-2 bg-white px-4"}
         >
-          {/* oxlint-disable-next-line next/no-img-element */}
           <img src="../assets/mark.png" alt="" className="size-4 shrink-0 rounded-[4px]" />
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium tracking-[-0.01em] text-foreground/90">
             {cardTitle}
@@ -722,7 +721,6 @@ export function EdgeDockTab({
         strokeWidth={2.2}
       />
       <span className="relative flex size-6 items-center justify-center">
-        {/* oxlint-disable-next-line next/no-img-element */}
         <img src="../assets/mark.png" alt="" className="size-5 rounded-[5px]" />
       </span>
     </button>

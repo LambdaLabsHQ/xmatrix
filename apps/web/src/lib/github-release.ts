@@ -1,16 +1,8 @@
-import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { NextResponse } from "next/server";
 import { publishedReleaseNotes, releaseNotesPath } from "@xmatrix/protocol";
-import canonicalVersion from "../../../../version.json";
-import { appUrl, siteUrl } from "./site-url";
+import { getWorkerEnv } from "./worker-request-context";
 import {
-  ReleaseRangeNotSatisfiableError,
-  findAndroidReleaseAssetByAlias as findAndroidReleaseAssetByAliasImpl,
-  findDesktopReleaseAssetByAlias as findDesktopReleaseAssetByAliasImpl,
   isPrereleaseVersion,
   isStableVersionedDesktopAsset,
-  normalizeReleaseDownloadOrigin,
-  parseReleaseAssetRange as parseReleaseAssetRangeImpl,
   parseReleaseVersion,
   releaseFromR2ChannelPointer as releaseFromR2ChannelPointerImpl,
   releaseVersionFromTag,
@@ -38,14 +30,7 @@ type GitHubRelease = {
   publishedAt?: string;
 };
 
-export type ReleaseAssetRouteContext = {
-  params: Promise<{
-    asset: string;
-  }>;
-};
-
 type ReleaseResolver = () => Promise<GitHubRelease>;
-type ReleaseAssetAlias = (release: GitHubRelease, assetName: string) => GitHubReleaseAsset | undefined;
 type ReleasePredicate = (release: GitHubRelease) => boolean;
 type ReleaseComponent = "cli" | "desktop" | "android";
 type ReleaseChannel = "stable" | "dev";
@@ -77,7 +62,6 @@ type R2ChannelPointer = {
 };
 
 const DEFAULT_RELEASE_REPO = "LambdaLabsHQ/xmatrix";
-const XMATRIX_VERSION = canonicalVersion.version;
 
 function getReleaseRepo() {
   return getRuntimeEnv("XMATRIX_RELEASE_REPO") || DEFAULT_RELEASE_REPO;
@@ -109,27 +93,17 @@ async function fetchGitHubReleaseJson<T>(url: string): Promise<T> {
 }
 
 function getRuntimeEnv(name: string) {
-  try {
-    const env = getCloudflareContext().env as Record<string, unknown>;
-    const value = env[name];
-    if (typeof value === "string" && value.length > 0) {
-      return value;
-    }
-  } catch {
-    // Fall back to process.env outside the Cloudflare worker runtime.
+  const workerValue = getWorkerEnv()?.[name];
+  if (typeof workerValue === "string" && workerValue.length > 0) {
+    return workerValue;
   }
 
   return process.env[name];
 }
 
 function getReleaseBucket() {
-  try {
-    const env = getCloudflareContext().env as Record<string, unknown>;
-    const bucket = env.RELEASE_ASSETS as ReleaseBucket | undefined;
-    if (bucket && typeof bucket.get === "function") return bucket;
-  } catch {
-    // GitHub Releases remain the historical fallback outside Cloudflare.
-  }
+  const workerBucket = getWorkerEnv()?.RELEASE_ASSETS as ReleaseBucket | undefined;
+  if (workerBucket && typeof workerBucket.get === "function") return workerBucket;
   return undefined;
 }
 
@@ -193,48 +167,6 @@ export function selectLatestPublishedGitHubReleaseByTagPrefix(
     .sort((left, right) =>
       compareReleaseVersions(releaseVersionFromTag(right.tag_name), releaseVersionFromTag(left.tag_name))
     )[0];
-}
-
-export function getLatestReleaseManifest(
-  release: GitHubRelease,
-  origin: string,
-  downloadBasePath: string,
-  explicitDownloadOrigin?: string
-) {
-  const releaseVersion = releaseVersionFromTag(release.tag_name);
-  const notesOrigin = origin === appUrl.origin ? siteUrl.origin : origin;
-  const configuredDownloadOrigin = normalizeReleaseDownloadOrigin(
-    explicitDownloadOrigin ?? getRuntimeEnv("XMATRIX_RELEASE_DOWNLOAD_ORIGIN")
-  );
-  const assetOrigin = configuredDownloadOrigin || origin;
-  const assetBasePath =
-    configuredDownloadOrigin && release.tag_name.startsWith("cli-v")
-      ? `/api/cli/releases/v/${encodeURIComponent(releaseVersion)}`
-      : downloadBasePath;
-  const assetNames = new Set(release.assets.map((asset) => asset.name));
-  const publicAssets = release.assets.filter(
-    (asset) => !(asset.name.endsWith(".gz") && assetNames.has(asset.name.slice(0, -3)))
-  );
-  return {
-    version: releaseVersion,
-    trainVersion: getRuntimeEnv("XMATRIX_RELEASE_VERSION")?.trim() || XMATRIX_VERSION,
-    releaseVersion,
-    tag_name: release.tag_name,
-    publishedAt: release.publishedAt,
-    releaseNotesUrl: releaseNotesPath(releaseVersion) ? `${notesOrigin}${releaseNotesPath(releaseVersion)}` : undefined,
-    assets: publicAssets.map((asset) => ({
-      name: asset.name,
-      browser_download_url: `${assetOrigin}${assetBasePath}/${encodeURIComponent(asset.name)}`,
-      size: asset.size,
-      sha256: asset.sha256,
-    })),
-    provenance: release.commitSha && release.runId ? {
-      workflow: "production-release.yml",
-      gitSha: release.commitSha,
-      runId: release.runId,
-      publishedAt: release.publishedAt,
-    } : undefined,
-  };
 }
 
 const RELEASE_NOTE_PARTS: ReadonlyArray<{ file: string; heading: string | null }> = [
@@ -407,24 +339,8 @@ function compareReleaseVersions(left: string, right: string) {
   return leftIds.length - rightIds.length;
 }
 
-function findReleaseAsset(release: GitHubRelease, assetName: string) {
-  return release.assets.find((asset) => asset.name === assetName);
-}
-
-export function findAndroidReleaseAssetByAlias(release: GitHubRelease, assetName: string) {
-  return findAndroidReleaseAssetByAliasImpl(release, assetName) as GitHubReleaseAsset | undefined;
-}
-
-export function findDesktopReleaseAssetByAlias(release: GitHubRelease, assetName: string) {
-  return findDesktopReleaseAssetByAliasImpl(release, assetName) as GitHubReleaseAsset | undefined;
-}
-
 export function fetchLatestCompleteDesktopMacGitHubRelease() {
   return fetchLatestPublishedGitHubReleaseByTagPrefix("desktop-v", hasCompleteDesktopMacReleaseAssets);
-}
-
-export function fetchLatestCompleteDesktopWindowsGitHubRelease() {
-  return fetchLatestPublishedGitHubReleaseByTagPrefix("desktop-v", hasCompleteDesktopWindowsReleaseAssets);
 }
 
 export function fetchLatestStableCliRelease() {
@@ -437,10 +353,6 @@ export function fetchLatestStableAndroidRelease() {
 
 export function fetchLatestStableDesktopMacRelease() {
   return fetchLatestStableRelease("desktop", fetchLatestCompleteDesktopMacGitHubRelease);
-}
-
-export function fetchLatestStableDesktopWindowsRelease() {
-  return fetchLatestStableRelease("desktop", fetchLatestCompleteDesktopWindowsGitHubRelease);
 }
 
 export function hasCompleteDesktopMacReleaseAssets(release: GitHubRelease) {
@@ -456,222 +368,7 @@ export function hasCompleteDesktopMacReleaseAssets(release: GitHubRelease) {
   ]);
 }
 
-export function hasCompleteDesktopWindowsReleaseAssets(release: GitHubRelease) {
-  const version = release.tag_name.slice("desktop-v".length);
-  if (!version) return false;
-
-  return hasReleaseAssets(release, [`xMatrix-${version}-x64.exe`, `xMatrix-${version}-x64.exe.blockmap`, "latest.yml"]);
-}
-
 function hasReleaseAssets(release: GitHubRelease, expectedAssets: string[]) {
   const assetNames = new Set(release.assets.map((asset) => asset.name));
   return expectedAssets.every((assetName) => assetNames.has(assetName));
-}
-
-export async function releaseManifestResponse(
-  request: Request,
-  resolveReleaseOrTagPrefix: string | ReleaseResolver,
-  downloadBasePath: string,
-  unavailableMessage: string
-) {
-  try {
-    const release =
-      typeof resolveReleaseOrTagPrefix === "string"
-        ? await resolveStableTagPrefix(resolveReleaseOrTagPrefix)
-        : await resolveReleaseOrTagPrefix();
-    return NextResponse.json(getLatestReleaseManifest(release, new URL(request.url).origin, downloadBasePath), {
-      headers: noStoreHeaders(),
-    });
-  } catch {
-    return releaseErrorResponse(unavailableMessage);
-  }
-}
-
-export async function releaseRedirectResponse(
-  request: Request,
-  context: ReleaseAssetRouteContext,
-  resolveRelease: ReleaseResolver,
-  unavailableMessage: string,
-  findAlias?: ReleaseAssetAlias
-) {
-  return releaseAssetResponse(request, context, resolveRelease, unavailableMessage, findAlias, "redirect");
-}
-
-/** Redirects to a desktop channel's asset, answering the `latest-*` aliases the updater asks for. */
-export async function desktopChannelRedirectResponse(
-  request: Request,
-  context: ReleaseAssetRouteContext,
-  channel: ReleaseChannel,
-  resolveRelease: ReleaseResolver
-) {
-  return releaseRedirectResponse(
-    request,
-    context,
-    resolveRelease,
-    `xMatrix desktop ${channel} release download is unavailable right now.`,
-    findDesktopReleaseAssetByAlias
-  );
-}
-
-export async function releaseProxyResponse(
-  request: Request,
-  context: ReleaseAssetRouteContext,
-  resolveRelease: ReleaseResolver,
-  unavailableMessage: string,
-  findAlias?: ReleaseAssetAlias
-) {
-  return releaseAssetResponse(request, context, resolveRelease, unavailableMessage, findAlias, "proxy");
-}
-
-function releaseAssetResponse(
-  request: Request,
-  context: ReleaseAssetRouteContext,
-  resolveRelease: ReleaseResolver,
-  unavailableMessage: string,
-  findAlias: ReleaseAssetAlias | undefined,
-  githubMode: "redirect" | "proxy"
-) {
-  return withReleaseAsset(context, resolveRelease, unavailableMessage, findAlias, async (asset) => {
-    if (asset.r2Key) return fetchR2ReleaseAsset(asset, request);
-    if (githubMode === "redirect") {
-      const downloadUrl = await getGitHubReleaseAssetDownloadUrl(asset);
-      return NextResponse.redirect(downloadUrl, { status: 302, headers: noStoreHeaders() });
-    }
-    const response = await fetchGitHubReleaseAsset(asset, request.headers.get("range"));
-    const headers = new Headers({
-      ...noStoreHeaders(),
-      "content-disposition": `attachment; filename="${asset.name}"`,
-      "content-type": response.headers.get("content-type") || asset.content_type || "application/octet-stream",
-    });
-    const encoding = response.headers.get("content-encoding")?.trim().toLowerCase();
-    if (!encoding || encoding === "identity") {
-      copyHeader(response.headers, headers, "content-length");
-    }
-    copyHeader(response.headers, headers, "content-encoding");
-    copyHeader(response.headers, headers, "accept-ranges");
-    copyHeader(response.headers, headers, "content-range");
-    return new Response(request.method === "HEAD" ? null : response.body, { status: response.status, headers });
-  });
-}
-
-async function resolveStableTagPrefix(tagPrefix: string) {
-  if (tagPrefix === "cli-v") return fetchLatestStableCliRelease();
-  if (tagPrefix === "desktop-v") return fetchLatestStableDesktopMacRelease();
-  if (tagPrefix === "android-v") return fetchLatestStableAndroidRelease();
-  return fetchLatestPublishedGitHubReleaseByTagPrefix(tagPrefix);
-}
-
-export function parseReleaseAssetRange(value: string | null, size: number) {
-  return parseReleaseAssetRangeImpl(value, size);
-}
-
-async function fetchR2ReleaseAsset(asset: GitHubReleaseAsset, request: Request) {
-  const bucket = getReleaseBucket();
-  if (!bucket || !asset.r2Key) throw new Error("R2 release asset binding is unavailable");
-  const range = parseReleaseAssetRange(request.headers.get("range"), asset.size);
-  const object = await bucket.get(asset.r2Key, range ? { range } : undefined);
-  if (!object) throw new Error(`R2 release asset is missing: ${asset.r2Key}`);
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("accept-ranges", "bytes");
-  headers.set("cache-control", "no-store");
-  headers.set("content-disposition", `attachment; filename="${asset.name}"`);
-  headers.set("content-length", String(range?.length ?? asset.size));
-  headers.set("content-type", asset.content_type || "application/octet-stream");
-  headers.set("etag", object.httpEtag);
-  if (range) {
-    headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${asset.size}`);
-  }
-  return new Response(request.method === "HEAD" ? null : object.body, { status: range ? 206 : 200, headers });
-}
-
-async function withReleaseAsset(
-  context: ReleaseAssetRouteContext,
-  resolveRelease: ReleaseResolver,
-  unavailableMessage: string,
-  findAlias: ReleaseAssetAlias | undefined,
-  handleAsset: (asset: GitHubReleaseAsset) => Promise<Response>
-) {
-  try {
-    const { asset, assetName } = await resolveRouteAsset(context, resolveRelease, findAlias);
-    if (!asset) return releaseErrorResponse(`Release asset not found: ${assetName}`, 404);
-    return await handleAsset(asset);
-  } catch (error) {
-    if (error instanceof ReleaseRangeNotSatisfiableError) {
-      return new Response(null, {
-        status: 416,
-        headers: {
-          ...noStoreHeaders(),
-          "accept-ranges": "bytes",
-          "content-range": `bytes */${error.size}`,
-        },
-      });
-    }
-    return releaseErrorResponse(unavailableMessage);
-  }
-}
-
-async function fetchGitHubReleaseAsset(asset: GitHubReleaseAsset, range?: string | null) {
-  const response = await fetch(asset.url, {
-    headers: getGitHubHeaders({
-      Accept: "application/octet-stream",
-      "Accept-Encoding": "identity",
-      ...(range ? { Range: range } : {}),
-    }),
-    cache: "no-store",
-  });
-
-  if (!response.ok || !response.body) {
-    throw new Error(`GitHub release asset download returned ${response.status}`);
-  }
-
-  return response;
-}
-
-async function getGitHubReleaseAssetDownloadUrl(asset: GitHubReleaseAsset) {
-  const response = await fetch(asset.url, {
-    method: "HEAD",
-    headers: getGitHubHeaders({
-      Accept: "application/octet-stream",
-    }),
-    redirect: "manual",
-    cache: "no-store",
-  });
-
-  const location = response.headers.get("location");
-  if (!isRedirectStatus(response.status) || !location) {
-    throw new Error(`GitHub release asset redirect returned ${response.status}`);
-  }
-
-  return location;
-}
-
-function isRedirectStatus(status: number) {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
-}
-
-async function resolveRouteAsset(
-  context: ReleaseAssetRouteContext,
-  resolveRelease: ReleaseResolver,
-  findAlias?: ReleaseAssetAlias
-) {
-  const { asset: assetName } = await context.params;
-  const release = await resolveRelease();
-  return {
-    asset: findReleaseAsset(release, assetName) || findAlias?.(release, assetName),
-    assetName,
-  };
-}
-
-function copyHeader(from: Headers, to: Headers, name: string) {
-  const value = from.get(name);
-  if (value) to.set(name, value);
-}
-
-function noStoreHeaders() {
-  return { "cache-control": "no-store" };
-}
-
-function releaseErrorResponse(error: string, status = 503) {
-  return NextResponse.json({ error }, { status, headers: noStoreHeaders() });
 }

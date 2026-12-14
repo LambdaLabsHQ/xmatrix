@@ -1,4 +1,5 @@
 "use client";
+import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
@@ -668,6 +669,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const scrollIfStillSticky = () => {
       if (!stillHoldingBottom() || Date.now() > s.timelineBottomStickUntilRef.current) return;
+      // A reply can commit between the cold landing and its first retry.
+      // Once the list has height probes, leave pinning to their post-measure
+      // notification. Scrolling to the estimated height remounts old rows.
+      if (s.timelineScrollRef.current?.querySelector(`[${TIMELINE_HEIGHT_PROBE_ATTRIBUTE}]`)) return;
       scrollTimelineToBottom(s.timelineScrollRef.current, s.messagesEndRef.current);
     };
 
@@ -857,6 +862,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
       target: jumpTargetKind,
       requestId: pendingJumpForChannel?.requestId,
+      source: pendingJumpForChannel?.source,
     });
     // The timeline is still opening; it bumps the jump revision when the
     // landing can go on, so the jump stays armed without counting frames.
@@ -1730,7 +1736,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // No eager mark-read here: the timeline reports rendered rows through
       // handleTimelineMessageExposed once the navigation lands, so the cursor
       // only clears for messages the user actually got on screen.
-      // The entry keeps Next.js's router state, so the router does not follow.
+      // Push the address without remounting the workspace.
       pushBrowserPath(nextPath, {});
       setBrowserPath(nextPath);
       if (nextHash) setBrowserHash(nextHash);

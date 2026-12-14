@@ -82,7 +82,7 @@ test("reportScreenRenderError reports route and global crashes via browser Sentr
   });
 
   const error = Object.assign(new TypeError(SENTINEL), { digest: "NEXT_DIGEST_42" });
-  error.stack = `TypeError: ${SENTINEL}\n    at renderChannel (https://xmatrix.sh/_next/static/chunks/app/page.js:12:34)`;
+  error.stack = `TypeError: ${SENTINEL}\n    at renderChannel (https://xmatrix.sh/assets/chunks/app/page.js:12:34)`;
 
   // Simulate React StrictMode double-invocation with the same Error instance.
   const [ref1, ref2] = await Promise.all([
@@ -102,7 +102,7 @@ test("reportScreenRenderError reports route and global crashes via browser Sentr
   assert.equal(captured.hint.captureContext.extra.boundary, "route");
   assert.equal(captured.hint.captureContext.extra.hasDigest, true);
   assert.equal(captured.hint.captureContext.extra.digest, "NEXT_DIGEST_42");
-  assert.equal(captured.hint.captureContext.extra.script, "https://xmatrix.sh/_next/static/chunks/app/page.js");
+  assert.equal(captured.hint.captureContext.extra.script, "https://xmatrix.sh/assets/chunks/app/page.js");
   assert.ok(!JSON.stringify(captured.hint).includes("SENTINEL"));
 
   // Verify beforeSend preserves tags, mechanism, extra, debug_meta and strips error message text.
@@ -111,7 +111,7 @@ test("reportScreenRenderError reports route and global crashes via browser Sentr
     platform: "javascript",
     level: "error",
     release: "xmatrix-v4.16.1-beta.423",
-    debug_meta: { images: [{ type: "sourcemap", code_file: "https://xmatrix.sh/_next/static/chunks/app/page.js", debug_id: "dbg-1" }] },
+    debug_meta: { images: [{ type: "sourcemap", code_file: "https://xmatrix.sh/assets/chunks/app/page.js", debug_id: "dbg-1" }] },
     tags: { component: "web", ...captured.hint.captureContext.tags },
     extra: { ...captured.hint.captureContext.extra },
     exception: {
@@ -121,7 +121,7 @@ test("reportScreenRenderError reports route and global crashes via browser Sentr
         mechanism: captured.hint.mechanism,
         stacktrace: {
           frames: [{
-            filename: "https://xmatrix.sh/_next/static/chunks/app/page.js",
+            filename: "https://xmatrix.sh/assets/chunks/app/page.js",
             function: "renderChannel",
             lineno: 12,
             colno: 34,
@@ -258,7 +258,7 @@ test("init buffers early boot errors on /app before consent resolves and drains 
   // Uncaught errors during boot before /api/me/diagnostics returns are held locally.
   const earlyErr = new TypeError("boot failure");
   const earlyRej = new DOMException("timed out", "TimeoutError");
-  target.emit("error", { error: earlyErr, filename: "https://xmatrix.sh/_next/static/chunks/app.js", lineno: 7, colno: 2 });
+  target.emit("error", { error: earlyErr, filename: "https://xmatrix.sh/assets/chunks/app.js", lineno: 7, colno: 2 });
   target.emit("unhandledrejection", { reason: earlyRej });
   assert.equal(loadCalls, 0);
 
@@ -365,7 +365,7 @@ test("reportScreenRenderError verifies delivery, falls back on transport/silent 
               type: error.name,
               value: error.message,
               mechanism: hint?.mechanism,
-              stacktrace: { frames: [{ filename: "https://xmatrix.sh/_next/static/chunks/app.js", function: "render", lineno: 1, colno: 1 }] },
+              stacktrace: { frames: [{ filename: "https://xmatrix.sh/assets/chunks/app.js", function: "render", lineno: 1, colno: 1 }] },
             }],
           },
         };
@@ -481,9 +481,9 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   reporting.init();
 
   // First-party script failure before Sentry finishes loading is held and flushed cleanly.
-  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/_next/static/chunks/app-1234.js?token=secret" } }, true);
+  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/assets/chunks/app-1234.js?token=secret" } }, true);
   // Duplicate within 60s cooldown is throttled; third-party script is ignored.
-  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/_next/static/chunks/app-1234.js?token=other" } }, true);
+  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/assets/chunks/app-1234.js?token=other" } }, true);
   target.emit("error", { target: { tagName: "SCRIPT", src: "https://cdn.thirdparty.example/widget.js" } }, true);
 
   await reporting.ensureBrowserSentry();
@@ -492,13 +492,13 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   assert.equal(first.error.name, "ResourceLoadError");
   assert.equal(first.error.code, "resource_script_load_failed");
   assert.equal(first.hint.captureContext.tags.operation, "resource.load");
-  assert.equal(first.hint.captureContext.extra.script, "https://xmatrix.sh/_next/static/chunks/app-1234.js");
+  assert.equal(first.hint.captureContext.extra.script, "https://xmatrix.sh/assets/chunks/app-1234.js");
   assert.equal(first.hint.captureContext.extra.resourceTag, "SCRIPT");
 
   // Service Worker error relay respects beforeSend/clientErrorReport and redacts /app/* paths.
   const swRef = await reporting.reportServiceWorkerError({
     kind: "static_asset_fetch_failed",
-    path: "/_next/static/chunks/broken-1234.js?secret=1",
+    path: "/assets/chunks/broken-1234.js?secret=1",
   });
   assert.equal(swRef, "aaaa1111bbbb2222cccc3333dddd4444");
   assert.equal(sentry.state.captured.length, 2);
@@ -517,11 +517,11 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   assert.equal(processedSw.exception.values[0].type, "ServiceWorkerError");
   assert.equal(processedSw.exception.values[0].value, "static_asset_fetch_failed");
   assert.equal(processedSw.tags.operation, "sw.fetch");
-  assert.equal(processedSw.extra.script, "/_next/static/chunks/broken-1234.js");
+  assert.equal(processedSw.extra.script, "/assets/chunks/broken-1234.js");
 
   // Resource error after Sentry has loaded is captured immediately once cooldown advances.
   clock += 61_000;
-  target.emit("error", { target: { tagName: "LINK", href: "https://xmatrix.sh/_next/static/css/main-9999.css" } }, true);
+  target.emit("error", { target: { tagName: "LINK", href: "https://xmatrix.sh/assets/css/main-9999.css" } }, true);
   assert.equal(sentry.state.captured.length, 3);
   assert.equal(sentry.state.captured[2].error.code, "resource_link_load_failed");
 
@@ -532,7 +532,7 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   assert.equal(sentry.state.captured[3].error.code, "shell_navigation_failed");
 });
 
-test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide aborts, and network drops while keeping live-build defects (XMATRIX-WEB-1M)", async () => {
+test("ResourceLoadError suppresses stale-build /assets/ 404s, pagehide aborts, and network drops while keeping live-build defects (XMATRIX-WEB-1M)", async () => {
   const buildEvent = (captured) => ({
     event_id: "11223344556677889900aabbccddeeff",
     platform: "javascript",
@@ -559,7 +559,7 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
     return { target, sentry };
   };
 
-  // 1. Stale build drops /_next/static/ chunk/css errors and caches stale confirmation; non-static script still reports.
+  // 1. Stale build drops /assets/ chunk/css errors and caches stale confirmation; non-static script still reports.
   {
     let checkCalls = 0;
     const { target, sentry } = await setup({
@@ -571,8 +571,8 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
       },
     });
 
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/old-1234.js" } }, true);
-    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/_next/static/css/old-5678.css" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/old-1234.js" } }, true);
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/assets/css/old-5678.css" } }, true);
     target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/unversioned.js" } }, true);
     assert.equal(sentry.state.captured.length, 3);
 
@@ -596,7 +596,7 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
     assert.equal(keptOther.extra.script, "https://beta.xmatrix.page/unversioned.js");
   }
 
-  // 2. Live build keeps /_next/static/ resource errors with buildCheck=current; HTTP 5xx attaches buildCheckStatus; network drop drops.
+  // 2. Live build keeps /assets/ resource errors with buildCheck=current; HTTP 5xx attaches buildCheckStatus; network drop drops.
   {
     let clock = 200_000;
     let nextResult = { status: "current" };
@@ -606,18 +606,18 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
       now: () => clock,
     });
 
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-1.js" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/live-1.js" } }, true);
     const keptCurrent = await sentry.state.initOptions.beforeSend(
       buildEvent(sentry.state.captured[0]),
       { originalException: sentry.state.captured[0].error },
     );
     assert.ok(keptCurrent);
     assert.equal(keptCurrent.extra.buildCheck, "current");
-    assert.equal(keptCurrent.extra.script, "https://beta.xmatrix.page/_next/static/chunks/live-1.js");
+    assert.equal(keptCurrent.extra.script, "https://beta.xmatrix.page/assets/chunks/live-1.js");
 
     clock += 15_000;
     nextResult = { status: "http_error", httpStatus: 503 };
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-2.js" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/live-2.js" } }, true);
     const keptHttpError = await sentry.state.initOptions.beforeSend(
       buildEvent(sentry.state.captured[1]),
       { originalException: sentry.state.captured[1].error },
@@ -628,7 +628,7 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
 
     clock += 15_000;
     nextResult = { status: "network_error" };
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-3.js" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/live-3.js" } }, true);
     const droppedNetwork = await sentry.state.initOptions.beforeSend(
       buildEvent(sentry.state.captured[2]),
       { originalException: sentry.state.captured[2].error },
@@ -637,11 +637,11 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
 
     // pagehide suppresses unload-aborted loads; pageshow re-enables (bfcache).
     target.emit("pagehide", {}, false);
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/unloading.js" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/unloading.js" } }, true);
     assert.equal(sentry.state.captured.length, 3, "resource error during pagehide is ignored");
 
     target.emit("pageshow", {}, false);
-    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/after-pageshow.js" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/after-pageshow.js" } }, true);
     assert.equal(sentry.state.captured.length, 4, "pageshow restores resource error capture");
   }
 });

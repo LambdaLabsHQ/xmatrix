@@ -21,7 +21,7 @@ use crate::host::lowercase_hex;
 /// A `major.minor.patch` CLI release.
 pub type CliVersion = (u64, u64, u64);
 
-const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_VERSION_STDOUT_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +85,17 @@ pub(crate) fn probe_command(program: &Path, cwd: Option<&Path>) -> tokio::proces
 /// The release `program --version` reports, cached while the binary is
 /// unchanged.
 pub(crate) async fn cli_version(program: &Path, cwd: Option<&Path>) -> Option<CliVersion> {
+    cli_version_with_env(program, cwd, &[]).await
+}
+
+/// The release `program --version` reports with additional environment
+/// variables (e.g. disabling CLI auto-update checks during version probing),
+/// cached while the binary is unchanged.
+pub(crate) async fn cli_version_with_env(
+    program: &Path,
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &str)],
+) -> Option<CliVersion> {
     let versions = VERSIONS.get_or_init(|| Mutex::new(HashMap::new()));
     let fingerprint = binary_fingerprint(program);
     if let Some(fingerprint) = fingerprint.as_ref()
@@ -97,6 +108,9 @@ pub(crate) async fn cli_version(program: &Path, cwd: Option<&Path>) -> Option<Cl
         return Some(*version);
     }
     let mut command = probe_command(program, cwd);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
     command.arg("--version").stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;

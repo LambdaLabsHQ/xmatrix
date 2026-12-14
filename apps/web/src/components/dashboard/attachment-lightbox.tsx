@@ -113,7 +113,6 @@ function GallerySlide({ slide, current, zoomed, register, onReady }: {
       {phase === "failed" ? (
         <span className="app-media-unavailable flex min-h-24 w-full items-center justify-center p-3 text-center text-sm text-white" role="status">Attachment unavailable</span>
       ) : image.src ? (
-        // eslint-disable-next-line @next/next/no-img-element -- Attachments are user-provided object and data URLs.
         <img ref={setImage} src={image.src} alt={phase === "ready" ? image.name : ""} draggable={false} decoding={current ? "sync" : "async"}
           onLoad={() => setLoadState({ src: image.src, phase: "ready" })}
           onError={() => setLoadState({ src: image.src, phase: "failed" })}

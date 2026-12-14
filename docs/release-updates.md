@@ -1,5 +1,32 @@
 # Release Updates
 
+## Unreleased — load bundled Android styles and scripts for public pages
+
+Android now loads Astro assets whose generated filenames contain consecutive
+dots. The home, docs and download pages can use their bundled stylesheet and
+script offline. Both Android asset loaders check individual path segments.
+To roll back, revert the loader change and ship a verified Android beta.
+
+## Unreleased — remove the blank space above short Flows
+
+Web now releases the space reserved for earlier messages as soon as history
+reaches the beginning. While a page is pending, a growing reply, a loaded
+image or a smaller viewport can use that space without adding empty scroll
+range. Longer histories still compensate for rows inserted above the reader.
+To roll back, revert the change and ship a verified Web beta.
+
+## Unreleased — include Astro resources in Android offline pages
+
+Android now includes the scripts and styles used by the packaged home, docs and download pages. Both the APK and Play bundle are checked against the offline manifest before publication. If needed, restore the last verified complete Android package.
+
+## Unreleased — Web startup checks and idle caret rendering
+
+Both Web deployment paths now check the live workspace and all published Vite and Astro scripts and styles before recording success. Live carets keep their breathing cadence with fewer style updates while idle. To roll back, revert the change and ship a verified Web beta.
+
+## Unreleased — native Web deployment
+
+The workspace now loads as a Vite React application. The public site and guides are generated in six languages with Astro. A single Cloudflare Worker serves API requests, checks sharing access with the Hub and renders public previews and release notes. Existing links and desktop and mobile launch paths remain supported. Android packages offline assets from the same build.
+
 ## Unreleased: single document layout contract, shared static DOM decorators, and 4-way Z3 typography parity
 
 Consolidates Flow block spacing, tail trigger, and editor placeholder styling into one author- and focus-agnostic contract (`document-layout-contract.ts`), removing the retired `MESSAGE_ROW_HEADED_CLASS_NAME` / `MESSAGE_ROW_CONTINUATION_CLASS_NAME` split and `message.continuation` padding branches; extracts shared static DOM decorators (`static-document-decorators.ts`) used verbatim by both Memory Pages (`page-document-render.ts`) and Flow Resting blocks (`resting-live-block-surface.tsx`); fixes `.page-document` vs `.app-document-prose` drift on `blockquote`, `h3`–`h6`, and `a` with zero added CSS rules; and extends `channel-edit-layout-parity.test.cjs` with real-source Z3 proofs covering inter-block 8px pitch conservation, trigger-to-editor zero-jump, 4-way Memory/Flow typography parity, and zero production layout bypasses. Web only. To roll back, revert the change and ship a CI-validated Web beta.
@@ -12,9 +39,13 @@ Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the
 
 Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so consecutive blocks (same-author, cross-author Human/Agent turns, inline/remote insert slots, and the tail `Write, or @agent…` editor and trigger) all use the uniform `8px` `.page-document` paragraph rhythm (`pt-1 pb-0.5` + `.rich-message` `mt-0.5`, with `pt-1.5` and `leading-[1.65]` on the tail trigger and editor placeholder). Web only (desktop, mobile WebViews, and extension). To roll back, revert the change and ship a CI-validated Web beta.
 
+## Unreleased — check browser routes before deployment
+
+The browser and native Web Worker share a proxy registry. CI now checks all registered methods, overlapping route templates and browser request expressions. Google Play catalog, preparation and reconciliation calls reach their existing Hub handlers. Billing redirects, store catalogs and routing decision details pass the current session on reads. Purchase submissions keep the Web proxy. No data migration is required. To recover, revert the change and release a CI-validated Hub and Web beta.
+
 ## Unreleased — faster workspace requests
 
-Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. Roll back by reverting and releasing a CI-validated Hub and Web beta.
+Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Flow only requests placed blocks when the Channel’s Space advertises support. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. The Web Worker bundles that definition directly from source when deploying a prebuilt Web app. Roll back by reverting and releasing a CI-validated Hub and Web beta.
 
 ## Unreleased — keep task clicks on the displayed item
 

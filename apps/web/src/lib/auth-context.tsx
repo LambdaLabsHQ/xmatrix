@@ -1,10 +1,14 @@
 "use client";
 
-import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-events";
+import {
+  AUTH_TOKEN_REJECTED_EVENT,
+  createSessionTokenRenewer,
+  registerLiveSessionTokenBridge,
+} from "@/lib/auth-events";
 import { withCurrentSignupSource } from "@/lib/signup-source";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/web/navigation";
 import { HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
 import {
   loadBetterAuthSession,
@@ -163,15 +167,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applySessionState = useCallback((next: Omit<AuthState, "loading">) => {
-    setState((prev) => {
-      const candidate = { ...next, loading: false };
-      return sameValue(prev, candidate) ? prev : candidate;
-    });
+    const candidate = { ...next, loading: false };
+    stateRef.current = candidate;
+    setState((prev) => (sameValue(prev, candidate) ? prev : candidate));
   }, []);
 
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
+  stateRef.current = state;
 
   // In a phone app, register push on sign-in and quietly check native store review eligibility after settling.
   const signedInUserId = state.user?.id;
@@ -232,22 +233,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let transientRetries = 0;
     let transientRetryTimer: number | undefined;
 
-    async function refreshSessionState(options?: { forceRefresh?: boolean }) {
+    async function refreshSessionState(options?: { forceRefresh?: boolean }): Promise<string | null> {
       try {
         const next = await loadSessionStateOnce(options);
-        if (cancelled) return;
+        if (cancelled) return null;
         if (
           !shouldApplySessionRead({
             currentSession: stateRef.current.session,
             nextSession: next.session,
           })
         ) {
-          return;
+          return stateRef.current.session?.access_token ?? null;
         }
         transientRetries = 0;
         applySessionState(next);
+        return next.session?.access_token ?? null;
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled) return null;
         if (isTransientSessionLoadError(error)) {
           setState((prev) => (prev.session ? { ...prev, loading: false } : { ...prev, loading: true }));
           // Without a session the app waits on this read, so it keeps
@@ -256,29 +258,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             transientRetries += 1;
             if (transientRetryTimer !== undefined) window.clearTimeout(transientRetryTimer);
             transientRetryTimer = window.setTimeout(() => {
-              if (!cancelled) void refreshSessionState();
+              if (!cancelled) void refreshSessionState().catch(() => undefined);
             }, Math.min(30_000, 1_500 * 2 ** (transientRetries - 1)));
           }
-          return;
+          throw error;
         }
         setState((prev) => ({ ...prev, loading: false }));
+        throw error;
       }
     }
 
     function refreshWhenVisible() {
       if (document.hidden) return;
       if (!shouldRefreshAuthSessionState(stateRef.current)) return;
-      void refreshSessionState();
+      void refreshSessionState().catch(() => undefined);
     }
 
-    /* The Hub refused the current token: renew it now, visible or not. Many
-       requests can be refused at once; one renewal answers all of them. */
-    let lastRejectionRefresh = -Infinity;
+    /* Single-flight token renewer shared by HTTP /_hub transport and socket/event
+       401 rejections. Transient failures never lock out retries for 10 s. */
+    const renewToken = createSessionTokenRenewer({
+      getCurrentToken: () => stateRef.current.session?.access_token ?? null,
+      loadSession: ({ forceRefresh }) => refreshSessionState({ forceRefresh }),
+      isTransientError: isTransientSessionLoadError,
+    });
+    const unregisterBridge = registerLiveSessionTokenBridge({
+      getToken: () => stateRef.current.session?.access_token ?? null,
+      renewToken,
+    });
     function refreshAfterRejection() {
-      const now = Date.now();
-      if (now - lastRejectionRefresh < 10_000) return;
-      lastRejectionRefresh = now;
-      void refreshSessionState({ forceRefresh: true });
+      void renewToken(stateRef.current.session?.access_token ?? "", { forceRefresh: true }).catch(() => undefined);
     }
 
     refreshWhenVisible();
@@ -292,6 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      unregisterBridge();
       if (transientRetryTimer !== undefined) window.clearTimeout(transientRetryTimer);
       window.removeEventListener(AUTH_TOKEN_REJECTED_EVENT, refreshAfterRejection);
       stopResume();
@@ -444,7 +453,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // The session ends at the Hub while this app still holds its token; only then is the token forgotten.
     await signOutBetterAuth().catch(() => undefined);
     await clearNativeSession();
-    setState({ session: null, user: null, loading: false });
+    const signedOut = { session: null, user: null, loading: false };
+    stateRef.current = signedOut;
+    setState(signedOut);
     router.push(destination);
   };
 

@@ -11,19 +11,20 @@ const loadTs = (filePath, mocks) => loadTypeScriptModule(filePath, {
   fallbackRequire: null,
 });
 
+const { standaloneApiPaths } = require("../../../../worker/api-router.mjs");
 const handlersMod = loadTs(path.resolve(__dirname, "../../../lib/xmatrix-proxy-handlers.ts"), {});
 
 const registry = loadTs(path.join(__dirname, "../../../lib/xmatrix-proxy-routes.ts"), {
   "@xmatrix/protocol": protocol,
   "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
-  "@/lib/xmatrix-proxy-handlers": handlersMod,
+  "./xmatrix-proxy-handlers.ts": handlersMod,
 });
 
 function loadRoute(proxy) {
   const handlers = handlersMod.createHubRouteHandlers(proxy);
   return loadTs(path.join(__dirname, "[...path]", "route.ts"), {
     "@/lib/xmatrix-proxy-routes": registry,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: proxy,
       ...handlers,
     },
@@ -193,7 +194,7 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
   const calls = [];
   const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
     "@xmatrix/protocol": protocol,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: (input) => {
         calls.push(input);
         return new Response("{}", { status: 200 });
@@ -244,23 +245,6 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
 // Classify against the actual independent Next registry, not a second
 // positive list that can miss the same new route as the Worker.
 const { hubTransport, webProxyHubPath, HUB_TRANSPORT_ROUTES, directHubMethods } = require("@xmatrix/protocol/hub-transport");
-const webReads = new Map([
-  ["account-deletion", "account lifecycle"],
-  ["status", "anonymous service health"],
-  ["me/sessions", "session management"],
-  ["admin/audit", "admin surface"],
-  ["admin/operations", "admin surface"],
-  ["admin/overview", "admin surface"],
-  ["admin/spaces/:spaceId", "admin surface"],
-  ["admin/users/:userId", "admin surface"],
-  ["pages/:publicId/reader/media/:file", "browser media requests use cookies"],
-  ["apps/github/install", "installation redirect parameters"],
-  ["space-deletions", "account lifecycle"],
-  ["space-invites/:token", "invitation before sign-in"],
-  ["spaces/:spaceId/app-connections/google/picker", "picker authorization"],
-  ["spaces/:spaceId/app-connections/:providerId/credentials", "credential management"],
-]);
-
 function example(pattern) {
   return pattern.replace(/:(\w+)/gu, (_, key) => {
     if (key === "kind") return "page";
@@ -270,18 +254,16 @@ function example(pattern) {
 }
 
 test("every registered Web read has a transport or a reviewed Web dependency", async () => {
-  const seen = new Set();
   let forwarded;
   const route = loadRoute((input) => { forwarded = input.route; return Response.json({}); });
-  for (const [pattern, methods] of registry.ROUTES) {
+  for (const [pattern, methods, , webOnly] of registry.ROUTES) {
     for (const method of Object.keys(methods)) {
       if (method !== "GET" && method !== "HEAD" && !pattern.endsWith("/query")) continue;
       const web = `/api/xmatrix/${example(pattern)}`;
       const mapped = webProxyHubPath(web);
       const policy = hubTransport(method, mapped);
-      if (webReads.has(pattern) || methods[method].skipAuthorization && pattern.startsWith("public/")) {
+      if (webOnly?.[method]) {
         assert.equal(policy, undefined, `${method} ${pattern} must retain its Web handler`);
-        seen.add(pattern);
         continue;
       }
       assert.ok(policy, `Classify ${method} ${pattern} for bearer transport or document its Web dependency`);
@@ -290,7 +272,22 @@ test("every registered Web read has a transport or a reviewed Web dependency", a
       assert.equal(forwarded?.split("?")[0], mapped, `Hub target mismatch for ${method} ${pattern}`);
     }
   }
-  for (const pattern of webReads.keys()) assert.ok(seen.has(pattern), `Remove obsolete exception: ${pattern}`);
+});
+
+test("both store catalogs and their submissions have working, distinct fallback handlers", async () => {
+  const calls = [];
+  const route = loadRoute(input => {
+    calls.push([input.method, input.route]);
+    return Response.json({});
+  });
+  for (const store of ["apple", "google-play"]) {
+    const path = "/spaces/store-test/billing/" + store;
+    for (const [method, suffix] of [["GET", ""], ["POST", "/prepare"], ["POST", "/reconcile"]]) {
+      const result = await call(route, method, "/api/xmatrix" + path + suffix);
+      assert.equal(result.status, 200);
+      assert.deepEqual(calls.pop(), [method, "/api" + path + suffix]);
+    }
+  }
 });
 
 test("every transport has one matching rule and a working Web fallback, including nested paths", async () => {
@@ -348,6 +345,7 @@ test("standalone API handlers have a transport or a Web-owned responsibility", (
   const handlers = readdirSync(path.join(__dirname, ".."), { recursive: true })
     .map((file) => file.split(path.sep).join("/"))
     .filter((file) => file.endsWith("/route.ts")).map((file) => file.slice(0, -"/route.ts".length));
+  handlers.push(...standaloneApiPaths.map(path => path.slice("/api/".length)));
   const webOwned = {
     distribution: ["web-build", "cli/install", "releases/latest"],
     session: ["xmatrix/native-session", "xmatrix/native-auth/[...path]", "client-compatibility", "xmatrix/client-compatibility"],
@@ -372,6 +370,7 @@ test("literal browser API paths point into the Web registry", () => {
   const ts = require("typescript");
   const src = path.resolve(__dirname, "../../..");
   const patterns = registry.ROUTES.map(([pattern]) => `/api/xmatrix/${pattern}`.split("/"));
+  patterns.push(...standaloneApiPaths.map(path => path.split("/")));
   const apiDir = path.join(src, "app/api");
   for (const file of fs.readdirSync(apiDir, { recursive: true })) {
     const relative = file.split(path.sep).join("/");

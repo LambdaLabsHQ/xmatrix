@@ -11,7 +11,7 @@ import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 const runnerFile = fileURLToPath(import.meta.url);
 const webDir = path.resolve(path.dirname(runnerFile), "..");
 const repoRoot = path.resolve(webDir, "../..");
-const SKIP_DIRS = new Set(["node_modules", ".next", ".open-next", "e2e", "dist", "coverage"]);
+const SKIP_DIRS = new Set(["node_modules", ".astro", ".cache", "e2e", "dist", "coverage"]);
 const TEST_FILE_RE = /\.test\.(?:cjs|mjs|js)$/u;
 // Files that register top-level hooks or mutate process/global state keep full process isolation.
 const ISOLATION_RE = /\b(?:globalThis\.|global\.|process\.env\b|process\.chdir\b|Module\._resolveFilename|Module\._extensions|test\.(?:before|after|beforeEach|afterEach)\s*\()|^\s*(?:before|after|beforeEach|afterEach)\s*\(/mu;

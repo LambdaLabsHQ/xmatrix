@@ -302,7 +302,6 @@ export function LoadingImage({
           {fallback ?? <span className="app-media-unavailable flex min-h-24 w-full items-center justify-center p-3 text-center text-sm text-muted-foreground" role="status">Attachment unavailable</span>}
         </span>
       ) : (
-        // eslint-disable-next-line @next/next/no-img-element -- Relay, attachment, and local object URLs are not static assets.
         <img
           ref={(node) => {
             imageRef.current = node;

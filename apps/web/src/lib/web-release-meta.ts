@@ -2,7 +2,7 @@
  * Runtime release identity for the deployed Web app.
  *
  * Production builds intentionally omit per-commit / per-tag `NEXT_PUBLIC_*`
- * values so Next.js Webpack's persistent cache stays warm across releases.
+ * values to reuse the same artifact across releases.
  * Cloudflare Worker runtime vars (`XMATRIX_WEB_BUILD_ID`, `XMATRIX_SENTRY_RELEASE`)
  * are injected by `apps/web/worker.mjs` into `<meta>` tags on HTML responses
  * and exposed directly via `process.env` on the server; `NEXT_PUBLIC_*` remains

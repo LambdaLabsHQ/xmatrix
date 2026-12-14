@@ -549,7 +549,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
    only the 2.5px vertical bar breathes calmly while paused (steady while gliding/typing),
    and the solid 24px pill never flickers or turns translucent. */
 .ProseMirror-yjs-cursor[data-working-cursor-caret][data-live]:not([data-typing="true"])::before {
-  animation: app-caret-breathe 1.05s ease-in-out infinite;
+  animation: var(--animate-app-caret-breathe);
 }
 @media (prefers-reduced-motion: reduce) {
   .ProseMirror-yjs-cursor[data-working-cursor-caret][data-live]::before { animation: none; }

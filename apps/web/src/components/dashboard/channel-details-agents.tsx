@@ -484,7 +484,7 @@ const RailHumanRow = memo(function RailHumanRow({
         <div className="group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
           <button
             type="button"
-            onClick={() => onJumpToMessage?.(effectiveAnchorMessageId!)}
+            onClick={() => onJumpToMessage?.(effectiveAnchorMessageId!, undefined, `user:${human.userId}`)}
             title={`${titleBase}（点击定位到对应块）`}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
           >
@@ -819,7 +819,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const handleRowClick = () => {
     if (inlineStopArmed) setInlineStopArmed(false);
     if (effectiveAnchorMessageId && onJumpToMessage) {
-      onJumpToMessage(effectiveAnchorMessageId);
+      onJumpToMessage(effectiveAnchorMessageId, undefined, `agent:${instance.id}`);
       return;
     }
     onToggleExpand();
@@ -1421,7 +1421,7 @@ function RailAgentInlineDetails({
               className={RAIL_CONTROL_BUTTON_CLASS}
               onClick={() => {
                 onCollapse();
-                onJumpToMessage?.(effectiveAnchorMessageId!);
+                onJumpToMessage?.(effectiveAnchorMessageId!, undefined, `agent:${instance.id}`);
               }}
             >
               <ArrowUpRight className="size-3" aria-hidden="true" />

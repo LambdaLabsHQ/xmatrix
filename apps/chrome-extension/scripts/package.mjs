@@ -32,7 +32,7 @@ export function chromeVersion(release) {
 
 /**
  * What the extension's own pages may load, the app in the side panel among
- * them: the Web's policy for the app (apps/web next.config.ts) without the
+ * them: the Web's policy for the app (apps/web/worker/security-headers.mjs) without the
  * Web. Scripts, styles and fonts come from the package only. The Hub is the
  * one server they talk to, and a picture in a message comes from the package,
  * the Hub or the Web (an account's Google picture, fetched by the Web), never

@@ -1,5 +1,6 @@
 "use client";
 
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { useCallback } from "react";
 import type { GooglePlayPurchase } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -11,10 +12,11 @@ type Product = { subscriptionId: string; basePlanId: string; interval: "month" |
 
 /** Pro bought through Google Play, inside the Android app; the Hub verifies every purchase with Google. */
 export function GooglePlaySpaceBillingSection({ userId, space }: { userId: string; space: { id: string; name: string } | null }) {
-  const { bridge, billing, base, spaceId, refreshBilling, busy, message, setMessage, run } = useStoreSection(userId, space, "google-play");
+  const { bridge, billing, token, spaceId, refreshBilling, busy, message, setMessage, run } = useStoreSection(userId, space);
+  const base = WEB_PROXY_ROUTES.space_billing_google_play(spaceId ?? "");
   const available = Boolean(bridge?.googlePlayProducts && bridge.googlePlayPurchase && bridge.googlePlayPurchases && bridge.googlePlayManage);
-  const products = useStoreCatalog<Product>(`${base}|${available}`, base && available ? async () => {
-    const catalog = await xmatrixApiRequest<Catalog>({ url: base });
+  const products = useStoreCatalog<Product>(`${base}|${available}`, spaceId && available ? async () => {
+    const catalog = await xmatrixApiRequest<Catalog>({ url: base, token });
     const loaded = await bridge!.googlePlayProducts!({ subscriptionId: catalog.subscriptionId });
     return catalog.products.flatMap((product) => {
       const play = loaded.find((item) => item.basePlanId === product.basePlanId);
@@ -40,7 +42,7 @@ export function GooglePlaySpaceBillingSection({ userId, space }: { userId: strin
       try { await reconcile(item); } catch { /* Another Space's binding is never moved. */ }
     }
   }, [bridge, subscriptionId, reconcile]);
-  useStorePurchaseRecovery(Boolean(base && subscriptionId && billing?.canManage), recover);
+  useStorePurchaseRecovery(Boolean(spaceId && subscriptionId && billing?.canManage), recover);
 
   function purchase(product: Product) {
     if (busy || !space) return;

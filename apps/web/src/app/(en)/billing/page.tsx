@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "@/web/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -23,11 +23,11 @@ export default function BillingPage() {
 function BillingRedirect() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading } = useAuth();
+  const { user, session, loading } = useAuth();
   const spacesQuery = useQuery({
     queryKey: xmatrixQueryKeys.spaces({ userId: user?.id ?? "anonymous" }),
     queryFn: ({ signal }) => xmatrixApiRequest<{ spaces: SerializedSpace[] }>({
-      url: "/api/xmatrix/spaces", signal,
+      url: "/api/xmatrix/spaces", token: session?.access_token, signal,
     }).then((payload) => payload.spaces),
     enabled: Boolean(user),
   });

@@ -2,21 +2,15 @@
 
 每一屏都是**真实 xMatrix 界面**的截图：`apps/web` 生产构建 + 固定数据，不连 hub、不登录、不联网。还没写的部分以带标签的浮层画在真实界面之上，所以哪些像素是已发布的、哪些是提案，一眼可分。
 
-重新生成：
+在本地查看固定数据界面，可以运行以下命令。
 
 ```bash
 cd apps/web
-NEXT_PUBLIC_XMATRIX_MOCK_AUTH_TOKEN=xmatrix-e2e-mock-token \
-NEXT_PUBLIC_XMATRIX_MOCK_AUTH_USER_ID=e2e-user \
-NEXT_PUBLIC_XMATRIX_MOCK_AUTH_EMAIL=e2e@xmatrix.test \
-NEXT_PUBLIC_XMATRIX_MOCK_AUTH_NAME="E2E Tester" \
-NEXT_PUBLIC_XMATRIX_MOBILE_LIST_FIXTURE=1 \
-NEXT_PUBLIC_XMATRIX_RELAY_V2_BROWSER_FIXTURE=1 \
-pnpm build && pnpm exec next start -p 4733 &
-SHOTS_BASE_URL=http://localhost:4733 pnpm exec node scripts/feedback-ux-screenshots.mjs
+pnpm e2e:build
+pnpm start -p 4733
 ```
 
-`NEXT_PUBLIC_*` 在**构建期**就固化进产物，所以 `pnpm build` 必须带着这组 env 跑，否则 `/app` 会跳登录页。
+打开 `http://localhost:4733/app` 查看界面。测试构建读取 `e2e/fixture-env.mjs`，普通生产构建会拒绝注入这些测试数据。下方标注的提案浮层仅存在于设计图中。
 
 图例：🟩 已有能力 · 🟦 新增代码 · 🟥 产品缺口
 

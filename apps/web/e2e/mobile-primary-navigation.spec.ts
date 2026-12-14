@@ -25,8 +25,6 @@ async function openMoreChildWorkspace(page: Page) {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await page.goto("/app/personal-sspaceperso/activity");
 
-  // The Next.js dev toolbar occupies the bottom-left corner in test runs.
-  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
 }
 
 async function openGeneralChannelList(page: Page, channel: unknown = E2E_CHANNEL) {
@@ -210,7 +208,6 @@ test("tapping Channels once opens the mobile channel list", async ({ page }) => 
 test("the Channels list on a phone is conversations only, no direct-message section", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await page.goto("/app/personal-sspaceperso/channels");
-  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
 
   const channelList = page.locator(".app-mobile-channel-list-pane");
   await expect(channelList).toBeVisible();
@@ -757,7 +754,6 @@ test("channel details navigation matches the content cards on a phone", async ({
   expect(headerBox!.width).toBe(plankBox!.width);
   expect(plankBox!.y - headerBox!.y - headerBox!.height).toBe(16);
   await expect(header.getByRole("button", { name: "Back to channel" })).toHaveCSS("width", "44px");
-  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
   const shot = testInfo.outputPath("mobile-channel-details-planks.png");
   await page.screenshot({ path: shot, fullPage: false });
   await testInfo.attach("mobile-channel-details-planks", { path: shot, contentType: "image/png" });
@@ -1053,7 +1049,6 @@ test("long pressing a mobile channel opens its actions side by side under the ro
   expect(Math.abs(pinBox.y - copyBox.y)).toBeLessThan(1);
   expect(copyBox.x).toBeGreaterThan(pinBox.x + pinBox.width - 1);
   expect(nextRowBox.y).toBeGreaterThanOrEqual(actionsBox.y + actionsBox.height);
-  await page.locator("nextjs-portal").evaluateAll((elements) => elements.forEach((element) => element.remove()));
   const actionsScreenshot = testInfo.outputPath("mobile-channel-long-press-actions.png");
   await page.screenshot({ path: actionsScreenshot, fullPage: false });
   testInfo.attachments.push({

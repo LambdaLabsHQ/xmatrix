@@ -1,4 +1,5 @@
-import Link from "next/link";
+import { DOCS_PAGE_CLASS, DOCS_ARTICLE_CLASS } from "./document-style";
+import Link from "@/web/link";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import Markdown from "react-markdown";
 import { pageHeadingSlug } from "@xmatrix/protocol";
@@ -65,10 +66,6 @@ function guideStructuredData(page: GuidePage, locale: SiteLocale): string {
 }
 
 /** Shared paper background and article typography overrides for docs and release-notes pages. */
-export const DOCS_PAGE_CLASS = "site-page docs-page bg-[var(--app-panel-paper)]!";
-export const DOCS_ARTICLE_CLASS =
-  "page-document docs-article pb-0! whitespace-normal! [&_h1]:font-[var(--font-site-display-family)] [&_h1]:tracking-[-0.02em] [&_table]:table-auto! [&_pre:has(>code.language-text)]:whitespace-pre-wrap! [&_pre:has(>code.language-text)]:[overflow-wrap:anywhere] md:[&_td:first-child_code]:whitespace-nowrap";
-
 const DOCS_LABEL_CLASS = "docs-label mb-2 px-3 text-[12px] font-bold text-muted-foreground";
 const DOCS_RAIL_CLASS = "sticky top-[6.5rem] flex max-h-[calc(100dvh-8rem)] flex-col self-start overflow-y-auto";
 

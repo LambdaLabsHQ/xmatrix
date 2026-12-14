@@ -43,6 +43,7 @@ import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
 import { type ComposerField } from "./composer-editor";
+import { RotatingComposerHint } from "./composer-hint-display";
 import { updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
@@ -204,6 +205,7 @@ export interface LiveBlockEditorProps {
   readonly allowUnchangedShortcutCommit?: boolean;
   readonly ariaLabel?: string;
   readonly placeholder?: string;
+  readonly rotatingHint?: { readonly active: boolean; readonly commands: boolean; readonly channels: boolean };
   readonly autoCommitMs?: number;
   readonly completion?: LiveBlockCompletionContext;
   readonly crdtSession?: LiveBlockCrdtSessionConfig;
@@ -1230,6 +1232,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     setMentionIndex((index) => (filteredMentions.length === 0 ? 0 : Math.min(index, filteredMentions.length - 1)));
   }, [filteredMentions.length, setMentionIndex]);
 
+  const [imeComposing, setImeComposing] = useState(false);
+
   const localCursorIdentity = useMemo(() => {
     const displayName = user?.name?.trim()
       || user?.email?.split("@")[0]?.trim()
@@ -1241,6 +1245,16 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     const face = { kind: "user" as const, id: userId, name: displayName };
     return { label: displayName, color, face };
   }, [user?.id, user?.name, user?.email, props.crdtSession?.userColor, props.localCursorColor]);
+
+  const showRotatingHint = Boolean(props.rotatingHint?.active && isEmptyDoc && !imeComposing);
+  const showStaticPlaceholder = Boolean(!showRotatingHint && props.placeholder && isEmptyDoc && !imeComposing);
+  const isSoloDraftCaret = Boolean(
+    (props.startsConversation && !props.crdtSession)
+    || (props.mode === "insert" && isEmptyDoc),
+  );
+  const localCursorBarColor = isSoloDraftCaret
+    ? "color-mix(in oklab, var(--primary) 78%, transparent)"
+    : localCursorIdentity.color;
 
   return (
     <div
@@ -1262,8 +1276,25 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           }}
         />
       )}
-      <div ref={editorHostWrapRef} className="relative min-w-0 max-w-full">
-        {props.placeholder && isEmptyDoc && (
+      <div
+        ref={editorHostWrapRef}
+        className="relative min-w-0 max-w-full"
+        onCompositionStart={() => setImeComposing(true)}
+        onCompositionEnd={() => setImeComposing(false)}
+      >
+        {showRotatingHint && props.rotatingHint && (
+          <div
+            aria-hidden="true"
+            className={cn(DOCUMENT_EDITOR_PLACEHOLDER_CLASS, "truncate")}
+          >
+            <RotatingComposerHint
+              active={props.rotatingHint.active && isEmptyDoc && !imeComposing}
+              commands={props.rotatingHint.commands}
+              channels={props.rotatingHint.channels}
+            />
+          </div>
+        )}
+        {showStaticPlaceholder && (
           <div
             aria-hidden="true"
             className={DOCUMENT_EDITOR_PLACEHOLDER_CLASS}
@@ -1361,12 +1392,17 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
             syncRef={localCursorSyncRef}
             label={localCursorIdentity.label}
             color={localCursorIdentity.color}
+            barColor={localCursorBarColor}
             face={localCursorIdentity.face}
-            hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
+            hasPlaceholder={showRotatingHint || showStaticPlaceholder}
             editable
-            // A name flag above an empty insertion would cover the previous line
-            // or clutter an untouched New flow canvas before the author starts typing.
-            hideFlag={Boolean(selectionBar?.hideLocalCursorFlag || (props.mode === "insert" && isEmptyDoc))}
+            // A name flag above an empty insertion or a brand-new solo draft
+            // would clutter the paper before collaboration begins.
+            hideFlag={Boolean(
+              selectionBar?.hideLocalCursorFlag
+              || (props.mode === "insert" && isEmptyDoc)
+              || (props.startsConversation && !props.crdtSession),
+            )}
             typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
             idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
           />

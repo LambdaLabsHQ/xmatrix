@@ -12,6 +12,7 @@ const {
   promoteLocationHashSectionJump,
   reconcileJumpForChannel,
   resolveTimelineJumpTarget,
+  shouldAutoExpandFoldForJump,
   shouldHighlightMessageJump,
   stepJumpSettle,
 } = require("./use-message-jump.ts");
@@ -273,4 +274,15 @@ test("Law 9 (Hosted Inline Comment Subtarget): resolveTimelineJumpTarget focuses
       globalThis.document = prevDocument;
     }
   }
+});
+
+test("Law 10 (Default-Collapsed Fold Preservation): preview, cursor, and heading jumps never auto-expand folded groups; only explicit message jumps do", () => {
+  assert.equal(shouldAutoExpandFoldForJump({ source: "preview", target: { kind: "message" } }), false);
+  assert.equal(shouldAutoExpandFoldForJump({ source: "preview" }), false);
+  assert.equal(shouldAutoExpandFoldForJump({ source: "explicit", target: { kind: "cursor", actorKey: "agent:ag-9" } }), false);
+  assert.equal(shouldAutoExpandFoldForJump({ target: { kind: "cursor", actorKey: "user:u-1" } }), false);
+  assert.equal(shouldAutoExpandFoldForJump({ source: "explicit", target: { kind: "heading", headingIndexInMessage: 0 } }), false);
+  assert.equal(shouldAutoExpandFoldForJump({ source: "explicit", target: { kind: "message" } }), true);
+  assert.equal(shouldAutoExpandFoldForJump({ target: { kind: "message" } }), true);
+  assert.equal(shouldAutoExpandFoldForJump(undefined), true);
 });

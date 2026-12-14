@@ -1,6 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import dynamic from "@/web/dynamic";
 import { AnimationActivityScope } from "@/components/ui/decoration-animation";
 import { ChannelDeletionDialog } from "./channel-deletion-dialog";
 import { AgentAccessConfirmationHost } from "./agent-access";
@@ -200,6 +200,7 @@ import {
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
+import { summarizeSpaceAgentRegistrations } from "./draft-standby-state";
 import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
 import type { CreateAction } from "./list-create";
 import {
@@ -1894,11 +1895,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // The side panel needs the same mounted timeline as the full app. Once the
   // first save binds the draft, replies can land below the still-focused editor.
   const isMainDraftChannel = view === "messages" && composingConversation;
+  const standbyCatalog = useMemo(
+    () => summarizeSpaceAgentRegistrations({
+      isSuccess: agentsLoaded,
+      isError: spaceAgentsUnreachable,
+      registrations: registrationCatalog.data?.registrations,
+    }),
+    [agentsLoaded, spaceAgentsUnreachable, registrationCatalog.data?.registrations],
+  );
+  const standbyCatalogRefreshKey = standbyCatalog.kind === "loaded"
+    ? `${standbyCatalog.registeredCount}:${standbyCatalog.enabledCount}:${standbyCatalog.onlineEnabledCount}:${standbyCatalog.manualOnlyOnlineCount}`
+    : standbyCatalog.kind;
   const standby = useSpaceStandbyCollaborator({
     spaceId: currentSpaceId,
     token,
     enabled: Boolean(isMainDraftChannel && !companion && currentSpaceId && token),
     sessionKey: draftChannelSession?.key ?? "draft-new-flow",
+    refreshKey: standbyCatalogRefreshKey,
   });
   const standbyCollaboratorHintRef = useRef(standby.collaboratorHint);
   standbyCollaboratorHintRef.current = standby.collaboratorHint;
@@ -1909,9 +1922,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     loading: standby.loading,
     switching: standby.switching,
     error: standby.error,
+    switchError: standby.switchError,
     loaded: standby.loaded,
+    catalog: standbyCatalog,
     onSelectCollaborator: standby.selectCollaborator,
-    onRetry: standby.retry,
+    onRetry: () => {
+      standby.retry();
+      if (spaceAgentsUnreachable) void registrationCatalog.refetch();
+    },
     onConnectAgent: () => changeAppView("machines"),
   };
   const mainSurfaceTarget = useMemo(
@@ -2732,18 +2750,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openPageAt(pageId, blockId, focusTexts?.length ? { focusTexts } : undefined);
   });
   const selectedChannelIdForHeader = selectedChannel?.id ?? null;
-  const selectedChannelSpaceIdForHeader = selectedChannel?.spaceId ?? null;
+  // A disabled Space (or an older catalog without the hint) must never mount
+  // a placement query. Match the Channel's Space even during navigation.
+  const placementSpaceId = useMemo(
+    () => spaces.find((space) => space.id === selectedChannel?.spaceId && space.blockPlacementsEnabled === true)?.id,
+    [selectedChannel?.spaceId, spaces],
+  );
   const memoizedDocumentHeaderSlot = useMemo(
-    () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && selectedChannelSpaceIdForHeader && token ? (
+    () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && placementSpaceId && token ? (
       <FlowPlacedMemoryWindows
-        spaceId={selectedChannelSpaceIdForHeader}
+        spaceId={placementSpaceId}
         channelId={selectedChannelIdForHeader}
         token={token}
         canWriteFlow={canUseSelectedChannel}
         onOpenPage={openPlacedMemoryPage}
       />
     ) : undefined),
-    [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, selectedChannelSpaceIdForHeader, token],
+    [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, placementSpaceId, token],
   );
   const memoizedMobileHeaderSlot = useMemo(
     () => (!companion && hasSelectedChannel ? (
@@ -2902,17 +2925,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               mode="insert"
               startsConversation={isDraftTarget}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
-              placeholder={
-                isDraftTarget && standby.collaborator
-                  ? (!isDesktopDetailsRailViewport
-                    ? (welcomeLocale === "zh" ? "直接写下要做的事…" : "Write what you need…")
-                    : (welcomeLocale === "zh"
-                      ? `直接写下任务，@${standby.collaborator.agentName} 会自动接手…`
-                      : `Write a task — @${standby.collaborator.agentName} will take it…`))
-                  : isDraftTarget && !standby.loading && welcomeLocale === "zh"
-                    ? "先接入你的 Agent，或直接写下想法…"
-                    : "Write, or @agent…"
-              }
+              placeholder={isDraftTarget ? undefined : "Write, or @agent…"}
+              rotatingHint={isDraftTarget ? {
+                active: true,
+                commands: false,
+                channels: channels.length > 0,
+              } : undefined}
               autoFocus={
                 inlinePopover
                   ? false
@@ -3144,6 +3162,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     clearTailDraftText,
     commitDraftChannelFirstBlock,
     commitInlineDocumentBlock,
+    channels.length,
     companion,
     composerDraftAtom,
     desktopTailHasHistory,
@@ -3155,7 +3174,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlineEngaged,
     inlineMentionCandidates,
     inlinePopover,
-    isDesktopDetailsRailViewport,
     isMobileViewport,
     liveBlockCompletionContext,
     mainSurfaceTarget,
@@ -3169,12 +3187,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setComposingConversation,
     showTailSlot,
     stagedQuote,
-    standby.collaborator,
-    standby.loading,
     tailDraftKey,
     uploadInlineDocumentImage,
     user?.id,
-    welcomeLocale,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const mobileOverviewSection = useMemo(
@@ -3435,7 +3450,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         />
       )}
       {!companion && isDraftSurface && !canDockDesktopDetails && (
-        <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-4 pt-2 sm:px-6")}>
+        <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] pt-2 pb-1")}>
           <DraftStandbyCollaboratorBar {...draftStandbyProps} />
         </div>
       )}

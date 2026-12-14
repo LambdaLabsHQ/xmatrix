@@ -1,0 +1,49 @@
+---
+import "../../src/app/globals.css";
+import "../../src/app/themes/materials.css";
+import "../../src/app/themes/site.css";
+import { Head } from "../../src/web/head";
+import { themeScript } from "../../src/web/startup";
+import { SITE_LOCALES, SITE_LOCALE_IDS, localizedPath } from "../../src/lib/site-locales";
+import { alternativePages, alternativePageMetadata } from "../../src/lib/alternatives";
+import { guidePageMetadata, guidePagesForLocale } from "../../src/lib/docs/guide";
+import { homeMetadata } from "../../src/components/landing/home";
+import { downloadPageMetadata } from "../../src/components/landing/download-page-view";
+import { supportPageMetadata } from "../../src/components/support/support-page";
+import { Article } from "../../src/web/article";
+import { Comparison } from "../../src/web/comparison";
+import { legalPages, StaticPage } from "../../src/web/site";
+
+export function getStaticPaths() {
+  return SITE_LOCALE_IDS.flatMap(locale => {
+    const route = (base, meta, kind, slug = "") => ({
+      params: { path: localizedPath(locale, base).slice(1) || undefined },
+      props: { locale, meta, kind, slug },
+    });
+    return [
+      route("/", homeMetadata(locale), "home"),
+      route("/download", downloadPageMetadata(locale), "download"),
+      route("/support", supportPageMetadata(locale), "support"),
+      ...guidePagesForLocale(locale).map(page => route(page.basePath,
+        guidePageMetadata(page.file === "index" ? [] : [page.file], locale), "guide", page.file)),
+      ...alternativePages.map(page => route(page.basePath, alternativePageMetadata(page.routeSlug, locale),
+        "alternative", page.routeSlug)),
+      ...locale === "en" ? Object.entries(legalPages).map(([slug, page]) => route("/" + slug, page.metadata, slug)) : [],
+    ];
+  });
+}
+const { locale, meta, kind, slug } = Astro.props;
+---
+<!doctype html>
+<html lang={SITE_LOCALES[locale].htmlLang} class="font-sans light" data-app-theme="wood" style="color-scheme:light">
+  <head>
+    <Head meta={meta} />
+    <script is:inline set:html={themeScript}></script>
+    <script>import "../../src/instrumentation-client";</script>
+  </head>
+  <body class="site-canvas antialiased">
+    {kind === "guide" ? <Article locale={locale} slug={slug} client:load /> :
+      kind === "alternative" ? <Comparison locale={locale} slug={slug} client:load /> :
+      <StaticPage locale={locale} kind={kind} client:load />}
+  </body>
+</html>
