@@ -13,7 +13,8 @@ import {
   rejectionEventFacts,
   screenFailureEventFacts,
 } from "./error-noise";
-import { currentWebRelease } from "./web-release-meta";
+import { XMatrixApiError, xmatrixApiRequest } from "./query/api-client";
+import { currentWebBuildId, currentWebRelease } from "./web-release-meta";
 
 export { isSignedInAppRoute };
 
@@ -38,7 +39,51 @@ const MAX_TRACKED_DELIVERIES = 50;
 const DEFAULT_DELIVERY_TIMEOUT_MS = 5_000;
 const RESOURCE_ERROR_COOLDOWN_MS = 60_000;
 const RESOURCE_ERROR_MAX_REPORTS = 5;
+const LIVE_BUILD_CHECK_TIMEOUT_MS = 5_000;
+const LIVE_BUILD_CHECK_TTL_MS = 10_000;
 const DIAGNOSTIC_CODE_RE = /^[a-z][a-z0-9_]{1,63}$/u;
+
+export type LiveBuildCheckResult =
+  | { status: "current" }
+  | { status: "stale" }
+  | { status: "http_error"; httpStatus: number }
+  | { status: "network_error" };
+
+function isResourceLoadError(error: unknown): error is Error {
+  return error instanceof Error && error.name === "ResourceLoadError";
+}
+
+function isVersionedStaticAsset(script: unknown): boolean {
+  if (typeof script !== "string" || !script) return false;
+  try {
+    const pathname = script.startsWith("/") ? script : new URL(script).pathname;
+    return pathname.startsWith("/_next/static/");
+  } catch {
+    return false;
+  }
+}
+
+async function defaultCheckLiveBuild(currentBuildId: string): Promise<LiveBuildCheckResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIVE_BUILD_CHECK_TIMEOUT_MS);
+  try {
+    const payload = await xmatrixApiRequest<{ buildId?: unknown }>({
+      url: "/api/web-build",
+      signal: controller.signal,
+    });
+    const latest = typeof payload?.buildId === "string" ? payload.buildId.trim() : "";
+    if (latest && latest !== currentBuildId) return { status: "stale" };
+    return { status: "current" };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { status: "current" };
+    if (error instanceof XMatrixApiError && error.status >= 100 && error.status <= 599) {
+      return { status: "http_error", httpStatus: error.status };
+    }
+    return { status: "network_error" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function extractFirstPartyResourceFailure(
   target: EventTarget | null | undefined,
@@ -99,6 +144,8 @@ function sameHeldError(held: unknown, original: unknown): boolean {
 export interface BrowserErrorReportingDeps {
   dsn?: string;
   release?: () => string | undefined;
+  buildId?: () => string;
+  checkLiveBuild?: (currentBuildId: string) => Promise<LiveBuildCheckResult>;
   isSignedInRoute?: () => boolean;
   isEnabled?: () => boolean;
   maySendNow?: () => Promise<boolean>;
@@ -124,6 +171,8 @@ export interface BrowserErrorReportingDeps {
 export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}) {
   const dsn = deps.dsn !== undefined ? deps.dsn : process.env.NEXT_PUBLIC_SENTRY_DSN;
   const release = deps.release ?? (() => currentWebRelease() || undefined);
+  const currentBuildId = deps.buildId ?? currentWebBuildId;
+  const checkLiveBuild = deps.checkLiveBuild ?? defaultCheckLiveBuild;
   const isSignedInRoute = deps.isSignedInRoute ?? (() => isSignedInAppRoute());
   const isEnabled = deps.isEnabled ?? isDiagnosticsEnabled;
   const maySendNow = deps.maySendNow ?? diagnosticsMaySendNow;
@@ -156,6 +205,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
 
   const boundaryEventIds = new WeakMap<object, Promise<string | null>>();
   const capturedExceptionEventIds = new WeakMap<object, string>();
+  const resourceErrorScripts = new WeakMap<object, string>();
   const deliveryTimeoutMs = deps.deliveryTimeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
   const deliveryOutcomes = new Map<string, DeliveryOutcome>();
   const deliveryWaiters = new Map<string, Set<(outcome: DeliveryOutcome) => void>>();
@@ -164,6 +214,10 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   let earlyHoldInstalled = false;
   let resourceListenerInstalled = false;
   let swListenerInstalled = false;
+  let unloading = false;
+  let confirmedStaleBuild = false;
+  let liveBuildCheckCache: { at: number; result: LiveBuildCheckResult } | null = null;
+  let liveBuildCheckInFlight: Promise<LiveBuildCheckResult> | null = null;
   let resourceErrorCount = 0;
   let idleScheduled = false;
   let booted = false;
@@ -233,8 +287,39 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     pushEarly(event.error ?? event.message, onErrorEventFacts(event));
   };
 
+  const onPageHide = () => {
+    unloading = true;
+  };
+
+  const onPageShow = () => {
+    unloading = false;
+  };
+
+  const verifyLiveBuild = (): Promise<LiveBuildCheckResult | null> => {
+    const embedded = currentBuildId().trim();
+    if (!embedded) return Promise.resolve(null);
+    if (confirmedStaleBuild) return Promise.resolve({ status: "stale" });
+    if (liveBuildCheckCache && now() - liveBuildCheckCache.at < LIVE_BUILD_CHECK_TTL_MS) {
+      return Promise.resolve(liveBuildCheckCache.result);
+    }
+    if (liveBuildCheckInFlight) return liveBuildCheckInFlight;
+    const pending = Promise.resolve()
+      .then(() => checkLiveBuild(embedded))
+      .catch((): LiveBuildCheckResult => ({ status: "network_error" }))
+      .then((result) => {
+        if (result.status === "stale") confirmedStaleBuild = true;
+        liveBuildCheckCache = { at: now(), result };
+        return result;
+      })
+      .finally(() => {
+        if (liveBuildCheckInFlight === pending) liveBuildCheckInFlight = null;
+      });
+    liveBuildCheckInFlight = pending;
+    return pending;
+  };
+
   const onResourceError = (event: Event) => {
-    if (!isSignedInRoute() || !isOnline() || resourceErrorCount >= RESOURCE_ERROR_MAX_REPORTS) return;
+    if (unloading || !isSignedInRoute() || !isOnline() || resourceErrorCount >= RESOURCE_ERROR_MAX_REPORTS) return;
     const failed = extractFirstPartyResourceFailure(event.target, currentOrigin());
     if (!failed) return;
     const key = `${failed.tag}|${failed.script}`;
@@ -243,6 +328,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     resourceErrorSentAt.set(key, ts);
     resourceErrorCount += 1;
     const err = Object.assign(new Error(), { name: "ResourceLoadError", code: failed.code });
+    resourceErrorScripts.set(err, failed.script);
     const facts: HeldFacts = { script: failed.script, resourceTag: failed.tag, hasError: true, emptyMessage: true, messageLen: 0 };
     if (sentryLoaded) {
       sentryLoaded.captureException(err, {
@@ -290,6 +376,8 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     if (!resourceListenerInstalled) {
       resourceListenerInstalled = true;
       target.addEventListener("error", onResourceError, true);
+      target.addEventListener("pagehide", onPageHide);
+      target.addEventListener("pageshow", onPageShow);
     }
     if (!swListenerInstalled) {
       const sw = serviceWorkerTarget();
@@ -341,6 +429,33 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
               if (eventId) settleDelivery(eventId, "policy-dropped");
               return null;
             }
+            // A stale build's `/_next/static/` chunks disappear on the next deploy,
+            // and page unload / offline drops abort in-flight `<script>`/`<link>` loads
+            // without being a live-build defect (XMATRIX-WEB-1M).
+            if (isResourceLoadError(hint.originalException)) {
+              if (unloading || !isOnline()) {
+                if (eventId) settleDelivery(eventId, "policy-dropped");
+                return null;
+              }
+              const buildResult = await verifyLiveBuild();
+              if (buildResult) {
+                const resourceScript = typeof event.extra?.script === "string"
+                  ? event.extra.script
+                  : resourceErrorScripts.get(hint.originalException);
+                if (
+                  buildResult.status === "network_error" ||
+                  (buildResult.status === "stale" && isVersionedStaticAsset(resourceScript))
+                ) {
+                  if (eventId) settleDelivery(eventId, "policy-dropped");
+                  return null;
+                }
+                event.extra = {
+                  ...event.extra,
+                  buildCheck: buildResult.status,
+                  ...(buildResult.status === "http_error" ? { buildCheckStatus: buildResult.httpStatus } : {}),
+                };
+              }
+            }
             const recent = onErrorBuffer.latest;
             if (recent && now() - recent.at < 2_000 && sameHeldError(recent.error, hint.originalException)) {
               event.extra = { ...recent.facts, ...event.extra };
@@ -387,6 +502,8 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
           if (!resourceListenerInstalled) {
             resourceListenerInstalled = true;
             target.addEventListener("error", onResourceError, true);
+            target.addEventListener("pagehide", onPageHide);
+            target.addEventListener("pageshow", onPageShow);
           }
           // Keep observing after init so GlobalHandlers reports get the same extras.
           target.addEventListener("error", rememberOnError, true);

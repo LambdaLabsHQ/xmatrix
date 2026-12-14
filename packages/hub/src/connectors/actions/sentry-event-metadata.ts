@@ -1,5 +1,5 @@
 import { parseDatabaseFailureExtras } from "@xmatrix/db";
-import { clientDefectAction } from "@xmatrix/protocol";
+import { clientDefectAction, isDiagnosticId, redactAppShellLocation } from "@xmatrix/protocol";
 import { machineDaemonCredentialFailureMetadata } from "../../connections/machine-daemon/credential-failure";
 import { parseHarnessReleaseWatchEvidence } from "../../harness-release-watch-failure";
 import { parseScheduledMinuteEvidence } from "../../scheduled-minute-failure";
@@ -19,6 +19,64 @@ import { runtimeSessionOriginMetadata } from "../../runtime-transport/runtime-op
 /** Diagnostic provenance only; never copy arbitrary tags, contexts or mechanism data. */
 function token(value: unknown): string | undefined {
   return typeof value === "string" && /^[A-Za-z0-9_.@+-]{1,160}$/u.test(value) ? value : undefined;
+}
+
+const BROWSER_ERROR_CLASS = /^(?:[A-Za-z_$][\w$.]{0,79}|string|null)$/u;
+const BROWSER_RESOURCE_TAG = /^[A-Z][A-Z0-9]{0,15}$/u;
+
+/** Redacted browser script/resource location without query, hash, credentials or app-shell IDs. */
+function safeBrowserScript(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || value.length > 400 || /[\s\p{Cc}"'<>?#]/u.test(value)) return undefined;
+  if (value.startsWith("/")) {
+    return value.startsWith("//") ? undefined : redactAppShellLocation(value);
+  }
+  try {
+    const parsed = new URL(value);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return undefined;
+    }
+    return redactAppShellLocation(`${parsed.origin}${parsed.pathname}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bounded browser diagnostic extras emitted by `apps/web/src/lib/browser-error-reporting.ts` and `error-noise.ts`. */
+function browserErrorDiagnostics(extra: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const script = safeBrowserScript(extra.script);
+  const line = Number.isSafeInteger(extra.line) && (extra.line as number) > 0 && (extra.line as number) <= 10_000_000
+    ? (extra.line as number) : undefined;
+  const column = Number.isSafeInteger(extra.column) && (extra.column as number) > 0 && (extra.column as number) <= 10_000_000
+    ? (extra.column as number) : undefined;
+  if (script) {
+    lines.push(`Browser script: ${script}${line !== undefined ? `:${line}${column !== undefined ? `:${column}` : ""}` : ""}`);
+  }
+  const facts: string[] = [];
+  if (typeof extra.resourceTag === "string" && BROWSER_RESOURCE_TAG.test(extra.resourceTag)) facts.push(`resourceTag=${extra.resourceTag}`);
+  if (extra.boundary === "route" || extra.boundary === "global") facts.push(`boundary=${extra.boundary}`);
+  if (extra.buildCheck === "current" || extra.buildCheck === "stale" || extra.buildCheck === "http_error") {
+    facts.push(`buildCheck=${extra.buildCheck}`);
+  }
+  if (Number.isSafeInteger(extra.buildCheckStatus) && (extra.buildCheckStatus as number) >= 100 && (extra.buildCheckStatus as number) <= 599) {
+    facts.push(`buildCheckStatus=${extra.buildCheckStatus}`);
+  }
+  for (const key of ["errorName", "causeName"] as const) {
+    const value = extra[key];
+    if (typeof value === "string" && BROWSER_ERROR_CLASS.test(value)) facts.push(`${key}=${value}`);
+  }
+  for (const key of ["hasError", "emptyMessage", "emptyStack", "routeFrame", "rejection", "domException", "hasCause", "hasDigest"] as const) {
+    if (typeof extra[key] === "boolean") facts.push(`${key}=${extra[key]}`);
+  }
+  if (Number.isSafeInteger(extra.messageLen) && (extra.messageLen as number) >= 0 && (extra.messageLen as number) <= 500) {
+    facts.push(`messageLen=${extra.messageLen}`);
+  }
+  if (Number.isSafeInteger(extra.stackFrames) && (extra.stackFrames as number) >= 0 && (extra.stackFrames as number) <= 50) {
+    facts.push(`stackFrames=${extra.stackFrames}`);
+  }
+  if (isDiagnosticId(extra.digest)) facts.push(`digest=${extra.digest}`);
+  if (facts.length) lines.push(`Browser error facts: ${facts.join(" · ")}`);
+  return lines;
 }
 
 /** Fixed shell flags captured by reportPushDeclined; never export arbitrary extra values. */
@@ -53,7 +111,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
       if (tag.key === "component" && ["hub", "web"].includes(tag.value)) lines.push(`Component: ${tag.value}`);
       if (tag.key === "environment" && token(tag.value)) lines.push(`Environment: ${tag.value}`);
       if (tag.key === "operation" && (["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
-        "machine.text-task.apply-budget"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
+        "machine.text-task.apply-budget", "resource.load", "sw.fetch", "screen.route_error", "screen.global_error"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
@@ -75,6 +133,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
     lines.push(...agentBindingFailureMetadata(extra as Record<string, unknown>));
     lines.push(...gmailReadFailureMetadata(extra as Record<string, unknown>));
     lines.push(...conversationPushConditions(extra as Record<string, unknown>));
+    lines.push(...browserErrorDiagnostics(extra as Record<string, unknown>));
     lines.push(...postgresConflictMetadata(extra as Record<string, unknown>));
     lines.push(...messageSearchFailureMetadata((extra as Record<string, unknown>).message_search_failure));
     lines.push(...runtimeDatabaseFailureMetadata((extra as Record<string, unknown>).runtime_database_reason));
