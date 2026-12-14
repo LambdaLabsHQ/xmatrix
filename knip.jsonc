@@ -42,6 +42,9 @@
         "next.config.ts",
         // next.config.ts names it by path as the loader for the guide's Markdown.
         "markdown-source-loader.cjs",
+        // next.config.ts injects these by path via NormalModuleReplacementPlugin to keep Mermaid out of Webpack.
+        "mermaid-server-stub.mjs!",
+        "mermaid-browser-loader.mjs!",
         "open-next.config.ts",
         "postcss.config.mjs",
         "src/middleware.ts",

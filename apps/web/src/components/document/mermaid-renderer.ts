@@ -1,5 +1,6 @@
 import { setBounded } from "@/lib/bounded-collection";
 import { codeLanguageLabel } from "@/components/dashboard/code-highlight";
+import { importMermaidLibrary, type MermaidApi } from "@/components/document/mermaid-library-loader";
 import {
   CODE_BLOCK_CARD_BASE_CLASS,
   CODE_BLOCK_CARD_STANDALONE_RADIUS,
@@ -31,8 +32,6 @@ interface CachedMermaidEntry {
   readonly baseId: string;
   readonly svg: string;
 }
-
-type MermaidApi = typeof import("mermaid").default;
 
 // Pure deterministic client-side Mermaid loader & SVG cache keyed solely by
 // diagram source text (no account, Space, or conversation state), mirroring
@@ -88,8 +87,8 @@ export function getCachedMermaidSvg(source: string): string | null {
 }
 
 async function loadMermaid(): Promise<MermaidApi> {
-  mermaidRuntime.libraryPromise ??= import("mermaid")
-    .then(({ default: mermaid }) => {
+  mermaidRuntime.libraryPromise ??= importMermaidLibrary()
+    .then((mermaid) => {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",

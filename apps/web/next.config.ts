@@ -3,6 +3,11 @@ import { fileURLToPath } from "node:url";
 import type { NextConfig } from "next";
 
 import CssSubjectBucketsPlugin from "./css-subject-buckets-webpack.mjs";
+import MermaidVendorAssetsPlugin, {
+  createMermaidLoaderReplacementPlugin,
+  mermaidStaticEntryRelativePath,
+  resolveMermaidVendorInfo,
+} from "./mermaid-vendor-webpack.mjs";
 import {
   configuredHubConnectSources,
   configuredHubImageSources,
@@ -51,6 +56,7 @@ const nextConfig: NextConfig = {
       "node_modules/oxlint/**",
       "node_modules/jscpd/**",
       "node_modules/knip/**",
+      "node_modules/mermaid/**",
     ],
   },
   ...(skipBuildChecks
@@ -67,8 +73,34 @@ const nextConfig: NextConfig = {
   // Search engines read those from <head>, so every client gets them there.
   htmlLimitedBots: /.*/u,
   // The user guide's Markdown is imported as text (src/lib/docs/guide.ts).
-  webpack(config, { dev, isServer }) {
+  webpack(config, { dev, isServer, webpack }) {
     config.module.rules.push({ test: /\.md$/u, use: [join(__dirname, "markdown-source-loader.cjs")] });
+    // Mermaid is browser-only and ships pre-minified, code-split ESM bundles
+    // (`dist/mermaid.esm.min.mjs` + `chunks/mermaid.esm.min/*.mjs`). Replacing
+    // the loader in Webpack eliminates ~4,500 vendor modules (including
+    // elkjs/cytoscape/katex/d3) from server/client compiles, `.next/cache`,
+    // `@vercel/nft` build traces, and the Cloudflare Worker bundle.
+    const mermaidLoaderTarget = join(
+      __dirname,
+      isServer ? "mermaid-server-stub.mjs" : "mermaid-browser-loader.mjs",
+    );
+    config.resolve = config.resolve ?? {};
+    config.resolve.alias = {
+      ...config.resolve.alias,
+      mermaid: false,
+    };
+    config.plugins.push(createMermaidLoaderReplacementPlugin(webpack, mermaidLoaderTarget));
+    if (!isServer) {
+      const mermaidVendor = resolveMermaidVendorInfo();
+      config.plugins.push(
+        new webpack.DefinePlugin({
+          __XMATRIX_MERMAID_STATIC_ENTRY__: JSON.stringify(
+            mermaidStaticEntryRelativePath(mermaidVendor.version),
+          ),
+        }),
+        new MermaidVendorAssetsPlugin(mermaidVendor),
+      );
+    }
     if (!dev && !isServer) config.plugins.push(new CssSubjectBucketsPlugin());
     if (!dev && config.cache && typeof config.cache === "object" && config.cache.type === "filesystem") {
       // Bound Webpack PackFileCacheStrategy retention to 3 days (down from its
