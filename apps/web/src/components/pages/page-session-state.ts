@@ -45,16 +45,26 @@ export interface InitialLiveSessionSnapshot {
 export const initialPageSession = (
   pending: boolean,
   live?: InitialLiveSessionSnapshot | null,
-): PageSessionView => ({
-  synced: pending || Boolean(live?.synced || live?.hasSyncedOnce),
-  editorReady: false,
-  connected: Boolean(live?.connected),
-  edited: false,
-  offline: false,
-  canEdit: pending || Boolean(live?.canEdit),
-  headRevision: live?.headRevision ?? null,
-  notice: null,
-});
+  expectedHeadRevision?: number | null,
+): PageSessionView => {
+  const behindExpectedRevision = Boolean(
+    live
+    && !live.synced
+    && expectedHeadRevision != null
+    && live.headRevision != null
+    && live.headRevision < expectedHeadRevision,
+  );
+  return {
+    synced: pending || (Boolean(live?.synced || live?.hasSyncedOnce) && !behindExpectedRevision),
+    editorReady: false,
+    connected: Boolean(live?.connected),
+    edited: false,
+    offline: false,
+    canEdit: pending || Boolean(live?.canEdit),
+    headRevision: live?.headRevision ?? null,
+    notice: null,
+  };
+};
 
 export const isPageSessionDrawn = (s: PageSessionView): boolean => s.synced && s.editorReady;
 

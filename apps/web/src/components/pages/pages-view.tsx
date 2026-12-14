@@ -358,19 +358,19 @@ function PagesView({
     ));
   }, [pageId]);
   const recentDiffControlRef = useRef<RecentDiffControl | null>(null);
-  const previewRecentDiffRef = useRef<{
-    pageId: string | null;
-    baseline: string | null;
-    current: number;
-    scrolled: boolean;
+  const [previewRecentDiffState, setPreviewRecentDiffState] = useState<{
+    readonly pageId: string | null;
+    readonly baseline: string | null;
+    readonly current: number;
+    readonly scrolled: boolean;
   }>({ pageId: null, baseline: null, current: 0, scrolled: false });
   const handlePreviewRecentDiffScrolled = useCallback((info: { readonly baseline: string; readonly current: number }) => {
-    previewRecentDiffRef.current = {
+    setPreviewRecentDiffState({
       pageId,
       baseline: info.baseline,
       current: info.current,
       scrolled: true,
-    };
+    });
   }, [pageId]);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -530,6 +530,8 @@ function PagesView({
 
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
 
+  const expectedHeadRevisionRef = useRef<number | null>(null);
+  expectedHeadRevisionRef.current = page?.headRevision ?? null;
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const hasToken = Boolean(token);
@@ -576,7 +578,7 @@ function PagesView({
           });
       currentLive = live;
       setSession(live);
-      setSessionState(initialPageSession(false, live));
+      setSessionState(initialPageSession(false, live, expectedHeadRevisionRef.current));
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
         if (event.type === "committed") {
@@ -1117,7 +1119,7 @@ function PagesView({
   }, [pageId, queryClient, recentDiffBaseline.baselineRevision, recentDiffOpen.open, spaceId, userId]);
   useEffect(() => {
     if (!recentDiffOpen.open) {
-      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+      setPreviewRecentDiffState({ pageId, baseline: null, current: 0, scrolled: false });
     }
   }, [pageId, recentDiffOpen.open]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
@@ -1631,9 +1633,9 @@ function PagesView({
   };
   const previewRecentDiffHandedOff = Boolean(
     activeRecentDiffBaseline !== null
-    && previewRecentDiffRef.current.pageId === pageId
-    && previewRecentDiffRef.current.baseline === activeRecentDiffBaseline
-    && previewRecentDiffRef.current.scrolled,
+    && previewRecentDiffState.pageId === pageId
+    && previewRecentDiffState.baseline === activeRecentDiffBaseline
+    && previewRecentDiffState.scrolled,
   );
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
   const showPageDetailsDrawer = Boolean(page) && (canDockPageDetails || showPageDetailsOverlay);
@@ -1919,7 +1921,7 @@ function PagesView({
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
                         suggestionControl={suggestionControl}
                         recentDiffBaseline={activeRecentDiffBaseline}
-                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffRef.current.current : 0}
+                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffState.current : 0}
                         recentDiffSkipInitialScroll={previewRecentDiffHandedOff}
                         onRecentDiff={drawn ? handleRecentDiffReport : undefined}
                         recentDiffControl={drawn ? recentDiffControlRef : undefined}
@@ -1984,7 +1986,9 @@ export function PagesSurface({
   // A visit owns the scroller, Find portal, overlays and editor callbacks together.
   // Live documents stay warm above this boundary in the scoped session pool.
   const selectedPageId = isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId;
-  return <PagesView key={JSON.stringify([user?.id, page.spaceId, selectedPageId])} {...page} selectedPageId={selectedPageId} />;
+  const resolvedKeyPageId = (selectedPageId === "new" ? null : selectedPageId)
+    ?? (page.layout === "phone" || empty === page.spaceId ? null : pageChildren(tree.data ?? NO_PAGES).get(null)?.[0]?.pageId ?? null);
+  return <PagesView key={JSON.stringify([user?.id, page.spaceId, resolvedKeyPageId])} {...page} selectedPageId={selectedPageId} />;
 }
 
 function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: ReactNode }) {
