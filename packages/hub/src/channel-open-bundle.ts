@@ -38,6 +38,7 @@ const MAX_BUNDLE_PAGE_DOCUMENTS = 16;
 const MAX_BUNDLE_PAGE_SUMMARIES = 24;
 const MAX_BUNDLE_PAGE_REVISIONS = 24;
 const MAX_BUNDLE_LINKED_PAGES = 12;
+const MAX_BATCH_TAIL_PAGE_SUMMARIES = 48;
 
 export interface ChannelOpenParallelReads {
   readonly route: Promise<{ placement: PostgresMessagePlacement; fromCache: boolean } | null>;
@@ -683,4 +684,52 @@ export async function openChannelBootstrap(
     parallelReads,
   });
   return { history, ...(unchanged !== undefined ? { unchanged } : {}), openBundle };
+}
+
+/**
+ * Batch-reads lightweight page summaries (`title`, `headRevision`, `sections`)
+ * for inline `page:<id>` references appearing across prewarmed channel tails so
+ * switching into a prewarmed channel resolves page-reference chips on Frame 0
+ * with zero per-page summary HTTP round trips. Returns `undefined` when no tail
+ * references a page (zero extra DB queries).
+ */
+export async function readBatchTailPageSummaries(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly tails: ReadonlyArray<{ readonly messages: readonly Record<string, unknown>[] }>;
+    readonly actorUserId: string;
+  },
+): Promise<Record<string, ChannelOpenBundlePageSummary> | undefined> {
+  const seen = new Set<string>();
+  const pageIds: string[] = [];
+  for (const tail of input.tails) {
+    for (const raw of tail.messages) {
+      if (raw.recalledAt || raw.deletedAt) continue;
+      const body = typeof raw.body === "string" ? raw.body : "";
+      if (!body || !body.includes("page:")) continue;
+      for (const span of messageReferenceSpans(body)) {
+        if (span.kind !== "page" || seen.has(span.pageId)) continue;
+        seen.add(span.pageId);
+        pageIds.push(span.pageId);
+        if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
+      }
+      if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
+    }
+    if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
+  }
+  if (pageIds.length === 0) return undefined;
+  const pageRepo = createPageRepository(env);
+  const summaries = await pageRepo.readSummaries({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    pageIds,
+    principal: { kind: "user", id: input.actorUserId },
+  }).then((res) => res.summaries).catch(() => []);
+  if (summaries.length === 0) return undefined;
+  const byId: Record<string, ChannelOpenBundlePageSummary> = {};
+  for (const summary of summaries) {
+    byId[summary.pageId] = summary;
+  }
+  return byId;
 }

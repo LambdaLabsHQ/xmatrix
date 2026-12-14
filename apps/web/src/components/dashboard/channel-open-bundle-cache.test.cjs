@@ -8,8 +8,11 @@ const {
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   pageReferenceSummaryQueryKey,
+  purgeStaleChannelPageEdits,
   readBundledAgentLaunches,
   readBundledPageEdits,
+  seedBundledPageEdits,
+  seedBundledPageSummaries,
 } = require("./channel-open-bundle-cache.ts");
 const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
@@ -272,4 +275,77 @@ test("the opening read budget starts at the tail while a prepend still waits for
     documentKey(ids[0]),
     xmatrixQueryKeys.domain({ userId: input.userId }, "page-document-revision-body", [input.spaceId, ids[0], 2]),
   ]);
+});
+
+test("prewarmed pageEdits honor contentRevision and purgeStaleChannelPageEdits clears both sidecar and React Query caches", () => {
+  const queryClient = new QueryClient();
+  const pageEditsQueryKey = xmatrixQueryKeys.domain({ userId: "user-1" }, "page-message-edits", ["ch-1", "m1"]);
+
+  // Prewarm at contentRevision=1 with empty pageEdits; also simulate prior visit caching empty edits in React Query.
+  seedBundledPageEdits(queryClient, "user-1", "ch-1", {
+    spaceId: "sp-1",
+    messageIds: ["m1"],
+    edits: [],
+  }, Date.now(), 1);
+  queryClient.setQueryData(pageEditsQueryKey, { edits: [] });
+
+  // Same revision hits immediately (0 RTT).
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 1), { edits: [] });
+  // Newer revision rejects stale rev=1 prewarmed empty edits.
+  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), undefined);
+
+  // Older prewarm cannot overwrite a newer prewarm revision.
+  seedBundledPageEdits(queryClient, "user-1", "ch-1", {
+    spaceId: "sp-1",
+    messageIds: ["m1"],
+    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v2" }],
+  }, Date.now(), 2);
+  seedBundledPageEdits(queryClient, "user-1", "ch-1", {
+    spaceId: "sp-1",
+    messageIds: ["m1"],
+    edits: [],
+  }, Date.now(), 1);
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), {
+    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v2" }],
+  });
+
+  // Purging clears BOTH bundled sidecar AND page-message-edits React Query cache.
+  purgeStaleChannelPageEdits(queryClient, "user-1", "ch-1");
+  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), undefined);
+  assert.equal(queryClient.getQueryData(pageEditsQueryKey), undefined);
+
+  // Fresh openBundle syncs directly into existing page-message-edits queries as well.
+  queryClient.setQueryData(pageEditsQueryKey, { edits: [] });
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    pageEdits: {
+      spaceId: "sp-1",
+      messageIds: ["m1"],
+      edits: [{ messageId: "m1", pageId: "p1", title: "Spec v3" }],
+    },
+  });
+  assert.deepEqual(queryClient.getQueryData(pageEditsQueryKey), {
+    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v3" }],
+  });
+});
+
+test("seedBundledPageSummaries hydrates chip summaries monotonically without regressing headRevision", () => {
+  const queryClient = new QueryClient();
+  const pageId = "44444444-4444-4444-8444-444444444444";
+  seedBundledPageSummaries(queryClient, "user-1", "sp-1", {
+    [pageId]: { pageId, title: "Runbook v2", headRevision: 2 },
+  });
+  assert.deepEqual(
+    queryClient.getQueryData(pageReferenceSummaryQueryKey("user-1", "sp-1", pageId)),
+    { pageId, title: "Runbook v2", headRevision: 2 },
+  );
+  // Stale rev=1 summary cannot rewind rev=2.
+  seedBundledPageSummaries(queryClient, "user-1", "sp-1", {
+    [pageId]: { pageId, title: "Runbook v1", headRevision: 1 },
+  });
+  assert.deepEqual(
+    queryClient.getQueryData(pageReferenceSummaryQueryKey("user-1", "sp-1", pageId)),
+    { pageId, title: "Runbook v2", headRevision: 2 },
+  );
 });

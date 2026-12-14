@@ -32,6 +32,7 @@ interface CachedBundledPageEdits {
   readonly messageIds: readonly string[];
   readonly spaceId: string;
   readonly edits: readonly PageMessageEdit[];
+  readonly contentRevision?: number;
 }
 
 function bundledLaunchesKey(userId: string, channelId: string) {
@@ -196,14 +197,7 @@ export function applyChannelOpenBundleToCaches(
   }
 
   if (bundle.pageSummaries && spaceId) {
-    for (const [pageId, summary] of Object.entries(bundle.pageSummaries)) {
-      if (!isPageSummaryRecord(summary) || summary.pageId !== pageId) continue;
-      queryClient.setQueryData<ChannelOpenBundlePageSummary>(
-        pageReferenceSummaryQueryKey(userId, spaceId, pageId),
-        (held) => olderPageHead(held, summary) ? undefined : summary,
-        { updatedAt: now },
-      );
-    }
+    seedBundledPageSummaries(queryClient, userId, spaceId, bundle.pageSummaries, now);
   }
 
   if (bundle.pageDocuments && spaceId) {
@@ -281,29 +275,107 @@ export function applyChannelOpenBundleToCaches(
   }
 
   if (bundle.pageEdits && Array.isArray(bundle.pageEdits.messageIds)) {
-    const existing = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
-    const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
-    const incomingEdits = Array.isArray(bundle.pageEdits.edits) ? (bundle.pageEdits.edits as PageMessageEdit[]) : [];
-    const mergedMessageIds = [...new Set([
-      ...(freshExisting?.messageIds ?? []),
-      ...bundle.pageEdits.messageIds,
-    ])];
-    const mergedEdits = mergeByKey(
-      freshExisting?.edits,
-      incomingEdits,
-      (edit) => `${edit.messageId}:${edit.pageId}`,
-    ) ?? [];
-    queryClient.setQueryData<CachedBundledPageEdits>(
-      bundledPageEditsKey(userId, channelId),
-      {
-        receivedAt: now,
-        messageIds: mergedMessageIds,
-        spaceId: bundle.pageEdits.spaceId,
-        edits: mergedEdits,
-      },
+    const edits = Array.isArray(bundle.pageEdits.edits) ? (bundle.pageEdits.edits as PageMessageEdit[]) : [];
+    seedBundledPageEdits(queryClient, userId, channelId, {
+      spaceId: bundle.pageEdits.spaceId,
+      messageIds: bundle.pageEdits.messageIds,
+      edits,
+    }, now);
+    const covered = new Set(bundle.pageEdits.messageIds);
+    for (const query of queryClient.getQueryCache().findAll({
+      predicate: (q) =>
+        Array.isArray(q.queryKey)
+        && q.queryKey.includes("page-message-edits")
+        && q.queryKey.includes(channelId),
+    })) {
+      const idx = query.queryKey.indexOf(channelId);
+      const requestedIds = idx >= 0
+        ? query.queryKey.slice(idx + 1).filter(
+          (v): v is string => typeof v === "string" && !v.startsWith("rev:"),
+        )
+        : [];
+      if (requestedIds.length > 0 && requestedIds.every((id) => covered.has(id))) {
+        const requested = new Set(requestedIds);
+        queryClient.setQueryData<{ edits: PageMessageEdit[] }>(
+          query.queryKey,
+          { edits: edits.filter((edit) => requested.has(edit.messageId)) },
+          { updatedAt: now },
+        );
+      } else {
+        queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+      }
+    }
+  }
+}
+
+/** Seeds lightweight page-reference chip summaries into React Query (from open bundle or batch prewarm tails). */
+export function seedBundledPageSummaries(
+  queryClient: QueryClient,
+  userId: string,
+  spaceId: string,
+  pageSummaries: Readonly<Record<string, ChannelOpenBundlePageSummary>>,
+  now = Date.now(),
+): void {
+  if (!userId || !spaceId) return;
+  for (const [pageId, summary] of Object.entries(pageSummaries)) {
+    if (!isPageSummaryRecord(summary) || summary.pageId !== pageId) continue;
+    queryClient.setQueryData<ChannelOpenBundlePageSummary>(
+      pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+      (held) => olderPageHead(held, summary) ? undefined : summary,
       { updatedAt: now },
     );
   }
+}
+
+/** Seeds React Query's bundled page-edits sidecar cache from an open bundle or batch prewarm tail. */
+export function seedBundledPageEdits(
+  queryClient: QueryClient,
+  userId: string,
+  channelId: string,
+  pageEdits: { readonly spaceId: string; readonly messageIds: readonly string[]; readonly edits: readonly PageMessageEdit[] },
+  now = Date.now(),
+  contentRevision?: number,
+): void {
+  const existing = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
+  const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
+  // Never let a stale prewarm tail overwrite a newer revision's bundled page edits.
+  if (
+    contentRevision !== undefined
+    && freshExisting?.contentRevision !== undefined
+    && contentRevision < freshExisting.contentRevision
+  ) {
+    return;
+  }
+  // Only merge with existing when both belong to the same revision scope:
+  // a newer prewarm revision or a live open bundle (`contentRevision === undefined`)
+  // must replace any prior prewarmed revision rather than preserving stale empty coverage.
+  const canMergeExisting = Boolean(
+    freshExisting && (
+      (contentRevision === undefined && freshExisting.contentRevision === undefined)
+      || (contentRevision !== undefined && freshExisting.contentRevision === contentRevision)
+    ),
+  );
+  const base = canMergeExisting ? freshExisting : undefined;
+  const mergedMessageIds = [...new Set([
+    ...(base?.messageIds ?? []),
+    ...pageEdits.messageIds,
+  ])];
+  const mergedEdits = mergeByKey(
+    base?.edits,
+    pageEdits.edits,
+    (edit) => `${edit.messageId}:${edit.pageId}`,
+  ) ?? [];
+  queryClient.setQueryData<CachedBundledPageEdits>(
+    bundledPageEditsKey(userId, channelId),
+    {
+      receivedAt: now,
+      messageIds: mergedMessageIds,
+      spaceId: pageEdits.spaceId,
+      edits: mergedEdits,
+      ...(contentRevision !== undefined ? { contentRevision } : {}),
+    },
+    { updatedAt: now },
+  );
 }
 
 /** Returns a fresh bundled `AgentInvocationQueryPage` when 100% of `sourceMessageIds` were already fetched on open/region load. */
@@ -327,10 +399,18 @@ export function readBundledPageEdits(
   userId: string | null | undefined,
   channelId: string | null | undefined,
   messageIds: readonly string[],
+  expectedContentRevision?: number,
 ): { edits: PageMessageEdit[] } | undefined {
   if (!userId || !channelId || messageIds.length === 0) return undefined;
   const cached = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   if (!cached || Date.now() - cached.receivedAt > BUNDLE_SIDECAR_TTL_MS) return undefined;
+  if (
+    cached.contentRevision !== undefined
+    && expectedContentRevision !== undefined
+    && cached.contentRevision < expectedContentRevision
+  ) {
+    return undefined;
+  }
   const covered = new Set(cached.messageIds);
   if (!messageIds.every((id) => covered.has(id))) return undefined;
   const requested = new Set(messageIds);
@@ -348,6 +428,28 @@ export function invalidateChannelOpenBundleSidecars(
   if (!userId || !channelId) return;
   queryClient.removeQueries({ queryKey: bundledLaunchesKey(userId, channelId), exact: true });
   queryClient.removeQueries({ queryKey: bundledPageEditsKey(userId, channelId), exact: true });
+}
+
+/**
+ * Purges BOTH bundled sidecar page-edits AND cached `page-message-edits` React Query entries
+ * for `channelId` when a background/stale channel advances version, so returning to an already-visited
+ * channel with the same Agent message IDs never masks new edit cards behind a 60s empty cache.
+ */
+export function purgeStaleChannelPageEdits(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  channelId: string,
+): void {
+  if (!channelId) return;
+  if (userId) {
+    invalidateChannelOpenBundleSidecars(queryClient, userId, channelId);
+  }
+  queryClient.removeQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey)
+      && query.queryKey.includes("page-message-edits")
+      && query.queryKey.includes(channelId),
+  });
 }
 
 const MAX_FALLBACK_WINDOW_PAGE_PREFETCH = 8;

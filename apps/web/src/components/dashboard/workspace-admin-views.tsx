@@ -521,6 +521,11 @@ export type ChannelHistoryPage = {
   hasMore: boolean;
   contentRevision?: number;
   openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
+  pageEdits?: {
+    spaceId: string;
+    messageIds: string[];
+    edits: import("@xmatrix/protocol").PageMessageEdit[];
+  };
 };
 
 type RawChannelHistoryResponse = {
@@ -530,6 +535,7 @@ type RawChannelHistoryResponse = {
   historyHeadSequence?: unknown;
   principalAckedSequence?: unknown;
   principalFreshInkReadState?: unknown;
+  pageEdits?: unknown;
 };
 
 function parseChannelHistoryPayload(
@@ -544,6 +550,17 @@ function parseChannelHistoryPayload(
   noteChannelContentRevision(channelId, contentRevision);
   const principalAckedSequence = validChannelReadSequence(data.principalAckedSequence);
   const principalFreshInkReadState = normalizeChannelFreshInkReadState(data.principalFreshInkReadState);
+  const rawPageEdits = data.pageEdits as { spaceId?: unknown; messageIds?: unknown; edits?: unknown } | undefined;
+  const pageEdits = rawPageEdits
+    && typeof rawPageEdits.spaceId === "string"
+    && Array.isArray(rawPageEdits.messageIds)
+    && Array.isArray(rawPageEdits.edits)
+    ? {
+        spaceId: rawPageEdits.spaceId,
+        messageIds: rawPageEdits.messageIds.filter((id): id is string => typeof id === "string" && id.length > 0),
+        edits: rawPageEdits.edits as import("@xmatrix/protocol").PageMessageEdit[],
+      }
+    : undefined;
   return {
     messages: filterHistoryForChannel(
       channelId,
@@ -559,6 +576,7 @@ function parseChannelHistoryPayload(
     ...(principalAckedSequence !== undefined ? { principalAckedSequence } : {}),
     ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
     ...(openBundle ? { openBundle } : {}),
+    ...(pageEdits ? { pageEdits } : {}),
   };
 }
 
@@ -670,14 +688,19 @@ export async function fetchChannelHistory(
  * when an older Hub does not support `/api/channels/tails` so callers can fall
  * back cleanly.
  */
+export type BatchChannelHistoryTailsResult = {
+  pages: Map<string, ChannelHistoryPage>;
+  pageSummaries?: Record<string, import("@xmatrix/protocol").ChannelOpenBundlePageSummary>;
+};
+
 export async function fetchChannelHistoryTailsBatch(input: {
   token: string;
   spaceId: string;
   channelIds: readonly string[];
   limit: number;
   signal?: AbortSignal;
-}): Promise<Map<string, ChannelHistoryPage> | null> {
-  if (input.channelIds.length === 0) return new Map();
+}): Promise<BatchChannelHistoryTailsResult | null> {
+  if (input.channelIds.length === 0) return { pages: new Map() };
   return withAttemptTimeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS, input.signal, async (signal) => {
     const res = await hubReadResponse({
       hubPath: HUB_ROUTES.channel_tails,
@@ -695,15 +718,19 @@ export async function fetchChannelHistoryTailsBatch(input: {
     if (!res.ok) throw await errorFromResponse(res);
     const payload = await requireJson<{
       tails?: Array<RawChannelHistoryResponse & { channelId?: unknown }>;
+      pageSummaries?: Record<string, import("@xmatrix/protocol").ChannelOpenBundlePageSummary>;
     }>(res, signal);
     if (!Array.isArray(payload.tails)) return null;
-    const results = new Map<string, ChannelHistoryPage>();
+    const pages = new Map<string, ChannelHistoryPage>();
     for (const entry of payload.tails) {
       const channelId = typeof entry.channelId === "string" ? entry.channelId.trim() : "";
       if (!channelId || typeof entry.hasMore !== "boolean") continue;
-      results.set(channelId, parseChannelHistoryPayload(channelId, entry));
+      pages.set(channelId, parseChannelHistoryPayload(channelId, entry));
     }
-    return results;
+    const pageSummaries = payload.pageSummaries && typeof payload.pageSummaries === "object" && !Array.isArray(payload.pageSummaries)
+      ? payload.pageSummaries
+      : undefined;
+    return { pages, ...(pageSummaries ? { pageSummaries } : {}) };
   });
 }
 

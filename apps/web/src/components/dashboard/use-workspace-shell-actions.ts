@@ -2705,6 +2705,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         onlinePage.messages,
         onlinePage.hasMore,
         earliestPositionCursor(onlinePage.messages),
+        onlinePage.contentRevision ?? null,
       );
       recordHistoryTailBase(channelId);
       setHistoryError(null);
@@ -2790,7 +2791,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       stagedPage.hasMore,
       true,
       stagedPage.nextCursor,
-      stagedPage.serverContentRevision ?? null,
+      stagedPage.serverContentRevision,
+      stagedPage.serverContentRevision === undefined,
     );
     setHistoryError(null);
     setOlderErrorChannelId(noProgress ? channelId : null);
@@ -2904,7 +2906,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         olderPage.hasMore,
         true,
         nextCursor,
-        olderPageContentRevision ?? null,
+        olderPageContentRevision,
+        olderPageContentRevision === undefined,
       );
       setHistoryError(null);
       setOlderErrorChannelId(noProgress ? channelId : null);

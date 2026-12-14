@@ -1253,6 +1253,200 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.getByText("5 calls")).toBeVisible();
     });
 
+    test("prewarmed pageSummaries and cross-version returns never leak stale prose or mask new Memory edit cards", async ({ page }) => {
+      const socket = await routeHumanSocket(page);
+      const freshId = "channel-prewarm-fresh";
+      const versionedId = "channel-versioned";
+      const baseTime = Date.parse(E2E_NOW);
+      const makeCh = (id: string, name: string, rev: number) => ({
+        ...E2E_CHANNEL,
+        id,
+        name,
+        messageCount: 1,
+        lastMessageSequence: 1,
+        historyHeadSequence: 1,
+        updatedAt: E2E_NOW,
+        contentAuthority: { protocolVersion: 1, contentRevision: rev },
+      });
+      const freshMsg = { ...foldHistoryMessage("fresh-1", 1, `Prewarmed ref \`page:${chipPageId}\``), channelId: freshId };
+      const msgV1 = { ...foldHistoryMessage("msg-v", 1, "Initial v1 body."), channelId: versionedId, entityVersion: 1 };
+      const msgV2 = {
+        ...msgV1,
+        body: "Updated v2 body.",
+        entityVersion: 2,
+        editedAt: new Date(baseTime + 10_000).toISOString(),
+      };
+      const msgV3 = {
+        ...msgV1,
+        body: "Updated v3 body.",
+        entityVersion: 3,
+        editedAt: new Date(baseTime + 20_000).toISOString(),
+      };
+
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [makeCh(E2E_CHANNEL.id, "general", 1), makeCh(freshId, "fresh", 1), makeCh(versionedId, "versioned", 1)],
+      });
+      await fixtureJson(page, "ver-general", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/history**`, {
+        messages: [foldHistoryMessage("gen-1", 1, "General seed.")],
+        hasMore: false,
+        historyHeadSequence: 1,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      });
+      await fixtureJson(page, "ver-tails", "**/api/xmatrix/channels/tails", {
+        tails: [
+          {
+            channelId: freshId,
+            messages: [freshMsg],
+            hasMore: false,
+            historyHeadSequence: 1,
+            contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            pageEdits: { spaceId: E2E_SPACE.id, messageIds: ["fresh-1"], edits: [] },
+          },
+          {
+            channelId: versionedId,
+            messages: [msgV1],
+            hasMore: false,
+            historyHeadSequence: 1,
+            contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            pageEdits: { spaceId: E2E_SPACE.id, messageIds: ["msg-v"], edits: [] },
+          },
+        ],
+        pageSummaries: {
+          [chipPageId]: { pageId: chipPageId, title: "Linked Spec", headRevision: 1 },
+        },
+      }, { method: "POST" });
+      await fixtureJson(page, "ver-fresh-edits", `**/api/xmatrix/channels/${freshId}/page-edits/query`, { edits: [] }, { method: "POST" });
+      await fixtureJson(page, "ver-chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
+        page: { ...record, pageId: chipPageId, title: "Linked Spec", body: "# Linked Spec" },
+      });
+      await fixtureJson(page, "ver-fresh-history", `**/api/xmatrix/channels/${freshId}/history**`, {
+        messages: [freshMsg],
+        hasMore: false,
+        historyHeadSequence: 1,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      });
+      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
+        messages: [msgV1],
+        hasMore: false,
+        historyHeadSequence: 1,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      }, { delayMs: 30 });
+      const editV2 = {
+        messageId: "msg-v",
+        pageId,
+        title: record.title,
+        revisions: [{ revision: 2, basedOnRevision: 1, sections: ["Section"] }],
+      };
+      await fixtureJson(page, "ver-edits-b", `**/api/xmatrix/channels/${versionedId}/page-edits/query`, {
+        edits: [editV2],
+      }, { delayMs: 80, method: "POST" });
+      await fixtureJson(page, "ver-page-rev1", new RegExp(`/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}\\?.*revision=1`, "u"), {
+        page: { ...record, revision: 1, headRevision: 2 },
+      });
+      await fixtureJson(page, "ver-page-rev2", new RegExp(`/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}\\?.*revision=2`, "u"), {
+        page: { ...record, revision: 2, headRevision: 2, body: record.body.replace("First memory paragraph.", "First memory paragraph updated.") },
+      });
+      await fixtureJson(page, "ver-page-head", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`, {
+        page: { ...record, revision: 2, headRevision: 2, body: record.body.replace("First memory paragraph.", "First memory paragraph updated.") },
+      });
+
+      await page.addInitScript(() => {
+        const log: Array<{ text: string; hasEditCard: boolean }> = [];
+        (window as unknown as { verFrameLog: typeof log }).verFrameLog = log;
+        const tick = () => {
+          const row = document.getElementById("message:msg-v");
+          if (row && getComputedStyle(row).visibility !== "hidden" && row.getBoundingClientRect().height > 0) {
+            log.push({
+              text: row.textContent ?? "",
+              hasEditCard: Boolean(row.querySelector(".app-page-edits")),
+            });
+          }
+          if (log.length < 3000) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+
+      const selectChannel = async (id: string, name: string) => {
+        if (device === "mobile") {
+          const back = page.getByRole("button", { name: "Back to channels" });
+          if (await back.isVisible()) await back.tap();
+          await page.locator(".app-mobile-channel-list-pane").getByText(name, { exact: true }).first().tap();
+        } else {
+          await page.locator(`[data-channel-row-id="${id}"]`).click();
+        }
+      };
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
+      await conversationOpened(page);
+      await expect.poll(async () => (await fixtureRequests(page, "ver-tails")).length).toBeGreaterThan(0);
+      await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+
+      // 1. Fresh prewarmed channel with pageSummaries + empty pageEdits opens with 0 extra requests.
+      await selectChannel(freshId, "fresh");
+      await expect(page.locator('[id="message:fresh-1"]')).toContainText("Linked Spec");
+      await conversationOpened(page);
+      await waitForStableFrames(page);
+      expect((await fixtureRequests(page, "ver-fresh-edits")).length).toBe(0);
+      expect((await fixtureRequests(page, "ver-chip-page")).length).toBe(0);
+
+      // 2. Visit versioned channel at rev=1 (caches empty edits), then switch away to general.
+      await selectChannel(versionedId, "versioned");
+      await expect(page.locator('[id="message:msg-v"]')).toContainText("Initial v1 body.");
+      await conversationOpened(page);
+      await selectChannel(E2E_CHANNEL.id, "general");
+      await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
+
+      // Advance rev 1 -> 2 via channel_updated, then send a stale rev=1 rollback (high-water must hold rev=2).
+      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
+        messages: [msgV2],
+        hasMore: false,
+        historyHeadSequence: 1,
+        contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+      }, { delayMs: 40 });
+      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 2) });
+      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 1) });
+      await waitForStableFrames(page, 2);
+      await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
+
+      await selectChannel(versionedId, "versioned");
+      await expect(page.locator('[id="message:msg-v"]')).toContainText("Updated v2 body.");
+      await expect(page.locator('[id="message:msg-v"] .app-page-edits')).toBeVisible();
+      await conversationOpened(page);
+      await waitForStableFrames(page);
+      const rev2Frames = await page.evaluate(
+        () => (window as unknown as { verFrameLog: Array<{ text: string; hasEditCard: boolean }> }).verFrameLog,
+      );
+      expect(rev2Frames.length).toBeGreaterThan(0);
+      expect(rev2Frames.some((f) => f.text.includes("Initial v1 body."))).toBe(false);
+      expect(rev2Frames.every((f) => f.text.includes("Updated v2 body.") && f.hasEditCard)).toBe(true);
+
+      // 3. Second return: switch away, advance rev 2 -> 3, return; rev 2 must never leak.
+      await selectChannel(E2E_CHANNEL.id, "general");
+      await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
+      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
+        messages: [msgV3],
+        hasMore: false,
+        historyHeadSequence: 1,
+        contentAuthority: { protocolVersion: 1, contentRevision: 3 },
+      }, { delayMs: 40 });
+      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 3) });
+      await waitForStableFrames(page, 2);
+      await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
+
+      await selectChannel(versionedId, "versioned");
+      await expect(page.locator('[id="message:msg-v"]')).toContainText("Updated v3 body.");
+      await conversationOpened(page);
+      await waitForStableFrames(page);
+      const rev3Frames = await page.evaluate(
+        () => (window as unknown as { verFrameLog: Array<{ text: string; hasEditCard: boolean }> }).verFrameLog,
+      );
+      expect(rev3Frames.length).toBeGreaterThan(0);
+      expect(rev3Frames.some((f) => f.text.includes("Updated v2 body."))).toBe(false);
+      expect(rev3Frames.every((f) => f.text.includes("Updated v3 body."))).toBe(true);
+    });
+
     if (device === "mobile") {
       test("mid-press touch shift moving Memory under finger cancels edit instead of hijacking Memory document", async ({ page }) => {
         const { block } = await openBundledMemoryFlow(page, messages, ["writing"]);
