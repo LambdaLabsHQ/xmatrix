@@ -341,3 +341,20 @@ cannot write `~/.config/xmatrix`, and no `xmatrix` command runs there.
 See [Machines and CLI management](harness-management-cli.md) for user commands and confirmation behavior.
 
 Cursor updates additionally require `machine_harness_cursor_launcher_v1`. The Hub refuses issuance and leasing to older daemons, and Machines asks the owner to upgrade that daemon first. Other harness actions remain available.
+
+## Live harness lifecycle test matrix
+
+Real upstream recipes are exercised outside normal PR unit tests by the ignored
+integration binary `packages/cli-rs/crates/runtime/tests/harness_lifecycle_matrix.rs`,
+orchestrated by `scripts/harness-matrix.mjs` and `.github/workflows/harness-matrix.yml`.
+
+- Each preset runs in an isolated sandbox (`HOME`, `XMATRIX_CONFIG_DIR`, `XDG_*`,
+  `NPM_CONFIG_PREFIX`, and credential env stripping) through `xmatrix_cli_runtime::apply_local`:
+  `install` (plus version probe), `check` (unauthenticated status), `login_start` +
+  immediate `login_cancel` (verifying `https://` URL and code regex capture without
+  interactive credentials), `auto_update_on`/`auto_update_off`, `update`, and `uninstall`.
+- Specialty scenarios probe all `management.latest` endpoints (`latest-registries`) and
+  incompatible local data state (`opencode-stale-db`).
+- Pull requests touching `agent-presets.json` or daemon harness executors run diff-selected
+  presets across Linux, macOS, and Windows; scheduled runs check the 8 core presets daily
+  and all 34 real presets weekly, with manual `workflow_dispatch` support for ad-hoc full sweeps.
