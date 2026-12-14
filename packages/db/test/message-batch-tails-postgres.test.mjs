@@ -95,7 +95,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
       principal: { kind: "user", id: seeded.reader },
     });
 
-    assert.equal(statementNames.filter((n) => n === "message_history_batch_tails_v1").length, 1);
+    assert.equal(statementNames.filter((n) => n === "message_history_batch_tails_v2").length, 1);
 
     const byChannel = new Map(result.tails.map((tail) => [tail.channelId, tail]));
     assert.equal(byChannel.has(seeded.closedSecret), false, "unauthorized closed channel must be omitted fail-closed");

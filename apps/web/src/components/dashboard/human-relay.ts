@@ -36,6 +36,7 @@ import {
   editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
+  type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import {
@@ -47,7 +48,12 @@ import {
   hasMissingWindowLayoutDeps,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
+  purgeStaleChannelPageEdits,
 } from "./channel-open-bundle-cache";
+import {
+  channelCatalogContentRevision,
+  channelCatalogHeadSequence,
+} from "./channel-history-warmup";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
@@ -93,7 +99,13 @@ export interface HumanRelayContext {
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyFocusHistory: ApplyFocusHistory;
-  applyChannelHistory: (channelId: string, messages: ChannelMessage[], hasMore: boolean) => void;
+  applyChannelHistory: (
+    channelId: string,
+    messages: ChannelMessage[],
+    hasMore: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
+  ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -119,6 +131,7 @@ export interface HumanRelayContext {
   nativeNotifiedMessageIdsRef: React.RefObject<Set<string>>;
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
   noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
+  observeCatalogHighWater?: (channel: ChannelSnapshot) => void;
   observeChannelReadSequence: (channelId: string, sequence: number) => void;
   scheduleProductTailCachePersist?: (channelId: string) => void;
   outboundClientIdsByMessageIdRef: React.RefObject<Map<string, string>>;
@@ -174,7 +187,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
-    observeChannelReadSequence,
+    observeCatalogHighWater, observeChannelReadSequence,
     outboundClientIdsByMessageIdRef, outboundPreviewByClientIdRef, outgoingMessagesRef, queryClient,
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
@@ -381,6 +394,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               }
             } else if (frame.type === "channel_updated") {
               flushPresence();
+              observeCatalogHighWater?.(frame.channel);
               let presenceOnly = false;
               const { previous, updated } = channels().applyChannel(frame.channel, (previous, updated) => {
                 const catalogPrevious = realtimeChannels.getCatalog(frame.channel.id);
@@ -389,6 +403,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 if (!presenceOnly) invalidateAgentTraceChannels([frame.channel.id], "reload");
                 if (previous && (previous.mode !== updated.mode || previous.spaceId !== updated.spaceId)) {
                   clearChannelHistory(frame.channel.id);
+                }
+                const prevHead = channelCatalogHeadSequence(previous);
+                const nextHead = channelCatalogHeadSequence(updated);
+                const prevRev = channelCatalogContentRevision(previous) ?? 0;
+                const nextRev = channelCatalogContentRevision(updated) ?? 0;
+                if (previous && (nextHead > prevHead || nextRev > prevRev)) {
+                  if (updated.id !== selectedChannelIdRef.current) {
+                    purgeStaleChannelPageEdits(queryClient, userId, updated.id);
+                  } else {
+                    invalidateChannelOpenBundleSidecars(queryClient, userId, updated.id);
+                  }
                 }
               });
               // Roster/access/catalog transitions publish before their side
@@ -833,7 +858,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
             if (onlineMessages.length > 0) {
-              applyChannelHistory(message.channelId, onlineMessages, false);
+              applyChannelHistory(message.channelId, onlineMessages, false, undefined, socketContentRevision);
               channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
               const activeToken = tokenRef.current;
               if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
