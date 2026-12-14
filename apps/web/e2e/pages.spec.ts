@@ -1032,8 +1032,14 @@ test("a page shows its document at once, and the live editor takes over when its
 test("⌘F on a page finds in that page: matches marked, Enter steps through them, Esc closes", async ({ page: browser }) => {
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
   await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  await fixtureJson(browser, "page-comments", "**/pages/p-relay/comments**", { comments: [{
+    commentId: "c-aside", pageId: "p-relay", blockId: "status", anchor: null, body: "relay in a comment",
+    status: "open", authorKind: "user", authorId: E2E_USER_SENDER.id, authorLabel: E2E_USER_SENDER.label,
+    replies: [], promotedConversationId: null, createdAt: NOW, updatedAt: NOW, resolvedAt: null, resolvedBy: null,
+  }] }, { method: "GET" });
   const editor = await openLivePage(browser, "# Relay\n\n## Status\n\nThe relay is next; the **relay** test waits\n\n## Notes\n\nRelay owners review\n");
   await expect(editor).toContainText("Relay owners review");
+  await expect(editor.getByTestId("page-comment-card")).toBeVisible();
 
   await browser.keyboard.press("ControlOrMeta+f");
   const field = browser.getByTestId("page-find-input");
@@ -2526,4 +2532,41 @@ test("page reading column expands proportionally on wide or zoomed-out viewports
   const [articleBox, editorBox] = await Promise.all([article.boundingBox(), editor.boundingBox()]);
   expect(editorBox!.width).toBeGreaterThan(at1440.width + 300);
   expect(editorBox!.x - articleBox!.x).toBeGreaterThan(48);
+});
+
+test("switching Memory documents resets Find and scroll but honors an explicit section", async ({ page: browser }) => {
+  const bravoId = "109a1441-0b66-4a13-958f-969da86e0fb0";
+  const items = [page("p-alpha", null, "Alpha", "A"), page(bravoId, null, "Bravo", "B")];
+  await stubPages(browser, items);
+  for (const item of items) {
+    const lines = Array.from({ length: 100 }, (_, index) => `${item.title} paragraph ${index}`);
+    const link = item.pageId === bravoId ? "" : `See page:${bravoId}#status`;
+    const body = [`# ${item.title}`, link, ...lines, "## Status", "At the end."].join("\n\n");
+    await fixtureJson(browser, `long-${item.pageId}`, `**/pages/${item.pageId}`, { page: { ...item, body,
+      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } } });
+    const socketPath = `/ws/pages/space-personal/${item.pageId}`;
+    await fixtureJson(browser, `live-${item.pageId}`, `**/pages/${item.pageId}/live`, {
+      protocol: "xmatrix-page-v2.ticket", socketPath, canEdit: true, headRevision: 3,
+    });
+    await browser.routeWebSocket(`**${socketPath}**`, (socket) => sendInitialLivePageSync(socket, body, 3));
+  }
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-alpha`, { waitUntil: "domcontentloaded" });
+  const editor = browser.getByTestId("page-editor");
+  await expect(editor).toContainText("Alpha paragraph 99");
+  const tree = browser.getByTestId("page-tree");
+  if (await tree.getAttribute("data-memory-view") === "recent") await tree.getByTestId("memory-view-toggle").click();
+  const find = browser.getByTestId("page-find-input");
+  for (const title of ["Bravo", "Alpha"]) {
+    await browser.keyboard.press("ControlOrMeta+f");
+    await find.fill("paragraph 90");
+    await expect(browser.getByTestId("page-find-count")).toHaveText("1 of 1");
+    await expect(editor.locator("h1")).not.toBeInViewport();
+    await tree.locator(".app-page-row-title").filter({ hasText: title }).click();
+    await expect(editor).toContainText(`${title} paragraph 99`);
+    await expect(editor.locator("h1")).toBeInViewport();
+    await expect(find).toHaveCount(0);
+  }
+  await editor.getByTestId("page-reference-chip").click();
+  await expect(editor).toContainText("Bravo paragraph 99");
+  await expect(editor.getByRole("heading", { name: "Status" })).toBeInViewport();
 });

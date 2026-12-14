@@ -243,7 +243,7 @@ function PagesView({
   }) => Promise<unknown>;
   canMigrate: boolean;
   layout?: "desktop" | "phone";
-  onRegisterSectionTarget?: (deliver: (target: QueuedPageSectionTarget) => void) => () => void;
+  onRegisterSectionTarget?: (pageId: string | null, deliver: (target: QueuedPageSectionTarget) => void) => () => void;
   /** Non-mutating read of any queued focus target so Frame 1 positions synchronously before paint. */
   peekSectionTarget?: () => QueuedPageSectionTarget | null;
   onReturnToMessage?: (from: NonNullable<PageEditOpening["from"]>) => void;
@@ -318,7 +318,8 @@ function PagesView({
 
   const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
   if (initialSectionTargetRef.current === undefined) {
-    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
+    const queued = peekSectionTarget?.();
+    initialSectionTargetRef.current = queued?.pageId === pageId ? queued : null;
   }
   const initialSectionTarget = initialSectionTargetRef.current;
 
@@ -336,7 +337,6 @@ function PagesView({
     const startRecent = initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId;
     return { open: startRecent, auto: startRecent };
   });
-  const pendingRecentDiffPageIdRef = useRef<string | null>(null);
   const [recentDiffReportState, setRecentDiffReportState] = useState<{
     readonly pageId: string | null;
     readonly report: RecentDiffReport;
@@ -479,18 +479,16 @@ function PagesView({
     if (initial) activeFocusSeqRef.current = initial.seq;
     return initial;
   });
-  useLayoutEffect(() => onRegisterSectionTarget?.((target) => {
+  useLayoutEffect(() => onRegisterSectionTarget?.(pageId, (target) => {
     if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
     if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
     if (target.opening?.initialMode === "changes") {
-      pendingRecentDiffPageIdRef.current = target.pageId;
       setMode("page");
       setRecentDiffOpen({ open: true, auto: true });
       activeFocusSeqRef.current = 0;
       setPendingFocus(null);
       return;
     }
-    pendingRecentDiffPageIdRef.current = null;
     setMode("page");
     setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
     if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
@@ -498,7 +496,7 @@ function PagesView({
     const next = toFocusTarget(target, focusSeqCounterRef.current);
     activeFocusSeqRef.current = next?.seq ?? 0;
     setPendingFocus(next);
-  }), [onRegisterSectionTarget, toFocusTarget]);
+  }), [onRegisterSectionTarget, pageId, toFocusTarget]);
   useEffect(() => {
     if (pendingFocus && pageId && pendingFocus.pageId !== pageId) {
       activeFocusSeqRef.current = 0;
@@ -528,24 +526,6 @@ function PagesView({
   }, [headRevision, pageId, queryClient, spaceId]);
 
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
-
-  const lastModePageIdRef = useRef<string | null>(pageId);
-  useEffect(() => {
-    const switched = lastModePageIdRef.current !== pageId;
-    lastModePageIdRef.current = pageId;
-    if (pendingRecentDiffPageIdRef.current && pendingRecentDiffPageIdRef.current === pageId) {
-      pendingRecentDiffPageIdRef.current = null;
-      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
-      setMode("page");
-      setRecentDiffOpen({ open: true, auto: true });
-    } else if (switched) {
-      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
-      setMode("page");
-      setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
-    }
-    setDialog(null);
-    setFocused(null);
-  }, [pageId]);
 
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -1983,6 +1963,7 @@ export function PagesSurface({
   overview: PagesOverviewActions;
   onOpenDreamFlow?: () => void;
 }) {
+  const { user } = useAuth();
   const tree = usePageTree(page.spaceId, page.token);
   const [startedEmpty, setStartedEmpty] = useState<string | null>(null);
   const empty = tree.data?.length === 0 ? page.spaceId : page.selectedPageId ? null : startedEmpty;
@@ -2001,7 +1982,10 @@ export function PagesSurface({
   if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
     return <PagesOverview spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} overview={overview} page={page} />;
   }
-  return <PagesView {...page} selectedPageId={isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId} />;
+  // A visit owns the scroller, Find portal, overlays and editor callbacks together.
+  // Live documents stay warm above this boundary in the scoped session pool.
+  const selectedPageId = isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId;
+  return <PagesView key={JSON.stringify([user?.id, page.spaceId, selectedPageId])} {...page} selectedPageId={selectedPageId} />;
 }
 
 function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: ReactNode }) {

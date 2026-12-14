@@ -1194,3 +1194,36 @@ test("clicking image attachments and inline attachment:<n> pictures inside comme
   await lightbox.getByRole("button", { name: "Close attachment" }).click();
   await expect(lightbox).toHaveCount(0);
 });
+
+test("selecting prose across a mounted comment anchors only the host paragraphs", async ({ page }) => {
+  const body = "First point.\n\nSecond point.";
+  const base = { channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    { ...base, messageId: "m-prose", sequence: 1, sentAt: E2E_NOW, body },
+    { ...base, messageId: "c-aside", sequence: 2, parentMessageId: "m-prose",
+      sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+      body: "```comment\ntarget: m-prose\nquote: First\nrange: 0:5\n```\nOnly in the comment" },
+  ]);
+  const host = page.locator("[data-message-body='m-prose']");
+  await expect(host.locator("[data-comment-card-id='c-aside']")).toBeVisible();
+  await host.evaluate((el) => {
+    const range = document.createRange();
+    const lines = [...el.querySelectorAll("p")].filter((p) => !p.closest("[data-inline-comment-slot]"));
+    range.setStart(lines[0]!, 0);
+    range.setEnd(lines.at(-1)!, lines.at(-1)!.childNodes.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+  });
+  await host.dispatchEvent("mouseup");
+  await page.getByTestId("reduction-selection-popover").locator("[data-action='start-reduction-request']").click();
+  const composer = host.getByTestId("reduction-request-composer");
+  await expect(composer).toBeVisible();
+  await fixtureRule(page, {
+    id: "cross-card", pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, method: "POST",
+    responder: { kind: "deferred", json: {} },
+  });
+  await composer.locator("textarea").fill("Both points");
+  await composer.locator("[data-action='submit-reduction-request']").click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "cross-card"))[0]?.body)
+    .toContain(`quote: First point. Second point.\nrange: 0:${body.length}`);
+});
