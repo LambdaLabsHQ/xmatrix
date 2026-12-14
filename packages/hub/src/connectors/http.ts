@@ -11,10 +11,23 @@ const MAX_RESPONSE_BYTES = 256 * 1024;
 
 export class ProviderRequestError extends Error {
   constructor(readonly status: number, message: string,
-    readonly failureKind: "http_status" | "response_too_large" | "proxy_contract" | "provider_status" | "message_contract" | "unclassified" = "unclassified") {
+    readonly failureKind: "http_status" | "response_too_large" | "proxy_contract" | "provider_status" | "message_contract" | "unclassified" = "unclassified",
+    readonly retryAfterMs?: number) {
     super(message);
     this.name = "ProviderRequestError";
   }
+}
+
+function parseRetryAfterHeaderMs(raw: string | null): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const ms = Math.round(Number(trimmed) * 1_000);
+    return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+  }
+  const at = Date.parse(trimmed);
+  if (!Number.isFinite(at)) return undefined;
+  return Math.max(0, at - Date.now());
 }
 
 /** A failure the Hub words itself to say what to do next, such as signing in
@@ -94,7 +107,13 @@ export async function providerJson(url: URL | string, init: RequestInit & { json
         // Google APIs answer `{ "error": { "message": … } }`.
         : typeof (value as { message?: unknown } | undefined)?.message === "string" ? (value as { message: string }).message : "")
       .find(Boolean) ?? response.statusText;
-    throw new ProviderRequestError(response.status, `Provider returned ${response.status}${reason ? `: ${String(reason).slice(0, 200)}` : ""}`, "http_status");
+    const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get("retry-after"));
+    throw new ProviderRequestError(
+      response.status,
+      `Provider returned ${response.status}${reason ? `: ${String(reason).slice(0, 200)}` : ""}`,
+      "http_status",
+      retryAfterMs,
+    );
   }
   return rawText ? { text: textBody } : payload;
 }

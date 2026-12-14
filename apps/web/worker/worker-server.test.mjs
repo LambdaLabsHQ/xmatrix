@@ -726,3 +726,93 @@ test("createNativeWebWorker passes original URL and live WorkerRequestContext to
   assert.equal(sitemap.status, 200);
   assert.equal(seenInFallback.length, countBefore);
 });
+
+test("Web worker proxy preserves binary Notion attachment bytes end-to-end across upload and download", async () => {
+  // Real 68-byte 1x1 transparent PNG starting with 0x89 0x50 0x4E 0x47 (non-UTF8 bytes).
+  const pngBytes = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+  ]);
+  assert.equal(pngBytes.byteLength, 68);
+
+  let uploadedByHub = null;
+  let uploadedContentType = null;
+  const env = {
+    XMATRIX_HUB_ORIGIN: "https://hub.example",
+    XMATRIX_HUB: {
+      fetch: async (input, init) => {
+        const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const u = new URL(reqUrl);
+        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        const reqHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        if (method === "POST" && u.pathname === "/api/migrations/notion/media") {
+          uploadedContentType = reqHeaders.get("content-type");
+          if (init?.body instanceof ArrayBuffer) {
+            uploadedByHub = new Uint8Array(init.body);
+          } else if (ArrayBuffer.isView(init?.body)) {
+            uploadedByHub = new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+          } else if (input instanceof Request) {
+            uploadedByHub = new Uint8Array(await input.arrayBuffer());
+          } else {
+            uploadedByHub = new TextEncoder().encode(String(init?.body ?? ""));
+          }
+          return Response.json({ url: "xmatrix:page-media/abcd.png", inlineImage: true });
+        }
+        if (method === "GET" && u.pathname === "/api/spaces/sp-1/pages/pg-1/files/abcd.png") {
+          return new Response(uploadedByHub, {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "content-disposition": 'attachment; filename="shot.png"',
+            },
+          });
+        }
+        return Response.json({ error: "unexpected route" }, { status: 404 });
+      },
+    },
+  };
+
+  const uploadReq = new Request(
+    "https://xmatrix.page/api/xmatrix/migrations/notion/media?spaceId=sp-1&sourceKey=k1&filename=shot.png",
+    {
+      method: "POST",
+      headers: {
+        authorization: "Bearer tok-test",
+        "content-type": "image/png",
+        cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}`,
+      },
+      body: pngBytes,
+    },
+  );
+  const uploadRes = await runWithWorkerRequestContext(
+    { request: uploadReq, env, ctx: { waitUntil() {} } },
+    () => handleWorkerApiRequest(uploadReq, new URL(uploadReq.url), env),
+  );
+  assert.equal(uploadRes?.status, 200);
+  assert.equal(uploadedContentType, "image/png");
+  assert.ok(uploadedByHub, "Hub should receive raw PNG bytes");
+  assert.equal(uploadedByHub.byteLength, 68);
+  assert.deepEqual(uploadedByHub, pngBytes);
+
+  const downloadReq = new Request(
+    "https://xmatrix.page/api/xmatrix/spaces/sp-1/pages/pg-1/files/abcd.png",
+    {
+      method: "GET",
+      headers: {
+        authorization: "Bearer tok-test",
+        cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}`,
+      },
+    },
+  );
+  const downloadRes = await runWithWorkerRequestContext(
+    { request: downloadReq, env, ctx: { waitUntil() {} } },
+    () => handleWorkerApiRequest(downloadReq, new URL(downloadReq.url), env),
+  );
+  assert.equal(downloadRes?.status, 200);
+  const downloadedBytes = new Uint8Array(await downloadRes.arrayBuffer());
+  assert.equal(downloadedBytes.byteLength, 68);
+  assert.deepEqual(downloadedBytes, pngBytes);
+});

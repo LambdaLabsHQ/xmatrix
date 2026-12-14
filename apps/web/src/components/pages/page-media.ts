@@ -1,4 +1,4 @@
-import { PAGE_MEDIA_TYPES, pageMediaReference, parsePageMedia } from "@xmatrix/protocol";
+import { PAGE_MEDIA_TYPES, pageMediaReference, parsePageFile, parsePageMedia } from "@xmatrix/protocol";
 import { RELAY_V2_BLOB_MAX_BYTES } from "@xmatrix/protocol/relay-v2/message-attachment";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import type { Node as DocNode } from "prosemirror-model";
@@ -49,6 +49,31 @@ const SUPPORTED_MEDIA_MESSAGE = "Pages support PNG, JPEG, GIF, WebP, AVIF, MP4, 
 const UNSAVED_RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 60_000];
 
 const mediaElementCleanups = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Resolves a downloadable `xmatrix:page-file/<sha256>.<ext>` attachment link to
+ * the authenticated `/files/:file` endpoint and a safe download filename.
+ */
+export function resolvePageFileDownloadHref(
+  rawHref: string,
+  mediaUrl: PageMediaUrl | undefined,
+  label?: string | null,
+): { readonly href: string; readonly filename: string } | null {
+  if (!mediaUrl) return null;
+  const parsed = parsePageFile(rawHref);
+  if (!parsed) return null;
+  const base = mediaUrl(parsed.file);
+  if (!base) return null;
+  const fileEndpoint = base.replace(/\/media\/([^/?#]+)$/u, "/files/$1");
+  const trimmedLabel = label?.trim() ?? "";
+  const dotIndex = parsed.file.lastIndexOf(".");
+  const dotExt = dotIndex >= 0 ? parsed.file.slice(dotIndex) : "";
+  const filename = trimmedLabel
+    ? (dotExt && !trimmedLabel.toLowerCase().endsWith(dotExt) ? `${trimmedLabel}${dotExt}` : trimmedLabel)
+    : parsed.file;
+  const href = trimmedLabel ? `${fileEndpoint}?name=${encodeURIComponent(filename)}` : fileEndpoint;
+  return { href, filename };
+}
 
 /**
  * The element a page shows a file as: an image, or a video with its controls.
