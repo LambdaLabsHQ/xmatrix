@@ -36,6 +36,19 @@ test("CSP includes both AUTH_BASE_URL and HUB_URL when browser auth uses a dedic
   ]);
   assert.deepEqual(configuredHubImageSources({ NEXT_PUBLIC_AUTH_BASE_URL: "https://auth.test" }), ["https://auth.test"]);
   assert.throws(() => configuredHubImageSources({ ...env, NEXT_PUBLIC_XMATRIX_HUB_URL: "https://hub.test/path" }));
+  assert.deepEqual(configuredHubImageSources({
+    ...env,
+    NEXT_PUBLIC_XMATRIX_HUB_URL: "https://hub.xmatrix.page",
+    NEXT_PUBLIC_LEGACY_HUB_ORIGINS: "https://xmatrix-hub.xmatrix.sh, https://hub.xmatrix.page",
+  }), [
+    "https://auth.xmatrix.page",
+    "https://hub.xmatrix.page/api/avatars/",
+    "https://xmatrix-hub.xmatrix.sh/api/avatars/",
+  ]);
+  assert.throws(() => configuredHubImageSources({
+    ...env,
+    NEXT_PUBLIC_LEGACY_HUB_ORIGINS: "https://hub.test/path",
+  }));
   assert.deepEqual(configuredHubConnectSources(primary, env), [
     "https://auth.xmatrix.page",
     "wss://auth.xmatrix.page",

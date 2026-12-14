@@ -404,3 +404,28 @@ test("external DNS must name distinct origins already owned by that Worker", () 
   assert.throws(() => resolve([web.origin, "https://BETA.acme.example/"]), /externalDnsOrigins\[1\].*duplicate/u);
   assert.throws(() => resolve([web.origin + "/app"]), /bare https origin/u);
 });
+
+test("hub.clientOrigin steers Web traffic to a mounted Hub origin while keeping HUB_URL unchanged", () => {
+  const clientHub = {
+    origin: "https://hub.acme.sh",
+    clientOrigin: "https://hub.acme.page",
+    authOrigin: "https://auth.acme.page",
+    legacyOrigins: ["https://hub.acme.page"],
+    vars: { AUTH_COOKIE_DOMAIN: ".acme.page" },
+  };
+  const resolved = resolveProfile(profile({
+    hub: clientHub,
+    web: { origin: "https://acme.page", beta: { workerName: "acme-web-beta", origin: "https://beta.acme.page" } },
+  }), env);
+  assert.equal(renderHubConfig(hubBase, resolved).vars.HUB_URL, "https://hub.acme.sh");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.page");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.page");
+  const webEnv = profileEnvironment(resolved, "web");
+  assert.equal(webEnv.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
+  assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.page");
+  assert.equal(webEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://hub.acme.sh");
+
+  assert.throws(() => resolveProfile(profile({
+    hub: { clientOrigin: "https://unmounted.acme.page" },
+  }), env), /hub\.clientOrigin must be hub\.origin or listed in hub\.legacyOrigins/u);
+});
