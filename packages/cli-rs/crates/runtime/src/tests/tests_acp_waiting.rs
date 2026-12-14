@@ -619,6 +619,66 @@ async fn startup_quota_read_survives_a_cancelled_wait() {
 }
 
 #[tokio::test]
+async fn startup_quota_read_folds_mid_turn_while_turn_is_still_running() {
+    let (finish_turn, turn_done) = tokio::sync::oneshot::channel::<&'static str>();
+    let (seeded_tx, seeded_rx) = tokio::sync::oneshot::channel::<Option<u64>>();
+    let mut slot = Some(tokio::spawn(async {
+        Some(protocol::LlmUsage {
+            output_tokens: Some(42),
+            ..protocol::LlmUsage::default()
+        })
+    }));
+    let mut seeded_tx = Some(seeded_tx);
+    let turn_driver = async {
+        let observed = tokio::time::timeout(Duration::from_secs(2), seeded_rx)
+            .await
+            .expect("seed usage must fold before turn completes")
+            .expect("seed channel must deliver");
+        assert_eq!(observed, Some(42));
+        let _ = finish_turn.send("turn-finished");
+    };
+    let (result, ()) = tokio::join!(
+        super::await_turn_folding_seed_usage(
+            async move { turn_done.await.expect("turn resolves") },
+            &mut slot,
+            |usage| {
+                if let Some(tx) = seeded_tx.take() {
+                    let _ = tx.send(usage.output_tokens);
+                }
+            },
+        ),
+        turn_driver,
+    );
+    assert_eq!(result, "turn-finished");
+    assert!(slot.is_none());
+}
+
+#[tokio::test]
+async fn startup_quota_read_stays_pending_when_turn_finishes_first() {
+    let (release_quota, quota_released) = tokio::sync::oneshot::channel::<()>();
+    let mut slot = Some(tokio::spawn(async move {
+        let _ = quota_released.await;
+        Some(protocol::LlmUsage {
+            input_tokens: Some(11),
+            ..protocol::LlmUsage::default()
+        })
+    }));
+    let mut folded = false;
+    let result = super::await_turn_folding_seed_usage(
+        async { "fast-turn" },
+        &mut slot,
+        |_| folded = true,
+    )
+    .await;
+    assert_eq!(result, "fast-turn");
+    assert!(!folded);
+    assert!(slot.is_some(), "unfinished quota read must stay in slot");
+    release_quota.send(()).expect("quota read still running");
+    let landed = super::landed_quota_usage(&mut slot).await;
+    assert_eq!(landed.and_then(|usage| usage.input_tokens), Some(11));
+}
+
+#[tokio::test]
 async fn acp_timeout_graceful_cancel_unwinds_without_process_restart() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let (turn, traces, _relay) = run_silent_turn_with_traces(

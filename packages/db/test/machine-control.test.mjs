@@ -77,7 +77,7 @@ test("Quota probe issuance requires a capable exact daemon epoch and a short exp
   const db = make(true);
   await new PostgresMachineControlRepository(db).command(input);
   const issue = db.calls.find(call => call.name === "machine_control_issue_v1");
-  assert.equal(Date.parse(issue.values[7]) - Date.parse(issue.values[6]), 15000);
+  assert.equal(Date.parse(issue.values[7]) - Date.parse(issue.values[6]), 25000);
   assert.deepEqual(db.calls.find(call => call.name === "machine_quota_probe_epoch_v3").values,
     ["user-1", "machine-1", 1]);
   const absent = make(false);
@@ -361,7 +361,7 @@ test("Machine claim leases queued PostgreSQL commands with exact epoch evidence"
   assert.match(candidates.text, /'spaceId',launch\.space_id/u);
   const claim = db.calls.find((call) => call.name === "machine_control_claim_v3");
   assert.match(claim.text, /lease_until=clock_timestamp\(\)\+\(\$2::integer\*interval '1 millisecond'\)/u);
-  assert.deepEqual(claim.values.slice(1), [30_000, "spawn-1", 1, 15_000]);
+  assert.deepEqual(claim.values.slice(1), [30_000, "spawn-1", 1, 25_000]);
   assert.equal(db.calls.some((call) => call.name === "machine_control_replay_write_v1"), false);
 });
 
