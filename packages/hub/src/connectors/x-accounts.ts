@@ -10,12 +10,15 @@ import { verifyXCredentials, type XOAuth1Credentials } from "./x-oauth1";
 
 /** Each account holds its own BYO X Developer App OAuth 1.0a keys inside the encrypted envelope. */
 export interface XAccountView { id: string; username: string; generation: string }
+export interface RetiredXAccountView { id: string; username: string }
+export interface RetiredXAccount extends RetiredXAccountView { ownerUserId: string }
 export interface XAccount extends XAccountView, XOAuth1Credentials {
   ownerUserId: string;
   needsReconnect?: boolean;
 }
 export interface XActionCapability {
   accounts(): Promise<XAccountView[]>;
+  retiredAccounts?(): Promise<RetiredXAccountView[]>;
   request(account: XAccountView, method: "GET" | "POST" | "DELETE", path: string,
     body?: Record<string, unknown>): Promise<Record<string, unknown>>;
   reserveMedia?(maximumRequests: number): Promise<() => Promise<void>>;
@@ -32,7 +35,7 @@ const X_ACCOUNTS: AccountListField = { providerId: "x", field: "accounts",
 
 type ParsedXEntry =
   | { kind: "oauth1"; account: XAccount }
-  | { kind: "legacy_oauth2"; id: string };
+  | { kind: "legacy_oauth2"; account: RetiredXAccount };
 
 const isKeyToken = (v: unknown): v is string => typeof v === "string" && KEY_TOKEN.test(v);
 
@@ -48,11 +51,11 @@ export function validateXOAuth1Credentials(raw: Record<string, unknown>): XOAuth
 }
 
 /**
- * Parses stored BYO OAuth 1.0a accounts. Retired OAuth 2.0 grants from before
- * the BYO cutover are ignored so admins can cleanly reconnect without hitting
- * a 409; genuinely malformed JSON still fails closed.
+ * Parses stored BYO OAuth 1.0a accounts alongside retired OAuth 2.0 entries
+ * from before the BYO cutover so callers can surface actionable reconnect
+ * guidance without breaking fail-closed validation on malformed JSON.
  */
-export function parseXAccounts(value: string | undefined): XAccount[] {
+export function parseXAccountInventory(value: string | undefined): { accounts: XAccount[]; retired: RetiredXAccount[] } {
   const entries = parseAccountList<ParsedXEntry>(X_ACCOUNTS, value, (raw) => {
     if (typeof raw.id !== "string" || !ID.test(raw.id) ||
         typeof raw.username !== "string" || !USERNAME.test(raw.username) ||
@@ -61,7 +64,10 @@ export function parseXAccounts(value: string | undefined): XAccount[] {
       return undefined;
     }
     if (raw.apiKey === undefined && isKeyToken(raw.clientId) && isKeyToken(raw.refreshToken)) {
-      return { kind: "legacy_oauth2", id: raw.id };
+      return {
+        kind: "legacy_oauth2",
+        account: { id: raw.id, username: raw.username, ownerUserId: raw.ownerUserId },
+      };
     }
     if (!isKeyToken(raw.apiKey) || !isKeyToken(raw.apiSecret) ||
         !isKeyToken(raw.accessToken) || !isKeyToken(raw.accessTokenSecret) ||
@@ -82,9 +88,18 @@ export function parseXAccounts(value: string | undefined): XAccount[] {
         ...(raw.needsReconnect !== undefined ? { needsReconnect: raw.needsReconnect } : {}),
       },
     };
-  }, (entry) => entry.kind === "oauth1" ? entry.account.id : entry.id);
-  return entries.filter((entry): entry is { kind: "oauth1"; account: XAccount } => entry.kind === "oauth1")
-    .map((entry) => entry.account);
+  }, (entry) => entry.account.id);
+  const accounts: XAccount[] = [];
+  const retired: RetiredXAccount[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "oauth1") accounts.push(entry.account);
+    else retired.push(entry.account);
+  }
+  return { accounts, retired };
+}
+
+export function parseXAccounts(value: string | undefined): XAccount[] {
+  return parseXAccountInventory(value).accounts;
 }
 
 export function xAccountFields(accounts: readonly XAccount[]): { accounts: string | null } {

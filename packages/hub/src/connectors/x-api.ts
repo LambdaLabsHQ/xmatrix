@@ -4,8 +4,8 @@ import { upstreamMeter } from "../usage-cost-metering";
 import { getChannel } from "../spaces";
 import { record } from "./command-support";
 import { connectorCredentialRepository } from "./credentials";
-import { ProviderRequestError } from "./http";
-import { parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability } from "./x-accounts";
+import { ConnectorRemedy, ProviderRequestError } from "./http";
+import { parseXAccountInventory, parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability } from "./x-accounts";
 import { xProviderJson } from "./x-oauth1";
 
 type Store = Pick<PostgresAppCredentialRepository, "resolve" | "put">;
@@ -56,12 +56,17 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
   const meter = upstreamMeter(env, { spaceId: input.spaceId, connector: "x", action: input.action });
   return {
     accounts: async () => parseXAccounts((await live()).values.accounts).filter(a => a.ownerUserId === input.actorUserId).map(view),
+    retiredAccounts: async () => parseXAccountInventory((await live()).values.accounts).retired
+      .filter(a => a.ownerUserId === input.actorUserId)
+      .map(({ id, username }) => ({ id, username })),
     request: async (account, method, path, body) => {
       if (!allowedPath(account, method, path)) throw new ProviderRequestError(403, "This X API endpoint is unavailable");
       if (method === "POST" || method === "DELETE") await input.authorizeWrite();
       const current = selected(await live(), account);
       if (current.ownerUserId !== input.actorUserId) throw new ProviderRequestError(403, "This X account belongs to another member");
-      if (current.needsReconnect) throw new ProviderRequestError(401, "Update this X account's OAuth 1.0a keys in Apps → X before using it");
+      if (current.needsReconnect) {
+        throw new ConnectorRemedy(401, "Update this X account's OAuth 1.0a keys in Apps → X before using it", { kind: "reconnect" });
+      }
       try {
         return await xProviderJson(path, current, { method, ...(body ? { json: body } : {}) }, meter);
       } catch (error) {
@@ -78,8 +83,15 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
 export async function verifyXConnection(env: Env, spaceId: string): Promise<void> {
   const store = connectorCredentialRepository(env);
   const stored = await store.resolve({ requestId: crypto.randomUUID(), spaceId, providerId: "x" });
-  const accounts = parseXAccounts(stored?.values.accounts);
-  if (!accounts.length) throw new ProviderRequestError(401, "Add an X account with your X Developer App OAuth 1.0a keys first");
+  const { accounts, retired } = parseXAccountInventory(stored?.values.accounts);
+  if (!accounts.length) {
+    if (retired.length) {
+      throw new ConnectorRemedy(401,
+        "Retired OAuth 2.0 X accounts were found; reconnect each account with its X Developer App OAuth 1.0a keys in Apps → X",
+        { kind: "reconnect" });
+    }
+    throw new ConnectorRemedy(401, "Add an X account with your X Developer App OAuth 1.0a keys first", { kind: "reconnect" });
+  }
   let working = 0, failure: unknown;
   for (const account of accounts) {
     const meter = upstreamMeter(env, { spaceId, connector: "x", action: "verify" });
