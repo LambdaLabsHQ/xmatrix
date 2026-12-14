@@ -2,7 +2,7 @@
 
 import { APP_CONNECTOR_PROVIDER_MANIFESTS, type SerializedAppConnectorConnection } from "@xmatrix/protocol";
 import { Bug, GitPullRequest, ListTodo, MessageSquare, PlugZap, Rocket, Siren, Webhook } from "lucide-react";
-import Image from "next/image";
+import Image from "@/web/image";
 
 import type { AppConnectorManifest } from "@/lib/app-connectors";
 import { cn } from "@/lib/utils";
@@ -33,7 +33,7 @@ const CONNECTOR_KIND_ICONS: Partial<Record<AppConnectorManifest["kind"], React.C
 const CONNECTOR_VENDOR_ICONS = new Map(APP_CONNECTOR_PROVIDER_MANIFESTS.map(provider => [provider.id,
   function ConnectorVendorIcon({ className }: { className?: string }) {
     return <Image src={`/app-connectors/${provider.id}.svg`} alt="" width={24} height={24}
-      unoptimized className={cn("shrink-0 object-contain", className)} />;
+      className={cn("shrink-0 object-contain", className)} />;
   }]));
 
 export function connectorIcon(connector: AppConnectorManifest): React.ComponentType<{ className?: string }> {

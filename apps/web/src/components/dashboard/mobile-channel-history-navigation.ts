@@ -45,7 +45,7 @@ export function createMobileChannelHistoryNavigation(options: {
     if (mobileChannelDetailsOpen) return;
     setMobileChannelDetailsOpen(true);
     setBrowserHash(MOBILE_CHANNEL_DETAILS_HASH);
-    // The entry keeps Next.js's router state, so the router stays on the Channel.
+    // Opening details preserves the Channel in the current workspace.
     if (!isMobileChannelDetailsLocation()) pushBrowserPath(`${currentBrowserLocation()}${MOBILE_CHANNEL_DETAILS_HASH}`, {});
   }
 

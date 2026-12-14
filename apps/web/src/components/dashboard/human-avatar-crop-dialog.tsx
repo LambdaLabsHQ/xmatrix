@@ -160,7 +160,6 @@ export function HumanAvatarCropDialog({
           onPointerCancel={endDrag}
         >
           {displayUrl && view ? (
-            // eslint-disable-next-line @next/next/no-img-element -- a local object URL being framed by hand; next/image would refuse or re-fit it.
             <img
               src={displayUrl}
               alt=""

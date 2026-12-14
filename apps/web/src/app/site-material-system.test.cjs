@@ -13,15 +13,15 @@ const heroSource = source("../components/landing/hero.tsx");
 const heroDownloadSource = source("../components/landing/hero-download.tsx");
 
 test("public routes share one warm material layer", () => {
-  assert.match(layoutSource, /import "@\/app\/themes\/materials\.css";\s*import "@\/app\/themes\/site\.css";/);
-  assert.match(layoutSource, /<body className="site-canvas antialiased">/);
+  assert.match(source("../../site/pages/[...path].astro"), /import "\.\.\/\.\.\/src\/app\/themes\/materials\.css";\s*import "\.\.\/\.\.\/src\/app\/themes\/site\.css";/);
+  assert.match(source("../../site/pages/[...path].astro"), /<body class="site-canvas antialiased">/);
   assert.match(tokensCss, /--site-wood:/);
   assert.match(tokensCss, /--site-paper:/);
   assert.doesNotMatch(tokensCss, /--site-glass-fill:/);
 
   for (const route of [
     "../components/landing/home.tsx",
-    "(en)/download/page.tsx",
+    "../components/landing/download-page-view.tsx",
     "../components/auth/auth-shell.tsx",
     "(en)/billing/page.tsx",
     "(en)/console/page.tsx",

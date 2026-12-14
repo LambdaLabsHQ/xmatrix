@@ -106,7 +106,7 @@ runs:
     # about 488 MiB, and every hosted install job restores it. Overlapping
     # pull requests drive the cache account over its egress limit: the
     # download then sits at 0 bytes for about 35 seconds and reports
-    # "Egress is over the account limit", after which the smaller Next.js
+    # "Egress is over the account limit", after which the smaller React Compiler
     # cache misses too and the production build compiles cold. A registry
     # install is within a few seconds of a successful store restore, so the
     # archive does not pay for itself. Persistent runners keep the machine

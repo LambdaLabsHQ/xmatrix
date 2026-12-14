@@ -34,6 +34,7 @@ const agentSender = {
 };
 
 test("desktop REPL document view: tail paper draft, positioned under/after flow, Edit!=Eval, and /goal receipts + rerun", async ({ page }, testInfo) => {
+  await page.clock.install();
   const waitingSince = Date.now() - 2 * 60_000 - 10_000;
   const channel = {
     ...E2E_CHANNEL,
@@ -153,6 +154,7 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   });
   await fixtureJson(page, "doc-norn-program", "**/api/xmatrix/spaces/*/norn-programs/m-norn-2", { program: null });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await expect(page.locator(".app-message-timeline .app-message-row").first()).toBeVisible();
   await conversationOpened(page);
 
   // 1. Desktop removes bottom floating input capsule AND hides the tail draft at rest until the person types or clicks.
@@ -163,7 +165,9 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   await expect(tailTrigger).toBeVisible();
 
   // Direct typing while document-focused opens the pure-paper WYSIWYG tail block (zero box, zero Send button) and keeps the first keystroke.
-  // Use an unlanded `@` prefix so 5.0's 450ms calm-pause auto-commit does not race with the clear-and-Escape check under CI load.
+  // Only a bare @ buffers the draft. Keep the following keystrokes in one
+  // typing burst even if a loaded runner takes longer than the pause delay.
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await page.keyboard.press("@");
   await expect(tailSlot).toBeVisible();
   const tailLiveEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
@@ -184,6 +188,7 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
   await expectDraft(tailLiveEditor, "");
+  await page.clock.resume();
   await page.keyboard.press("Escape");
   await expect(tailSlot).toHaveCount(0);
   await tailTrigger.click();

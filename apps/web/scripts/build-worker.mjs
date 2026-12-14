@@ -1,0 +1,80 @@
+import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { readdir, cp, readFile, rm, writeFile } from "node:fs/promises";
+import { build } from "esbuild";
+import { renderSitemapXml } from "../worker/robots-sitemap.mjs";
+import { publicDefines, root } from "./web-bundler.mjs";
+
+const output = root + "dist/worker";
+const assets = output + "/assets";
+const manifest = JSON.parse(await readFile(root + "dist/app/.vite/manifest.json", "utf8"));
+
+function entry(key) {
+  const seen = new Set();
+  const css = new Set();
+  function visit(id) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const chunk = manifest[id];
+    for (const dep of chunk.imports ?? []) visit(dep);
+    for (const file of chunk.css ?? []) css.add("/" + file);
+  }
+  visit(key);
+  seen.delete(key);
+  return {
+    js: "/" + manifest[key].file,
+    preload: Array.from(seen, id => "/" + manifest[id].file),
+    css: [...css],
+  };
+}
+
+const entries = {
+  workspace: entry("src/web/main.tsx"),
+  reader: entry("src/web/reader-client.tsx"),
+};
+
+await rm(output, { recursive: true, force: true });
+await cp(root + "dist/app", assets, { recursive: true, filter: path => !path.endsWith(".vite") });
+for (const name of await readdir(root + "dist/site")) {
+  await cp(root + "dist/site/" + name, assets + "/" + name, { recursive: true, force: false, errorOnExist: true });
+}
+// Every canonical URL in the Worker's sitemap must have exactly one
+// generated page, including each language and the English-only policies.
+const expected = new Set([...renderSitemapXml().matchAll(/<loc>([^<]+)<\/loc>/gu)].map(([, url]) => {
+  const path = new URL(url).pathname;
+  return (path === "/" ? "index" : path.slice(1)) + ".html";
+}));
+for (const name of await readdir(root + "dist/site", { recursive: true })) {
+  if (name.endsWith(".html") && !expected.delete(name.replaceAll("\\", "/"))) throw new Error("Unlisted page " + name);
+}
+if (expected.size) throw new Error("Missing sitemap pages: " + [...expected].join(", "));
+
+const options = {
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  target: "es2022",
+  conditions: ["workerd", "worker"],
+  external: ["node:*"],
+  alias: { "@/components/document/mermaid-library-loader": root + "mermaid-server-stub.mjs" },
+  define: {
+    ...publicDefines,
+    "import.meta.env.DEV": "false",
+    "process.env.NODE_ENV": '"production"',
+    __WEB_ENTRIES__: JSON.stringify(entries),
+  },
+  minify: true,
+  logLevel: "info",
+};
+const startup = root + "dist/startup.mjs";
+await build({ ...options, entryPoints: [root + "src/web/startup-frame.tsx"], outfile: startup });
+const { initialFrame } = await import(pathToFileURL(startup).href);
+await rm(startup);
+const digest = createHash("sha256").update(JSON.stringify(entries)).update(initialFrame).digest("hex");
+await build({
+  ...options,
+  entryPoints: [root + "worker.mjs"],
+  outfile: output + "/worker.mjs",
+  define: { ...options.define, __WEB_DIGEST__: JSON.stringify(digest), __STARTUP_FRAME__: JSON.stringify(initialFrame) },
+});
+await writeFile(output + "/BUILD_ID", digest + "\n");

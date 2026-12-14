@@ -182,7 +182,7 @@ test("turbo.json excludes Playwright spec files from web build and unit-test inp
   for (const taskName of ["build", "@xmatrix/web#build", "@xmatrix/web#e2e:build"]) {
     assert.ok(
       turbo.tasks[taskName].inputs.includes("!**/*.spec.*"),
-      `${taskName} must ignore Playwright *.spec.* files so spec-only edits do not bust Next builds`,
+      `${taskName} must ignore Playwright *.spec.* files so spec-only edits do not bust Web builds`,
     );
   }
   for (const taskName of ["@xmatrix/web#test:ci", "@xmatrix/web#test"]) {

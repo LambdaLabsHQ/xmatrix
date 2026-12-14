@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/web/link";
 import { ArrowRight, Download } from "lucide-react";
 import { LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
 import { useDeviceDownload, type Platform } from "@/components/landing/download-recommendation";

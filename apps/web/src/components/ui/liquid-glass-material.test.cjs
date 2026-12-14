@@ -12,7 +12,6 @@ const rail = read("..", "dashboard", "workspace-shell-chrome.tsx");
 const details = read("..", "dashboard", "workspace-composer-dialogs.tsx");
 const billing = read("..", "dashboard", "settings-billing.tsx");
 const materialsCss = read("..", "..", "app", "themes", "materials.css");
-const labPage = read("..", "..", "app", "(en)", "dev", "glass-lab", "page.tsx");
 
 test("every material parameter drives a custom property the recipe reads", () => {
   for (const token of [
@@ -49,8 +48,4 @@ test("wood is only the background: it sets no glass material", () => {
   assert.doesNotMatch(details, /liquidGlassMaterialStyle/);
   assert.doesNotMatch(billing, /liquidGlassMaterialStyle/);
   assert.doesNotMatch(materialsCss, /:is\(\.app-rail, \.app-sidebar, \.app-details, \.app-mobile-chat-pane\) \{[^}]*--app-liquid-surface-bg/, "the slabs do not tint the glass on them");
-});
-
-test("the glass lab is a development bench only", () => {
-  assert.match(labPage, /if \(process\.env\.NODE_ENV === "production"\) notFound\(\);/);
 });

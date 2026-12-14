@@ -9,22 +9,25 @@ public final class PackagedWebAssetsTest {
   @Test
   public void resolvesBundledStaticPathsOnlyForTrustedHttpsGetRequests() {
     assertEquals(
-      "chunks/app-1234abcd.js",
+      "assets/app-1234abcd.js",
       PackagedWebAssets.immutableStaticRelativePath(
         "https",
         AppConfiguration.WEB_HOST,
-        "/_next/static/chunks/app-1234abcd.js",
+        "/assets/app-1234abcd.js",
         "GET"
       )
     );
 
+    for (String path : new String[] {"_astro/site.Ab12Cd34.js", "static/mermaid/12.4.1/mermaid.esm.min.mjs"}) {
+      assertEquals(path, PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/" + path, "GET"));
+    }
     // Non-GET, non-HTTPS, untrusted host, non-static path, and traversal must fall through.
-    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/_next/static/chunks/a.js", "POST"));
-    assertNull(PackagedWebAssets.immutableStaticRelativePath("http", AppConfiguration.WEB_HOST, "/_next/static/chunks/a.js", "GET"));
-    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", "evil.example", "/_next/static/chunks/a.js", "GET"));
+    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/assets/a.js", "POST"));
+    assertNull(PackagedWebAssets.immutableStaticRelativePath("http", AppConfiguration.WEB_HOST, "/assets/a.js", "GET"));
+    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", "evil.example", "/assets/a.js", "GET"));
     assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/app", "GET"));
-    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/_next/static/../secret.txt", "GET"));
-    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/_next/static/", "GET"));
+    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/assets/../secret.txt", "GET"));
+    assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/assets/", "GET"));
   }
 
   @Test
@@ -32,7 +35,7 @@ public final class PackagedWebAssetsTest {
     assertEquals("app.html", PackagedWebAssets.assetPathFor("/app"));
     assertEquals("app.html", PackagedWebAssets.assetPathFor("/app/channels/123"));
     assertEquals("login.html", PackagedWebAssets.assetPathFor("/login"));
-    assertEquals("next/static/css/main.css", PackagedWebAssets.assetPathFor("/_next/static/css/main.css"));
+    assertEquals("assets/main.css", PackagedWebAssets.assetPathFor("/assets/main.css"));
     assertNull(PackagedWebAssets.assetPathFor("/api/v2/spaces"));
     assertNull(PackagedWebAssets.assetPathFor("/../etc/passwd"));
   }

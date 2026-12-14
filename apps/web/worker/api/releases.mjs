@@ -84,7 +84,7 @@ function hasCompleteDesktopMacReleaseAssets(release) {
   ]);
 }
 
-function hasCompleteDesktopWindowsReleaseAssets(release) {
+export function hasCompleteDesktopWindowsReleaseAssets(release) {
   const version = release.tag_name.slice("desktop-v".length);
   if (!version) return false;
   return hasReleaseAssets(release, [

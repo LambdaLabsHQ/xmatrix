@@ -5,10 +5,11 @@
   //   node scripts/deploy-config.mjs render <profile> web-beta  (beta Web)
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "xmatrix-web",
-  "main": "worker.mjs",
+  "main": "dist/worker/worker.mjs",
   "assets": {
-    "directory": ".open-next/assets",
+    "directory": "dist/worker/assets",
     "binding": "ASSETS",
+    "html_handling": "drop-trailing-slash",
     "run_worker_first": true
   },
   "r2_buckets": [

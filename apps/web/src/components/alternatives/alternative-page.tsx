@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/web/link";
 import { ArrowRight, Check, Plus } from "lucide-react";
 
 import { AppWindow } from "@/components/landing/app-window";

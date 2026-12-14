@@ -1,7 +1,7 @@
 /**
  * The Web's proxy route handlers, apart from the hop that carries them. The
  * routes under src/app/api/xmatrix name a Hub route for each Web route; what
- * sends the request on is the Worker's hop (xmatrix-proxy.ts) on the Web, and
+ * sends the request on is the Worker's hop (worker/api/hub-proxy.mjs) on the Web, and
  * the page's own hop (extension-app/hub-proxy.ts) in the app bundled into the
  * Chrome extension, which runs the same routes in the page.
  */

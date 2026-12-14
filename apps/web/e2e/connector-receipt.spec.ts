@@ -456,7 +456,8 @@ test("opening a Flow via sidebar preview keeps folded connector calls collapsed 
   ];
 
   await installWorkspaceStubs(page, {
-    spaces: [{ ...E2E_SPACE, channels: [otherChannel, targetChannel] }],
+    spaces: [E2E_SPACE],
+    channels: [otherChannel, targetChannel],
   });
   await fixtureJson(page, "other-history", `**/api/xmatrix/channels/${otherChannel.id}/history**`, {
     messages: [{ messageId: "other-msg", channelId: otherChannel.id, sequence: 1, sentAt: E2E_NOW, from: TESTER, body: "Start here." }],
@@ -471,7 +472,8 @@ test("opening a Flow via sidebar preview keeps folded connector calls collapsed 
     contentAuthority: { protocolVersion: 1, contentRevision: 1 },
   });
 
-  await page.goto(`/app/personal-sspaceperso/channels/other-c${otherChannel.id}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`/app/personal-sspaceperso/channels/${otherChannel.id}`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("Start here.", { exact: true }).first()).toBeVisible();
   await conversationOpened(page);
   await page.locator(`[data-channel-row-id="${targetChannel.id}"]`).click();
   await conversationOpened(page);

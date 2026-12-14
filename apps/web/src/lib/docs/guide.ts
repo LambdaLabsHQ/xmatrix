@@ -1,80 +1,80 @@
-import type { Metadata } from "next";
+import type { Metadata } from "@/web/metadata";
 import { pageBlocks } from "@xmatrix/protocol";
 
 import { localizedPath, type SiteLocale } from "@/lib/site-locales";
 import { localizedSitePageMetadata } from "@/lib/site-metadata";
 
-import agentsEn from "../../../../../docs/guide/agents.md";
-import aiAppsEn from "../../../../../docs/guide/ai-apps.md";
-import cliEn from "../../../../../docs/guide/cli.md";
-import conceptsEn from "../../../../../docs/guide/concepts.md";
-import connectorsEn from "../../../../../docs/guide/connectors.md";
-import indexEn from "../../../../../docs/guide/index.md";
-import pagesEn from "../../../../../docs/guide/pages.md";
-import privacyEn from "../../../../../docs/guide/privacy.md";
-import programsEn from "../../../../../docs/guide/programs.md";
-import projectWikiEn from "../../../../../docs/guide/project-wiki.md";
-import syntaxEn from "../../../../../docs/guide/syntax.md";
+import agentsEn from "../../../../../docs/guide/agents.md?raw";
+import aiAppsEn from "../../../../../docs/guide/ai-apps.md?raw";
+import cliEn from "../../../../../docs/guide/cli.md?raw";
+import conceptsEn from "../../../../../docs/guide/concepts.md?raw";
+import connectorsEn from "../../../../../docs/guide/connectors.md?raw";
+import indexEn from "../../../../../docs/guide/index.md?raw";
+import pagesEn from "../../../../../docs/guide/pages.md?raw";
+import privacyEn from "../../../../../docs/guide/privacy.md?raw";
+import programsEn from "../../../../../docs/guide/programs.md?raw";
+import projectWikiEn from "../../../../../docs/guide/project-wiki.md?raw";
+import syntaxEn from "../../../../../docs/guide/syntax.md?raw";
 
-import agentsZh from "../../../../../docs/guide/i18n/zh/agents.md";
-import aiAppsZh from "../../../../../docs/guide/i18n/zh/ai-apps.md";
-import cliZh from "../../../../../docs/guide/i18n/zh/cli.md";
-import conceptsZh from "../../../../../docs/guide/i18n/zh/concepts.md";
-import connectorsZh from "../../../../../docs/guide/i18n/zh/connectors.md";
-import indexZh from "../../../../../docs/guide/i18n/zh/index.md";
-import pagesZh from "../../../../../docs/guide/i18n/zh/pages.md";
-import privacyZh from "../../../../../docs/guide/i18n/zh/privacy.md";
-import programsZh from "../../../../../docs/guide/i18n/zh/programs.md";
-import projectWikiZh from "../../../../../docs/guide/i18n/zh/project-wiki.md";
-import syntaxZh from "../../../../../docs/guide/i18n/zh/syntax.md";
+import agentsZh from "../../../../../docs/guide/i18n/zh/agents.md?raw";
+import aiAppsZh from "../../../../../docs/guide/i18n/zh/ai-apps.md?raw";
+import cliZh from "../../../../../docs/guide/i18n/zh/cli.md?raw";
+import conceptsZh from "../../../../../docs/guide/i18n/zh/concepts.md?raw";
+import connectorsZh from "../../../../../docs/guide/i18n/zh/connectors.md?raw";
+import indexZh from "../../../../../docs/guide/i18n/zh/index.md?raw";
+import pagesZh from "../../../../../docs/guide/i18n/zh/pages.md?raw";
+import privacyZh from "../../../../../docs/guide/i18n/zh/privacy.md?raw";
+import programsZh from "../../../../../docs/guide/i18n/zh/programs.md?raw";
+import projectWikiZh from "../../../../../docs/guide/i18n/zh/project-wiki.md?raw";
+import syntaxZh from "../../../../../docs/guide/i18n/zh/syntax.md?raw";
 
-import agentsZhTw from "../../../../../docs/guide/i18n/zh-tw/agents.md";
-import aiAppsZhTw from "../../../../../docs/guide/i18n/zh-tw/ai-apps.md";
-import cliZhTw from "../../../../../docs/guide/i18n/zh-tw/cli.md";
-import conceptsZhTw from "../../../../../docs/guide/i18n/zh-tw/concepts.md";
-import connectorsZhTw from "../../../../../docs/guide/i18n/zh-tw/connectors.md";
-import indexZhTw from "../../../../../docs/guide/i18n/zh-tw/index.md";
-import pagesZhTw from "../../../../../docs/guide/i18n/zh-tw/pages.md";
-import privacyZhTw from "../../../../../docs/guide/i18n/zh-tw/privacy.md";
-import programsZhTw from "../../../../../docs/guide/i18n/zh-tw/programs.md";
-import projectWikiZhTw from "../../../../../docs/guide/i18n/zh-tw/project-wiki.md";
-import syntaxZhTw from "../../../../../docs/guide/i18n/zh-tw/syntax.md";
+import agentsZhTw from "../../../../../docs/guide/i18n/zh-tw/agents.md?raw";
+import aiAppsZhTw from "../../../../../docs/guide/i18n/zh-tw/ai-apps.md?raw";
+import cliZhTw from "../../../../../docs/guide/i18n/zh-tw/cli.md?raw";
+import conceptsZhTw from "../../../../../docs/guide/i18n/zh-tw/concepts.md?raw";
+import connectorsZhTw from "../../../../../docs/guide/i18n/zh-tw/connectors.md?raw";
+import indexZhTw from "../../../../../docs/guide/i18n/zh-tw/index.md?raw";
+import pagesZhTw from "../../../../../docs/guide/i18n/zh-tw/pages.md?raw";
+import privacyZhTw from "../../../../../docs/guide/i18n/zh-tw/privacy.md?raw";
+import programsZhTw from "../../../../../docs/guide/i18n/zh-tw/programs.md?raw";
+import projectWikiZhTw from "../../../../../docs/guide/i18n/zh-tw/project-wiki.md?raw";
+import syntaxZhTw from "../../../../../docs/guide/i18n/zh-tw/syntax.md?raw";
 
-import agentsJa from "../../../../../docs/guide/i18n/ja/agents.md";
-import aiAppsJa from "../../../../../docs/guide/i18n/ja/ai-apps.md";
-import cliJa from "../../../../../docs/guide/i18n/ja/cli.md";
-import conceptsJa from "../../../../../docs/guide/i18n/ja/concepts.md";
-import connectorsJa from "../../../../../docs/guide/i18n/ja/connectors.md";
-import indexJa from "../../../../../docs/guide/i18n/ja/index.md";
-import pagesJa from "../../../../../docs/guide/i18n/ja/pages.md";
-import privacyJa from "../../../../../docs/guide/i18n/ja/privacy.md";
-import programsJa from "../../../../../docs/guide/i18n/ja/programs.md";
-import projectWikiJa from "../../../../../docs/guide/i18n/ja/project-wiki.md";
-import syntaxJa from "../../../../../docs/guide/i18n/ja/syntax.md";
+import agentsJa from "../../../../../docs/guide/i18n/ja/agents.md?raw";
+import aiAppsJa from "../../../../../docs/guide/i18n/ja/ai-apps.md?raw";
+import cliJa from "../../../../../docs/guide/i18n/ja/cli.md?raw";
+import conceptsJa from "../../../../../docs/guide/i18n/ja/concepts.md?raw";
+import connectorsJa from "../../../../../docs/guide/i18n/ja/connectors.md?raw";
+import indexJa from "../../../../../docs/guide/i18n/ja/index.md?raw";
+import pagesJa from "../../../../../docs/guide/i18n/ja/pages.md?raw";
+import privacyJa from "../../../../../docs/guide/i18n/ja/privacy.md?raw";
+import programsJa from "../../../../../docs/guide/i18n/ja/programs.md?raw";
+import projectWikiJa from "../../../../../docs/guide/i18n/ja/project-wiki.md?raw";
+import syntaxJa from "../../../../../docs/guide/i18n/ja/syntax.md?raw";
 
-import agentsKo from "../../../../../docs/guide/i18n/ko/agents.md";
-import aiAppsKo from "../../../../../docs/guide/i18n/ko/ai-apps.md";
-import cliKo from "../../../../../docs/guide/i18n/ko/cli.md";
-import conceptsKo from "../../../../../docs/guide/i18n/ko/concepts.md";
-import connectorsKo from "../../../../../docs/guide/i18n/ko/connectors.md";
-import indexKo from "../../../../../docs/guide/i18n/ko/index.md";
-import pagesKo from "../../../../../docs/guide/i18n/ko/pages.md";
-import privacyKo from "../../../../../docs/guide/i18n/ko/privacy.md";
-import programsKo from "../../../../../docs/guide/i18n/ko/programs.md";
-import projectWikiKo from "../../../../../docs/guide/i18n/ko/project-wiki.md";
-import syntaxKo from "../../../../../docs/guide/i18n/ko/syntax.md";
+import agentsKo from "../../../../../docs/guide/i18n/ko/agents.md?raw";
+import aiAppsKo from "../../../../../docs/guide/i18n/ko/ai-apps.md?raw";
+import cliKo from "../../../../../docs/guide/i18n/ko/cli.md?raw";
+import conceptsKo from "../../../../../docs/guide/i18n/ko/concepts.md?raw";
+import connectorsKo from "../../../../../docs/guide/i18n/ko/connectors.md?raw";
+import indexKo from "../../../../../docs/guide/i18n/ko/index.md?raw";
+import pagesKo from "../../../../../docs/guide/i18n/ko/pages.md?raw";
+import privacyKo from "../../../../../docs/guide/i18n/ko/privacy.md?raw";
+import programsKo from "../../../../../docs/guide/i18n/ko/programs.md?raw";
+import projectWikiKo from "../../../../../docs/guide/i18n/ko/project-wiki.md?raw";
+import syntaxKo from "../../../../../docs/guide/i18n/ko/syntax.md?raw";
 
-import agentsEs from "../../../../../docs/guide/i18n/es/agents.md";
-import aiAppsEs from "../../../../../docs/guide/i18n/es/ai-apps.md";
-import cliEs from "../../../../../docs/guide/i18n/es/cli.md";
-import conceptsEs from "../../../../../docs/guide/i18n/es/concepts.md";
-import connectorsEs from "../../../../../docs/guide/i18n/es/connectors.md";
-import indexEs from "../../../../../docs/guide/i18n/es/index.md";
-import pagesEs from "../../../../../docs/guide/i18n/es/pages.md";
-import privacyEs from "../../../../../docs/guide/i18n/es/privacy.md";
-import programsEs from "../../../../../docs/guide/i18n/es/programs.md";
-import projectWikiEs from "../../../../../docs/guide/i18n/es/project-wiki.md";
-import syntaxEs from "../../../../../docs/guide/i18n/es/syntax.md";
+import agentsEs from "../../../../../docs/guide/i18n/es/agents.md?raw";
+import aiAppsEs from "../../../../../docs/guide/i18n/es/ai-apps.md?raw";
+import cliEs from "../../../../../docs/guide/i18n/es/cli.md?raw";
+import conceptsEs from "../../../../../docs/guide/i18n/es/concepts.md?raw";
+import connectorsEs from "../../../../../docs/guide/i18n/es/connectors.md?raw";
+import indexEs from "../../../../../docs/guide/i18n/es/index.md?raw";
+import pagesEs from "../../../../../docs/guide/i18n/es/pages.md?raw";
+import privacyEs from "../../../../../docs/guide/i18n/es/privacy.md?raw";
+import programsEs from "../../../../../docs/guide/i18n/es/programs.md?raw";
+import projectWikiEs from "../../../../../docs/guide/i18n/es/project-wiki.md?raw";
+import syntaxEs from "../../../../../docs/guide/i18n/es/syntax.md?raw";
 
 type GuideSourceEntry = [file: string, markdown: string];
 
@@ -213,7 +213,6 @@ export function guidePagesForLocale(locale: SiteLocale): GuidePage[] {
   return pages;
 }
 
-export const guidePages: GuidePage[] = guidePagesForLocale("en");
 
 export function findGuidePage(slug: string[] = [], locale: SiteLocale = "en"): GuidePage | undefined {
   if (slug.length > 1) return undefined;

@@ -332,6 +332,7 @@ export function AppWindowPreview({
       <div className="app-workspace-panel" style={{ "--app-desktop-sidebar-width": "300px" } as React.CSSProperties}>
         <aside className="app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground md:flex">
           <ChannelSidebar
+            revealSelection={false}
             events={[]}
             spaces={[space]}
             currentSpaceId={space.id}

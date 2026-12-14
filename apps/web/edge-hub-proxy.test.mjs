@@ -245,7 +245,7 @@ test("tryServeFastNativeSession answers valid unexpired native cookies at the ed
   const forceUrl = new URL("https://xmatrix.sh/api/xmatrix/native-session?forceRefresh=1");
   assert.equal(tryServeFastNativeSession(new Request(forceUrl, { headers: { cookie: cookieHeader } }), forceUrl, now), null);
 
-  // 3. Expiring JWT (<5m remaining) falls through to OpenNext refresh.
+  // 3. Expiring JWT (<5m remaining) falls through to the native session handler for refresh.
   const expiringCookies = [
     `${NATIVE_ACCESS_COOKIE}=${expiringJwt}`,
     `${NATIVE_REFRESH_COOKIE}=refresh-1`,

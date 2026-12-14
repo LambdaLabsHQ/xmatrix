@@ -11,7 +11,7 @@ export const WEB_E2E_FIXTURE_ENV = Object.freeze({
   NEXT_PUBLIC_XMATRIX_MOBILE_LIST_FIXTURE: "1",
   NEXT_PUBLIC_XMATRIX_RELAY_V2_BROWSER_FIXTURE: "1",
   NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE: "1",
-  // Server-rendered pages (public pages) read the Hub from the Next server,
+  // Server-rendered pages (public pages) read the Hub from the Worker,
   // where in-page fixtures cannot reach; specs that need one serve it here.
   XMATRIX_E2E_SERVER_HUB_URL: "http://127.0.0.1:4697",
 });
