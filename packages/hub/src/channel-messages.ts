@@ -1994,6 +1994,7 @@ export async function channelMessageHistory(
     afterPosition?: string;
     afterMessageId?: string;
     limit?: number;
+    expandFoldedTo?: number;
     senderKind?: "user" | "agent" | "app";
     principal: AuthorityPrincipal;
   },

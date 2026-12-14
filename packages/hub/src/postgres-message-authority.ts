@@ -922,6 +922,7 @@ type PostgresMessageHistoryInput = {
   afterPosition?: string;
   afterMessageId?: string;
   limit?: number;
+  expandFoldedTo?: number;
   senderKind?: "user" | "agent" | "app";
   principal: AuthorityPrincipal;
 };
@@ -1036,6 +1037,7 @@ export async function postgresMessageHistory(
       afterPosition: input.afterPosition,
       afterMessageId: input.afterMessageId,
       limit: input.limit,
+      expandFoldedTo: input.expandFoldedTo,
       authorKind: input.senderKind,
     }),
   );

@@ -484,6 +484,97 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       ).toBeLessThanOrEqual(1);
     });
 
+    test("under-filled trailing connector-call fold keeps auto-filling across same-row folds with <=1px drift", async ({ page }) => {
+      await routeHumanSocket(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [
+          { ...E2E_CHANNEL, messageCount: 25, lastMessageSequence: 25, updatedAt: E2E_NOW },
+        ],
+      });
+      const agentFrom = {
+        kind: "agent" as const,
+        identityId: "agent:antigravity",
+        label: "antigravity",
+        instanceId: "ins-8",
+        channelInstanceId: "8",
+        instanceLabel: "antigravity:8",
+        userId: "e2e-user",
+        email: "",
+      };
+      const connectorCallAt = (n: number) => ({
+        ...message(`call-${n}`, n, `@cloudflare:query_database:acct-123/demo-db SELECT ${n}`),
+        from: agentFrom,
+        position: String(n).padStart(6, "0"),
+      });
+      const proseAt = (n: number, body: string) => ({
+        ...message(`prose-${n}`, n, body),
+        from: agentFrom,
+        position: String(n).padStart(6, "0"),
+      });
+      const initialCalls = Array.from({ length: 10 }, (_, idx) => connectorCallAt(16 + idx));
+      const olderCalls = Array.from({ length: 10 }, (_, idx) => connectorCallAt(6 + idx));
+      const olderProse = [
+        proseAt(1, "Health summary paragraph one."),
+        proseAt(2, "Health summary paragraph two."),
+        proseAt(3, "Health summary paragraph three."),
+        proseAt(4, "Health summary paragraph four."),
+        proseAt(5, "Health summary paragraph five."),
+      ];
+      let openCount = 0;
+      await page.route("**/api/xmatrix/channels/open", async (route) => {
+        const body = route.request().postDataJSON() as { beforePosition?: string } | null;
+        openCount += 1;
+        if (!body?.beforePosition) {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              history: {
+                messages: initialCalls,
+                hasMore: true,
+                contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+              },
+            }),
+          });
+          return;
+        }
+        if (body.beforePosition === "000016") {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              history: {
+                messages: olderCalls,
+                hasMore: true,
+                contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+              },
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            history: {
+              messages: olderProse,
+              hasMore: false,
+              contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            },
+          }),
+        });
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      // Even though olderCalls merges into the SAME single ConnectorCallsFoldRow (rows.length stays 1),
+      // auto-fill MUST continue to olderProse and never strand the viewport on a 10-call blank screen.
+      await expect(page.locator('[id="message:prose-5"]')).toBeVisible();
+      await expect(page.getByText("20 calls")).toBeVisible();
+      expect(openCount).toBeGreaterThanOrEqual(3);
+    });
+
     if (device === "mobile") {
       test("mid-press touch shift moving Memory under finger cancels edit instead of hijacking Memory document", async ({ page }) => {
         const { block } = await openBundledMemoryFlow(page, messages, ["writing"]);

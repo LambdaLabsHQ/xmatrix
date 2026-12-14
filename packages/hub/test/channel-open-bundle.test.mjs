@@ -110,6 +110,43 @@ test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bund
   assert.equal(extraFrames.length, 0);
 });
 
+test("PostgresHumanPort.focusChannel enables fold-aware position expansion and accepts up to 100 fold-expanded rows", async () => {
+  const seenReads = [];
+  const expandedMessages = Array.from({ length: 65 }, (_, idx) => ({
+    channelId: "ch-health",
+    messageId: `msg-${idx + 1}`,
+    body: idx < 10 ? `Summary ${idx + 1}` : "@cloudflare:query_database:123 SELECT 1",
+    sentAt: "2026-12-14T14:00:00.000Z",
+    from: { kind: "agent", identityId: "agent:antigravity", instanceId: "ins-8", label: "antigravity" },
+  }));
+  const port = new PostgresHumanPort({
+    authenticate: async () => { throw new Error("unused"); },
+    readHistory: async (read) => {
+      seenReads.push(read);
+      return {
+        channelId: "ch-health",
+        messages: expandedMessages,
+        hasMore: true,
+        historyHeadSequence: 343,
+        contentAuthority: { protocolVersion: 1, contentRevision: 9 },
+      };
+    },
+  });
+
+  const frame = await port.focusChannel(
+    { user: { id: "u1", email: "ada@example.com", name: "Ada" }, connectedAt: "", lastSeenAt: "", focusedChannelId: null },
+    { type: "user_focus_channel", requestId: "req-fold", channelId: "ch-health", historyLimit: 10, order: "position" },
+  );
+
+  assert.equal(seenReads.length, 1);
+  assert.equal(seenReads[0].limit, 10);
+  assert.equal(seenReads[0].order, "position");
+  assert.equal(seenReads[0].expandFoldedTo, 100);
+  assert.equal(frame.type, "channel_history");
+  assert.equal(frame.messages.length, 65);
+  assert.equal(frame.hasMore, true);
+});
+
 test("committedChannelWithLiveHumanPresence skips redundant getChannel re-read when there are no live human sessions", async () => {
   let getChannelCalls = 0;
   const committed = { id: "ch-new", spaceId: "sp-1", name: "New", mode: "open", version: 1 };
