@@ -40,10 +40,10 @@ test("one-line messages from the same sender stay one line apart", async ({ page
   expect(await row.boundingBox()).toEqual(rowBox);
 });
 
-/* Every gap inside one sender's run is the same, and a new sender opens with a
-   little more room (user 2026-10-06: the gap after the first message was wider
-   than the rest, then "两个人之间的消息间距就稍微要拉大一点"). */
-test("one sender's lines sit at one pitch and a new sender opens wider", async ({ page }) => {
+/* Every block in a Channel document shares the exact same 8px paragraph pitch as
+   `.page-document` across same-sender blocks, cross-sender turns, and the tail
+   editor slot — no extra "you vs me" turn gap (user 2026-12-14). */
+test("all blocks share one uniform 8px document pitch across senders and the tail editor", async ({ page }) => {
   const a = { ...E2E_USER_SENDER, identityId: "user:someone-else", userId: "someone-else" };
   const b = { ...E2E_USER_SENDER, identityId: "user:other", userId: "other", label: "Other Person" };
   const senders = [a, a, a, b, b];
@@ -57,7 +57,7 @@ test("one sender's lines sit at one pitch and a new sender opens wider", async (
   })));
   await expect(page.locator(".app-message-row")).toHaveCount(senders.length);
 
-  // Blank between one row's text and the next row's text (nothing is shown on hover; provenance is a right-click away).
+  // Blank between one row's text and the next row's text stays at the uniform 8px document paragraph rhythm.
   const gaps = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const spans = rows.map((row) => {
@@ -67,7 +67,23 @@ test("one sender's lines sit at one pitch and a new sender opens wider", async (
     return spans.slice(1).map((span, index) => Math.round(span.top - spans[index].bottom));
   });
   const [first, second, newSender, sameAgain] = gaps;
-  expect(first).toBe(second);
+  expect(first).toBe(8);
+  expect(second).toBe(first);
+  expect(newSender).toBe(first);
   expect(sameAgain).toBe(first);
-  expect(newSender).toBeGreaterThan(first + 4);
+
+  // Opening the tail editor below the last block keeps the exact same 8px document rhythm.
+  const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+  if (await tailTrigger.isVisible()) {
+    await tailTrigger.click();
+  }
+  const tailEditor = page.locator('[data-testid="document-tail-slot"] .rich-message');
+  await expect(tailEditor).toBeVisible();
+  const tailGap = await page.evaluate(() => {
+    const messageBodies = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row:not([data-testid='document-tail-slot']) .rich-message"));
+    const lastBody = messageBodies[messageBodies.length - 1]!.getBoundingClientRect();
+    const tailBody = document.querySelector<HTMLElement>("[data-testid='document-tail-slot'] .rich-message")!.getBoundingClientRect();
+    return Math.round(tailBody.top - lastBody.bottom);
+  });
+  expect(tailGap).toBe(first);
 });
