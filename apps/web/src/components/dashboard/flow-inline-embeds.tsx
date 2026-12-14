@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { PageMessageEdit } from "@xmatrix/protocol";
+import { loneMessageReference, type PageMessageEdit } from "@xmatrix/protocol";
 import type { Node as PmNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
@@ -30,6 +30,7 @@ import {
 import { useMarkdownSourceBaseOffset } from "./mention-read-chip";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
 import { PageEditCards } from "./page-edit-cards";
+import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import type { PrReviewState } from "./timeline-auto-fold";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -228,21 +229,37 @@ function buildFlowInlineEmbedDecorations(
 ): DecorationSet {
   const decorations: Decoration[] = [];
 
-  // Always match Read mode's pill rendering for `[label](xmatrix:connector/<provider>)` links.
+  // Always match Read mode's pill/chip rendering for connector and `page:`/`channel:` markdown links.
   doc.descendants((node, pos) => {
     if (!node.isText) return true;
     for (const mark of node.marks) {
       if (mark.type.name !== "link") continue;
       const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-      if (!href.startsWith(CONNECTOR_EMBED_SCHEME)) continue;
-      const provider = parseConnectorEmbedHref(href);
-      if (!provider) continue;
-      decorations.push(
-        Decoration.inline(pos, pos + node.nodeSize, {
-          class: CONNECTOR_EMBED_LINK_CLASS,
-          "data-connector-embed-ref": provider,
-        }),
-      );
+      if (href.startsWith(CONNECTOR_EMBED_SCHEME)) {
+        const provider = parseConnectorEmbedHref(href);
+        if (!provider) continue;
+        decorations.push(
+          Decoration.inline(pos, pos + node.nodeSize, {
+            class: CONNECTOR_EMBED_LINK_CLASS,
+            "data-connector-embed-ref": provider,
+          }),
+        );
+        continue;
+      }
+      const refSpan = loneMessageReference(href);
+      if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
+        decorations.push(
+          Decoration.inline(pos, pos + node.nodeSize, {
+            class: PAGE_REFERENCE_CHIP_CLASS,
+            ...(refSpan.kind === "page"
+              ? {
+                  "data-page-id": refSpan.pageId,
+                  ...(refSpan.blockId ? { "data-block-id": refSpan.blockId } : {}),
+                }
+              : { "data-channel-id": refSpan.channelId }),
+          }),
+        );
+      }
     }
     return false;
   });

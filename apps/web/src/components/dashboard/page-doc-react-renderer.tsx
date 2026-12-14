@@ -934,6 +934,22 @@ function renderHastNode(
           </span>
         );
       }
+      const refSpan = loneMessageReference(href);
+      if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
+        const linkText = hastTextContent(node);
+        const trimmedLabel = linkText.trim();
+        const customLabel = trimmedLabel && trimmedLabel !== href.trim() ? trimmedLabel : undefined;
+        return (
+          <span
+            key={key}
+            data-hast-len={linkText.length}
+            data-comment-raw-text={linkText}
+            className="inline"
+          >
+            <MessageReferenceChip span={refSpan} customLabel={customLabel} />
+          </span>
+        );
+      }
       const safeHref = isSafeRichTextHref(href) ? href : undefined;
       if (!safeHref) return <Fragment key={key}>{children}</Fragment>;
       if (allowExternalMedia && directMediaLink(safeHref)) {

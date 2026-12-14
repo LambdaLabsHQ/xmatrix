@@ -6,7 +6,7 @@ import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
 import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
 import { requireAuth, requireHumanAuth } from "./index-shared";
-import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import { readAgentChannelAnchor, scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import { appOrigin, shareSiteOrigin } from "./deployment-origins";
 import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
@@ -696,8 +696,19 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       }
       text = written!;
     }
+    const anchorChannelId = authUser.agentRun
+      ? (conversationIds[0] || authUser.agentRun.channelId)
+      : undefined;
+    const cursorAnchor = authUser.agentRun && anchorChannelId && authUser.agentRun.instanceId
+      ? await readAgentChannelAnchor(c.env, {
+          ownerUserId: authUser.agentRun.ownerUserId,
+          instanceId: authUser.agentRun.instanceId,
+          channelId: anchorChannelId,
+        })
+      : undefined;
     const editResponse = await sessionCall(c.env, spaceId, pageId, "/internal/edit", {
       principal: sessionPrincipal(authUser, conversationIds[0]), baseRevision, body: text, conversationIds,
+      ...(cursorAnchor ? { cursorAnchor } : {}),
       ...(notifyAgents !== undefined ? { notifyAgents } : {}),
       ...(removePrograms.length ? { removePrograms } : {}),
     });

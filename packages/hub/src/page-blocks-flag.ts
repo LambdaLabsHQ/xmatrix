@@ -1,6 +1,8 @@
 import type { PageRepositoryOptions } from "@xmatrix/db";
 import { evaluateSpaceFeatureFlag } from "./block-revision-flag";
 import { platformAdminSpaceId } from "./admin-platform-access";
+import { decodeRelayV2MessagePayloadBundle } from "./relay-v2-message-record";
+import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import type { Env } from "./types";
 
 type PageBlocksFlagEnv = Pick<
@@ -60,5 +62,15 @@ export function pageRepositoryOptions(env: Env): PageRepositoryOptions {
     creditsWaivedSpaceId: platformAdminSpaceId(env),
     isBlockStorageEnabled: (spaceId) => isPageBlocksEnabled(env, spaceId),
     mirrorPageRevisions: shouldMirrorPageRevisions(env),
+    decodeMessageBody: ({ payloadBundleBase64, legacyBody }) => {
+      if (payloadBundleBase64) {
+        try {
+          return decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(payloadBundleBase64)).body;
+        } catch {
+          // Fall back to legacyBody when payload bundle cannot be decoded.
+        }
+      }
+      return legacyBody;
+    },
   };
 }

@@ -307,7 +307,11 @@ export * from "./agent-quota-retry.js";
 export * from "./quota-handoff-consistency.js";
 export * from "./stripe-accounts.js";
 export * from "./markdown.js";
-export { markdownToPageJson } from "./page-document-ast.js";
+export {
+  extractParagraphExcerptAtOffset,
+  markdownToPageJson,
+  normalizeCursorAnchorExcerpt,
+} from "./page-document-ast.js";
 export type {
   PageDocumentJsonBuildOptions,
   PageDocumentJsonNode,

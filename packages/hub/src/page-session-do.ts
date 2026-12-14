@@ -23,7 +23,7 @@ import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-delivery";
 import { parsePageOutputWrite } from "./page-output-receipts";
-import { parseUnifiedBlockDiffFrame, type PageScheduleProblem } from "@xmatrix/protocol";
+import { parseUnifiedBlockDiffFrame, type PageEditCursorAnchor, type PageScheduleProblem } from "@xmatrix/protocol";
 import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
@@ -602,7 +602,8 @@ export class RelayPageSession extends DurableObject<Env> {
       if (url.pathname === "/ws") return await this.accept(request);
       if (request.method === "POST" && url.pathname === "/internal/edit") {
         const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean };
+          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
+          cursorAnchor?: PageEditCursorAnchor | null };
         this.bind(body.spaceId, body.pageId);
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
         await this.ready(body.principal);
