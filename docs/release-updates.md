@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — keep the caret in the clicked Flow table cell
+
+Typing into a table while a channel opens stays in the clicked cell when
+the message moves into the scrolling list. Empty cells in rich messages
+also keep the caret. Memory migration reports stay open until the reader
+opens the new pages. Web only. To roll back, revert the change and ship
+a verified Web beta.
+
 ## Unreleased — keep document interactions within the selected page or passage
 
 Opening a different Memory page starts a fresh reading view and closes Find.

@@ -128,6 +128,45 @@ async function mountBlockCrdtChannel(
 test.describe("Channel table typing and voice-dictation cursor stability", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { width: 1280, height: 920 } });
 
+  for (const phase of ["opening", "rich read"] as const) {
+    test(`first edit stays in the clicked empty cell from ${phase}`, async ({ page }) => {
+      const intro = phase === "opening" ? "Report" : "See channel:0b7c2a1e-4f3d-4c2b-9a8e-1d2c3b4a5f6e";
+      const body = `${intro}\n\n| Item | State | Notes |\n| --- | --- | --- |\n| One | Ready | |\n| Two | | Later |`;
+      const blockId = "open-table";
+      if (phase === "opening") {
+        // Hit the visible opening row before Playwright's actionability wait can
+        // advance past the handover to the virtual list.
+        await page.addInitScript(() => {
+          const clickWhenPainted = () => {
+            const cell = document.querySelector<HTMLElement>("[data-timeline-opening-row] [data-live-block-resting] tbody tr:has(td) td:nth-child(3)");
+            if (!cell) return void requestAnimationFrame(clickWhenPainted);
+            const rect = cell.getBoundingClientRect();
+            const coords = { bubbles: true, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 };
+            cell.dispatchEvent(new PointerEvent("pointerdown", coords));
+            cell.dispatchEvent(new PointerEvent("pointerup", coords));
+            cell.dispatchEvent(new MouseEvent("mouseup", coords));
+          };
+          requestAnimationFrame(clickWhenPainted);
+        });
+      }
+      await mountBlockCrdtChannel(page, {
+        blockId, ticketSuffix: "open-cell", initialBody: body,
+        history: ["First", body, "After\n\n".repeat(12)].map((text, i) => ({
+          messageId: i === 1 ? blockId : `sibling-${i}`, channelId: E2E_CHANNEL.id,
+          sequence: i + 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body: text,
+        })),
+      });
+      const row = page.locator('[id="message:open-table"]');
+      const cell = row.locator("tbody tr:has(td)").first().locator("td").nth(2);
+      await expect(cell).toBeVisible();
+      await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+      if (phase === "rich read") await cell.click();
+      await expect(row.locator('[data-live-block-crdt="active"]')).toBeFocused();
+      await page.keyboard.type("checked");
+      await expect(cell).toHaveText("checked");
+    });
+  }
+
   test("keeps caret anchored in empty and filled table cells across CRDT attach, typing, flush, and OS voice-HUD window blur", async ({ page }) => {
     const tableBody = [
       "请补充下面的表格：",
