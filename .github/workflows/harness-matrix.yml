@@ -214,7 +214,11 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
+
+      - name: Disable Windows Defender real-time scanning
+        if: matrix.entry.os == 'windows'
+        uses: ./.github/actions/disable-windows-defender
 
       - name: Download runner binary
         uses: actions/download-artifact@v7
