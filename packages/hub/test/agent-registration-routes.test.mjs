@@ -5,7 +5,7 @@ import {
   registerAgentRegistrationRoutes,
 } from "../src/index-routes-agent-registration.ts";
 import { ControlError, RegistrationAccessError } from "@xmatrix/db";
-import { getAgentRegistration, refreshAgentRegistrationQuota } from "../src/agent-registrations.ts";
+import { getAgentRegistration, listAgentRegistrations, refreshAgentRegistrationQuota } from "../src/agent-registrations.ts";
 const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine", harness: "codex" };
 const body = { action: "offer", key, commandId: "offer", displayName: "codex" };
 
@@ -308,4 +308,46 @@ test("an Agent Run sets which model its owner's Agent runs, and changes nothing 
   const otherSpace = fixture({ id: "agent-run:run", agentRun: { ...run, spaceId: "other" } }, undefined, undefined, current);
   assert.equal((await otherSpace.request(configure)).status, 403, "only in its own Space");
   assert.equal(otherSpace.calls.length, 0);
+});
+
+test("missing or moving Space placement returns 404/503 domain refusal instead of 500 DatabaseContractError (XMATRIX-HUB-AF)", async () => {
+  const makeDb = (rows) => {
+    let closed = 0;
+    const database = {
+      cacheMode: "disabled",
+      openSession() { return { ...this, close: async () => { closed++; } }; },
+      transaction: async (_context, callback) => callback({ query: async ({ name }) => {
+        if (name === "space_placement_resolve_v1") return rows;
+        assert.fail(name);
+      } }),
+    };
+    return { database, closed: () => closed };
+  };
+
+  const missing = makeDb([]);
+  await assert.rejects(
+    listAgentRegistrations({}, { actorUserId: "member", spaceId: "deleted-space" }, { database: missing.database }),
+    (error) => error instanceof RegistrationAccessError && error.code === "registration_not_found" && error.status === 404,
+  );
+  assert.equal(missing.closed(), 1);
+
+  const moving = makeDb([{
+    space_id: "moving-space", shard_id: "shard-0", placement_epoch: 2,
+    state: "active", target_shard_id: "shard-1", plan_class: "default",
+  }]);
+  await assert.rejects(
+    listAgentRegistrations({}, { actorUserId: "member", spaceId: "moving-space" }, { database: moving.database }),
+    (error) => error instanceof RegistrationAccessError &&
+      error.code === "registration_placement_unavailable" && error.status === 503 && error.retryable === true,
+  );
+  assert.equal(moving.closed(), 1);
+
+  const app = new Hono();
+  registerAgentRegistrationRoutes(app, {
+    authenticate: async () => ({ id: "member" }),
+    list: (_env, input) => listAgentRegistrations({}, input, { database: missing.database }),
+  });
+  const response = await app.request("/api/spaces/deleted-space/agent-registrations");
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).code, "registration_not_found");
 });
