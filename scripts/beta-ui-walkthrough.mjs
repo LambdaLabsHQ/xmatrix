@@ -4,10 +4,36 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildRunArtifactLinks } from "./ui-visual-review-comment.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
+
+function buildRunArtifactLinks({
+  repo = "",
+  runId = "",
+  serverUrl = "https://github.com",
+  artifactName = "",
+  artifactUrl = "",
+  artifactId = "",
+}) {
+  const baseUrl = serverUrl.replace(/\/+$/u, "");
+  const runUrl = repo && runId ? `${baseUrl}/${repo}/actions/runs/${runId}` : "";
+  const resolvedArtifactUrl =
+    artifactUrl ||
+    (repo && runId && artifactId
+      ? `${baseUrl}/${repo}/actions/runs/${runId}/artifacts/${artifactId}`
+      : runUrl
+        ? `${runUrl}#artifacts`
+        : "");
+  const links = [];
+  if (resolvedArtifactUrl) {
+    links.push(`[Download screenshots & videos (${artifactName || "artifact"})](${resolvedArtifactUrl})`);
+  }
+  if (runUrl) {
+    links.push(`[Workflow run #${runId}](${runUrl})`);
+  }
+  return { runUrl, artifactUrl: resolvedArtifactUrl, links };
+}
 
 export const REQUIRED_BETA_QA_SECRETS = Object.freeze([
   "BETA_QA_EMAIL",
