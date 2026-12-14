@@ -17,8 +17,7 @@ const WARMING_POLL_INTERVAL_MS = 1_200;
 const WARMING_POLL_MAX_TICKS = 25;
 const READY_REVALIDATE_INTERVAL_MS = 120_000;
 
-interface ScopedStandbyState {
-  readonly scopeKey: string;
+interface StandbyCollaboratorFields {
   readonly collaborator: SpaceStandbyCollaborator | null;
   readonly candidates: readonly SpaceStandbyCollaborator[];
   readonly loading: boolean;
@@ -26,6 +25,10 @@ interface ScopedStandbyState {
   readonly error: boolean;
   readonly switchError: boolean;
   readonly loaded: boolean;
+}
+
+interface ScopedStandbyState extends StandbyCollaboratorFields {
+  readonly scopeKey: string;
 }
 
 function emptyScopedState(scopeKey: string, loading: boolean): ScopedStandbyState {
@@ -56,14 +59,7 @@ export function projectScopedStandbyState(
     : emptyScopedState(currentScopeKey, willFetch);
 }
 
-export interface SpaceStandbyCollaboratorState {
-  readonly collaborator: SpaceStandbyCollaborator | null;
-  readonly candidates: readonly SpaceStandbyCollaborator[];
-  readonly loading: boolean;
-  readonly switching: boolean;
-  readonly error: boolean;
-  readonly switchError: boolean;
-  readonly loaded: boolean;
+export interface SpaceStandbyCollaboratorState extends StandbyCollaboratorFields {
   readonly collaboratorHint: ChannelStandbyCollaboratorHint | undefined;
   readonly selectCollaborator: (candidate: SpaceStandbyCollaborator) => void;
   readonly retry: () => void;

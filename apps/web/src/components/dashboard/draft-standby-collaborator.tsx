@@ -295,6 +295,92 @@ function RegisteredNoAutoStandbySection({
   );
 }
 
+function StandbySwitchTrigger({
+  label,
+  open,
+  disabled,
+  onToggle,
+  className,
+}: {
+  readonly label: string;
+  readonly open: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+  readonly className: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onToggle}
+      data-testid="draft-standby-switch"
+      className={className}
+    >
+      {label}
+      <ChevronDown
+        className={cn("size-3 transition-transform", open && "rotate-180")}
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+function StandbySwitchErrorAlert({
+  locale,
+  className,
+}: {
+  readonly locale: OnboardingLocale;
+  readonly className: string;
+}) {
+  return (
+    <p
+      role="alert"
+      data-testid="draft-standby-switch-error"
+      className={cn("text-[11px] text-destructive", className)}
+    >
+      {locale === "zh" ? "切换协作者失败，已保留原人选" : "Couldn't switch collaborator"}
+    </p>
+  );
+}
+
+function StandbyActivePickerSlot({
+  open,
+  canSwitch,
+  locale,
+  collaborator,
+  candidates,
+  className,
+  rowClassName,
+  onSelect,
+  onClose,
+}: {
+  readonly open: boolean;
+  readonly canSwitch: boolean;
+  readonly locale: OnboardingLocale;
+  readonly collaborator: SpaceStandbyCollaborator;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly className: string;
+  readonly rowClassName: string;
+  readonly onSelect?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onClose: () => void;
+}) {
+  if (!open || !canSwitch) return null;
+  return (
+    <StandbyCandidatePicker
+      locale={locale}
+      collaborator={collaborator}
+      candidates={candidates}
+      testId="draft-standby-picker"
+      className={className}
+      rowClassName={rowClassName}
+      onSelect={(candidate) => {
+        onSelect?.(candidate);
+        onClose();
+      }}
+    />
+  );
+}
+
 /**
  * Live standby AI collaborator row + switcher rendered inside `DraftFlowDetailsDrawer`
  * right below the human author, so every new Flow opens with a real AI waiting.
@@ -400,46 +486,29 @@ export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorP
                 {locale === "zh" ? "写下内容即自动接手" : "Replies as soon as you write"}
               </span>
               {canSwitch && (
-                <button
-                  type="button"
+                <StandbySwitchTrigger
+                  label={locale === "zh" ? "换一位" : "Switch"}
+                  open={pickerOpen}
                   disabled={switching}
-                  onClick={() => setPickerOpen((open) => !open)}
-                  data-testid="draft-standby-switch"
+                  onToggle={() => setPickerOpen((open) => !open)}
                   className="-mr-1.5 inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                >
-                  {locale === "zh" ? "换一位" : "Switch"}
-                  <ChevronDown
-                    className={cn("size-3 transition-transform", pickerOpen && "rotate-180")}
-                    aria-hidden="true"
-                  />
-                </button>
+                />
               )}
             </div>
-            {switchError && (
-              <p
-                role="alert"
-                data-testid="draft-standby-switch-error"
-                className="mt-1 pl-7 text-[11px] text-destructive"
-              >
-                {locale === "zh" ? "切换协作者失败，已保留原人选" : "Couldn't switch collaborator"}
-              </p>
-            )}
+            {switchError && <StandbySwitchErrorAlert locale={locale} className="mt-1 pl-7" />}
           </div>
 
-          {pickerOpen && canSwitch && (
-            <StandbyCandidatePicker
-              locale={locale}
-              collaborator={collaborator}
-              candidates={candidates}
-              testId="draft-standby-picker"
-              className="mt-1"
-              rowClassName="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors"
-              onSelect={(candidate) => {
-                onSelectCollaborator?.(candidate);
-                setPickerOpen(false);
-              }}
-            />
-          )}
+          <StandbyActivePickerSlot
+            open={pickerOpen}
+            canSwitch={canSwitch}
+            locale={locale}
+            collaborator={collaborator}
+            candidates={candidates}
+            className="mt-1"
+            rowClassName="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors"
+            onSelect={onSelectCollaborator}
+            onClose={() => setPickerOpen(false)}
+          />
         </div>
       );
     }
@@ -567,46 +636,29 @@ export function DraftStandbyCollaboratorBar(
               </span>
             )}
             {canSwitch && (
-              <button
-                type="button"
+              <StandbySwitchTrigger
+                label={locale === "zh" ? "换一位协作者" : "Switch AI"}
+                open={pickerOpen}
                 disabled={switching}
-                onClick={() => setPickerOpen((open) => !open)}
-                data-testid="draft-standby-switch"
+                onToggle={() => setPickerOpen((open) => !open)}
                 className="ml-auto -mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-              >
-                {locale === "zh" ? "换一位协作者" : "Switch AI"}
-                <ChevronDown
-                  className={cn("size-3 transition-transform", pickerOpen && "rotate-180")}
-                  aria-hidden="true"
-                />
-              </button>
+              />
             )}
           </div>
 
-          {switchError && (
-            <p
-              role="alert"
-              data-testid="draft-standby-switch-error"
-              className="pb-1 text-[11px] text-destructive"
-            >
-              {locale === "zh" ? "切换协作者失败，已保留原人选" : "Couldn't switch collaborator"}
-            </p>
-          )}
+          {switchError && <StandbySwitchErrorAlert locale={locale} className="pb-1" />}
 
-          {pickerOpen && canSwitch && (
-            <StandbyCandidatePicker
-              locale={locale}
-              collaborator={collaborator}
-              candidates={candidates}
-              testId="draft-standby-picker"
-              className="mt-1 border-b border-border/45 pb-1.5"
-              rowClassName="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors"
-              onSelect={(candidate) => {
-                onSelectCollaborator?.(candidate);
-                setPickerOpen(false);
-              }}
-            />
-          )}
+          <StandbyActivePickerSlot
+            open={pickerOpen}
+            canSwitch={canSwitch}
+            locale={locale}
+            collaborator={collaborator}
+            candidates={candidates}
+            className="mt-1 border-b border-border/45 pb-1.5"
+            rowClassName="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors"
+            onSelect={onSelectCollaborator}
+            onClose={() => setPickerOpen(false)}
+          />
         </div>
       );
     }
