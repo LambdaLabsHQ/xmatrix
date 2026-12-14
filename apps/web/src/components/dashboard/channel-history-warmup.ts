@@ -16,13 +16,16 @@ export const HISTORY_WARMUP_DELAY_MS = 80;
 /** A Channel whose warm-up was attempted is not read again for this long. */
 export const HISTORY_WARMUP_RETRY_MS = 60_000;
 
-type WarmupChannel = {
+export type ChannelCatalogVersion = {
+  readonly historyHeadSequence?: number;
+  readonly lastMessageSequence?: number;
+  readonly contentAuthority?: { readonly contentRevision?: number };
+};
+
+type WarmupChannel = ChannelCatalogVersion & {
   id: string;
   spaceId: string;
-  historyHeadSequence?: number;
-  lastMessageSequence?: number;
   messageCount?: number;
-  contentAuthority?: { readonly contentRevision?: number };
 };
 
 /** Highest authoritative sequence known for a Channel in the catalog. */
@@ -44,11 +47,7 @@ export function channelCatalogContentRevision(channel: {
 }
 
 /** Required history watermark tuple for `decideChannelFrame` from a catalog snapshot. */
-export function channelFrameRequiredVersion(channel: {
-  readonly historyHeadSequence?: number;
-  readonly lastMessageSequence?: number;
-  readonly contentAuthority?: { readonly contentRevision?: number };
-} | null | undefined): ChannelFrameVersion {
+export function channelFrameRequiredVersion(channel: ChannelCatalogVersion | null | undefined): ChannelFrameVersion {
   const head = channelCatalogHeadSequence(channel);
   const rev = channelCatalogContentRevision(channel);
   return {
@@ -78,11 +77,7 @@ export function channelFrameHistoryVersion(cached: {
  */
 export function isCachedHistoryStaleForChannel(
   cached: { readonly messages: readonly { sequence?: number }[]; readonly contentRevision?: number } | undefined,
-  channel: {
-    readonly historyHeadSequence?: number;
-    readonly lastMessageSequence?: number;
-    readonly contentAuthority?: { readonly contentRevision?: number };
-  } | null | undefined,
+  channel: ChannelCatalogVersion | null | undefined,
 ): boolean {
   const history = channelFrameHistoryVersion(cached);
   if (!history || !channel) return false;

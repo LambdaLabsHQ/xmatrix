@@ -288,7 +288,7 @@ async function encodeSqlMessageRow({ channelId, messageId, seq, body, metadata }
   };
 }
 
-function makeFoldMockDb(rowsByChannel) {
+function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map()) {
   const historyQueries = [];
   const batchQueries = [];
   const query = async (q) => {
@@ -333,6 +333,7 @@ function makeFoldMockDb(rowsByChannel) {
             channel_id: cid,
             content_revision: 1,
             history_head_sequence: all.at(-1)?.timeline_sequence ?? 0,
+            has_page_edits: pageEditsByChannel.get(cid),
             raw_rows: all.slice(-(perChannelLimit + 1)),
           };
         }),
@@ -588,30 +589,10 @@ test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves
   const agentRowEdited = await encodeSqlMessageRow({
     channelId: "ch-has-edits", messageId: "msg-agent-2", seq: 1, body: "Status report with memory edits",
   });
-  const query = async (q) => {
-    if (q.name === "space_placement_resolve_v1") {
-      return [{
-        space_id: "sp-1", shard_id: "shard-0", placement_epoch: 1, state: "active",
-        plan_class: "standard", fencing_token: "fence-1", target_shard_id: null, updated_at: "2026-12-14T14:00:00.000Z",
-      }];
-    }
-    if (q.name === "message_history_batch_tails_v2") {
-      return [{
-        principal_authorized: true,
-        tails: [
-          { channel_id: "ch-no-edits", content_revision: 1, history_head_sequence: 1, has_page_edits: false, raw_rows: [agentRow] },
-          { channel_id: "ch-has-edits", content_revision: 1, history_head_sequence: 1, has_page_edits: true, raw_rows: [agentRowEdited] },
-        ],
-      }];
-    }
-    return [];
-  };
-  const mockDb = {
-    cacheMode: "disabled",
-    query,
-    transaction: async (_ctx, run) => run({ query }),
-    openSession: () => ({ cacheMode: "disabled", query, transaction: async (_c, r) => r({ query }), close: async () => {} }),
-  };
+  const { database: mockDb } = makeFoldMockDb(
+    new Map([["ch-no-edits", [agentRow]], ["ch-has-edits", [agentRowEdited]]]),
+    new Map([["ch-no-edits", false], ["ch-has-edits", true]]),
+  );
 
   const batch = await postgresBatchChannelHistoryTails(env, {
     spaceId: "sp-1",

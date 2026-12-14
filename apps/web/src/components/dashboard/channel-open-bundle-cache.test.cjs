@@ -297,11 +297,12 @@ test("prewarmed pageEdits honor exact contentRevision equality and unversioned b
 
   // Seed rev=3 edits: exact equality rejects BOTH older (rev=2) AND unversioned reads!
   const editV3 = { messageId: "m1", pageId: "p1", title: "Spec v3" };
-  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+  const applyV3 = () => applyChannelOpenBundleToCaches(queryClient, "user-1", {
     channelId: "ch-1",
     spaceId: "sp-1",
     pageEdits: { spaceId: "sp-1", messageIds: ["m1"], edits: [editV3] },
   }, 3);
+  applyV3();
   queryClient.setQueryData(rev3Key, { edits: [editV3], contentRevision: 3 });
   assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 3), {
     edits: [editV3],
@@ -341,11 +342,7 @@ test("prewarmed pageEdits honor exact contentRevision equality and unversioned b
 
   // Same-version openBundle updates matching rev:3 React Query cache directly.
   queryClient.setQueryData(rev3Key, { edits: [], contentRevision: 3 });
-  applyChannelOpenBundleToCaches(queryClient, "user-1", {
-    channelId: "ch-1",
-    spaceId: "sp-1",
-    pageEdits: { spaceId: "sp-1", messageIds: ["m1"], edits: [editV3] },
-  }, 3);
+  applyV3();
   assert.deepEqual(queryClient.getQueryData(rev3Key), { edits: [editV3], contentRevision: 3 });
 });
 

@@ -7,6 +7,7 @@ import {
   HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
+  type ChannelCatalogVersion,
   type HistoryWarmupTarget,
   channelsToWarmHistory,
   isCachedHistoryStaleForChannel,
@@ -60,11 +61,7 @@ export function useChannelHistoryWarmup(input: {
   /** Records the authoritative sequence head of a warmed tail for conditional WS focus. */
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
   /** Optional monotonic high-water catalog getter so late catalog rollbacks never admit stale warmups. */
-  getCatalogChannel?: (channelId: string) => {
-    readonly historyHeadSequence?: number;
-    readonly lastMessageSequence?: number;
-    readonly contentAuthority?: { readonly contentRevision?: number };
-  } | undefined;
+  getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
 }): { warmChannels: (extra: readonly ChannelSnapshot[]) => void } {
   const {
     token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,

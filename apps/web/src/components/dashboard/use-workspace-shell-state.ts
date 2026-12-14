@@ -1186,6 +1186,28 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     realtimeChannels, selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
 
+  const invalidateSidecarsOnRevisionAdvance = useCallback((
+    channelId: string,
+    prevRevision: number | undefined,
+    contentRevision: number | null | undefined,
+  ) => {
+    if (
+      typeof contentRevision === "number"
+      && typeof prevRevision === "number"
+      && contentRevision > prevRevision
+    ) {
+      if (authenticatedUserId) {
+        invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId);
+      }
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          Array.isArray(query.queryKey)
+          && query.queryKey.includes("page-message-edits")
+          && query.queryKey.includes(channelId),
+      });
+    }
+  }, [authenticatedUserId, queryClient]);
+
   /** Replaces a Channel's window cleanly after a large disconnect gap (rebuilding contiguous position coverage). */
   const replaceChannelHistoryWindow = useCallback((
     channelId: string,
@@ -1212,24 +1234,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
       },
     );
-    if (
-      typeof contentRevision === "number"
-      && typeof prevRevision === "number"
-      && contentRevision > prevRevision
-    ) {
-      if (authenticatedUserId) {
-        invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId);
-      }
-      void queryClient.invalidateQueries({
-        predicate: (query) =>
-          Array.isArray(query.queryKey)
-          && query.queryKey.includes("page-message-edits")
-          && query.queryKey.includes(channelId),
-      });
-    }
+    invalidateSidecarsOnRevisionAdvance(channelId, prevRevision, contentRevision);
     syncChannelSummaryFromHistory(channelId, channelMessages);
     scheduleProductTailCachePersist(channelId);
-  }, [authenticatedUserId, historyBook, olderHistoryPrefetcher, queryClient, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
+  }, [historyBook, invalidateSidecarsOnRevisionAdvance, olderHistoryPrefetcher, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
 
   /** Merges a Hub page into the Channel's window; a page never shrinks it. */
   const applyChannelHistory = useCallback((
@@ -1259,22 +1267,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       contentRevision,
       historyHeadSequence,
     );
-    if (
-      typeof contentRevision === "number"
-      && typeof held?.contentRevision === "number"
-      && contentRevision > held.contentRevision
-    ) {
-      if (authenticatedUserId) {
-        invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId);
-      }
-      void queryClient.invalidateQueries({
-        predicate: (query) =>
-          Array.isArray(query.queryKey)
-          && query.queryKey.includes("page-message-edits")
-          && query.queryKey.includes(channelId),
-      });
-    }
-  }, [authenticatedUserId, commitChannelHistory, historyBook, queryClient]);
+    invalidateSidecarsOnRevisionAdvance(channelId, held?.contentRevision, contentRevision);
+  }, [commitChannelHistory, historyBook, invalidateSidecarsOnRevisionAdvance]);
 
   const routeSpaceId = useMemo(
     () => resolveSpaceRouteKey(spaces, routeInfo.spaceKey),

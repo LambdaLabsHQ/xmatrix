@@ -1373,12 +1373,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         historyHeadSequence: 1,
         contentAuthority: { protocolVersion: 1, contentRevision: 1 },
       });
-      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
-        messages: [msgV1],
-        hasMore: false,
-        historyHeadSequence: 1,
-        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
-      }, { delayMs: 30 });
+      const serveVersion = (message: typeof msgV1, delayMs: number) =>
+        fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
+          messages: [message],
+          hasMore: false,
+          historyHeadSequence: 1,
+          contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
+        }, { delayMs });
+      await serveVersion(msgV1, 30);
       const editV2 = {
         messageId: "msg-v",
         pageId,
@@ -1442,56 +1444,34 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await selectChannel(versionedId, "versioned");
       await expect(page.locator('[id="message:msg-v"]')).toContainText("Initial v1 body.");
       await conversationOpened(page);
-      await selectChannel(E2E_CHANNEL.id, "general");
-      await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
+      // The first return includes a catalog rollback. Repeat the visit with a
+      // third revision to ensure neither a prior body nor measurement leaks.
+      for (const { current, prior, revisions } of [
+        { current: msgV2, prior: msgV1, revisions: [2, 1] },
+        { current: msgV3, prior: msgV2, revisions: [3] },
+      ]) {
+        await selectChannel(E2E_CHANNEL.id, "general");
+        await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
+        await serveVersion(current, 40);
+        for (const rev of revisions) {
+          socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", rev) });
+        }
+        await waitForStableFrames(page, 2);
+        await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
 
-      // Advance rev 1 -> 2 via channel_updated, then send a stale rev=1 rollback (high-water must hold rev=2).
-      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
-        messages: [msgV2],
-        hasMore: false,
-        historyHeadSequence: 1,
-        contentAuthority: { protocolVersion: 1, contentRevision: 2 },
-      }, { delayMs: 40 });
-      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 2) });
-      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 1) });
-      await waitForStableFrames(page, 2);
-      await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
-
-      await selectChannel(versionedId, "versioned");
-      await expect(page.locator('[id="message:msg-v"]')).toContainText("Updated v2 body.");
-      await expect(page.locator('[id="message:msg-v"] .app-page-edits')).toBeVisible();
-      await conversationOpened(page);
-      await waitForStableFrames(page);
-      const rev2Frames = await page.evaluate(
-        () => (window as unknown as { verFrameLog: Array<{ text: string; hasEditCard: boolean }> }).verFrameLog,
-      );
-      expect(rev2Frames.length).toBeGreaterThan(0);
-      expect(rev2Frames.some((f) => f.text.includes("Initial v1 body."))).toBe(false);
-      expect(rev2Frames.every((f) => f.text.includes("Updated v2 body.") && f.hasEditCard)).toBe(true);
-
-      // 3. Second return: switch away, advance rev 2 -> 3, return; rev 2 must never leak.
-      await selectChannel(E2E_CHANNEL.id, "general");
-      await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
-      await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
-        messages: [msgV3],
-        hasMore: false,
-        historyHeadSequence: 1,
-        contentAuthority: { protocolVersion: 1, contentRevision: 3 },
-      }, { delayMs: 40 });
-      socket.send({ type: "channel_updated", channel: makeCh(versionedId, "versioned", 3) });
-      await waitForStableFrames(page, 2);
-      await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
-
-      await selectChannel(versionedId, "versioned");
-      await expect(page.locator('[id="message:msg-v"]')).toContainText("Updated v3 body.");
-      await conversationOpened(page);
-      await waitForStableFrames(page);
-      const rev3Frames = await page.evaluate(
-        () => (window as unknown as { verFrameLog: Array<{ text: string; hasEditCard: boolean }> }).verFrameLog,
-      );
-      expect(rev3Frames.length).toBeGreaterThan(0);
-      expect(rev3Frames.some((f) => f.text.includes("Updated v2 body."))).toBe(false);
-      expect(rev3Frames.every((f) => f.text.includes("Updated v3 body."))).toBe(true);
+        await selectChannel(versionedId, "versioned");
+        const row = page.locator('[id="message:msg-v"]');
+        await expect(row).toContainText(current.body);
+        await expect(row.locator(".app-page-edits")).toBeVisible();
+        await conversationOpened(page);
+        await waitForStableFrames(page);
+        const frames = await page.evaluate(
+          () => (window as unknown as { verFrameLog: Array<{ text: string; hasEditCard: boolean }> }).verFrameLog,
+        );
+        expect(frames.length).toBeGreaterThan(0);
+        expect(frames.some((f) => f.text.includes(prior.body))).toBe(false);
+        expect(frames.every((f) => f.text.includes(current.body) && f.hasEditCard)).toBe(true);
+      }
     });
 
     if (device === "mobile") {

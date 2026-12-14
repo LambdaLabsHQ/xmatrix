@@ -13,7 +13,7 @@ import {
   type HistoryPositionCursor,
 } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
-import { channelCatalogHeadSequence, isCachedHistoryStaleForChannel, newestSequence } from "./channel-history-warmup";
+import { type ChannelCatalogVersion, channelCatalogHeadSequence, isCachedHistoryStaleForChannel, newestSequence } from "./channel-history-warmup";
 import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
@@ -48,11 +48,7 @@ export interface ChannelHistoryReadContext {
   ) => void;
   subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
-  getCatalogChannel?: (channelId: string) => {
-    readonly historyHeadSequence?: number;
-    readonly lastMessageSequence?: number;
-    readonly contentAuthority?: { readonly contentRevision?: number };
-  } | undefined;
+  getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
   fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2]) => Promise<ChannelHistoryPage>;
