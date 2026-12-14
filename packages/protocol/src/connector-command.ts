@@ -100,7 +100,24 @@ function parseConnectorStatement(body: string, providerId?: string): { invocatio
   // context; multiline JSON/GraphQL/Markdown payloads on later lines cannot
   // quote line 1 and must not fail-close a valid command.
   const firstLineScope = newline < 0 ? body : body.slice(0, newline);
-  if (!isOperationalMentionStart(start, nonOperationalMentionRanges(firstLineScope))) return undefined;
+  const prevBreak = Math.max(
+    firstLineScope.lastIndexOf("\n", start - 1),
+    firstLineScope.lastIndexOf("\r", start - 1),
+  );
+  const lineIndent = firstLineScope.slice(prevBreak + 1, start);
+  const restOfFirstLine = firstLineScope.slice(start + 1);
+  // Fast path: when `@` sits at column 0..3 of the first non-whitespace line
+  // (plain ASCII spaces only, no tab or 4-space indented code block) and line 1
+  // has no autolink/entity trigger that could produce an unpositioned literal
+  // or fail-close the line, `start` is provably operational without invoking
+  // the full micromark/mdast parser on every folded connector-call row.
+  const provablyOperationalStart =
+    match.start === 0
+    && escape === 0
+    && lineIndent.length < 4
+    && !/[^ ]/u.test(lineIndent)
+    && !/(?:https?:\/\/|www\.|@|&#?[A-Za-z0-9]+;)/iu.test(restOfFirstLine);
+  if (!provablyOperationalStart && !isOperationalMentionStart(start, nonOperationalMentionRanges(firstLineScope))) return undefined;
   const { provider, action, target, text: argumentsText } = match.arguments;
   // Past the `@`, a match offset reads `escape` characters later in the body.
   const at = (offset: number) => lineStart + (offset > match.start ? offset + escape : offset);

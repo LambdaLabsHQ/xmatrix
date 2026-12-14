@@ -1,5 +1,7 @@
 "use client";
 
+import { pageReferenceSnapshot } from "./page-reference-snapshot";
+import { usePageReferenceSummary } from "./use-page-reference-summary";
 import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
   createContext,
@@ -277,10 +279,14 @@ export function MemoryLiveBlockWindow({
     }
   }, []);
 
-  const pageQuery = useQuery<PageDocument>({
-    ...currentPageDocumentQuery(identity, spaceId, pageId),
+  const summary = usePageReferenceSummary(user?.id, spaceId, pageId);
+  const pageQuery = useQuery<PageDocument, Error, PageDocument | undefined>({
+    ...currentPageDocumentQuery(identity, spaceId, pageId, token),
     enabled: Boolean(spaceId && pageId && token && !placedBlock),
-    staleTime: 15_000,
+    // A recently cached body can predate the opening bundle. Keep the shared
+    // document intact for its other readers, but do not measure that old text.
+    staleTime: (query) => pageReferenceSnapshot(query.state.data, summary).document ? 15_000 : 0,
+    select: (doc) => pageReferenceSnapshot(doc, summary).document,
     retry: false,
     refetchInterval: (query) => {
       const doc = query.state.data;
@@ -291,7 +297,6 @@ export function MemoryLiveBlockWindow({
           : (activity ?? "linked");
       return shouldAwaitRevisionSummary(doc, expectedActivity) ? 6_000 : false;
     },
-    queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((result) => result.page),
   });
 
   const headRevision = pageQuery.data?.headRevision ?? null;
@@ -399,7 +404,7 @@ export function MemoryLiveBlockWindow({
     }
   }, [editing, optimisticBody, slice]);
 
-  const loadingPage = !placedBlock && pageQuery.isLoading && !pageQuery.data;
+  const loadingPage = !placedBlock && pageQuery.isFetching && !pageQuery.data;
   const hasScopedSlice = Boolean(placedBlock || slice);
   const sliceMode = memoryTransclusionSliceMode({
     depth,
