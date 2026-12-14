@@ -6,17 +6,22 @@ import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
 
-// The public origin is a build setting shared by the transport and query keys.
-const hubOrigin = (() => {
+function parseHubOrigin(configured: string): string {
   try {
-    return new URL(normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL)).origin;
+    return new URL(normalizeHubUrl(configured)).origin;
   } catch {
     return "xmatrix-hub";
   }
-})();
+}
+
+// Parse the browser build's fixed origin once. A server rendering a shell
+// with a different runtime setting must use that request's configuration.
+const buildUrl = process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL;
+const buildOrigin = parseHubOrigin(buildUrl);
 
 export function xmatrixHubOrigin(): string {
-  return hubOrigin;
+  const current = process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL;
+  return current === buildUrl ? buildOrigin : parseHubOrigin(current);
 }
 
 /** Only an admitted app or its packaged extension can use bearer transport. */
