@@ -531,3 +531,126 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   assert.equal(sentry.state.captured.length, 4);
   assert.equal(sentry.state.captured[3].error.code, "shell_navigation_failed");
 });
+
+test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide aborts, and network drops while keeping live-build defects (XMATRIX-WEB-1M)", async () => {
+  const buildEvent = (captured) => ({
+    event_id: "11223344556677889900aabbccddeeff",
+    platform: "javascript",
+    level: "error",
+    tags: { component: "web", ...captured.hint.captureContext.tags },
+    extra: { ...captured.hint.captureContext.extra },
+    exception: { values: [{ type: captured.error.name, value: "should-be-replaced-by-code" }] },
+  });
+
+  // 1. Stale build drops /_next/static/ chunk/css errors and caches stale confirmation; non-static script still reports.
+  {
+    const target = createFakeEventTarget();
+    const sentry = createFakeSentry();
+    let checkCalls = 0;
+    const reporting = createBrowserErrorReporting({
+      dsn: "https://key@o1.ingest.us.sentry.io/2",
+      release: () => "xmatrix-v5.1.7-beta.18",
+      buildId: () => "old-build-id",
+      checkLiveBuild: async () => {
+        checkCalls += 1;
+        return { status: "stale" };
+      },
+      isSignedInRoute: () => true,
+      isEnabled: () => true,
+      maySendNow: async () => true,
+      origin: () => "https://beta.xmatrix.page",
+      isOnline: () => true,
+      target,
+      scheduleIdle: () => {},
+      loadSentry: async () => sentry.module,
+    });
+    reporting.init();
+    await reporting.ensureBrowserSentry();
+
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/old-1234.js" } }, true);
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/_next/static/css/old-5678.css" } }, true);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/unversioned.js" } }, true);
+    assert.equal(sentry.state.captured.length, 3);
+
+    const droppedScript = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[0]),
+      { originalException: sentry.state.captured[0].error },
+    );
+    const droppedCss = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[1]),
+      { originalException: sentry.state.captured[1].error },
+    );
+    const keptOther = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[2]),
+      { originalException: sentry.state.captured[2].error },
+    );
+    assert.equal(droppedScript, null);
+    assert.equal(droppedCss, null);
+    assert.equal(checkCalls, 1, "confirmed stale build is memoized for the tab");
+    assert.ok(keptOther);
+    assert.equal(keptOther.extra.buildCheck, "stale");
+    assert.equal(keptOther.extra.script, "https://beta.xmatrix.page/unversioned.js");
+  }
+
+  // 2. Live build keeps /_next/static/ resource errors with buildCheck=current; HTTP 5xx attaches buildCheckStatus; network drop drops.
+  {
+    const target = createFakeEventTarget();
+    const sentry = createFakeSentry();
+    let clock = 200_000;
+    let nextResult = { status: "current" };
+    const reporting = createBrowserErrorReporting({
+      dsn: "https://key@o1.ingest.us.sentry.io/2",
+      buildId: () => "live-build-id",
+      checkLiveBuild: async () => nextResult,
+      isSignedInRoute: () => true,
+      isEnabled: () => true,
+      maySendNow: async () => true,
+      now: () => clock,
+      origin: () => "https://beta.xmatrix.page",
+      isOnline: () => true,
+      target,
+      scheduleIdle: () => {},
+      loadSentry: async () => sentry.module,
+    });
+    reporting.init();
+    await reporting.ensureBrowserSentry();
+
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-1.js" } }, true);
+    const keptCurrent = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[0]),
+      { originalException: sentry.state.captured[0].error },
+    );
+    assert.ok(keptCurrent);
+    assert.equal(keptCurrent.extra.buildCheck, "current");
+    assert.equal(keptCurrent.extra.script, "https://beta.xmatrix.page/_next/static/chunks/live-1.js");
+
+    clock += 15_000;
+    nextResult = { status: "http_error", httpStatus: 503 };
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-2.js" } }, true);
+    const keptHttpError = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[1]),
+      { originalException: sentry.state.captured[1].error },
+    );
+    assert.ok(keptHttpError);
+    assert.equal(keptHttpError.extra.buildCheck, "http_error");
+    assert.equal(keptHttpError.extra.buildCheckStatus, 503);
+
+    clock += 15_000;
+    nextResult = { status: "network_error" };
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-3.js" } }, true);
+    const droppedNetwork = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[2]),
+      { originalException: sentry.state.captured[2].error },
+    );
+    assert.equal(droppedNetwork, null);
+
+    // pagehide suppresses unload-aborted loads; pageshow re-enables (bfcache).
+    target.emit("pagehide", {}, false);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/unloading.js" } }, true);
+    assert.equal(sentry.state.captured.length, 3, "resource error during pagehide is ignored");
+
+    target.emit("pageshow", {}, false);
+    target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/after-pageshow.js" } }, true);
+    assert.equal(sentry.state.captured.length, 4, "pageshow restores resource error capture");
+  }
+});
