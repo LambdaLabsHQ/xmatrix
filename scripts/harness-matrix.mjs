@@ -664,7 +664,7 @@ export function renderMatrixMarkdown(shardReports) {
     lines.push("| --- | --- | --- | --- | ---: |");
     for (const sc of scenarios) {
       const icon = sc.status === "pass" ? "✅" : sc.status === "skip" ? "⏭️" : "❌";
-      const summary = String(sc.summary || "").replace(/\|/gu, "\\|");
+      const summary = String(sc.summary || "").replace(/[\\|]/gu, "\\$&").replace(/\r?\n/gu, " ");
       lines.push(`| \`${sc.scenario}\` | ${sc.os} | ${icon} | ${summary} | ${Math.round((sc.durationMs || 0) / 1000)}s |`);
     }
   }

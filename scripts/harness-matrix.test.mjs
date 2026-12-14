@@ -93,3 +93,22 @@ test("renderMatrixMarkdown aggregates pass/fail/skip counts and failure details"
   assert.match(md, /opencode-stale-db/u);
   assert.match(md, /Database is not empty/u);
 });
+
+test("renderMatrixMarkdown escapes backslashes, pipes, and newlines in scenario summaries", () => {
+  const md = renderMatrixMarkdown([
+    {
+      os: "windows",
+      presets: [],
+      scenarios: [
+        {
+          scenario: "win-path",
+          os: "windows",
+          status: "fail",
+          durationMs: 1000,
+          summary: "C:\\tmp\\\nfoo\\|bar|baz",
+        },
+      ],
+    },
+  ]);
+  assert.match(md, /\| `win-path` \| windows \| ❌ \| C:\\\\tmp\\\\ foo\\\\\\\|bar\\\|baz \| 1s \|/u);
+});
