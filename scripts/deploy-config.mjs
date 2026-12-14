@@ -30,7 +30,7 @@ export const COMPONENTS = ["hub", "web", "web-beta"];
 const PROFILE_KEYS = new Set(["schemaVersion", "name", "cloudflare", "billing", "hub", "web"]);
 const CLOUDFLARE_KEYS = new Set(["accountId"]);
 const HUB_KEYS = new Set([
-  "config", "workerName", "origin", "authOrigin", "legacyOrigins", "externalDnsOrigins", "placementRegion", "workersDev", "previewUrls",
+  "config", "workerName", "origin", "clientOrigin", "authOrigin", "legacyOrigins", "externalDnsOrigins", "placementRegion", "workersDev", "previewUrls",
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
@@ -228,6 +228,15 @@ export function resolveProfile(profile, env = process.env) {
     });
   };
   const hubLegacyOrigins = legacyOrigins(profile.hub.legacyOrigins, "hub.legacyOrigins");
+  const hubClientOrigin = profile.hub.clientOrigin === undefined
+    ? hubOrigin
+    : resolveOrigin(profile.hub.clientOrigin, "hub.clientOrigin", env);
+  if (
+    hubClientOrigin.origin !== hubOrigin.origin &&
+    !hubLegacyOrigins.some((entry) => entry.origin === hubClientOrigin.origin)
+  ) {
+    fail("hub.clientOrigin must be hub.origin or listed in hub.legacyOrigins");
+  }
   const webLegacyOrigins = legacyOrigins(profile.web.legacyOrigins, "web.legacyOrigins");
   if (beta) {
     beta.legacyOrigins = legacyOrigins(betaProfile.legacyOrigins, "web.beta.legacyOrigins");
@@ -255,6 +264,7 @@ export function resolveProfile(profile, env = process.env) {
       config: profile.hub.config ?? "packages/hub/wrangler.toml",
       workerName: resolveValue(profile.hub.workerName, "hub.workerName", env),
       ...hubOrigin,
+      clientOrigin: hubClientOrigin,
       auth: hubAuthOrigin,
       legacyOrigins: hubLegacyOrigins,
       routes: customDomainRoutes([hubOrigin, hubAuthOrigin, ...hubLegacyOrigins],
@@ -391,7 +401,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     ...(downloadOrigin ? { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin.origin } : {}),
     ...(downloadPullOrigin ? { XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: downloadPullOrigin.origin } : {}),
     ...(legacy.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacy.map((entry) => entry.origin).join(",") } : {}),
-    XMATRIX_HUB_ORIGIN: resolved.hub.origin,
+    XMATRIX_HUB_ORIGIN: resolved.hub.clientOrigin.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
     ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
@@ -457,6 +467,10 @@ export async function renderComponent(component, resolved, env = process.env) {
 export function profileEnvironment(resolved, web = "web") {
   const target = webTarget(resolved, web);
   const legacyOrigins = (target.legacyOrigins ?? []).map((entry) => entry.origin);
+  const clientHubOrigin = resolved.hub.clientOrigin.origin;
+  const legacyHubOrigins = Array.from(
+    new Set([resolved.hub.origin, ...(resolved.hub.legacyOrigins ?? []).map((entry) => entry.origin)]),
+  ).filter((origin) => origin !== clientHubOrigin);
   return {
     XMATRIX_DEPLOY_PROFILE: resolved.name,
     XMATRIX_APP_ORIGIN: target.origin,
@@ -472,7 +486,8 @@ export function profileEnvironment(resolved, web = "web") {
     NEXT_PUBLIC_SHARE_SITE_URL: (resolved.web.site ?? resolved.web).origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
     NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.auth?.origin ?? resolved.hub.origin,
-    NEXT_PUBLIC_XMATRIX_HUB_URL: resolved.hub.origin,
+    NEXT_PUBLIC_XMATRIX_HUB_URL: clientHubOrigin,
+    ...(legacyHubOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_HUB_ORIGINS: legacyHubOrigins.join(",") } : {}),
   };
 }
 

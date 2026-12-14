@@ -109,13 +109,18 @@ function webBuildEnv() {
   const isBeta = /-beta(?:\.|$)/u.test(String(canonicalVersion ?? "").trim());
   const profile = JSON.parse(fs.readFileSync(path.join(rootDir, "deploy", "profiles", "production.json"), "utf8"));
   const target = isBeta && profile.web?.beta ? profile.web.beta : profile.web;
+  const clientHubOrigin = profile.hub.clientOrigin ?? profile.hub.origin;
+  const legacyHubOrigins = Array.from(
+    new Set([profile.hub.origin, ...(profile.hub.legacyOrigins ?? [])]),
+  ).filter((origin) => origin !== clientHubOrigin);
   const defaults = {
     NEXT_PUBLIC_APP_URL: target.origin,
     NEXT_PUBLIC_SITE_URL: target.siteOrigin ?? target.origin,
     NEXT_PUBLIC_SHARE_SITE_URL: profile.web.siteOrigin ?? profile.web.origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: isBeta ? "beta" : "stable",
     NEXT_PUBLIC_AUTH_BASE_URL: profile.hub.authOrigin ?? profile.hub.origin,
-    NEXT_PUBLIC_XMATRIX_HUB_URL: profile.hub.origin,
+    NEXT_PUBLIC_XMATRIX_HUB_URL: clientHubOrigin,
+    ...(legacyHubOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_HUB_ORIGINS: legacyHubOrigins.join(",") } : {}),
   };
   const env = { ...process.env };
   for (const [key, value] of Object.entries(defaults)) {

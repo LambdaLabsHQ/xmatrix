@@ -25,11 +25,27 @@ export function configuredHubOrigin(environment = process.env) {
   return parseOrigin(rawHubUrl);
 }
 
-// Uploaded profile photos stay on the API Hub when sign-in moves to a separate origin.
+// Uploaded profile photos stay on the API Hub (and any transition Hub origins)
+// when sign-in or client traffic moves to a separate origin.
 export function configuredHubImageSources(environment = process.env) {
   const primary = configuredHubOrigin(environment);
   const api = parseOrigin(environment.NEXT_PUBLIC_XMATRIX_HUB_URL || primary);
-  return api === primary ? [primary] : [primary, `${api}/api/avatars/`];
+  const sources = [primary];
+  const seen = new Set([primary]);
+  const extraOrigins = [
+    api,
+    ...(environment.NEXT_PUBLIC_LEGACY_HUB_ORIGINS || "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => parseOrigin(entry)),
+  ];
+  for (const origin of extraOrigins) {
+    if (seen.has(origin)) continue;
+    seen.add(origin);
+    sources.push(`${origin}/api/avatars/`);
+  }
+  return sources;
 }
 
 /**

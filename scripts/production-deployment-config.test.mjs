@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parse } from "smol-toml";
-import { loadProfile, renderComponent, resolveProfile } from "./deploy-config.mjs";
+import { loadProfile, profileEnvironment, renderComponent, resolveProfile } from "./deploy-config.mjs";
 
 // Deployment identity comes from the environment's secrets; these stand in for them.
 const env = {
@@ -63,8 +63,12 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
     XMATRIX_APP_ORIGIN: "https://xmatrix.page",
     XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
-    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.xmatrix.page",
   });
+  const stableEnv = profileEnvironment(production, "web");
+  assert.equal(stableEnv.XMATRIX_HUB_ORIGIN, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.xmatrix.page");
+  assert.equal(stableEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
 });
 
 test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatrix.sh mounted", async () => {
@@ -76,8 +80,11 @@ test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatr
     XMATRIX_APP_ORIGIN: "https://beta.xmatrix.page",
     XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin-beta.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://beta.xmatrix.sh",
-    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.xmatrix.page",
   });
+  const betaEnv = profileEnvironment(production, "web-beta");
+  assert.equal(betaEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.xmatrix.page");
+  assert.equal(betaEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
   assert.equal(beta.workers_dev, false);
   assert.equal(beta.preview_urls, false);
 });
