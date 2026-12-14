@@ -369,7 +369,7 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
   assert.equal(goodAvatar?.status, 200);
   assert.equal(goodAvatar.headers.get("content-type"), "image/png");
 
-  // 6. /api/xmatrix/native-session POST -> sets cookies; GET -> reads cached profile; DELETE -> revokes & clears
+  // 6. /api/xmatrix/native-session rejects cross-site/non-JSON writes; same-origin POST -> sets cookies; GET -> reads cached profile; DELETE -> revokes & clears
   const futureExp = Math.floor(Date.now() / 1000) + 3600;
   const jwt = makeJwt({ sub: "user-1", exp: futureExp });
   const authPayload = {
@@ -380,10 +380,50 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
     hubUrl: "https://hub.example",
     relayUrl: "wss://hub.example/ws",
   };
+  for (const [label, headers] of [
+    ["foreign origin", { origin: "https://evil.example", "content-type": "application/json" }],
+    ["missing origin", { "content-type": "application/json" }],
+  ]) {
+    const refused = await handleWorkerApiRequest(
+      new Request("https://xmatrix.page/api/xmatrix/native-session", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(authPayload),
+      }),
+      new URL("https://xmatrix.page/api/xmatrix/native-session"),
+      env,
+    );
+    assert.equal(refused?.status, 403, `POST native-session must reject ${label}`);
+    assert.deepEqual(refused?.headers.getSetCookie(), [], `POST native-session must not set cookies on ${label}`);
+  }
+  const wrongMediaType = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "POST",
+      headers: { origin: "https://xmatrix.page", "content-type": "text/plain" },
+      body: JSON.stringify(authPayload),
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+  );
+  assert.equal(wrongMediaType?.status, 415);
+  assert.deepEqual(wrongMediaType?.headers.getSetCookie(), []);
+
+  const badUrlSession = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "POST",
+      headers: { origin: "https://xmatrix.page", "content-type": "application/json" },
+      body: JSON.stringify({ ...authPayload, hubUrl: "javascript:alert(1)" }),
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+  );
+  assert.equal(badUrlSession?.status, 400);
+  assert.deepEqual(badUrlSession?.headers.getSetCookie(), []);
+
   const postSession = await handleWorkerApiRequest(
     new Request("https://xmatrix.page/api/xmatrix/native-session", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "https://xmatrix.page", "content-type": "application/json" },
       body: JSON.stringify(authPayload),
     }),
     new URL("https://xmatrix.page/api/xmatrix/native-session"),
@@ -392,6 +432,45 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
   assert.equal(postSession?.status, 200);
   assert.equal((await postSession.json()).session.token, jwt);
   assert.ok(postSession.headers.getSetCookie().some((c) => c.startsWith(`${NATIVE_REFRESH_COOKIE}=`)));
+
+  const refusedDelete = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "DELETE",
+      headers: {
+        origin: "https://evil.example",
+        cookie: `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+      },
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+    {},
+    { fetch: async () => assert.fail("cross-site DELETE must not reach Hub") },
+  );
+  assert.equal(refusedDelete?.status, 403);
+  assert.deepEqual(refusedDelete?.headers.getSetCookie(), []);
+
+  let revokedToken = null;
+  const okDelete = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "DELETE",
+      headers: {
+        origin: "https://xmatrix.page",
+        cookie: `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+      },
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+    {},
+    {
+      fetch: async (_target, init) => {
+        revokedToken = JSON.parse(init.body).refreshToken;
+        return Response.json({ ok: true });
+      },
+    },
+  );
+  assert.equal(okDelete?.status, 200);
+  assert.equal(revokedToken, "refresh-1");
+  assert.ok(okDelete.headers.getSetCookie().some((c) => c.startsWith(`${NATIVE_REFRESH_COOKIE}=;`) && /max-age=0/iu.test(c)));
 
   const profileVal = encodeNativeSessionProfile({
     user: authPayload.user,
