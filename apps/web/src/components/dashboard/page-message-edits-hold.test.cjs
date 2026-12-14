@@ -75,48 +75,23 @@ test("fetchVersionedMessagePageEdits carries real server contentRevision and ret
   assert.equal(calls, 1);
   assert.deepEqual(fromBundle, { edits: [edit("m2")], contentRevision: 2 });
 
-  // 3. Permanently stale r1 stops after 2 attempts and surfaces contentRevision: 1 (never copies expectedRevision).
-  calls = 0;
-  const stillStale = await fetchVersionedMessagePageEdits({
-    expectedRevision: 2,
-    signal,
-    readBundled: () => undefined,
-    fetchHttp: async () => {
-      calls += 1;
-      return { edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 1 } };
-    },
-  });
-  assert.equal(calls, 2);
-  assert.deepEqual(stillStale, { edits: [], contentRevision: 1 });
+  for (const [description, response, expectedCalls, resolvedRevision] of [
+    ["still behind", { edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 1 } }, 2, 1],
+    ["unversioned", { edits: [edit("m1")] }, 1, null],
+    ["newer", { edits: [edit("m1")], contentAuthority: { protocolVersion: 1, contentRevision: 3 } }, 1, 3],
+  ]) {
+    calls = 0;
+    const result = await fetchVersionedMessagePageEdits({
+      expectedRevision: 2,
+      signal,
+      readBundled: () => undefined,
+      fetchHttp: async () => { calls += 1; return response; },
+    });
+    assert.equal(calls, expectedCalls, description);
+    assert.deepEqual(result, { edits: response.edits, contentRevision: resolvedRevision }, description);
+  }
 
-  // 4. Missing contentAuthority surfaces null (never fakes expectedRevision), and newer r3 returns without extra retry.
-  calls = 0;
-  const unversioned = await fetchVersionedMessagePageEdits({
-    expectedRevision: 2,
-    signal,
-    readBundled: () => undefined,
-    fetchHttp: async () => {
-      calls += 1;
-      return { edits: [edit("m1")] };
-    },
-  });
-  assert.equal(calls, 1);
-  assert.deepEqual(unversioned, { edits: [edit("m1")], contentRevision: null });
-
-  calls = 0;
-  const newer = await fetchVersionedMessagePageEdits({
-    expectedRevision: 2,
-    signal,
-    readBundled: () => undefined,
-    fetchHttp: async () => {
-      calls += 1;
-      return { edits: [edit("m1")], contentAuthority: { protocolVersion: 1, contentRevision: 3 } };
-    },
-  });
-  assert.equal(calls, 1);
-  assert.deepEqual(newer, { edits: [edit("m1")], contentRevision: 3 });
-
-  // 5. Network failure propagates on attempt 1 without retrying.
+  // Network failure propagates on attempt 1 without retrying.
   calls = 0;
   await assert.rejects(
     fetchVersionedMessagePageEdits({
@@ -131,4 +106,17 @@ test("fetchVersionedMessagePageEdits carries real server contentRevision and ret
     /boom/u,
   );
   assert.equal(calls, 1);
+});
+
+test("opening recovery only refreshes the lagging source and leaves the published screen alone", () => {
+  const { openingFrameRepair } = require("./use-opening-frame-recovery.ts");
+  const edits = { requiredRevision: 2, revision: 1, covered: true };
+  assert.equal(openingFrameRepair("refresh", edits, false), "edits");
+  assert.equal(openingFrameRepair("refresh", { ...edits, revision: null }, false), "edits");
+  assert.equal(openingFrameRepair("refresh", { ...edits, revision: 3 }, false), "history");
+  assert.equal(openingFrameRepair("refresh", { ...edits, revision: 2 }, false), "history");
+  assert.equal(openingFrameRepair("wait", edits, false), null);
+  assert.equal(openingFrameRepair("wait", edits, true), "edits");
+  assert.equal(openingFrameRepair("keep", edits, true), null);
+  assert.equal(openingFrameRepair("publish", edits, false), null);
 });

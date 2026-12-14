@@ -125,6 +125,7 @@ import { collectOpenRedexes,resolveDocumentOpeningAnchor } from "./live-redex-in
 import {
 EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeleton,TimelineHeightProbe
 } from "./message-row-chrome";
+import { useOpeningFrameRecovery } from "./use-opening-frame-recovery";
 import { useMessagePageEdits } from "./page-edit-cards";
 import { FlowActiveMemoryCursorWindows,FlowTimelineMemoryHeader,useTimelineMemoryEmbeds } from "./flow-linked-memory";
 import type { FlowLinkedMemoryCandidate } from "./flow-linked-memory-model";
@@ -433,6 +434,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   loading: boolean;
   openingFrameVersion?: {
     readonly visitId: number;
+    readonly refreshHistory: () => Promise<void>;
     readonly required: ChannelFrameVersion;
     readonly history: ChannelFrameVersion | null;
   };
@@ -576,7 +578,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAgentScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
   }, [channel?.id, timeline, visibleAgentIds]);
-  const { pageEditsByMessage, loadingPageEdits, pageEditsDependency } = useMessagePageEdits(
+  const { pageEditsByMessage, loadingPageEdits, pageEditsDependency, pageEditsFailed, refetchPageEdits } = useMessagePageEdits(
     channel?.id ?? null,
     token,
     effectiveAgentScopeIds,
@@ -1609,6 +1611,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingOpeningViewportCheck && !awaitingCapTailSpacer,
     layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
     alreadyRevealed: openingAlreadyRevealed,
+  });
+  const retryOpening = useOpeningFrameRecovery({
+    visit: openingVisitKey,
+    active: opening && !openingAlreadyRevealed && !inPageMargin,
+    decision: openingFrameDecision,
+    dependency: pageEditsDependency,
+    failed: pageEditsFailed,
+    refetchEdits: refetchPageEdits,
+    refreshHistory: openingFrameVersion?.refreshHistory,
   });
   const holdOpeningList =
     holdingForViewportFill
@@ -4431,11 +4442,18 @@ export const MessageTimeline = memo(function MessageTimeline({
               </div>
               {!draftChannelMode && !hasSuppressedTailBlock && (holdOpeningList || (hasTimelineContent && !timelineScrollRoot)) && (
                 <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
-                  <MessageTimelineSkeleton
-                    messageCount={catalogChannel?.messageCount}
-                    compactLayout={compactLayout}
-                    reserveDesktopTail={showDesktopTailTrigger}
-                  />
+                  {retryOpening ? (
+                    <div role="alert" className="pointer-events-auto flex h-full items-center justify-center gap-3 p-4 text-sm">
+                      <span>Couldn’t load the latest conversation.</span>
+                      <button type="button" className="font-medium underline" onClick={retryOpening}>Retry</button>
+                    </div>
+                  ) : (
+                    <MessageTimelineSkeleton
+                      messageCount={catalogChannel?.messageCount}
+                      compactLayout={compactLayout}
+                      reserveDesktopTail={showDesktopTailTrigger}
+                    />
+                  )}
                 </div>
               )}
               {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (

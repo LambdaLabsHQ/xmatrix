@@ -1385,18 +1385,15 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
       const freshMsg = { ...foldHistoryMessage("fresh-1", 1, `Prewarmed ref \`page:${chipPageId}\``), channelId: freshId };
       const msgV1 = { ...foldHistoryMessage("msg-v", 1, "Initial v1 body."), channelId: versionedId, entityVersion: 1 };
-      const msgV2 = {
+      const editedMessage = (version: number) => ({
         ...msgV1,
-        body: "Updated v2 body.",
-        entityVersion: 2,
-        editedAt: new Date(baseTime + 10_000).toISOString(),
-      };
-      const msgV3 = {
-        ...msgV1,
-        body: "Updated v3 body.",
-        entityVersion: 3,
-        editedAt: new Date(baseTime + 20_000).toISOString(),
-      };
+        body: `Updated v${version} body.`,
+        entityVersion: version,
+        editedAt: new Date(baseTime + (version - 1) * 10_000).toISOString(),
+      });
+      const msgV2 = editedMessage(2);
+      const msgV3 = editedMessage(3);
+      const msgV4 = editedMessage(4);
 
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
@@ -1460,28 +1457,29 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           historyHeadSequence: 1,
           contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
         }, { delayMs });
-        if (message.entityVersion === 2) {
-          // Exercise out-of-order stale HTTP page-edits response: attempt 1 trails at r1 (empty),
-          // attempt 2 delivers matching r2 edits. Frame 0 must hold until r2 arrives.
-          await fixtureRule(page, {
-            id: "ver-edits-b",
-            pattern: `**/api/xmatrix/channels/${versionedId}/page-edits/query`,
-            method: "POST",
-            responder: {
-              kind: "sequence",
-              delayMs: 40,
-              responses: [
-                { json: { edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
-                { json: { edits: [editV2], contentAuthority: { protocolVersion: 1, contentRevision: 2 } } },
-              ],
-            },
-          });
-        } else {
-          await fixtureJson(page, "ver-edits-b", `**/api/xmatrix/channels/${versionedId}/page-edits/query`, {
-            edits: message.entityVersion > 1 ? [editV2] : [],
-            contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
-          }, { delayMs: 60, method: "POST" });
-        }
+        // r2 catches up on a second read. r3 needs frame recovery after
+        // both reads lag. r4 supplies no version until an explicit retry.
+        const revision = message.entityVersion;
+        const misses = revision === 1 ? 0 : revision === 2 ? 1 : 2;
+        const stale = revision === 4 ? { edits: [] } : {
+          edits: [], contentAuthority: { protocolVersion: 1, contentRevision: revision - 1 },
+        };
+        await fixtureRule(page, {
+          id: `ver-edits-${revision}`,
+          pattern: `**/api/xmatrix/channels/${versionedId}/page-edits/query`,
+          method: "POST",
+          responder: {
+            kind: "sequence",
+            delayMs: 40,
+            responses: [
+              ...Array.from({ length: misses }, () => ({ json: stale })),
+              { json: {
+                edits: revision > 1 ? [editV2] : [],
+                contentAuthority: { protocolVersion: 1, contentRevision: revision },
+              } },
+            ],
+          },
+        });
       };
       await serveVersion(msgV1, 30);
       await fixtureJson(page, "ver-page-rev1", new RegExp(`/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}\\?.*revision=1`, "u"), {
@@ -1540,11 +1538,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await selectChannel(versionedId, "versioned");
       await expect(page.locator('[id="message:msg-v"]')).toContainText("Initial v1 body.");
       await conversationOpened(page);
-      // The first return includes a catalog rollback. Repeat the visit with a
-      // third revision to ensure neither a prior body nor measurement leaks.
+      // The first return includes a catalog rollback. Later visits must not
+      // inherit a previous visit's measurement or automatic recovery budget.
       for (const { current, prior, revisions } of [
         { current: msgV2, prior: msgV1, revisions: [2, 1] },
         { current: msgV3, prior: msgV2, revisions: [3] },
+        { current: msgV4, prior: msgV3, revisions: [4] },
       ]) {
         await selectChannel(E2E_CHANNEL.id, "general");
         await expect(page.locator('[id="message:gen-1"]')).toBeVisible();
@@ -1556,6 +1555,15 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await page.evaluate(() => { (window as unknown as { verFrameLog: unknown[] }).verFrameLog.length = 0; });
 
         await selectChannel(versionedId, "versioned");
+        const editRequestId = `ver-edits-${current.entityVersion}`;
+        if (current.entityVersion === 4) {
+          const retry = page.getByRole("alert").getByRole("button", { name: "Retry" });
+          await expect(retry).toBeVisible();
+          await waitForStableFrames(page);
+          expect(await fixtureRequests(page, editRequestId)).toHaveLength(2);
+          expect(await page.evaluate(() => (window as unknown as { verFrameLog: unknown[] }).verFrameLog)).toHaveLength(0);
+          await retry.click();
+        }
         const row = page.locator('[id="message:msg-v"]');
         await expect(row).toContainText(current.body);
         await expect(row.locator(".app-page-edits")).toBeVisible();
@@ -1567,9 +1575,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(frames.length).toBeGreaterThan(0);
         expect(frames.some((f) => f.text.includes(prior.body))).toBe(false);
         expect(frames.every((f) => f.text.includes(current.body) && f.hasEditCard)).toBe(true);
-        if (current.entityVersion === 2) {
-          expect((await fixtureRequests(page, "ver-edits-b")).length).toBe(2);
-        }
+        expect(await fixtureRequests(page, editRequestId)).toHaveLength(current.entityVersion === 2 ? 2 : 3);
       }
     });
 

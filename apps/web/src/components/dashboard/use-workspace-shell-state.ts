@@ -900,12 +900,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   } = useDesktopSidebarLayout();
 
   const openChannelRevalidation = useMemo(() => {
-    const listeners = new Set<(channelId: string) => void>();
+    type Listener = (channelId: string) => Promise<void> | void;
+    const listeners = new Set<Listener>();
     return {
-      request(channelId: string) {
-        for (const listener of listeners) listener(channelId);
+      async request(channelId: string) {
+        await Promise.all(Array.from(listeners, (listener) => listener(channelId)));
       },
-      subscribe(listener: (channelId: string) => void) {
+      subscribe(listener: Listener) {
         listeners.add(listener);
         return () => { listeners.delete(listener); };
       },
@@ -985,7 +986,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         }
       }
     }
-    openChannelRevalidation.request(channelId);
+    void openChannelRevalidation.request(channelId);
     // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
     // cache hook below (same stable closure pattern as `clearChannelHistory`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2012,11 +2013,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (!selectedChannelId || mobileListFixture) return undefined;
     return {
       visitId: currentVisitId,
+      refreshHistory: () => openChannelRevalidation.request(selectedChannelId),
       required: { headSequence: requiredHeadSequence, contentRevision: requiredContentRevision },
       history: historyRenderAuthorized ? channelFrameHistoryVersion(selectedHistoryWindow) : null,
     };
   }, [
     currentVisitId,
+    openChannelRevalidation,
     historyRenderAuthorized,
     mobileListFixture,
     requiredContentRevision,

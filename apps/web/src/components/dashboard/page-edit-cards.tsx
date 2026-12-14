@@ -80,29 +80,31 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     }),
   });
   const pageEditsByMessage = useMemo(() => {
-    if (!query.data?.edits?.length) return NO_EDITS;
+    if (!query.data?.edits?.length || (expectedRevision !== undefined
+      && query.data.contentRevision !== expectedRevision)) return NO_EDITS;
     const byMessage = new Map<string, PageMessageEdit[]>();
     for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
-  }, [query.data]);
+  }, [expectedRevision, query.data]);
   const pageEditsDependency: ChannelFrameDependency = useMemo(() => {
     if (!channelId || !token || messageIds.length === 0) {
       return { requiredRevision: null, revision: null, covered: true };
     }
-    const covered = !query.isLoading && !query.isPlaceholderData && (query.data !== undefined || query.isError);
+    // A failed read does not prove that the required version has no cards.
+    const covered = !query.isPlaceholderData && query.data !== undefined;
     const requiredRevision = expectedRevision ?? null;
-    // Pass the actual revision carried by the resolved data (never copy `requiredRevision`)
-    // so `decideChannelFrame` can detect and reject any revision mismatch.
-    const resolvedRevision = query.isError
-      ? requiredRevision
-      : (query.data?.contentRevision ?? null);
+    const resolvedRevision = query.data?.contentRevision ?? null;
     return {
       requiredRevision,
       revision: covered ? resolvedRevision : null,
       covered,
     };
-  }, [channelId, expectedRevision, messageIds.length, query.data, query.isError, query.isLoading, query.isPlaceholderData, token]);
-  return { pageEditsByMessage, loadingPageEdits: query.isLoading, pageEditsDependency };
+  }, [channelId, expectedRevision, messageIds.length, query.data, query.isPlaceholderData, token]);
+  return {
+    pageEditsByMessage, loadingPageEdits: query.isLoading, pageEditsDependency,
+    pageEditsFailed: query.isError && !query.data,
+    refetchPageEdits: query.refetch,
+  };
 }
 
 /** The revisions an edit holds as runs that each follow on from the last: one diff per run. */

@@ -46,7 +46,7 @@ export interface ChannelHistoryReadContext {
     contentRevision: number | null,
     historyHeadSequence?: number,
   ) => void;
-  subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
+  subscribeAuthoritativeRefresh?: (listener: (channelId: string) => Promise<void> | void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
@@ -395,7 +395,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       if (targetChannelId !== channelId || selectedChannelIdRef.current !== channelId) return;
       windowRead.abort();
       windowRead = new AbortController();
-      void readLatestHistory(true, true);
+      return readLatestHistory(true, true);
     });
     const interval = window.setInterval(() => {
       const allowPoll = resolveIosThermalPolicy({
