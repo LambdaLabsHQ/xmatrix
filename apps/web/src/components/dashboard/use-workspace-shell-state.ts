@@ -342,7 +342,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         signal,
       });
       if (page.openBundle) {
-        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
+        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
       }
       const spaceId = page.openBundle?.spaceId
         ?? realtimeChannels.get(channelId)?.spaceId
@@ -443,7 +443,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           signal,
         });
         if (page.openBundle && authenticatedUserId) {
-          applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
+          applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
         }
         const spaceId = page.openBundle?.spaceId ?? channelSnapshot?.spaceId ?? routeSpaceIdRef.current;
         await hydrateMissingWindowLayoutDeps({

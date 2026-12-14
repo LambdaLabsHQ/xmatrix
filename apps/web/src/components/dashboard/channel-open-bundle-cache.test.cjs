@@ -73,6 +73,7 @@ test("applyChannelOpenBundleToCaches hydrates sidecar caches and serves covered 
 
   assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"]), {
     edits: [{ messageId: "m1", pageId: "p1", title: "Spec" }],
+    contentRevision: null,
   });
   assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1", "m3"]), undefined);
 
@@ -276,9 +277,10 @@ test("the opening read budget starts at the tail while a prepend still waits for
   ]);
 });
 
-test("prewarmed pageEdits honor contentRevision and purgeStaleChannelPageEdits clears both sidecar and React Query caches", () => {
+test("prewarmed pageEdits honor exact contentRevision equality and unversioned bundles never overwrite confirmed revisions", () => {
   const queryClient = new QueryClient();
-  const pageEditsQueryKey = xmatrixQueryKeys.domain({ userId: "user-1" }, "page-message-edits", ["ch-1", "m1"]);
+  const rev1Key = xmatrixQueryKeys.domain({ userId: "user-1" }, "page-message-edits", ["ch-1", "rev:1", "m1"]);
+  const rev3Key = xmatrixQueryKeys.domain({ userId: "user-1" }, "page-message-edits", ["ch-1", "rev:3", "m1"]);
 
   // Prewarm at contentRevision=1 with empty pageEdits; also simulate prior visit caching empty edits in React Query.
   seedBundledPageEdits(queryClient, "user-1", "ch-1", {
@@ -286,47 +288,65 @@ test("prewarmed pageEdits honor contentRevision and purgeStaleChannelPageEdits c
     messageIds: ["m1"],
     edits: [],
   }, Date.now(), 1);
-  queryClient.setQueryData(pageEditsQueryKey, { edits: [] });
+  queryClient.setQueryData(rev1Key, { edits: [], contentRevision: 1 });
 
-  // Same revision hits immediately (0 RTT).
-  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 1), { edits: [] });
+  // Same revision hits immediately (0 RTT) carrying actual contentRevision.
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 1), { edits: [], contentRevision: 1 });
   // Newer revision rejects stale rev=1 prewarmed empty edits.
   assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), undefined);
+
+  // Seed rev=3 edits: exact equality rejects BOTH older (rev=2) AND unversioned reads!
+  const editV3 = { messageId: "m1", pageId: "p1", title: "Spec v3" };
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    pageEdits: { spaceId: "sp-1", messageIds: ["m1"], edits: [editV3] },
+  }, 3);
+  queryClient.setQueryData(rev3Key, { edits: [editV3], contentRevision: 3 });
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 3), {
+    edits: [editV3],
+    contentRevision: 3,
+  });
+  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), undefined);
+  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"]), undefined);
+
+  // An unversioned empty openBundle MUST NOT clear cached rev:3 sidecar or rev:3 React Query data!
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    pageEdits: { spaceId: "sp-1", messageIds: ["m1"], edits: [] },
+  });
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 3), {
+    edits: [editV3],
+    contentRevision: 3,
+  });
+  assert.deepEqual(queryClient.getQueryData(rev3Key), { edits: [editV3], contentRevision: 3 });
 
   // Older prewarm cannot overwrite a newer prewarm revision.
   seedBundledPageEdits(queryClient, "user-1", "ch-1", {
     spaceId: "sp-1",
     messageIds: ["m1"],
-    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v2" }],
-  }, Date.now(), 2);
-  seedBundledPageEdits(queryClient, "user-1", "ch-1", {
-    spaceId: "sp-1",
-    messageIds: ["m1"],
     edits: [],
   }, Date.now(), 1);
-  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), {
-    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v2" }],
+  assert.deepEqual(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 3), {
+    edits: [editV3],
+    contentRevision: 3,
   });
 
-  // Purging clears BOTH bundled sidecar AND page-message-edits React Query cache.
+  // Purging clears BOTH bundled sidecar AND all page-message-edits React Query caches.
   purgeStaleChannelPageEdits(queryClient, "user-1", "ch-1");
-  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 2), undefined);
-  assert.equal(queryClient.getQueryData(pageEditsQueryKey), undefined);
+  assert.equal(readBundledPageEdits(queryClient, "user-1", "ch-1", ["m1"], 3), undefined);
+  assert.equal(queryClient.getQueryData(rev1Key), undefined);
+  assert.equal(queryClient.getQueryData(rev3Key), undefined);
 
-  // Fresh openBundle syncs directly into existing page-message-edits queries as well.
-  queryClient.setQueryData(pageEditsQueryKey, { edits: [] });
+  // Same-version openBundle updates matching rev:3 React Query cache directly.
+  queryClient.setQueryData(rev3Key, { edits: [], contentRevision: 3 });
   applyChannelOpenBundleToCaches(queryClient, "user-1", {
     channelId: "ch-1",
     spaceId: "sp-1",
-    pageEdits: {
-      spaceId: "sp-1",
-      messageIds: ["m1"],
-      edits: [{ messageId: "m1", pageId: "p1", title: "Spec v3" }],
-    },
-  });
-  assert.deepEqual(queryClient.getQueryData(pageEditsQueryKey), {
-    edits: [{ messageId: "m1", pageId: "p1", title: "Spec v3" }],
-  });
+    pageEdits: { spaceId: "sp-1", messageIds: ["m1"], edits: [editV3] },
+  }, 3);
+  assert.deepEqual(queryClient.getQueryData(rev3Key), { edits: [editV3], contentRevision: 3 });
 });
 
 test("seedBundledPageSummaries hydrates chip summaries monotonically without regressing headRevision", () => {

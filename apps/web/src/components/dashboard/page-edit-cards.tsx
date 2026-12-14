@@ -51,24 +51,26 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
   const expectedRevision = typeof windowContentRevision === "number"
     ? windowContentRevision
     : (channelId ? latestChannelContentRevision(channelId) : undefined);
+  const revisionTag = expectedRevision !== undefined ? `rev:${expectedRevision}` : "rev:unversioned";
   const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
-  const query = useQuery<{ edits?: PageMessageEdit[] }>({
+  const query = useQuery<{ edits?: PageMessageEdit[]; contentRevision?: number | null }>({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-message-edits",
-      [channelId ?? "", `rev:${expectedRevision ?? 0}`, ...messageIds]),
+      [channelId ?? "", revisionTag, ...messageIds]),
     enabled: Boolean(channelId && token && messageIds.length),
     retry: false,
     staleTime: 60_000,
     ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : {}),
-    placeholderData: (previous) => heldPageMessageEdits(previous, messageIds),
-    queryFn: ({ signal }) => {
-      const freshRevision = typeof windowContentRevision === "number"
-        ? windowContentRevision
-        : (channelId ? latestChannelContentRevision(channelId) : undefined);
-      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, freshRevision);
+    placeholderData: (previous) => {
+      const held = heldPageMessageEdits(previous, messageIds);
+      return held ? { ...held, contentRevision: previous?.contentRevision ?? null } : undefined;
+    },
+    queryFn: async ({ signal }) => {
+      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
       if (freshBundled) return freshBundled;
-      return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
+      const result = await withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
         hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
         body: { messageIds }, token: token!, signal: attempt }));
+      return { edits: result.edits, contentRevision: expectedRevision ?? null };
     },
   });
   const pageEditsByMessage = useMemo(() => {
@@ -82,10 +84,15 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
       return { requiredRevision: null, revision: null, covered: true };
     }
     const covered = !query.isLoading && !query.isPlaceholderData && (query.data !== undefined || query.isError);
-    const rev = expectedRevision ?? null;
+    const requiredRevision = expectedRevision ?? null;
+    // Pass the actual revision carried by the resolved data (never copy `requiredRevision`)
+    // so `decideChannelFrame` can detect and reject any revision mismatch.
+    const resolvedRevision = query.isError
+      ? requiredRevision
+      : (query.data?.contentRevision ?? null);
     return {
-      requiredRevision: rev,
-      revision: covered ? rev : null,
+      requiredRevision,
+      revision: covered ? resolvedRevision : null,
       covered,
     };
   }, [channelId, expectedRevision, messageIds.length, query.data, query.isError, query.isLoading, query.isPlaceholderData, token]);

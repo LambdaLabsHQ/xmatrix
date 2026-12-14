@@ -111,6 +111,7 @@ export function applyChannelOpenBundleToCaches(
   queryClient: QueryClient,
   userId: string,
   bundle: ChannelOpenBundle | null | undefined,
+  contentRevision?: number,
 ): void {
   if (!bundle || !userId || !bundle.channelId) return;
   const { channelId, spaceId } = bundle;
@@ -269,12 +270,17 @@ export function applyChannelOpenBundleToCaches(
 
   if (bundle.pageEdits && Array.isArray(bundle.pageEdits.messageIds)) {
     const edits = Array.isArray(bundle.pageEdits.edits) ? (bundle.pageEdits.edits as PageMessageEdit[]) : [];
+    const normalizedRevision =
+      typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0
+        ? contentRevision
+        : undefined;
     seedBundledPageEdits(queryClient, userId, channelId, {
       spaceId: bundle.pageEdits.spaceId,
       messageIds: bundle.pageEdits.messageIds,
       edits,
-    }, now);
+    }, now, normalizedRevision);
     const covered = new Set(bundle.pageEdits.messageIds);
+    const targetRevTag = normalizedRevision !== undefined ? `rev:${normalizedRevision}` : "rev:unversioned";
     for (const query of queryClient.getQueryCache().findAll({
       predicate: (q) =>
         Array.isArray(q.queryKey)
@@ -282,16 +288,26 @@ export function applyChannelOpenBundleToCaches(
         && q.queryKey.includes(channelId),
     })) {
       const idx = query.queryKey.indexOf(channelId);
-      const requestedIds = idx >= 0
-        ? query.queryKey.slice(idx + 1).filter(
-          (v): v is string => typeof v === "string" && !v.startsWith("rev:"),
-        )
+      const afterChannel = idx >= 0
+        ? query.queryKey.slice(idx + 1).filter((v): v is string => typeof v === "string")
         : [];
+      const firstSegment = afterChannel[0];
+      const hasRevTag = typeof firstSegment === "string" && firstSegment.startsWith("rev:");
+      // Strict version isolation: only update queries belonging to the exact same revision
+      // (an unknown-version bundle must NEVER clear or overwrite a confirmed `rev:N` query).
+      const matchesRevision = hasRevTag
+        ? firstSegment === targetRevTag
+        : normalizedRevision === undefined;
+      if (!matchesRevision) continue;
+      const requestedIds = hasRevTag ? afterChannel.slice(1) : afterChannel;
       if (requestedIds.length > 0 && requestedIds.every((id) => covered.has(id))) {
         const requested = new Set(requestedIds);
-        queryClient.setQueryData<{ edits: PageMessageEdit[] }>(
+        queryClient.setQueryData<{ edits: PageMessageEdit[]; contentRevision: number | null }>(
           query.queryKey,
-          { edits: edits.filter((edit) => requested.has(edit.messageId)) },
+          {
+            edits: edits.filter((edit) => requested.has(edit.messageId)),
+            contentRevision: normalizedRevision ?? null,
+          },
           { updatedAt: now },
         );
       } else {
@@ -331,7 +347,11 @@ export function seedBundledPageEdits(
 ): void {
   const existing = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
-  // Never let a stale prewarm tail overwrite a newer revision's bundled page edits.
+  // An unknown-version bundle must never overwrite a confirmed versioned entry.
+  if (contentRevision === undefined && freshExisting?.contentRevision !== undefined) {
+    return;
+  }
+  // Never let an older revision overwrite a newer revision's bundled page edits.
   if (
     contentRevision !== undefined
     && freshExisting?.contentRevision !== undefined
@@ -339,15 +359,8 @@ export function seedBundledPageEdits(
   ) {
     return;
   }
-  // Only merge with existing when both belong to the same revision scope:
-  // a newer prewarm revision or a live open bundle (`contentRevision === undefined`)
-  // must replace any prior prewarmed revision rather than preserving stale empty coverage.
-  const canMergeExisting = Boolean(
-    freshExisting && (
-      (contentRevision === undefined && freshExisting.contentRevision === undefined)
-      || (contentRevision !== undefined && freshExisting.contentRevision === contentRevision)
-    ),
-  );
+  // Only merge with existing when both carry the exact same revision scope.
+  const canMergeExisting = Boolean(freshExisting && contentRevision === freshExisting.contentRevision);
   const base = canMergeExisting ? freshExisting : undefined;
   const mergedMessageIds = [...new Set([
     ...(base?.messageIds ?? []),
@@ -386,22 +399,22 @@ export function readBundledAgentLaunches(
   return cached.page;
 }
 
-/** Returns fresh bundled page edits when 100% of `messageIds` were already fetched on open/region load. */
+/** Returns fresh bundled page edits when 100% of `messageIds` match the exact requested `contentRevision`. */
 export function readBundledPageEdits(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string | null | undefined,
   messageIds: readonly string[],
   expectedContentRevision?: number,
-): { edits: PageMessageEdit[] } | undefined {
+): { edits: PageMessageEdit[]; contentRevision: number | null } | undefined {
   if (!userId || !channelId || messageIds.length === 0) return undefined;
   const cached = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   if (!cached || Date.now() - cached.receivedAt > BUNDLE_SIDECAR_TTL_MS) return undefined;
-  if (
-    cached.contentRevision !== undefined
-    && expectedContentRevision !== undefined
-    && cached.contentRevision < expectedContentRevision
-  ) {
+  // Strict revision equality: neither an older (r1) nor a newer (r3) nor an
+  // unknown-version bundle may satisfy a window requesting `expectedContentRevision` (r2).
+  if (expectedContentRevision !== undefined) {
+    if (cached.contentRevision !== expectedContentRevision) return undefined;
+  } else if (cached.contentRevision !== undefined) {
     return undefined;
   }
   const covered = new Set(cached.messageIds);
@@ -409,6 +422,7 @@ export function readBundledPageEdits(
   const requested = new Set(messageIds);
   return {
     edits: cached.edits.filter((edit) => requested.has(edit.messageId)),
+    contentRevision: cached.contentRevision ?? null,
   };
 }
 
