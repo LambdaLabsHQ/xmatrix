@@ -19,6 +19,7 @@ export type HistoryWindow = Readonly<{
   hasOlderMessages: boolean;
   cachedAt: number;
   olderPositionCursor?: HistoryPositionCursor;
+  contentRevision?: number;
 }>;
 
 export type HistoryWindowWriteOptions = {
@@ -33,6 +34,8 @@ export type HistoryWindowWriteOptions = {
    * rebuilding a fresh contiguous tail window after a large disconnect gap).
    */
   readonly resetOlderPositionCursor?: boolean;
+  /** Server content revision associated with this window write, when known. */
+  readonly contentRevision?: number;
 };
 
 export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
@@ -107,9 +110,15 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       const nextCursor = samePositionCursor(held?.olderPositionCursor, resolvedCursor)
         ? held?.olderPositionCursor
         : resolvedCursor;
+      const nextContentRevision = options?.contentRevision !== undefined
+        ? options.contentRevision
+        : options?.resetOlderPositionCursor
+          ? undefined
+          : held?.contentRevision;
       if (
         held
         && held.hasOlderMessages === older
+        && held.contentRevision === nextContentRevision
         && samePositionCursor(held.olderPositionCursor, nextCursor)
         && sameRows(held.messages, rows)
       ) {
@@ -120,6 +129,7 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         hasOlderMessages: older,
         cachedAt,
         ...(nextCursor ? { olderPositionCursor: nextCursor } : {}),
+        ...(nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {}),
       };
       windows.set(channelId, window);
       compact();
