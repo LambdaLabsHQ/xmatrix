@@ -220,13 +220,18 @@ for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
 pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
 exact file-level dependencies through workspace package entrypoints, `#imports`
-(such as `@xmatrix/core-mbt`'s `#mbt`), and verified pure re-export barrels
-(`packages/protocol/src/index.ts`, `packages/db/src/index.ts`), failing closed
-on namespace/default/dynamic imports, non-barrel modules, or PostgreSQL
-migration changes so unrelated edits do not trigger full-suite cache misses.
-Full-tier `ci.yml` jobs guard exact-SHA
-saves with `cache-hit != 'true'` and `lookup-only` probes on `test-pass-cache`
-so release trains never collide with caches already warmed for that commit.
+(such as `@xmatrix/core-mbt`'s `#mbt`), destructured `await import(...)`, and
+verified pure re-export barrels (`packages/protocol/src/index.ts`,
+`packages/db/src/index.ts`), ignores compile-time TypeScript `import().Type`
+queries and workspace `package.json` `"version"` stamps, and scopes
+`pnpm-lock.yaml` hashing per workspace importer closure — failing closed on
+namespace/default/dynamic imports, non-barrel modules, global or unresolvable
+lockfile changes, or PostgreSQL migration changes so unrelated edits do not
+trigger full-suite cache misses. Release-stamped `ci.yml` runs
+(`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped
+release checkouts never overwrite `refs/heads/main`'s pass cache, while
+unstamped full-tier `ci.yml` jobs guard exact-SHA saves with `cache-hit != 'true'`
+and `lookup-only` probes on `test-pass-cache`.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
 to a JSON runner label or array, for example `'"ubuntu-24.04"'`. These inputs
 select compute only; they do not change the tests or release authorization.

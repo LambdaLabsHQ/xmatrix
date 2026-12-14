@@ -278,19 +278,22 @@ jobs:
         uses: ./.github/actions/node-checks-caches-restore
         with:
           include-node-checks: ${{ contains(matrix.partitions, 'node-checks') }}
-          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
+          # Release trains (`inputs.ref != ''`) check out a version-stamped
+          # release commit while still running under `refs/heads/main`; skip
+          # `test-pass-cache` so stamped manifests never overwrite main's cache.
+          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
         env:
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
       - name: Save hosted Node checks caches
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success()
         uses: ./.github/actions/node-checks-caches-save
         with:
-          save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
+          save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
           turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
           turbo-matched-key: ${{ steps.node-caches.outputs.turbo-matched-key }}
           turbo-fingerprint: ${{ steps.node-caches.outputs.turbo-fingerprint }}
@@ -451,7 +454,10 @@ jobs:
           partition: ${{ matrix.partition }}
           postgres: ${{ matrix.postgres }}
           prepare-turbo: ${{ matrix.partition == 'hub-typecheck' }}
-          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
+          # Release trains (`inputs.ref != ''`) check out a version-stamped
+          # release commit while still running under `refs/heads/main`; skip
+          # `test-pass-cache` so stamped manifests never overwrite main's cache.
+          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Build isolated PostgreSQL 17 test tools
         if: steps.ledger.outputs.hit != 'true' && matrix.postgres
@@ -465,7 +471,7 @@ jobs:
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
           XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
           XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.hub-caches.outputs.pg-seed-cache-hit != 'true' && '1' || '' }}
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save hosted Hub checks caches
@@ -473,7 +479,7 @@ jobs:
         uses: ./.github/actions/hub-caches-save
         with:
           partition: ${{ matrix.partition }}
-          save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres }}
+          save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && matrix.postgres }}
           test-pass-cache-hit: ${{ steps.hub-caches.outputs.test-pass-cache-hit }}
           timing-history-cache-hit: ${{ steps.hub-caches.outputs.timing-history-cache-hit }}
           save-pg-seed: ${{ matrix.partition == 'hub-files' }}
