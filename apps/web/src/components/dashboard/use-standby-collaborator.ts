@@ -69,9 +69,10 @@ export function projectScopedStandbyState(
 }
 
 /**
- * Downgrades an expired `ready` slot to `online` consistently across BOTH the
- * active collaborator AND its entry in `candidates` so stale readiness cannot
- * linger in the picker or resurrect after a failed switch rollback.
+ * Downgrades EVERY expired `ready` entry in a snapshot to `online` across BOTH
+ * the active collaborator AND the entire `candidates` list (preserving `online`
+ * and `warming` entries) so stale readiness cannot linger in the picker or
+ * resurrect after a failed switch rollback.
  */
 export function downgradeExpiredReadySnapshot(
   collaborator: SpaceStandbyCollaborator | null,
@@ -80,18 +81,24 @@ export function downgradeExpiredReadySnapshot(
   readonly collaborator: SpaceStandbyCollaborator | null;
   readonly candidates: readonly SpaceStandbyCollaborator[];
 } {
-  if (!collaborator || collaborator.standbyState !== "ready") {
-    return { collaborator, candidates };
-  }
-  const downgraded: SpaceStandbyCollaborator = { ...collaborator, standbyState: "online" };
+  const nextCollaborator = collaborator?.standbyState === "ready"
+    ? { ...collaborator, standbyState: "online" as const }
+    : collaborator;
+  const nextCandidates = candidates.map((entry) =>
+    entry.standbyState === "ready" ? { ...entry, standbyState: "online" as const } : entry,
+  );
   return {
-    collaborator: downgraded,
-    candidates: candidates.map((entry) =>
-      standbyCollaboratorKeyEquals(entry, collaborator) && entry.standbyState === "ready"
-        ? { ...entry, standbyState: "online" }
-        : entry,
-    ),
+    collaborator: nextCollaborator,
+    candidates: nextCandidates,
   };
+}
+
+function snapshotHasReadySlot(
+  collaborator: SpaceStandbyCollaborator | null,
+  candidates: readonly SpaceStandbyCollaborator[],
+): boolean {
+  return collaborator?.standbyState === "ready"
+    || candidates.some((entry) => entry.standbyState === "ready");
 }
 
 export interface SpaceStandbyCollaboratorState extends StandbyCollaboratorFields {
@@ -192,7 +199,7 @@ export function useSpaceStandbyCollaborator(input: {
       }
       const nextCollaborator = parsed.kind === "active" ? parsed.collaborator : null;
       const nextCandidates = parsed.kind === "active" ? parsed.candidates : [];
-      const observedAt = nextCollaborator?.standbyState === "ready" ? Date.now() : null;
+      const observedAt = snapshotHasReadySlot(nextCollaborator, nextCandidates) ? Date.now() : null;
       readyObservedAtRef.current = observedAt;
       const confirmedPreferred = nextCollaborator
         ? {
@@ -359,14 +366,12 @@ export function useSpaceStandbyCollaborator(input: {
     lastRefreshKeyRef.current = refreshKey;
     if (!willFetch) return;
     if (prevKey === undefined || prevKey === refreshKey) return;
-    if (state.collaborator?.standbyState === "warming") return;
     void fetchStandby(preferredKeyRef.current, !state.collaborator, "poll");
   }, [willFetch, refreshKey, state.collaborator, fetchStandby]);
 
   const shouldRevalidateOnFocus = Boolean(
-    state.collaborator?.standbyState === "ready"
-    || state.collaborator?.standbyState === "online"
-    || (state.loaded && !state.collaborator)
+    state.collaborator !== null
+    || state.loaded
     || state.error,
   );
   const warmOnRevalidate = !state.collaborator;

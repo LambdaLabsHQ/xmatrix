@@ -88,6 +88,18 @@ test("parseStandbyCollaboratorResponse rejects empty objects and contradictory p
     parseStandbyCollaboratorResponse({ collaborator: { harness: "codex" }, candidates: [] }),
     { ok: false },
   );
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: { ...CODEX, model: 42 }, candidates: [{ ...CODEX, model: 42 }] }),
+    { ok: false },
+  );
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: { ...CODEX, machineName: {} }, candidates: [{ ...CODEX, machineName: {} }] }),
+    { ok: false },
+  );
+  assert.deepEqual(
+    parseStandbyCollaboratorResponse({ collaborator: { ...CODEX, effort: true }, candidates: [{ ...CODEX, effort: true }] }),
+    { ok: false },
+  );
 
   // Valid proven empty
   assert.deepEqual(
@@ -245,10 +257,18 @@ test("projectScopedStandbyState synchronously drops stale collaborator and downg
   assert.equal(nextDraft.collaborator, null);
   assert.equal(nextDraft.loaded, false);
 
-  const downgraded = downgradeExpiredReadySnapshot(CODEX, [CODEX, CLAUDE]);
+  const downgraded = downgradeExpiredReadySnapshot(CODEX, [CODEX, { ...CLAUDE, standbyState: "ready" }]);
   assert.equal(downgraded.collaborator?.standbyState, "online");
   assert.equal(downgraded.candidates[0]?.standbyState, "online");
-  assert.equal(downgraded.candidates[1]?.standbyState, "warming");
+  assert.equal(downgraded.candidates[1]?.standbyState, "online");
+
+  const onlineActiveWithReadyPeer = downgradeExpiredReadySnapshot(
+    { ...CODEX, standbyState: "online" },
+    [{ ...CODEX, standbyState: "online" }, { ...CLAUDE, standbyState: "ready" }, { ...CLAUDE, machineId: "m3", standbyState: "warming" }],
+  );
+  assert.equal(onlineActiveWithReadyPeer.collaborator?.standbyState, "online");
+  assert.equal(onlineActiveWithReadyPeer.candidates[1]?.standbyState, "online");
+  assert.equal(onlineActiveWithReadyPeer.candidates[2]?.standbyState, "warming");
 });
 
 test("DraftStandbyCollaboratorSection and Bar show retry state on load, catalog, or contradictory payload error", () => {

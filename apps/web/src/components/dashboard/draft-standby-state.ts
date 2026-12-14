@@ -7,6 +7,10 @@ import {
 
 const VALID_STANDBY_STATES = new Set<StandbyCollaboratorState>(["ready", "warming", "online"]);
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
 function isValidStandbyCollaborator(value: unknown): value is SpaceStandbyCollaborator {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -17,6 +21,10 @@ function isValidStandbyCollaborator(value: unknown): value is SpaceStandbyCollab
     && typeof item.agentName === "string" && item.agentName.trim().length > 0
     && typeof item.standbyState === "string" && VALID_STANDBY_STATES.has(item.standbyState as StandbyCollaboratorState)
     && typeof item.warmCapable === "boolean"
+    && isOptionalString(item.spaceId)
+    && isOptionalString(item.machineName)
+    && isOptionalString(item.model)
+    && isOptionalString(item.effort)
   );
 }
 

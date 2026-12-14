@@ -386,13 +386,95 @@ function StandbyActivePickerSlot({
   );
 }
 
+function StandbyActiveCollaborator({
+  variant,
+  view,
+  locale,
+  switching,
+  switchError,
+  className,
+  onSelectCollaborator,
+}: {
+  readonly variant: "rail" | "bar";
+  readonly view: Extract<DraftStandbyPanelState, { kind: "active" }>;
+  readonly locale: OnboardingLocale;
+  readonly switching: boolean;
+  readonly switchError: boolean;
+  readonly className?: string;
+  readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+}) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const { collaborator, canSwitch } = view;
+  const meta = statusMeta(collaborator);
+  const togglePicker = () => setPickerOpen((open) => !open);
+  const closePicker = () => setPickerOpen(false);
+  const avatar = (
+    <Face
+      of={{ kind: "agent", name: collaborator.agentName, harness: collaborator.harness }}
+      size="xs"
+      status={faceStatusForStandby(collaborator.standbyState)}
+      className="shrink-0"
+    />
+  );
+
+  if (variant === "bar") {
+    return (
+      <div data-testid="draft-standby-bar" className={cn("relative", className)}>
+        <div className="flex items-center gap-2 py-1.5 text-[12px]">
+          {avatar}
+          <span className="min-w-0 truncate font-semibold text-foreground">@{collaborator.agentName}</span>
+          <StandbyStatusPill state={collaborator.standbyState} locale={locale} />
+          {collaborator.machineName && (
+            <span className="hidden truncate text-muted-foreground sm:inline">
+              · {collaborator.machineName}
+            </span>
+          )}
+          {canSwitch && (
+            <StandbySwitchTrigger locale={locale} variant="bar" open={pickerOpen} disabled={switching} onToggle={togglePicker} />
+          )}
+        </div>
+        {switchError && <StandbySwitchErrorAlert locale={locale} className="pb-1" />}
+        <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="bar" onSelect={onSelectCollaborator} onClose={closePicker} />
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="draft-standby-collaborator">
+      <div className="px-1.5 py-1.5">
+        <div className="flex items-center gap-2">
+          {avatar}
+          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">
+            @{collaborator.agentName}
+          </span>
+          <StandbyStatusPill state={collaborator.standbyState} locale={locale} />
+        </div>
+        {meta && (
+          <p className="mt-0.5 truncate pl-7 text-[11px] text-muted-foreground" title={meta}>
+            {meta}
+          </p>
+        )}
+        <div className="mt-1 flex items-center justify-between gap-2 pl-7">
+          <span className="truncate text-[11px] text-muted-foreground">
+            {locale === "zh" ? "写下内容即自动接手" : "Replies as soon as you write"}
+          </span>
+          {canSwitch && (
+            <StandbySwitchTrigger locale={locale} variant="rail" open={pickerOpen} disabled={switching} onToggle={togglePicker} />
+          )}
+        </div>
+        {switchError && <StandbySwitchErrorAlert locale={locale} className="mt-1 pl-7" />}
+      </div>
+      <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="rail" onSelect={onSelectCollaborator} onClose={closePicker} />
+    </div>
+  );
+}
+
 /**
  * Live standby AI collaborator row + switcher rendered inside `DraftFlowDetailsDrawer`
  * right below the human author, so every new Flow opens with a real AI waiting.
  */
 export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorProps) {
   const { locale, switching, switchError = false, onSelectCollaborator, onRetry, onConnectAgent } = props;
-  const [pickerOpen, setPickerOpen] = useState(false);
   const view = resolveViewState(props);
 
   switch (view.kind) {
@@ -463,43 +545,17 @@ export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorP
         </div>
       );
 
-    case "active": {
-      const { collaborator, canSwitch } = view;
-      const meta = statusMeta(collaborator);
+    case "active":
       return (
-        <div data-testid="draft-standby-collaborator">
-          <div className="px-1.5 py-1.5">
-            <div className="flex items-center gap-2">
-              <Face
-                of={{ kind: "agent", name: collaborator.agentName, harness: collaborator.harness }}
-                size="xs"
-                status={faceStatusForStandby(collaborator.standbyState)}
-                className="shrink-0"
-              />
-              <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">
-                @{collaborator.agentName}
-              </span>
-              <StandbyStatusPill state={collaborator.standbyState} locale={locale} />
-            </div>
-            {meta && (
-              <p className="mt-0.5 truncate pl-7 text-[11px] text-muted-foreground" title={meta}>
-                {meta}
-              </p>
-            )}
-            <div className="mt-1 flex items-center justify-between gap-2 pl-7">
-              <span className="truncate text-[11px] text-muted-foreground">
-                {locale === "zh" ? "写下内容即自动接手" : "Replies as soon as you write"}
-              </span>
-              {canSwitch && (
-                <StandbySwitchTrigger locale={locale} variant="rail" open={pickerOpen} disabled={switching} onToggle={() => setPickerOpen((open) => !open)} />
-              )}
-            </div>
-            {switchError && <StandbySwitchErrorAlert locale={locale} className="mt-1 pl-7" />}
-          </div>
-          <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="rail" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
-        </div>
+        <StandbyActiveCollaborator
+          variant="rail"
+          view={view}
+          locale={locale}
+          switching={switching}
+          switchError={switchError}
+          onSelectCollaborator={onSelectCollaborator}
+        />
       );
-    }
 
     default:
       return assertNever(view);
@@ -517,7 +573,6 @@ export function DraftStandbyCollaboratorBar(
   },
 ) {
   const { locale, switching, switchError = false, onSelectCollaborator, onRetry, onConnectAgent, className } = props;
-  const [pickerOpen, setPickerOpen] = useState(false);
   const view = resolveViewState(props);
 
   switch (view.kind) {
@@ -605,33 +660,18 @@ export function DraftStandbyCollaboratorBar(
         </div>
       );
 
-    case "active": {
-      const { collaborator, canSwitch } = view;
+    case "active":
       return (
-        <div data-testid="draft-standby-bar" className={cn("relative", className)}>
-          <div className="flex items-center gap-2 py-1.5 text-[12px]">
-            <Face
-              of={{ kind: "agent", name: collaborator.agentName, harness: collaborator.harness }}
-              size="xs"
-              status={faceStatusForStandby(collaborator.standbyState)}
-              className="shrink-0"
-            />
-            <span className="min-w-0 truncate font-semibold text-foreground">@{collaborator.agentName}</span>
-            <StandbyStatusPill state={collaborator.standbyState} locale={locale} />
-            {collaborator.machineName && (
-              <span className="hidden truncate text-muted-foreground sm:inline">
-                · {collaborator.machineName}
-              </span>
-            )}
-            {canSwitch && (
-              <StandbySwitchTrigger locale={locale} variant="bar" open={pickerOpen} disabled={switching} onToggle={() => setPickerOpen((open) => !open)} />
-            )}
-          </div>
-          {switchError && <StandbySwitchErrorAlert locale={locale} className="pb-1" />}
-          <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="bar" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
-        </div>
+        <StandbyActiveCollaborator
+          variant="bar"
+          view={view}
+          locale={locale}
+          switching={switching}
+          switchError={switchError}
+          className={className}
+          onSelectCollaborator={onSelectCollaborator}
+        />
       );
-    }
 
     default:
       return assertNever(view);
