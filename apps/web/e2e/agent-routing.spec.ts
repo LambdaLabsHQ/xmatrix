@@ -76,7 +76,7 @@ async function canonicalComposer(page: import("@playwright/test").Page) {
 async function selectMacBook(page: import("@playwright/test").Page, draft: import("@playwright/test").Locator) {
   await draft.fill("@codex/mac");
   await page.getByRole("option", { name: /owner:Owner 2 · machine:MacBook/u }).click();
-  await expect(page.getByLabel("Selected Agents", { exact: true })).toContainText("owner:Owner 2 · machine:MacBook");
+  await expectDraft(draft, "@codex machine:MacBook ");
 }
 
 async function sendSelectedDraft(page: import("@playwright/test").Page, draft: import("@playwright/test").Locator) {
@@ -85,7 +85,7 @@ async function sendSelectedDraft(page: import("@playwright/test").Page, draft: i
   return (await fixtureRequestBodies(page, "routing-source"))[0];
 }
 
-test("composer sends one capability selection bound to its final message text", async ({ page }) => {
+test("composer sends canonical @harness text without an out-of-band invocationSelections envelope", async ({ page }) => {
   const { draft } = await canonicalComposer(page);
   await draft.fill("@cod");
   const candidate = page.getByRole("option").filter({ hasText: /^codex$/u });
@@ -94,12 +94,10 @@ test("composer sends one capability selection bound to its final message text", 
   await draft.fill("@codex fix this");
   const request = await sendSelectedDraft(page, draft);
   expect(request.body).toBe("@codex fix this");
-  expect(request.invocationSelections).toMatchObject({ schemaVersion: 1, sourceRevision: 1,
-    selections: [{ start: 0, end: 6, text: "@codex", target: { kind: "capability", harness: "codex" } }] });
-  expect(request.invocationSelections.sourceBodyHash).toMatch(/^[a-f0-9]{64}$/u);
+  expect(request.invocationSelections).toBeUndefined();
 });
 
-test("an edited selection is sent as written, never bound to the old pick", async ({ page }) => {
+test("an edited mention is sent as written with no stale sidecar binding", async ({ page }) => {
   const { draft } = await canonicalComposer(page);
   await selectMacBook(page, draft);
   await draft.fill("@changed task");
@@ -192,14 +190,14 @@ test.describe("what an agent is good at, in Chinese", () => {
   });
 });
 
-test("landing a declarative summon preserves an explicit machine selection without a Send button", async ({ page }) => {
-  const { draft, locations } = await canonicalComposer(page);
+test("landing a declarative summon writes explicit machine: text without an out-of-band envelope", async ({ page }) => {
+  const { draft } = await canonicalComposer(page);
   await selectMacBook(page, draft);
-  await draft.fill("@codex task");
   await draft.press("Escape");
+  await draft.type("task");
   await draft.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "routing-source")).length, { timeout: 5_000 }).toBe(1);
   const request = (await fixtureRequestBodies(page, "routing-source"))[0];
-  expect(request.body).toBe("@codex task");
-  expect(request.invocationSelections.selections[0].target).toEqual({ kind: "registration", key: locations[1].key });
+  expect(request.body).toBe("@codex machine:MacBook task");
+  expect(request.invocationSelections).toBeUndefined();
 });

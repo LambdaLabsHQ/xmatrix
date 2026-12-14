@@ -14,7 +14,7 @@ import { redo as yRedo, undo as yUndo, yCursorPluginKey, ySyncPluginKey, yUndoPl
 import { githubFileEmbeds } from "@/components/pages/page-github-file-embeds";
 import { attachTcbDomInputEnvelope, clearTokenAnchor, createTcbInputGuardPlugin, createTcbTokenPinPlugin, dispatchPinnedCompletionFromLiveAnchor, flatTextOffsetOfProseMirrorPos, pinTokenAnchor, proseMirrorPosOfFlatTextOffset, sealKernelTransaction, sealKeymapCommands } from "./tcb-editor-input-bridge";
 import { buildProgramsMap, programChips, programsKey } from "@/components/pages/page-program-chips";
-import { activeTextblockSnapshot, createMarkdownBlockComposerField, createTextblockCompletionField, planTextblockCompletionEdit, resolveTextblockSelectionMarkdownSpan } from "@/components/document/document-textblock-completion";
+import { activeTextblockSnapshot, createMarkdownBlockComposerField, createTextblockCompletionField, planTextblockCompletionEdit } from "@/components/document/document-textblock-completion";
 import { buildSharedFormattingBindings, buildSharedMarkdownPlugins, buildSharedYjsCursorPlugins, createSharedDocumentNodeViews, documentRemoteChanges, remoteChangesKey, taskPlanLivePlugin } from "@/components/document/document-editor-plugins";
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -1573,6 +1573,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         setIsEmptyDoc(nextMd.trim().length === 0);
         if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite") || transaction.getMeta("liveBlockCrdtReconcile")) {
           if (isRemoteYjsChange && !session.hasUserDocChange) landBaseline(nextMd, this);
+          updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
           setDraftText(nextMd);
           if (canPublishDraft()) {
             propsRef.current.onBodyChange?.(nextMd);
@@ -1668,11 +1669,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     onSelectionSync: () => { if (propsRef.current.completion?.enabled) syncCompletionBlock(view); },
   });
 
-  applyExternalDraftRef.current = (nextBlockText, nextCursor, baseBlockText, selectedSpan) => {
+  applyExternalDraftRef.current = (nextBlockText, nextCursor, baseBlockText) => {
     if (view.isDestroyed) return null;
     const snap = activeTextblockSnapshot(view.state);
     if (!snap) return null;
-    const planned = planTextblockCompletionEdit({ snap, nextBlockText, nextCursor, baseBlockText, selectedSpan });
+    const planned = planTextblockCompletionEdit({ snap, nextBlockText, nextCursor, baseBlockText });
     if (planned.kind !== "apply") {
       return { blockText: snap.text, fullMarkdown: editableMarkdownOf(view.state.doc), allowSlash: snap.isFirstTopLevelBlock };
     }
@@ -1687,10 +1688,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const updatedSnap = activeTextblockSnapshot(view.state);
     activeCompletionBlockRef.current = updatedSnap;
     const fullMarkdown = editableMarkdownOf(view.state.doc);
-    const selectedMdSpan = selectedSpan && planned.selectedLocalSpan
-      ? resolveTextblockSelectionMarkdownSpan(view.state.doc, fullMarkdown, snap.blockStart, planned.selectedLocalSpan, selectedSpan.text)
-      : undefined;
-    return { blockText: updatedSnap?.text ?? nextBlockText, fullMarkdown, allowSlash: updatedSnap?.isFirstTopLevelBlock ?? snap.isFirstTopLevelBlock, selectedMdSpan };
+    return { blockText: updatedSnap?.text ?? nextBlockText, fullMarkdown, allowSlash: updatedSnap?.isFirstTopLevelBlock ?? snap.isFirstTopLevelBlock };
   };
 
   applyMentionRef.current = (candidate: InlineMentionCandidate) => {

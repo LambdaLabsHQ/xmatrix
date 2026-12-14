@@ -1,5 +1,5 @@
 "use client";
-import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, parseChannelDocumentHash, type AgentInvocationSelection } from "@xmatrix/protocol";
+import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, parseChannelDocumentHash } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
@@ -765,7 +765,6 @@ export type MessageRowProps = {
       baseBody?: string;
       diffPreviousBody?: string;
       attachments?: readonly ChannelAttachment[];
-      selections?: readonly AgentInvocationSelection[];
       attachmentsOnly?: boolean;
       recoveryOpIds?: readonly string[];
     },

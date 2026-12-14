@@ -2326,7 +2326,6 @@ export const MessageRow = memo(function MessageRow({
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
-                const hasEditSelections = Boolean(meta.selections?.length);
                 const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
@@ -2346,7 +2345,6 @@ export const MessageRow = memo(function MessageRow({
                     trimmed !== (optimisticCrdtBody ?? committedDisplayBody)
                     || meta.notifyAgents === true
                     || hasEditAttachments
-                    || hasEditSelections
                     || hasRecoveryOpIds
                   )
                 ) {
@@ -2366,7 +2364,6 @@ export const MessageRow = memo(function MessageRow({
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
-                    ...(hasEditSelections ? { selections: meta.selections } : {}),
                     ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
                   if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {

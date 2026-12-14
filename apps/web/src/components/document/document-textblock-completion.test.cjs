@@ -8,7 +8,6 @@ const {
   activeTextblockSnapshot,
   isTextblockSummonLanded,
   planTextblockCompletionEdit,
-  resolveTextblockSelectionMarkdownSpan,
 } = require("./document-textblock-completion.ts");
 const { editableMarkdownOf } = require("../dashboard/live-block-editor-helpers.ts");
 const { findActiveReference, completeReference } = require("../dashboard/reference-complete.ts");
@@ -146,29 +145,6 @@ test("planTextblockCompletionEdit completes # channel references across all bloc
     planTextblockCompletionEdit({ snap: deletedSnap, nextBlockText: "@antigravity ", baseBlockText: "@antigrav" }).kind,
     "rejected",
   );
-});
-
-test("resolveTextblockSelectionMarkdownSpan maps @agent picks accurately across multi-paragraph blocks and stale prefix edits", () => {
-  const doc = pageSchema.node("doc", null, [
-    p(pageSchema.text("# 标题前的正文")),
-    p(pageSchema.text("新增前导 @antigrav")),
-  ]);
-  const pos = doc.content.size - 1;
-  let state = EditorState.create({ doc, selection: TextSelection.create(doc, pos) });
-  const snap = activeTextblockSnapshot(state);
-  const planned = planTextblockCompletionEdit({
-    snap,
-    nextBlockText: "@antigravity ",
-    baseBlockText: "@antigrav",
-    selectedSpan: { start: 0, end: 12, text: "@antigravity" },
-  });
-  assert.equal(planned.kind, "apply");
-  assert.deepEqual(planned.selectedLocalSpan, { start: 5, end: 17 });
-  state = state.apply(state.tr.insertText(planned.insert, planned.pmFrom, planned.pmTo));
-  const fullMd = editableMarkdownOf(state.doc);
-  const mdSpan = resolveTextblockSelectionMarkdownSpan(state.doc, fullMd, snap.blockStart, planned.selectedLocalSpan, "@antigravity");
-  assert.ok(mdSpan);
-  assert.equal(fullMd.slice(mdSpan.start, mdSpan.end), "@antigravity");
 });
 
 test("isTextblockSummonLanded suppresses landed summons in order while keeping newly typed duplicate summons pending", () => {

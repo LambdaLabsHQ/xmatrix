@@ -112,7 +112,6 @@ function ComposerInputSurface({
   draftKey,
   draft,
   onDraftChange,
-  onInvocationSelect,
   onReferenceSelect,
   referenceRanges,
   renderPicture,
@@ -188,7 +187,6 @@ function ComposerInputSurface({
   const completion = useComposerCompletion({
     draft,
     onDraftChange,
-    onInvocationSelect,
     onReferenceSelect,
     channel,
     space,

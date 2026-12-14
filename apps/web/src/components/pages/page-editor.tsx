@@ -16,7 +16,7 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
+  staticFace, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
@@ -261,7 +261,7 @@ export interface PageCompletion {
     harness: string,
     blockId: string,
     at: unknown,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => void;
   /** `@` picked a live Instance: it is told in its own conversation to co-write the page from where it was mentioned. */
   summonInstance: (instance: PageInstance, blockId: string, at: unknown) => void;
@@ -763,22 +763,16 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       setBlockDraftText(next);
       applyPageBlockDraft(next, nextCursor);
     },
-    onInvocationSelect: (next, selected) => {
+    onSummonSelect: (next, summon) => {
       setBlockDraftText(next);
       applyPageBlockDraft(next);
       const current = view.current;
       if (!current || current.isDestroyed || !completion) return;
       const latest = activeTextblockSnapshot(current.state);
-      const pos = latest ? Math.min(latest.blockStart + selected.start, current.state.doc.content.size) : current.state.selection.from;
+      const pos = latest ? Math.min(latest.blockStart + summon.start, current.state.doc.content.size) : current.state.selection.from;
       const blockId = pageDocBlockAt(current.state.doc, pos);
-      const harness = selected.target.kind === "registration"
-        ? selected.target.key.harness
-        : selected.target.kind === "capability"
-          ? selected.target.harness
-          : "auto";
-      completion.summonAgent(harness, blockId, sharedPosition(current.state, session.fragment, pos), {
-        mentionText: selected.text,
-        selection: selected,
+      completion.summonAgent(summon.harness, blockId, sharedPosition(current.state, session.fragment, pos), {
+        mentionText: summon.text,
       });
     },
     channel: null,

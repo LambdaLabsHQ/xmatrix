@@ -96,7 +96,6 @@ import {
   DocumentComposeContext,
   DraftChannelHeaderBar,
   DraftFlowDetailsDrawer,
-  prepareNewConversationSendSnapshot,
   resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
   type DocumentComposeActionsContextValue,
@@ -1338,7 +1337,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
   const openingSendRef = useRef<{
     clientMessageId: string;
-    snapshot: Awaited<ReturnType<typeof prepareNewConversationSendSnapshot>>;
+    snapshot: ReturnType<typeof buildNewConversationSendSnapshotSync>["snapshot"];
     body: string;
     attachments: readonly ChannelAttachment[];
   } | null>(null);
@@ -2211,7 +2210,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
     if (!trimmed && attachments.length === 0) return Promise.resolve(null);
-    const sendWithSnapshot = (snapshot: Awaited<ReturnType<typeof prepareNewConversationSendSnapshot>>) => (
+    const sendWithSnapshot = (snapshot: ReturnType<typeof buildNewConversationSendSnapshotSync>["snapshot"]) => (
       sendChannelMessage(undefined, {
         ...snapshot,
         ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
@@ -2221,27 +2220,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         ...(input.silentPending ? { silentPending: true } : {}),
       }).then((id) => id ?? null)
     );
-    const syncBuilt = buildNewConversationSendSnapshotSync({
+    const { snapshot } = buildNewConversationSendSnapshotSync({
       channelId: targetChannel.id,
       body: input.body,
       attachments,
-      selections: input.selections,
       launch: input.launch,
     });
-    // When no async selection envelope is needed, enter `sendChannelMessage`
-    // synchronously so `dismissTailDraft` and `setOutgoingMessages` batch into
-    // one React commit with zero blank gap between tail unmount and pending row.
-    if (syncBuilt.normalizedSelections.length === 0 || !(targetChannel.spaceId ?? currentSpaceId)) {
-      return sendWithSnapshot(syncBuilt.snapshot);
-    }
-    return prepareNewConversationSendSnapshot({
-      channelId: targetChannel.id,
-      spaceId: targetChannel.spaceId ?? currentSpaceId,
-      body: input.body,
-      attachments,
-      selections: input.selections,
-      launch: input.launch,
-    }).then(sendWithSnapshot);
+    return sendWithSnapshot(snapshot);
   });
   const uploadInlineDocumentImage = useStableCallback(async (
     file: File,
@@ -2776,14 +2761,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         newConversationCreatedChannelRef.current = ch;
         const held = openingSendRef.current;
         const replayed = held && held.clientMessageId === clientMessageId ? held : null;
-        const snapshot = replayed?.snapshot ?? await prepareNewConversationSendSnapshot({
+        const snapshot = replayed?.snapshot ?? buildNewConversationSendSnapshotSync({
           channelId: ch.id,
-          spaceId: ch.spaceId,
           body,
           attachments,
-          selections: meta.selections,
           launch: meta.launch,
-        });
+        }).snapshot;
         if (clientMessageId && !replayed) openingSendRef.current = { clientMessageId, snapshot, body, attachments };
         if (!silentPending) {
           setDraftChannelSession(null);
@@ -3708,11 +3691,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCloseConversation={closePageConversation}
       onOpenConversation={(conversationId, at) => openPageConversation(conversationId, at ? { at } : {})}
       onConversationIntent={resolvePageConversation} onResolveConversation={readPageConversation}
-      onDiscuss={({ firstMessage, firstSelections, quote, open, coWrite, planned, sent, existing, ...input }) => startPageConversation(input,
+      onDiscuss={({ firstMessage, quote, open, coWrite, planned, sent, existing, ...input }) => startPageConversation(input,
         { ...(firstMessage ? { firstMessage } : {}), ...(quote ? { quote } : {}),
           ...(open === false ? { open } : {}), ...(coWrite ? { coWrite } : {}), ...(planned ? { planned } : {}),
-          ...(sent ? { sent } : {}), ...(existing ? { existing } : {}),
-          ...(firstSelections ? { firstSelections } : {}) })}
+          ...(sent ? { sent } : {}), ...(existing ? { existing } : {}) })}
       canMigrate={canMovePages}
       layout={isMobileViewport ? "phone" : "desktop"} />
     </LiveWorkControlsContext.Provider>

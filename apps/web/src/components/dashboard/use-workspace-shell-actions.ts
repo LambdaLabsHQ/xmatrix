@@ -10,7 +10,6 @@ import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
 import { pageShellActions, parseInternalPageLink } from "./page-shell-actions";
 import { pageApi } from "@/lib/pages/page-client";
-import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { openAppUpgradeWall } from "@/lib/app-client-compatibility";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import {
@@ -110,7 +109,6 @@ import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { projectChannelOutlineEntries } from "./document-heading-outline-model";
 import { clearBrowserHash } from "./workspace-shell-navigation";
 import type {
-  AgentInvocationSelection,
   ChannelMessage,
   SerializedAgentInstance,
   ChannelSnapshot,
@@ -391,7 +389,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     baseBody?: string;
     diffPreviousBody?: string;
     attachments?: readonly ChannelAttachment[];
-    selections?: readonly AgentInvocationSelection[];
     attachmentsOnly?: boolean;
     recoveryOpIds?: readonly string[];
   };
@@ -1880,12 +1877,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }
 
   /** A message sent as the composer sends it: shown at once, and kept to send again if it fails. */
-  const sendInConversation = async (channel: ChannelSnapshot, body: string,
-    selections: AgentInvocationSelection[] = []) => {
-    const invocationSelections = await invocationSelectionsEnvelope(body, selections, channel.spaceId);
-    return deliverOutgoingMessage(channel, { body, attachments: [], appMentions: parseAppMentions(body, APP_CONNECTORS),
-      ...(invocationSelections ? { invocationSelections } : {}) });
-  };
+  const sendInConversation = async (channel: ChannelSnapshot, body: string) =>
+    deliverOutgoingMessage(channel, { body, attachments: [], appMentions: parseAppMentions(body, APP_CONNECTORS) });
 
   const { openPage, closePage, startPageConversation, openPageConversation,
     closePageConversation } = pageShellActions({
@@ -3805,7 +3798,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channel =
       (targetChannelId ? s.channelsRef.current.find((candidate) => candidate.id === targetChannelId) : undefined)
       ?? (s.selectedChannel?.id === targetChannelId ? s.selectedChannel : null);
-    const spaceId = channel?.spaceId ?? s.currentSpace?.id;
     const committed = await changeMessageInSelectedChannel<ChannelMessageEditReceipt>(
       message,
       async (accessToken, channelId, messageId) => {
@@ -3814,7 +3806,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const allAttachments = [...existingAttachments, ...newAttachments];
         const normalized = newAttachments.length > 0 || body.includes("](attachment:")
           ? sentPictures(
-              { body, selections: options?.selections ? [...options.selections] : [] },
+              { body, selections: [] },
               (ref) => {
                 if (/^[1-9][0-9]*$/u.test(ref)) {
                   const idx = Number(ref);
@@ -3824,7 +3816,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
                 return at < 0 ? undefined : at + 1;
               },
             )
-          : { body, selections: options?.selections ? [...options.selections] : [] };
+          : { body };
         // Optimistically reflect the edited body and newly committed attachments
         // before the network round-trips start so closing the editor never flashes
         // the old body or missing `image.png` alt text while commits are in flight;
@@ -3907,14 +3899,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               attachments: resolvedAttachments,
             } as unknown as ChannelMessage;
           }
-          const invocationSelections = normalized.selections.length && spaceId
-            ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)
-            : undefined;
           const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
             notifyAgents: options?.notifyAgents,
             ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
             ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
-            ...(invocationSelections ? { invocationSelections } : {}),
             ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
           });
           const mergedAttachments = updated.attachments && updated.attachments.length > 0

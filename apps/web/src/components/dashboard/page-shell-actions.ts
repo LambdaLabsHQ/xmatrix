@@ -1,6 +1,5 @@
 import {
   parseShareShortLink,
-  type AgentInvocationSelection,
   type ChannelSnapshot,
   type SerializedSpace,
 } from "@xmatrix/protocol";
@@ -107,7 +106,7 @@ export function pageShellActions(input: {
    * Sends a message as the composer does: its row shows in the conversation at once and goes out as soon as the
    * conversation exists, kept there to send again if it fails. Answers its stored id, or null when it was not confirmed.
    */
-  deliver: (channel: ChannelSnapshot, body: string, selections?: AgentInvocationSelection[]) => Promise<string | null>;
+  deliver: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
 }) {
   const pagesPath = (pageId: string | null, conversationId: string | null, spaceId = input.currentSpaceId) =>
     pagesViewPath(appViewPath(null, "pages", spaceId, input.spaces), pageId, conversationId);
@@ -222,8 +221,6 @@ export function pageShellActions(input: {
     anchor?: PageLinkAnchor; autoName?: boolean;
   }, options: {
     open?: boolean; firstMessage?: string; quote?: DiscussionQuote; coWrite?: boolean;
-    /** The Agents picked in the first message, measured against it. */
-    firstSelections?: AgentInvocationSelection[];
     planned?: (conversationId: string) => void;
     /** Hears the first message's stored id once it is sent, or null when it was not confirmed. */
     sent?: (messageId: string | null) => void;
@@ -242,7 +239,7 @@ export function pageShellActions(input: {
     options.planned?.(channel.id);
     // A comment is sent the moment it is written, as in the conversation itself: its message waits only for the
     // conversation, not for the page's link to it. Co-writing waits for the Hub's instruction to be there first.
-    const delivered = options.firstMessage && !options.coWrite ? input.deliver(channel, options.firstMessage, options.firstSelections) : null;
+    const delivered = options.firstMessage && !options.coWrite ? input.deliver(channel, options.firstMessage) : null;
     if (options.quote) input.seedComposer(channel.id, { quote: options.quote });
     // A discussion opens beside the page it is about, ready to write in, before it exists.
     // Machinery attached to a page lives in its own conversation; the page stays open.
@@ -268,7 +265,7 @@ export function pageShellActions(input: {
     // in the conversation when the Agent joins it.
     if (options.coWrite && primaryPageId) await pageApi.startCoWriting(page.spaceId, primaryPageId, token, channel.id);
     if (options.firstMessage) {
-      const messageId = await (delivered ?? input.deliver(channel, options.firstMessage, options.firstSelections));
+      const messageId = await (delivered ?? input.deliver(channel, options.firstMessage));
       options.sent?.(messageId);
       if (options.open !== false) openPageConversation(channel.id, { focus: false });
     }

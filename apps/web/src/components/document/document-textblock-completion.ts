@@ -56,7 +56,6 @@ export type PlannedTextblockCompletionEdit =
       readonly pmTo: number;
       readonly insert: string;
       readonly targetCaretPos: number | null;
-      readonly selectedLocalSpan: { readonly start: number; readonly end: number } | null;
     };
 
 /**
@@ -70,9 +69,8 @@ export function planTextblockCompletionEdit(input: {
   readonly nextBlockText: string;
   readonly nextCursor?: number;
   readonly baseBlockText?: string;
-  readonly selectedSpan?: { readonly start: number; readonly end: number; readonly text: string };
 }): PlannedTextblockCompletionEdit {
-  const { snap, nextBlockText, nextCursor, baseBlockText, selectedSpan } = input;
+  const { snap, nextBlockText, nextCursor, baseBlockText } = input;
   const cur = snap.text;
   if (cur === nextBlockText) return { kind: "noop" };
   const patch = baseBlockText !== undefined
@@ -85,21 +83,7 @@ export function planTextblockCompletionEdit(input: {
   const targetCaretPos = nextCursor !== undefined && exactBase
     ? snap.blockStart + Math.max(0, Math.min(nextCursor, nextBlockText.length))
     : null;
-  let selectedLocalSpan: { readonly start: number; readonly end: number } | null = null;
-  if (selectedSpan) {
-    if (exactBase) {
-      selectedLocalSpan = { start: selectedSpan.start, end: selectedSpan.end };
-    } else {
-      const idx = patch.insert.indexOf(selectedSpan.text);
-      if (idx >= 0) {
-        selectedLocalSpan = {
-          start: patch.start + idx,
-          end: patch.start + idx + selectedSpan.text.length,
-        };
-      }
-    }
-  }
-  return { kind: "apply", pmFrom, pmTo, insert: patch.insert, targetCaretPos, selectedLocalSpan };
+  return { kind: "apply", pmFrom, pmTo, insert: patch.insert, targetCaretPos };
 }
 
 /**
@@ -143,27 +127,10 @@ export function isTextblockSummonLanded(
   return false;
 }
 
-/** Maps a textblock-local `[start, end)` mention span onto the full document's Markdown offsets when exact text matches. */
-export function resolveTextblockSelectionMarkdownSpan(
-  doc: DocNode,
-  fullMarkdown: string,
-  blockStart: number,
-  localSpan: { readonly start: number; readonly end: number },
-  expectedText: string,
-): { readonly start: number; readonly end: number } | undefined {
-  const pmFrom = blockStart + localSpan.start;
-  const pmTo = blockStart + localSpan.end;
-  if (pmFrom < 0 || pmTo > doc.content.size || pmFrom > pmTo) return undefined;
-  const mapped = markdownCursorOffsetsOf(doc, pmFrom, pmTo, pmTo);
-  if (fullMarkdown.slice(mapped.selectionStart, mapped.selectionEnd) !== expectedText) return undefined;
-  return { start: mapped.selectionStart, end: mapped.selectionEnd };
-}
-
 export interface TextblockCompletionApplyResult {
   readonly blockText: string;
   readonly fullMarkdown: string;
   readonly allowSlash: boolean;
-  readonly selectedMdSpan?: { readonly start: number; readonly end: number };
 }
 
 function viewFocusControls(view: EditorView): Pick<ComposerField, "element" | "focus" | "blur"> {
