@@ -166,6 +166,7 @@ export type ParsedVoiceServerEvent =
   | { kind: "user_done"; text: string }
   | { kind: "assistant_done"; text: string }
   | { kind: "response_done" }
+  | { kind: "turn_started" }
   | { kind: "speech_started" }
   | { kind: "output_audio_started" }
   | { kind: "output_audio_stopped" }
@@ -222,6 +223,10 @@ export function parseVoiceServerEvent(raw: unknown): ParsedVoiceServerEvent {
   }
 
   const type = typeof parsed.type === "string" ? parsed.type : "";
+  if (type === "turn.created") {
+    const role = (parsed.turn as { role?: string } | undefined)?.role;
+    return role === "user" || role === "assistant" ? { kind: "turn_started" } : { kind: "ignore" };
+  }
   if (type === "turn.done") {
     const turn = parsed.turn as { role?: string; transcript?: string } | undefined;
     const text = typeof turn?.transcript === "string" ? turn.transcript.trim() : "";

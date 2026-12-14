@@ -1,13 +1,22 @@
 # Release Updates
 
+## Unreleased — voice greetings at pickup
+
+Codex Voice waits through the pickup chime and gives early speech time
+to register. Steady microphone noise alone can no longer postpone the
+greeting until it expires. Once a conversation starts, the assistant
+skips the greeting. Optional updates still wait for a pause. Web only.
+To roll back, revert this change and ship a verified Web beta.
+
 ## Unreleased — readable Memory edits in Flow
 
 Flow now keeps formatting in Memory changes, including lists, links, code
 and tables. A thin green line marks a new passage. Small edits in long
 paragraphs highlight the changed words and let readers expand the surrounding
-text. The Diff switch still returns to the live editable section. No data
-migration is required. To roll back, revert the change and publish a verified
-Web beta.
+text. The Diff switch still returns to the live editable section. The recent
+changes feed also keeps small edits in long lines local. No data migration is
+required. To roll back, revert the change and publish a verified Hub and Web
+beta.
 
 ## Unreleased — steadier Flow and Memory scrolling
 

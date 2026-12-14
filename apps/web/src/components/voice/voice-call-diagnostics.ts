@@ -119,6 +119,7 @@ export type VoiceDiagnosticEventKind =
   | "context_appended"
   | "proactive_speech_sent"
   | "opening_greeting_sent"
+  | "opening_greeting_skipped"
   | "delegation_dispatched"
   | "delegation_result_sent"
   | "agent_reply_speech_sent"
