@@ -2333,8 +2333,13 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
 
   /* A page open on a phone is a pushed screen, like a conversation: its back
      bar sits above it in the flow, and there is no dock below it, only the
-     home indicator. */
+     home indicator. Lock panning to vertical so touch drags never slide the
+     page sideways (tables and code blocks keep their own horizontal scrollers). */
   .xmatrix-app .app-mobile-page-article {
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
     padding-top: 0.25rem;
     padding-bottom: calc(env(safe-area-inset-bottom) + 2.5rem);
   }
@@ -2403,6 +2408,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   .xmatrix-app.xmatrix-app-shell .app-mobile-chat-pane > div {
     padding: 0.625rem var(--mobile-horizontal-padding) 0 !important;
     overflow-x: hidden;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
     scroll-padding-bottom: var(--app-mobile-dock-band);
   }
 
@@ -2427,7 +2435,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-bottom: var(--app-mobile-dock-band);
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list {
+  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-page-list {
     width: 100%;
     max-width: 100%;
     overflow-x: hidden;
@@ -2438,10 +2447,11 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     background: oklch(0.975 0 0) !important;
   }
 
-  /* A phone's conversation row is the desktop's list row (.app-list-row);
-     only the touch handling is its own: a long press opens its actions, so
-     nothing in it selects or calls the system's callout. */
-  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-row {
+  /* A phone's conversation or memory row is the desktop's list row (.app-list-row);
+     only the touch handling is its own: lock drags to vertical and keep long press
+     from selecting or calling the system's callout. */
+  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-row,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-page-list .app-page-row {
     -webkit-tap-highlight-color: transparent;
     touch-action: pan-y;
     outline: none;

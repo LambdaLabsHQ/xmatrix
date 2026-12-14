@@ -1204,7 +1204,9 @@ function PagesView({
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
   if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={phone
+        ? "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y"
+        : "min-h-0 flex-1 overflow-y-auto"}>
         <PageMigrationReview key={spaceId} spaceId={spaceId} token={token}
           onApplying={() => setReviewing(spaceId)} onDone={() => setReviewing(null)} />
       </div>
@@ -1861,7 +1863,8 @@ function PagesView({
               onClose={() => setRecentDiffOpen({ open: false, auto: false })}
             />
           )}
-          <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
+          <article ref={measureArticle} className={phone
+            ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y px-6 pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
               {notice && <p className={noticeClass("attention", "mb-3 rounded-md px-3 py-2 text-sm")}>{notice}</p>}

@@ -427,7 +427,7 @@ function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: Pag
   childrenOf: Map<string | null, PageSummary[]>;
   activity: PageTreeActivities | undefined;
   depth: number;
-  drag: ReturnType<typeof usePageRowDrag>;
+  drag?: ReturnType<typeof usePageRowDrag>;
 }) {
   const children = childrenOf.get(page.pageId) ?? [];
   const [open, setOpen] = useState(true);
@@ -899,7 +899,7 @@ export function PageTreePanel({
           <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
             selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
             onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
-            drag={drag}
+            drag={layout === "phone" ? undefined : drag}
             compact={embedded} linkedPageIds={linkedPageIds} />
         ))}</ul>
       )}
@@ -951,8 +951,8 @@ export function PageTreePanel({
 
   return layout === "phone" ? (
     <div className="app-mobile-chat-pane app-mobile-page-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list" data-memory-view={viewMode}>
-      <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-        <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">{contents}</div>
+      <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y">
+        <div className="app-material-scroll-content app-mobile-page-list min-h-full w-full max-w-full shrink-0 overflow-x-hidden pb-4 text-base">{listBody}</div>
       </div>
     </div>
   ) : (

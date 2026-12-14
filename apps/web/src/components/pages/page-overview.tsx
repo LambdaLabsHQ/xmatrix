@@ -942,7 +942,8 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       )}
       {/* Bottom padding lives on the inner wrapper, not the scroll container, so bottom-docked stretch headings
           stick flush to the scrollport bottom with no content peeking underneath. */}
-      <div ref={scrollerRef} className={phone ? "min-h-0 min-w-0 flex-1 overflow-y-auto px-6"
+      <div ref={scrollerRef} className={phone
+        ? "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y px-6"
         : "app-page-article @container min-h-0 min-w-0 flex-1 overflow-y-auto px-6 lg:px-12"}>
         {/* Where the surface has the width for both, what changed takes the wide column and what waits stands
             beside it. Under that width, and on a phone, it is one column. */}

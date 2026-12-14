@@ -91,7 +91,7 @@ export function PageDetailsDrawer({
     .sort((a, b) => Number(b.live) - Number(a.live) || Date.parse(b.activityAt) - Date.parse(a.activityAt));
 
   const detailsBody = (
-    <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
+    <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y">
       <div className="app-material-scroll-content min-h-full space-y-4 p-4">
         <DetailBlock
           title="Summary"
