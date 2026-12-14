@@ -210,6 +210,11 @@ async fn run_install_or_update(preset: &'static AgentPreset, action: &str) -> Ac
 }
 
 async fn run_check(preset: &'static AgentPreset) -> ActionReport {
+    let has_status_cmd = preset
+        .management
+        .as_ref()
+        .and_then(|m| m.login.as_ref())
+        .is_some_and(|l| l.status.is_some());
     run_verified_action(preset, "check", |res, succeeded, installed| {
         if !succeeded {
             return Some(format!(
@@ -220,7 +225,10 @@ async fn run_check(preset: &'static AgentPreset) -> ActionReport {
         if !installed {
             return Some("not installed during check".into());
         }
-        if str_field(res, "/item/login") == Some("signed_in") {
+        // Only presets with an explicit `login.status` command check account
+        // credentials; status-less ACP harnesses probe session open readiness
+        // and may open an unauthenticated session cleanly.
+        if has_status_cmd && str_field(res, "/item/login") == Some("signed_in") {
             return Some("unexpected signed_in in clean unauthenticated sandbox".into());
         }
         None
@@ -272,8 +280,13 @@ async fn run_auto_update(preset: &'static AgentPreset) -> ActionReport {
     let Some(management) = preset.management.as_ref() else {
         return empty_report("skip", 0, Some("no management metadata".into()));
     };
-    if management.auto_update.behavior == AutoUpdateBehavior::Unsupported {
-        return empty_report("skip", 0, Some("auto_update unsupported".into()));
+    let toggleable = !management.auto_update.controls.is_empty()
+        || (matches!(
+            management.auto_update.behavior,
+            AutoUpdateBehavior::Notify | AutoUpdateBehavior::Manual | AutoUpdateBehavior::Unknown
+        ) && management.update.current().is_some());
+    if !toggleable {
+        return empty_report("skip", 0, Some("no controllable auto_update switch".into()));
     }
     let started = Instant::now();
     let on = match apply_local(&preset.id, "auto_update_on").await {
@@ -353,13 +366,15 @@ async fn harness_lifecycle_matrix_preset() {
 
     let started = Instant::now();
     let mut actions = BTreeMap::new();
-    let mut install_failed = false;
+    let mut install_skip_reason: Option<&'static str> = None;
 
     for action in &requested {
-        if action != "install" && install_failed {
+        if action != "install"
+            && let Some(skip_reason) = install_skip_reason
+        {
             actions.insert(
                 action.clone(),
-                empty_report("skip", 0, Some("skipped because install failed".into())),
+                empty_report("skip", 0, Some(skip_reason.into())),
             );
             continue;
         }
@@ -367,7 +382,9 @@ async fn harness_lifecycle_matrix_preset() {
             "install" => {
                 let rep = run_install_or_update(preset, "install").await;
                 if rep.status == "fail" {
-                    install_failed = true;
+                    install_skip_reason = Some("skipped because install failed");
+                } else if rep.status == "skip" {
+                    install_skip_reason = Some("skipped because preset has no install recipe");
                 }
                 rep
             }

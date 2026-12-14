@@ -726,16 +726,44 @@ mod tests {
     }
 }
 
+/// Resolves the user's home directory, preferring `USERPROFILE` on Windows so
+/// service/sandboxed sessions where Win32 Known Folder lookup disagrees or
+/// fails still match where PowerShell installers place binaries and configs.
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Ok(profile) = xmatrix_cli_core::run_env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    dirs::home_dir()
+}
+
+/// Resolves the user's local application data directory, preferring
+/// `LOCALAPPDATA` on Windows so installers and managed runtimes share one root
+/// even when Win32 `SHGetKnownFolderPath` is unavailable in headless sessions.
+pub fn user_local_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Ok(local) = xmatrix_cli_core::run_env::var("LOCALAPPDATA") {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    dirs::data_local_dir()
+}
+
 /// Root directory for xMatrix's managed native (Node-free) Codex installation.
 pub fn codex_native_install_root() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|local| local.join("xmatrix").join("codex"))
+    user_local_data_dir().map(|local| local.join("xmatrix").join("codex"))
 }
 
 /// Root directory for xMatrix's managed portable Node.js LTS installation,
 /// bootstrapped on demand when an npm-based harness installs on a machine
 /// without Node.js.
 pub fn managed_node_install_root() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|local| local.join("xmatrix").join("node"))
+    user_local_data_dir().map(|local| local.join("xmatrix").join("node"))
 }
 
 /// Executable bin directory of xMatrix's managed portable Node.js LTS runtime.
@@ -755,8 +783,8 @@ pub fn managed_node_bin_dir() -> Option<PathBuf> {
 /// which a service-started daemon never reads, so inventory, recipes and
 /// launches look here too.
 pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
-    let home = dirs::home_dir();
-    let local = dirs::data_local_dir();
+    let home = user_home_dir();
+    let local = user_local_data_dir();
     match preset_id {
         "codex" => codex_native_install_root()
             .map(|root| vec![root.join("current").join("bin")])
@@ -768,7 +796,29 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
         "antigravity" if cfg!(windows) => local
             .map(|local| vec![local.join("agy").join("bin")])
             .unwrap_or_default(),
-        // opencode.ai/install puts the binary in ~/.opencode/bin.
+        // install.ps1: %LOCALAPPDATA%\devin\cli\bin\devin.exe.
+        "devin" if cfg!(windows) => local
+            .map(|local| vec![local.join("devin").join("cli").join("bin")])
+            .unwrap_or_default(),
+        // install.ps1: %USERPROFILE%\.grok\bin\grok.exe.
+        "grok" if cfg!(windows) => home
+            .map(|home| vec![home.join(".grok").join("bin")])
+            .unwrap_or_default(),
+        // install.ps1: %LOCALAPPDATA%\jcode\bin\jcode.exe.
+        "jcode" if cfg!(windows) => local
+            .map(|local| vec![local.join("jcode").join("bin")])
+            .unwrap_or_default(),
+        // install.ps1 MSI installs to %ProgramFiles%\Kiro-Cli\kiro-cli.exe.
+        "kiro" if cfg!(windows) => xmatrix_cli_core::run_env::var("ProgramFiles")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|pf| vec![PathBuf::from(pf).join("Kiro-Cli")])
+            .unwrap_or_else(|| vec![PathBuf::from(r"C:\Program Files\Kiro-Cli")]),
+        // install.ps1: %LOCALAPPDATA%\Programs\TraeCLI\bin\traecli.exe.
+        "trae" if cfg!(windows) => local
+            .map(|local| vec![local.join("Programs").join("TraeCLI").join("bin")])
+            .unwrap_or_default(),
+        // opencode.ai/v2/install puts the binary in ~/.opencode/bin.
         "opencode" => home
             .map(|home| vec![home.join(".opencode").join("bin")])
             .unwrap_or_default(),
@@ -786,7 +836,7 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
 
 fn common_user_bin_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = user_home_dir() {
         paths.push(home.join(".cargo").join("bin"));
         paths.push(home.join(".local").join("bin"));
         paths.push(home.join("bin"));
