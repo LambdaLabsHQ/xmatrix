@@ -36,16 +36,19 @@ export function webRelease(buildId, git = (args) => execFileSync("git", args, { 
   return { version: parseReleaseTag(tags[0]).version, protocolVersion: policy.protocolVersion };
 }
 
-async function liveBuildId(origin) {
+export async function readLiveWebBuild(origin, { fetchImpl = fetch, wait = delay } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await fetch(new URL("/api/web-build", origin), { signal: AbortSignal.timeout(15_000) });
-      if (response.ok) return (await response.json()).buildId;
+      const response = await fetchImpl(new URL("/api/web-build", origin), {
+        signal: AbortSignal.timeout(15_000), redirect: "error", cache: "no-store",
+      });
+      if (response.ok) return await response.json();
+      await response.body?.cancel();
       if (attempt === 5) throw new Error(`${origin}/api/web-build answered ${response.status}`);
     } catch (error) {
       if (attempt === 5) throw error;
     }
-    await delay(attempt * 3_000);
+    await wait(attempt * 3_000);
   }
 }
 
@@ -54,7 +57,7 @@ async function main(argv = process.argv.slice(2)) {
   if (argv.length !== 1 || !/^https:\/\/[^/]+$/u.test(origin)) {
     throw new Error("usage: stable-web-compatibility.mjs <stable Web origin>");
   }
-  const stable = webRelease(await liveBuildId(origin));
+  const stable = webRelease((await readLiveWebBuild(origin)).buildId);
   const refusal = stableWebRefusal(JSON.parse(fs.readFileSync(POLICY_PATH, "utf8")), stable);
   if (refusal) {
     throw new Error(`This Hub would refuse the live stable Web at ${origin}: ${refusal}. ` +

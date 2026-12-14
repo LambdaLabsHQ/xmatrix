@@ -80,6 +80,7 @@ const pureContractFiles = Object.freeze([
   "scripts/verify-production-deployment-receipt.test.mjs",
   "scripts/web-postdeploy-smoke.test.mjs",
   "scripts/web-release-handoff.test.mjs",
+  "scripts/web-release-retry.test.mjs",
   "scripts/workflow-source.test.mjs",
   "scripts/wrangler-d1-readback.test.mjs",
   "scripts/wrangler-secret-policy.test.mjs",
