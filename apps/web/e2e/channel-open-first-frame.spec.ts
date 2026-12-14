@@ -70,6 +70,8 @@ async function openWorkspace(page: Page, path: string, history = channelHistoryF
   await fixtureJson(page, "first-frame-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: history,
     hasMore: false,
+    historyHeadSequence: history.length,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
   });
   await page.goto(path, { waitUntil: "domcontentloaded" });
 }
@@ -203,6 +205,9 @@ test.describe("desktop", () => {
     await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
       messages: [...history, anchoredChange],
       hasMore: false,
+      historyHeadSequence: history.length + 1,
+      contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      emptyMemoryContext: true,
     });
     await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();

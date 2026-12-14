@@ -159,6 +159,67 @@ const VIRTUAL_ITEM_LIST = "[data-testid='virtuoso-item-list']";
 
 /** Heights differ by a rounding of the same layout, not by a row that grew. */
 const SAME_HEIGHT_PX = 0.5;
+
+export interface OpeningRowHeightHint {
+  readonly body: string;
+  readonly isCompactRow: boolean;
+}
+
+/**
+ * Conservative lower-bound row count for initial tail opening when no exact
+ * measured `openingScreenRows` cache entry exists yet. Short 1-line rows keep
+ * the full `fallbackCount` so they never pay a second local-expansion pass,
+ * while long multi-paragraph rows stop mounting dozens of off-screen rows
+ * before Frame 0. If the lower bound ever comes up short of the real viewport,
+ * `openingNeedsLocalExpansion` still holds `hidden={true}` and expands locally
+ * before first paint.
+ */
+export function estimateOpeningTailRowCount(
+  rows: readonly OpeningRowHeightHint[],
+  viewportHeightPx: number,
+  viewportWidthPx: number,
+  fallbackCount: number,
+  minRowPx: number,
+  spareRows: number,
+): number {
+  const maxScan = Math.min(rows.length, fallbackCount);
+  if (maxScan <= 6 || viewportHeightPx <= 0) return maxScan;
+  const charsPerLine = viewportWidthPx >= 1280 ? 84 : viewportWidthPx >= 768 ? 72 : 44;
+  const targetPx = viewportHeightPx * 1.25;
+  let accumulatedPx = 0;
+  let needed = 0;
+  for (let i = rows.length - 1; i >= rows.length - maxScan; i -= 1) {
+    const row = rows[i]!;
+    needed += 1;
+    if (row.isCompactRow) {
+      accumulatedPx += minRowPx;
+    } else {
+      const body = row.body;
+      let visualLines = 0;
+      let start = 0;
+      while (start <= body.length) {
+        const nl = body.indexOf("\n", start);
+        const end = nl < 0 ? body.length : nl;
+        if (end === start) {
+          visualLines += 0.35;
+        } else {
+          let cols = 0;
+          for (let k = start; k < end; k += 1) {
+            cols += body.charCodeAt(k) > 0x2e7f ? 1.8 : 1;
+          }
+          visualLines += Math.max(1, Math.floor(cols / charsPerLine));
+        }
+        if (nl < 0) break;
+        start = nl + 1;
+      }
+      const conservativePx = Math.min(320, Math.max(minRowPx, Math.floor(visualLines * 15) + 14));
+      accumulatedPx += conservativePx;
+    }
+    if (accumulatedPx >= targetPx) break;
+  }
+  if (accumulatedPx < targetPx) return maxScan;
+  return Math.min(maxScan, Math.max(6, needed + spareRows));
+}
 /* Settling takes the list a few frames. One whose rows never stop changing
    size takes over as it is after this long: the tail does not scroll, and a
    jump to a message waits for the list. */
@@ -175,7 +236,7 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, deferCapGesture = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
@@ -185,6 +246,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
   hidden?: boolean;
   /** Prevents premature handover to the virtual list while filling the opening viewport. */
   holdSettle?: boolean;
+  deferCapGesture?: boolean;
   /** Changes whenever the set of rendered opening rows changes, triggering synchronous re-measurement before paint. */
   measureKey?: string;
   header: ReactNode;
@@ -248,7 +310,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       // Only a visible row can delay this screen. A zero-height edit card
       // and an inline label can both reflow the rest of their containing row.
       const view = viewport.getBoundingClientRect();
-      const layoutPending = rows.some((row, index) =>
+      const headerPending = headerRef.current && (tops[0] ?? view.bottom) >= view.top
+        && Boolean(headerRef.current.querySelector("[data-flow-layout-pending]"));
+      const layoutPending = Boolean(headerPending) || rows.some((row, index) =>
         tops[index]! < view.bottom && tops[index + 1]! > view.top
         && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]"))));
       return {
@@ -380,6 +444,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       }
     };
     const onUserScrollGesture = () => {
+      // An underfilled capped tail has no scroll travel. Its first gesture
+      // requests a prepend after handover, so keep the end alignment intact.
+      if (deferCapGesture) return;
       userInteracted = true;
       // Release immediately once the virtual list has rendered visible rows;
       // if it is still hidden while landing, let the landing observer hand over
@@ -513,7 +580,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [deferCapGesture, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   useLayoutEffect(() => {
     measureNowRef.current?.();

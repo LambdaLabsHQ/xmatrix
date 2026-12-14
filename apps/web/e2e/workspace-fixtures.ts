@@ -316,6 +316,16 @@ export async function installWorkspaceStubs(
     messages: [],
     hasMore: false,
   });
+  for (const channel of channels) {
+    if (typeof channel.id !== "string" || !channel.contentAuthority) continue;
+    await fixtureJson(
+      page,
+      `channel-page-edits-${channel.id}`,
+      `**/api/xmatrix/channels/${encodeURIComponent(channel.id)}/page-edits/query`,
+      { edits: [], contentAuthority: channel.contentAuthority },
+      { method: "POST" },
+    );
+  }
   await fixtureJson(page, "spaces", "**/api/xmatrix/spaces**", {
     spaces: fixtures.spaces ?? [],
   });

@@ -3,13 +3,24 @@ import test from "node:test";
 import { Hono } from "hono";
 import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
-import { extractBundleWindowTargets } from "../src/channel-open-bundle.ts";
+import { editsMatchOpeningHistory, extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
 import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
 import { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } from "../src/relay-v2-message-record.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
+
+test("bundled page edits must match the independently read history, including an empty answer", () => {
+  const authority = (contentRevision) => ({ protocolVersion: 1, contentRevision });
+  assert.equal(editsMatchOpeningHistory(0, authority(0)), true);
+  assert.equal(editsMatchOpeningHistory(4, authority(4)), true);
+  for (const edits of [undefined, null, authority(3), authority(5), authority("4"), { protocolVersion: 2, contentRevision: 4 }]) {
+    assert.equal(editsMatchOpeningHistory(4, edits), false);
+  }
+  assert.equal(editsMatchOpeningHistory(null, authority(0)), false);
+  assert.equal(editsMatchOpeningHistory(null, undefined), false);
+});
 
 function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
   const extraFrames = [];
@@ -41,10 +52,10 @@ function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
 }
 
 test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_history when ready within budget", async () => {
-  let seenHistoryMessages;
+  let seenWindow;
   const { focus, extraFrames } = makeFocusHarness({
     readOpenBundle: async ({ historyPromise }) => {
-      seenHistoryMessages = await historyPromise;
+      seenWindow = await historyPromise;
       return {
         channelId: "ch-1",
         spaceId: "sp-1",
@@ -59,7 +70,8 @@ test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_his
 
   assert.equal(historyFrame.type, "channel_history");
   assert.equal(historyFrame.channelId, "ch-1");
-  assert.equal(seenHistoryMessages.length, 1);
+  assert.equal(seenWindow.messages.length, 1);
+  assert.equal(seenWindow.contentRevision, 1);
   assert.equal(historyFrame.openBundle?.spaceId, "sp-1");
   assert.equal(extraFrames.length, 0);
 });
@@ -90,6 +102,7 @@ test("PostgresHumanPort.focusChannel degrades gracefully to streaming channel_op
   assert.equal(extraFrames.length, 1);
   assert.equal(extraFrames[0].type, "channel_open_bundle");
   assert.equal(extraFrames[0].requestId, "req-slow");
+  assert.deepEqual(extraFrames[0].contentAuthority, historyFrame.contentAuthority);
 });
 
 test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bundle when readHistory rejects", async () => {
@@ -288,7 +301,7 @@ async function encodeSqlMessageRow({ channelId, messageId, seq, body, metadata }
   };
 }
 
-function makeFoldMockDb(rowsByChannel) {
+function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemory = new Map()) {
   const historyQueries = [];
   const batchQueries = [];
   const query = async (q) => {
@@ -321,7 +334,7 @@ function makeFoldMockDb(rowsByChannel) {
       const desc = filtered.slice().reverse().slice(0, limitPlusOne);
       return desc.map((r) => ({ ...r, history_head_sequence: headSeq }));
     }
-    if (q.name === "message_history_batch_tails_v1") {
+    if (q.name === "message_history_batch_tails_v2") {
       const requestedIds = q.values[3];
       const perChannelLimit = q.values[4];
       batchQueries.push({ channelIds: [...requestedIds], limit: perChannelLimit });
@@ -333,6 +346,8 @@ function makeFoldMockDb(rowsByChannel) {
             channel_id: cid,
             content_revision: 1,
             history_head_sequence: all.at(-1)?.timeline_sequence ?? 0,
+            has_page_edits: pageEditsByChannel.get(cid),
+            empty_memory_context: emptyMemory.get(cid),
             raw_rows: all.slice(-(perChannelLimit + 1)),
           };
         }),
@@ -577,4 +592,47 @@ test("extractBundleWindowTargets prioritizes newest tail messages and inline Mem
   // Newest tail inline Memory targets must come first so document/summary caps keep Frame-0 refs.
   assert.equal(targets.inlineEmbedPageIds[0], "11111111-1111-1111-1111-000000000119");
   assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
+});
+
+test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves has_page_edits=false", async () => {
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
+  const principal = { kind: "user", id: "u1" };
+  const agentRow = await encodeSqlMessageRow({
+    channelId: "ch-no-edits", messageId: "msg-agent-1", seq: 1, body: "Status report without memory edits",
+  });
+  const agentRowEdited = await encodeSqlMessageRow({
+    channelId: "ch-has-edits", messageId: "msg-agent-2", seq: 1, body: "Status report with memory edits",
+  });
+  const { database: mockDb } = makeFoldMockDb(
+    new Map([["ch-no-edits", [agentRow]], ["ch-has-edits", [agentRowEdited]]]),
+    new Map([["ch-no-edits", false], ["ch-has-edits", true]]),
+    new Map([["ch-no-edits", true], ["ch-has-edits", false]]),
+  );
+
+  const batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1",
+    channelIds: ["ch-no-edits", "ch-has-edits"],
+    limit: 25,
+    principal,
+  }, { database: mockDb });
+
+  const noEditsTail = batch.tails.find((t) => t.channelId === "ch-no-edits");
+  const hasEditsTail = batch.tails.find((t) => t.channelId === "ch-has-edits");
+  assert.deepEqual(noEditsTail?.pageEdits, {
+    spaceId: "sp-1",
+    messageIds: ["msg-agent-1"],
+    edits: [],
+  });
+  assert.equal(hasEditsTail?.pageEdits, undefined);
+  assert.equal(hasEditsTail?.emptyMemoryContext, undefined);
+  assert.equal(noEditsTail?.emptyMemoryContext, true);
+});
+
+test("readBatchTailPageSummaries skips DB entirely when no tail message contains a page reference", async () => {
+  const result = await readBatchTailPageSummaries({}, {
+    spaceId: "sp-1",
+    actorUserId: "u1",
+    tails: [{ messages: [{ messageId: "m1", body: "Plain status text with no refs" }] }],
+  });
+  assert.equal(result, undefined);
 });

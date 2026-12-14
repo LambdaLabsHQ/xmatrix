@@ -95,7 +95,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
       principal: { kind: "user", id: seeded.reader },
     });
 
-    assert.equal(statementNames.filter((n) => n === "message_history_batch_tails_v1").length, 1);
+    assert.equal(statementNames.filter((n) => n === "message_history_batch_tails_v2").length, 1);
 
     const byChannel = new Map(result.tails.map((tail) => [tail.channelId, tail]));
     assert.equal(byChannel.has(seeded.closedSecret), false, "unauthorized closed channel must be omitted fail-closed");
@@ -104,6 +104,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
     const tailA = byChannel.get(seeded.openA);
     assert.ok(tailA, "openA tail returned");
     assert.equal(tailA.hasMore, true, "openA has 4 messages with limit 2");
+    assert.equal(tailA.emptyMemoryContext, true, "no linked pages or cursor trail in the same batch snapshot");
     assert.equal(tailA.contentRevision, 11);
     assert.equal(tailA.historyHeadSequence, 4);
     assert.deepEqual(

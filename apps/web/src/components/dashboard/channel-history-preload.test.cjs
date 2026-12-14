@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { ChannelHistoryPreload } = require("./channel-history-preload.ts");
+const catalog = (historyHeadSequence) => () => ({ historyHeadSequence });
 
 test("route metadata and history share an in-flight read, consumed once", async () => {
   const preload = new ChannelHistoryPreload();
@@ -10,11 +11,11 @@ test("route metadata and history share an in-flight read, consumed once", async 
   const read = () => { reads++; return new Promise(resolve => { finish = resolve; }); };
   preload.start("user/token/channel/epoch", read, 100);
   preload.start("user/token/channel/epoch", read, 101);
-  const pending = preload.take("user/token/channel/epoch", 7, 102);
-  finish({ historyHeadSequence: 7, messages: ["first"] });
-  assert.deepEqual(await pending, { historyHeadSequence: 7, messages: ["first"] });
+  const pending = preload.take("user/token/channel/epoch", catalog(7), 102);
+  finish({ historyHeadSequence: 7, messages: [{ sequence: 7 }] });
+  assert.deepEqual(await pending, { historyHeadSequence: 7, messages: [{ sequence: 7 }] });
   assert.equal(reads, 1);
-  assert.equal(await preload.take("user/token/channel/epoch", 7, 103), undefined);
+  assert.equal(await preload.take("user/token/channel/epoch", catalog(7), 103), undefined);
 });
 
 test("identity changes and cancellation never deliver a previous user's page", async () => {
@@ -24,8 +25,8 @@ test("identity changes and cancellation never deliver a previous user's page", a
     signal = abort;
     return new Promise(resolve => { finish = resolve; });
   }, 100);
-  assert.equal(await preload.take("user-b/token/channel/epoch", 0, 101), undefined);
-  const pending = preload.take("user-a/token/channel/epoch", 0, 101);
+  assert.equal(await preload.take("user-b/token/channel/epoch", catalog(0), 101), undefined);
+  const pending = preload.take("user-a/token/channel/epoch", catalog(0), 101);
   preload.clear();
   finish({ historyHeadSequence: 5 });
   assert.equal(signal.aborted, true);
@@ -34,10 +35,24 @@ test("identity changes and cancellation never deliver a previous user's page", a
 
 test("expired, failed, and behind-head speculative reads fall back to normal history", async () => {
   const preload = new ChannelHistoryPreload();
-  preload.start("key", async () => ({ historyHeadSequence: 4 }), 100);
-  assert.equal(await preload.take("key", 5, 101), undefined);
+  preload.start("key", async () => ({ historyHeadSequence: 4, messages: [{ sequence: 4 }] }), 100);
+  assert.equal(await preload.take("key", catalog(5), 101), undefined);
   preload.start("key", async () => { throw new Error("revoked"); }, 100);
-  assert.equal(await preload.take("key", 0, 101), undefined);
+  assert.equal(await preload.take("key", catalog(0), 101), undefined);
   preload.start("key", async () => ({ historyHeadSequence: 9 }), 100);
-  assert.equal(await preload.take("key", 0, 15_101), undefined);
+  assert.equal(await preload.take("key", catalog(0), 15_101), undefined);
+});
+
+test("a revision change while awaiting hover rejects an equal-head page, and a current position tail is consumed once", async () => {
+  const preload = new ChannelHistoryPreload();
+  let revision = 1;
+  const readCatalog = () => ({ lastMessageSequence: 7, contentAuthority: { contentRevision: revision } });
+  const page = { messages: [{ sequence: 7 }], contentRevision: 1 };
+  preload.start("key", async () => page);
+  const pending = preload.take("key", readCatalog);
+  revision = 2;
+  assert.equal(await pending, undefined);
+  const current = { ...page, contentRevision: 2 };
+  preload.start("key", async () => current);
+  assert.deepEqual(await preload.take("key", readCatalog), current);
 });
