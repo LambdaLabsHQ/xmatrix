@@ -221,12 +221,12 @@ test("desktop upward scrolling paginates older document history without double-c
 });
 
 test("opening an old channel pre-warms older history, shows an explicit earlier-messages cue, and paginates on scrollbar drag without wheel events", async ({ page }) => {
-  await openDocumentHistoryChannel(page, 70);
+  await openDocumentHistoryChannel(page, 120);
 
-  // Background pre-warm should fetch the first older page (beforeSequence = 61) automatically
+  // Background pre-warm should fetch the first older page (beforeSequence = 81) automatically
   // right after open so the first upward scroll has zero network stall.
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(61))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(81))
     .toBe(true);
 
   // Scroll up purely via scrollbar drag (decreasing scrollTop with NO wheel/touch event).
@@ -235,14 +235,14 @@ test("opening an old channel pre-warms older history, shows an explicit earlier-
     el.scrollTop = Math.max(0, el.scrollTop - 320);
   });
 
-  // Pre-warmed page (61) must commit without duplicating the request, and
+  // Pre-warmed page (81) must commit without duplicating the request, and
   // continuing to the top must chain cleanly all the way to message 1.
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).filter((c) => c === 61).length)
+    .poll(async () => (await requestedHistoryCursors(page)).filter((c) => c === 81).length)
     .toBe(1);
   await timeline.evaluate((el) => { el.scrollTop = 0; });
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(21))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(31))
     .toBe(true);
   await expect.poll(async () => {
     await timeline.evaluate((el) => { el.scrollTop = 0; });
@@ -250,22 +250,22 @@ test("opening an old channel pre-warms older history, shows an explicit earlier-
   }).toBe(true);
 });
 
-test("under-filled large channel with folded/short tail auto-fills the viewport while staying pinned at the bottom", async ({ page }) => {
+test("under-filled large channel with folded/short tail fills the viewport atomically while staying pinned at the bottom", async ({ page }) => {
   const baseMs = Date.parse(E2E_NOW);
   const agentSender = buildAgentSender("inst-ag-autofill");
-  // 90 messages total: messages 1..80 are rich prose, while the newest 10 (81..90)
-  // are compact work rows + 2 short one-liners that would leave >75% of a desktop viewport blank.
+  // 90 messages total: messages 1..50 are rich prose, while the newest 40 (51..90)
+  // are 38 consecutive connector calls (folding into one compact row) + 2 short one-liners
+  // that would leave >75% of a desktop viewport blank without atomic viewport fill.
   const messages = Array.from({ length: 90 }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 30_000).toISOString();
-    if (seq >= 81 && seq <= 88) {
+    if (seq >= 51 && seq <= 88) {
       return buildChannelMessage(
         "short-tail",
         seq,
         sentAt,
         agentSender,
-        `Worked for ${seq - 75}s · 1 action`,
-        buildWorkMetadata(sentAt, new Date(baseMs + seq * 30_000 + 5_000).toISOString(), `f-${seq}.ts`),
+        `@cloudflare:query_database:acct/db SELECT ${seq}`,
       );
     }
     return buildChannelMessage(
@@ -281,14 +281,15 @@ test("under-filled large channel with folded/short tail auto-fills the viewport 
   await openCustomHistoryChannel(page, messages);
   const timeline = page.locator(".app-message-timeline");
 
-  // Auto-fill must load the older page (beforeSequence = 81) automatically so the screen
-  // is filled with history instead of just the last couple lines, while keeping the
+  // Atomic viewport fill must load the older page (beforeSequence = 51) before reveal so the screen
+  // is filled with history instead of a half-blank viewport, while keeping the
   // viewport anchored at the bottom (Final short line 90 visible, NEVER jumped to top).
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(81))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(51))
     .toBe(true);
   await expect(timeline.getByText("Final short line 90.", { exact: false })).toBeVisible();
-  await expect(timeline.getByText("Section 79:", { exact: false })).toBeVisible();
+  await expect(timeline.getByText("Section 49:", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
   const scrollMetrics = await timeline.evaluate((el) => ({
     scrollTop: el.scrollTop,
     scrollHeight: el.scrollHeight,
@@ -308,12 +309,12 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
     email: "",
   };
   const agentSender = buildAgentSender("inst-ag-slip");
-  // 170 messages: seq 160 (top of older page) and seq 161 (bottom of initial page) are
+  // 200 messages: seq 160 (top of older page) and seq 161 (bottom of initial 40-message page) are
   // consecutive GitHub PR events that merge into a single `pull:` slip across the page boundary.
   // With 2-page RAM lookahead (OLDER_HISTORY_LOOKAHEAD_PAGES = 2), initial open warms 161 & 111;
   // committing 1 page (111..160) warms 61; a runaway 2nd commit would advance earliestSequence
   // to 61 and warm 11.
-  const messages = Array.from({ length: 170 }, (_, index) => {
+  const messages = Array.from({ length: 200 }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 45_000).toISOString();
     if (seq === 160 || seq === 161) {
@@ -352,7 +353,7 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
   });
   await openCustomHistoryChannel(page, messages);
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline.getByText("Entry 170", { exact: false })).toBeVisible();
+  await expect(timeline.getByText("Entry 200", { exact: false })).toBeVisible();
 
   // Wait for pre-warm of beforeSequence=161 so the boundary-merged prepend commits immediately
   // on upward scroll, then scroll up near the top of the initial 10-message page and verify
@@ -381,10 +382,10 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
     };
   });
 
-  // Must remain anchored in the initial tail (161..170), NEVER jumped to scrollTop≈0 (Entry 111)!
+  // Must remain anchored in the initial tail (161..200), NEVER jumped to scrollTop≈0 (Entry 111)!
   expect(afterPrepend.scrollTop).toBeGreaterThan(1_500);
   expect(afterPrepend.visibleText).not.toContain("Entry 111");
-  expect(afterPrepend.visibleText).toMatch(/Entry 16\d|Entry 170|2680/);
+  expect(afterPrepend.visibleText).toMatch(/Entry 16\d|Entry 17\d|Entry 200|2680/);
   // Must NOT have chained a runaway commit of the second page (which would advance earliestSequence to 61
   // and lookahead-request beforeSequence = 11 after a single upward scroll).
   const cursors = await requestedHistoryCursors(page);

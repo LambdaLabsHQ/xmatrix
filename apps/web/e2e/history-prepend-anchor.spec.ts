@@ -9,7 +9,6 @@ import {
   E2E_USER_SENDER,
   conversationOpened,
   installWorkspaceStubs,
-  openGeneralChannelWithPagedHistory,
   requestedHistoryCursors,
 } from "./workspace-fixtures";
 
@@ -58,7 +57,30 @@ async function sampleReaderAcrossPrepend(
     });
     await releaseFixture(page, CHANNEL_HISTORY_PAGES_RULE, "wheel");
   } else {
-    await openGeneralChannelWithPagedHistory(page, HISTORY);
+    // Keep a 10-row initial tail (which fills the desktop viewport) and a 20-row
+    // older page so the 40x CPU-throttled scroll test starts right beside the
+    // prepend boundary without jumping across 40 virtualized rows under throttle.
+    const tailSize = 10;
+    const channel = {
+      ...E2E_CHANNEL,
+      messageCount: HISTORY.length,
+      lastMessageSequence: HISTORY.length,
+      updatedAt: E2E_NOW,
+    };
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+    await fixtureRule(page, {
+      id: "moving-history-tail",
+      pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
+      responder: { kind: "static", json: { hasMore: true, messages: HISTORY.slice(-tailSize) } },
+    });
+    await fixtureRule(page, {
+      id: CHANNEL_HISTORY_PAGES_RULE,
+      pattern: new RegExp(`/api/xmatrix/channels/${channel.id}/history\\?.*(?:beforePosition|beforeSequence)=`),
+      responder: { kind: "static", json: { hasMore: false, messages: HISTORY.slice(HISTORY.length - tailSize - 20, -tailSize) } },
+    });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
+      waitUntil: "domcontentloaded",
+    });
     await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
     // Let the virtual list take over before throttling and scrolling. Its
     // initial bottom alignment (#1893) can otherwise undo the first scroll.
@@ -70,58 +92,63 @@ async function sampleReaderAcrossPrepend(
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: options.cpuRate ?? 8 });
 
-  const frames = await timeline.evaluate(async (root, { startScrollTop, step, frames: count }) => {
-    const startedAt = performance.now();
-    root.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
-    root.scrollTo({ top: startScrollTop });
-    const rootTop = root.getBoundingClientRect().top;
-    const row = [...root.querySelectorAll<HTMLElement>("[id^='message:']")]
-      .find((candidate) => candidate.getBoundingClientRect().top >= rootTop);
-    const label = row?.textContent?.match(/Message \d+\./)?.[0];
-    if (!row || !label) throw new Error("no visible message");
-    const textTop = () => {
-      const current = document.getElementById(row.id);
-      if (!current) return null;
-      const walker = document.createTreeWalker(current, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent?.includes(label)) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        return range.getBoundingClientRect().top - root.getBoundingClientRect().top;
-      }
-      return null;
-    };
-    const sample = () => {
-      const list = root.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
-      return {
-        elapsedMs: performance.now() - startedAt,
-        textTop: textTop(),
-        scrollTop: root.scrollTop,
-        maxScrollTop: root.scrollHeight - root.clientHeight,
-        prepended: Boolean(document.getElementById("message:message-anchor-46")) ||
-          (list !== null && list.style.marginTop !== "" && list.style.marginTop !== "0px") ||
-          root.scrollTop > 5_000,
+  let frames: Frame[];
+  try {
+    frames = await timeline.evaluate(async (root, { startScrollTop, step, frames: count }) => {
+      const startedAt = performance.now();
+      root.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
+      root.scrollTo({ top: startScrollTop });
+      const rootTop = root.getBoundingClientRect().top;
+      const row = [...root.querySelectorAll<HTMLElement>("[id^='message:']")]
+        .find((candidate) => candidate.getBoundingClientRect().top >= rootTop);
+      const label = row?.textContent?.match(/Message \d+\./)?.[0];
+      if (!row || !label) throw new Error("no visible message");
+      const textTop = () => {
+        const current = document.getElementById(row.id);
+        if (!current) return null;
+        const walker = document.createTreeWalker(current, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.textContent?.includes(label)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().top - root.getBoundingClientRect().top;
+        }
+        return null;
       };
-    };
-    // Read in the task after the frame, as painted-timeline-frames.ts does.
-    // Installing an observer changes the layout delivery order we must test.
-    const afterFrame = new MessageChannel();
-    const painted = () => new Promise<ReturnType<typeof sample>>((resolve) => {
-      afterFrame.port1.onmessage = () => resolve(sample());
-      requestAnimationFrame(() => afterFrame.port2.postMessage(null));
-    });
-    const samples = [sample()];
-    for (let frame = 0; frame < count; frame += 1) {
-      if (step !== 0) {
-        root.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, bubbles: true }));
-        root.scrollTop -= step;
+      const sample = () => {
+        const list = root.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
+        return {
+          elapsedMs: performance.now() - startedAt,
+          textTop: textTop(),
+          scrollTop: root.scrollTop,
+          maxScrollTop: root.scrollHeight - root.clientHeight,
+          prepended: Boolean(document.getElementById("message:message-anchor-46")) ||
+            (list !== null && list.style.marginTop !== "" && list.style.marginTop !== "0px") ||
+            root.scrollTop > 5_000,
+        };
+      };
+      // Read in the task after the frame, as painted-timeline-frames.ts does.
+      // Installing an observer changes the layout delivery order we must test.
+      const afterFrame = new MessageChannel();
+      const painted = () => new Promise<ReturnType<typeof sample>>((resolve) => {
+        afterFrame.port1.onmessage = () => resolve(sample());
+        requestAnimationFrame(() => afterFrame.port2.postMessage(null));
+      });
+      const samples = [sample()];
+      for (let frame = 0; frame < count; frame += 1) {
+        if (step !== 0) {
+          root.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, bubbles: true }));
+          root.scrollTop -= step;
+        }
+        samples.push(await painted());
       }
-      samples.push(await painted());
-    }
-    afterFrame.port1.close();
-    afterFrame.port2.close();
-    return samples;
-  }, options);
+      afterFrame.port1.close();
+      afterFrame.port2.close();
+      return samples;
+    }, options);
+  } finally {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
+  }
 
   await test.info().attach("painted-history-frames", {
     body: JSON.stringify(frames), contentType: "application/json",

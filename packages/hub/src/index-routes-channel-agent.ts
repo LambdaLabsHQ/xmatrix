@@ -542,8 +542,8 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       return c.json({ error: "channelIds must contain between 1 and 32 channel ids" }, 400);
     }
     const limit = body?.limit === undefined ? undefined : Number(body.limit);
-    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 25)) {
-      return c.json({ error: "limit must be between 1 and 25" }, 400);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 40)) {
+      return c.json({ error: "limit must be between 1 and 40" }, 400);
     }
     const result = await postgresBatchChannelHistoryTails(c.env, {
       spaceId,
