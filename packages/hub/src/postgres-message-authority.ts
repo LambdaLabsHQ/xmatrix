@@ -1088,7 +1088,12 @@ export async function postgresMessageHistory(
       const expandedDecoded = expandedPage.messages.map(postgresProductMessage);
       const expanded = selectFoldAwareHistoryWindow(
         expandedDecoded as readonly FoldableHistoryMessageLike[],
-        { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
+        {
+          targetVisibleBlocks: requestedLimit,
+          minRawRows: requestedLimit,
+          maxRawRows: expandCap,
+          absorbSmallHeadToStart: !expandedPage.hasMore,
+        },
       );
       return {
         result: expandedPage,
@@ -1206,7 +1211,12 @@ export async function postgresBatchChannelHistoryTails(
       const decoded = tail.messages.map(postgresProductMessage);
       const selection = selectFoldAwareHistoryWindow(
         decoded as readonly FoldableHistoryMessageLike[],
-        { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
+        {
+          targetVisibleBlocks: requestedLimit,
+          minRawRows: requestedLimit,
+          maxRawRows: expandCap,
+          absorbSmallHeadToStart: !tail.hasMore,
+        },
       );
       decodedByChannel.set(tail.channelId, {
         messages: selection.messages as Record<string, unknown>[],

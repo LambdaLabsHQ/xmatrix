@@ -175,3 +175,36 @@ test("selectFoldAwareHistoryWindow enforces maxRawRows cap when a channel ends w
     [MAX_FOLD_EXPANDED_HISTORY_LIMIT, 1, true, "call-21"],
   );
 });
+
+test("selectFoldAwareHistoryWindow absorbs a small head prefix when Phase 2 already reached channel start", () => {
+  const shortFold = [
+    ...Array.from({ length: 13 }, (_, idx) => prose(`p-${idx + 1}`)),
+    ...Array.from({ length: 37 }, (_, idx) => connectorCall(`c-${idx + 1}`)),
+  ];
+  const absorbed = selectFoldAwareHistoryWindow(shortFold, {
+    targetVisibleBlocks: 10,
+    minRawRows: 10,
+    maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+    absorbSmallHeadToStart: true,
+  });
+  assert.deepEqual(
+    [absorbed.messages.length, absorbed.visibleBlocks, absorbed.hasMoreFromScan, absorbed.messages[0].messageId],
+    [50, 14, false, "p-1"],
+  );
+
+  // Longer folded channel (>2*targetVisibleBlocks) keeps exact targetVisibleBlocks slice.
+  const longFold = [
+    ...Array.from({ length: 25 }, (_, idx) => prose(`lp-${idx + 1}`)),
+    ...Array.from({ length: 37 }, (_, idx) => connectorCall(`lc-${idx + 1}`)),
+  ];
+  const bounded = selectFoldAwareHistoryWindow(longFold, {
+    targetVisibleBlocks: 10,
+    minRawRows: 10,
+    maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+    absorbSmallHeadToStart: true,
+  });
+  assert.deepEqual(
+    [bounded.messages.length, bounded.visibleBlocks, bounded.hasMoreFromScan, bounded.messages[0].messageId],
+    [46, 10, true, "lp-17"],
+  );
+});

@@ -355,17 +355,27 @@ function makeFoldMockDb(rowsByChannel) {
 
 test("Hub post-decode fold expansion expands encoded connector tails in single-channel and batch-tail reads with zero extra SQL on prose channels", async () => {
   const healthRows = [];
-  for (let i = 1; i <= 12; i += 1) {
+  for (let i = 1; i <= 25; i += 1) {
     healthRows.push(await encodeSqlMessageRow({ channelId: "ch-health", messageId: `prose-${i}`, seq: i, body: `Health update ${i}.` }));
   }
   for (let i = 1; i <= 37; i += 1) {
     healthRows.push(await encodeSqlMessageRow({
-      channelId: "ch-health", messageId: `call-${i}`, seq: 12 + i,
+      channelId: "ch-health", messageId: `call-${i}`, seq: 25 + i,
+      body: `@cloudflare:query_database:acct-123/demo-db SELECT ${i}`,
+    }));
+  }
+  const shortFoldRows = [];
+  for (let i = 1; i <= 13; i += 1) {
+    shortFoldRows.push(await encodeSqlMessageRow({ channelId: "ch-short-fold", messageId: `sp-${i}`, seq: i, body: `Short note ${i}.` }));
+  }
+  for (let i = 1; i <= 37; i += 1) {
+    shortFoldRows.push(await encodeSqlMessageRow({
+      channelId: "ch-short-fold", messageId: `sc-${i}`, seq: 13 + i,
       body: `@cloudflare:query_database:acct-123/demo-db SELECT ${i}`,
     }));
   }
   const alternatingRows = [];
-  for (let i = 1; i <= 12; i += 1) {
+  for (let i = 1; i <= 22; i += 1) {
     alternatingRows.push(await encodeSqlMessageRow({ channelId: "ch-alt", messageId: `alt-p-${i}`, seq: i * 2 - 1, body: `Check ${i}.` }));
     alternatingRows.push(await encodeSqlMessageRow({
       channelId: "ch-alt", messageId: `alt-ro-${i}`, seq: i * 2,
@@ -380,6 +390,7 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
 
   const rowsByChannel = new Map([
     ["ch-health", healthRows],
+    ["ch-short-fold", shortFoldRows],
     ["ch-alt", alternatingRows],
     ["ch-prose", proseRows],
   ]);
@@ -387,22 +398,32 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   const env = { RELAY_POSTGRES_SHARD_ID: "shard-0" };
   const principal = { kind: "user", id: "u1" };
 
-  // 1. Single-channel read on 37 trailing connector calls -> 9 prose + 37 calls = 46 rows.
+  // 1. Single-channel read on 25 prose + 37 trailing connector calls -> 9 prose + 37 calls = 46 rows.
   const health = await postgresMessageHistory(env, {
     channelId: "ch-health", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   }, { database });
   assert.equal(health.messages.length, 46);
-  assert.equal(health.messages[0].messageId, "prose-4");
+  assert.equal(health.messages[0].messageId, "prose-17");
   assert.equal(health.messages.at(-1).messageId, "call-37");
   assert.equal(health.hasMore, true);
+
+  // 1b. Short folded channel (13 prose + 37 calls = 50 rows, reached start in Phase 2) ->
+  //     returns all 50 rows with hasMore=false in one response so Frame 0 renders top-aligned.
+  const shortFold = await postgresMessageHistory(env, {
+    channelId: "ch-short-fold", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database });
+  assert.equal(shortFold.messages.length, 50);
+  assert.equal(shortFold.messages[0].messageId, "sp-1");
+  assert.equal(shortFold.messages.at(-1).messageId, "sc-37");
+  assert.equal(shortFold.hasMore, false);
 
   // 2. Single-channel read on alternating same-author prose + read-only calls -> 20 rows (10 visible blocks).
   const alt = await postgresMessageHistory(env, {
     channelId: "ch-alt", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   }, { database });
   assert.equal(alt.messages.length, 20);
-  assert.equal(alt.messages[0].messageId, "alt-p-3");
-  assert.equal(alt.messages.at(-1).messageId, "alt-ro-12");
+  assert.equal(alt.messages[0].messageId, "alt-p-13");
+  assert.equal(alt.messages.at(-1).messageId, "alt-ro-22");
   assert.equal(alt.hasMore, true);
 
   // 3. Ordinary prose channel -> exact 10 rows and exact 1 SQL query (zero Phase-2 overhead).
@@ -415,27 +436,32 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(plain.hasMore, true);
   assert.equal(historyQueries.length - queriesBeforeProse, 1);
 
-  // 4. Batch warmup tails -> expands ONLY ch-health (to full 46 rows = 10 visible blocks), never re-queries ch-prose (stays 10 rows).
+  // 4. Batch warmup tails -> expands ch-health (46 rows) and ch-short-fold (all 50 rows, hasMore=false),
+  //    never re-queries ch-prose (stays 10 rows).
   const batch = await postgresBatchChannelHistoryTails(env, {
-    spaceId: "sp-1", channelIds: ["ch-health", "ch-prose"], limit: 10, principal,
+    spaceId: "sp-1", channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10, principal,
   }, { database });
   const healthTail = batch.tails.find((t) => t.channelId === "ch-health");
+  const shortFoldTail = batch.tails.find((t) => t.channelId === "ch-short-fold");
   const proseTail = batch.tails.find((t) => t.channelId === "ch-prose");
   assert.equal(healthTail?.messages.length, 46);
-  assert.equal(healthTail?.messages[0].messageId, "prose-4");
+  assert.equal(healthTail?.messages[0].messageId, "prose-17");
   assert.equal(healthTail?.messages.at(-1).messageId, "call-37");
   assert.equal(healthTail?.hasMore, true);
+  assert.equal(shortFoldTail?.messages.length, 50);
+  assert.equal(shortFoldTail?.messages[0].messageId, "sp-1");
+  assert.equal(shortFoldTail?.hasMore, false);
   assert.equal(proseTail?.messages.length, 10);
   assert.equal(proseTail?.messages[0].messageId, "plain-11");
   assert.equal(batchQueries.length, 2);
-  assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-prose"], limit: 10 });
-  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health"], limit: 100 });
+  assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10 });
+  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health", "ch-short-fold"], limit: 100 });
 
   // 5. Concurrent move + append between Phase 1 and Phase 2 -> Phase 2 re-reads one atomic snapshot
   //    from the original boundary with zero duplicate IDs and matching historyHeadSequence.
   const liveRows = healthRows.map((row) => ({ ...row }));
   const appendedRow = await encodeSqlMessageRow({
-    channelId: "ch-live", messageId: "call-38", seq: 50,
+    channelId: "ch-live", messageId: "call-38", seq: 63,
     body: "@cloudflare:query_database:acct-123/demo-db SELECT 38",
   });
   let liveReadCount = 0;
@@ -445,10 +471,10 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
     if (q.name === "message_history_position_tail_v3") {
       liveReadCount += 1;
       if (liveReadCount === 2) {
-        // Simulate moving a tail call earlier AND appending seq 50 between Phase 1 and Phase 2.
+        // Simulate moving a tail call earlier AND appending seq 63 between Phase 1 and Phase 2.
         const moved = liveRows.splice(liveRows.length - 2, 1)[0];
-        moved.position = "0000000000000000012.5";
-        liveRows.splice(12, 0, moved);
+        moved.position = "0000000000000000025.5";
+        liveRows.splice(25, 0, moved);
         liveRows.push(appendedRow);
       }
     }
@@ -467,5 +493,5 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(uniqueIds.size, concurrent.messages.length);
   assert.equal(concurrent.messages.length, 47);
   assert.equal(concurrent.messages.at(-1).messageId, "call-38");
-  assert.equal(concurrent.historyHeadSequence, 50);
+  assert.equal(concurrent.historyHeadSequence, 63);
 });

@@ -425,6 +425,56 @@ export function hasNonTailRowStructureChange(
 }
 
 /**
+ * Assigns a strictly unique, stable render/Virtuoso key to every timeline row
+ * across both live tail appends and older-history prepends that merge into an
+ * existing connector-call fold group. Each prior fold key may be inherited by
+ * at most one row in the current render pass so editing a middle call into
+ * prose (splitting one fold group into two) never produces duplicate keys.
+ */
+export function assignStableTimelineRowKeys(
+  rows: readonly Pick<TimelineItem, "id" | "connectorCalls">[],
+  previousByMemberId: ReadonlyMap<string, string>,
+): { rowKeyById: Map<string, string>; nextByMemberId: Map<string, string> } {
+  const rowKeyById = new Map<string, string>();
+  const claimed = new Set<string>();
+  const nextByMemberId = new Map<string, string>();
+
+  for (const row of rows) {
+    if (!row.connectorCalls?.length) {
+      rowKeyById.set(row.id, row.id);
+      claimed.add(row.id);
+    }
+  }
+
+  for (const row of rows) {
+    const calls = row.connectorCalls;
+    if (!calls || calls.length === 0) continue;
+    const firstId = calls[0]!.id;
+    const lastId = calls[calls.length - 1]!.id;
+    const candidate = previousByMemberId.get(firstId) ?? previousByMemberId.get(lastId);
+    let key: string;
+    if (candidate && !claimed.has(candidate)) {
+      key = candidate;
+    } else if (!claimed.has(row.id)) {
+      key = row.id;
+    } else {
+      key = `${row.id}:${lastId}`;
+      let suffix = 1;
+      while (claimed.has(key)) {
+        key = `${row.id}:${lastId}:${suffix}`;
+        suffix += 1;
+      }
+    }
+    claimed.add(key);
+    rowKeyById.set(row.id, key);
+    nextByMemberId.set(firstId, key);
+    nextByMemberId.set(lastId, key);
+  }
+
+  return { rowKeyById, nextByMemberId };
+}
+
+/**
  * Pure per-row height estimate for `react-virtuoso`'s `heightEstimates` seed.
  * Prevents a tall newest message (e.g. 400px) from inflating 30 compact work
  * rows (26px) to 12,000px of phantom padding that whipsaws upward scrolling.

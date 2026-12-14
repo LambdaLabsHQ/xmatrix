@@ -303,6 +303,12 @@ export interface FoldAwareHistoryWindowOptions {
   readonly minRawRows?: number;
   /** Hard upper bound on raw messages returned (defaults to `MAX_FOLD_EXPANDED_HISTORY_LIMIT`). */
   readonly maxRawRows?: number;
+  /**
+   * When true (caller confirmed no older rows exist beyond `orderedMessages[0]`)
+   * and fold expansion already ran, absorb a small remaining head prefix so short
+   * folded channels arrive complete (`hasMoreFromScan: false`) on Frame 0.
+   */
+  readonly absorbSmallHeadToStart?: boolean;
 }
 
 export interface FoldAwareHistoryWindowResult<T> {
@@ -370,6 +376,21 @@ export function selectFoldAwareHistoryWindow<T extends FoldableHistoryMessageLik
       continue;
     }
     break;
+  }
+
+  // When Phase 2 already reached the very start of the channel (zero extra DB
+  // rows) and only a small head prefix remains above a fold-expanded window,
+  // return the complete channel on Frame 0 so short folded Flows render top-aligned
+  // immediately without a second-page spacer collapse shift.
+  if (
+    options.absorbSmallHeadToStart
+    && startIndex > floorIndex
+    && floorIndex === 0
+    && startIndex < initialStart
+    && startIndex <= targetVisibleBlocks
+    && countVisibleRowsInSlice(classified, 0) <= targetVisibleBlocks * 2
+  ) {
+    startIndex = 0;
   }
 
   if (startIndex !== initialStart) {

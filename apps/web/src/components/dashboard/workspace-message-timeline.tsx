@@ -204,6 +204,7 @@ import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
 import {
+assignStableTimelineRowKeys,
 collectVisibleRowScopes,
 computeExposedHighWater,
 estimateTimelineRowHeight,
@@ -858,6 +859,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const olderSkeletonHostRef = useRef<HTMLDivElement | null>(null);
   const [iosOlderSkeletonChannelId, setIosOlderSkeletonChannelId] = useState<string | null>(null);
   const prependSettlingRef = useRef(false);
+  const lastOlderRequestAtRef = useRef(0);
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
   const openingFoldFillDispatchedRef = useRef<{ channelId?: string; cursorKey?: string; count: number; consumedPrefetch?: boolean }>({ count: 0 });
@@ -1387,21 +1389,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingStart = Math.max(0, Math.min(start, rows.length - count));
     openingRows = rows.slice(openingStart, openingStart + count);
   }
-  const stableTimelineItemKey = useCallback((message: TimelineItem): string => {
-    const calls = message.connectorCalls;
-    if (!calls || calls.length === 0) return message.id;
+  const stableRowKeyById = useMemo(() => {
     const state = stableFoldKeyRef.current;
     if (state.channelId !== channel?.id) {
       state.channelId = channel?.id;
       state.byMemberId.clear();
     }
-    const firstId = calls[0]!.id;
-    const lastId = calls[calls.length - 1]!.id;
-    const key = state.byMemberId.get(firstId) ?? state.byMemberId.get(lastId) ?? message.id;
-    state.byMemberId.set(firstId, key);
-    state.byMemberId.set(lastId, key);
-    return key;
-  }, [channel?.id]);
+    const { rowKeyById, nextByMemberId } = assignStableTimelineRowKeys(rows, state.byMemberId);
+    state.byMemberId = nextByMemberId;
+    return rowKeyById;
+  }, [channel?.id, rows]);
+  const stableTimelineItemKey = useCallback(
+    (message: TimelineItem): string => stableRowKeyById.get(message.id) ?? message.id,
+    [stableRowKeyById],
+  );
   const openingIncludesHeader = openingStart === 0;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
@@ -1633,6 +1634,22 @@ export const MessageTimeline = memo(function MessageTimeline({
     const contentHeightPx = messagesEndRef.current
       ? messagesEndRef.current.getBoundingClientRect().bottom - documentOrigin
       : timelineScrollRoot.scrollHeight - renderedSpacerPx;
+    // On mobile viewports with smaller overscan, a large prepend above an
+    // under-filled tail can push `anchorEl` below Virtuoso's bottom overscan
+    // cutoff before `scrollTop` advances. Fall back to the exact height growth
+    // above the initial under-filled content (`viewportHeightPx - initialPx`)
+    // so `scrollTop` still snaps synchronously before paint instead of staying 0.
+    if (!opening && !anchorEl && rows[0] && messageAnchorId(rows[0]) !== resolvedAnchorRowId) {
+      const initialContentHeightPx = Math.max(0, viewportHeightPx - current.initialPx);
+      const anchorIndex = resolvedAnchorRowId
+        ? rows.findIndex((row) => messageAnchorId(row) === resolvedAnchorRowId)
+        : -1;
+      let estimatedPrependedPx = 0;
+      for (let i = 0; i < anchorIndex; i += 1) {
+        estimatedPrependedPx += estimateTimelineRowHeight(rows[i]!);
+      }
+      prependedHeightPx = Math.max(0, contentHeightPx - initialContentHeightPx, estimatedPrependedPx);
+    }
     // While the reserve is still active (`current.px > 0`), the scrollport has
     // 0px of travel (`scrollHeight === clientHeight`). A wheel nudge or tap at
     // `scrollTop === 0` requests older history rather than scrolling away, so
@@ -1862,6 +1879,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ) return;
     // Arm settle synchronously before firing `onNearTop` so a synchronous RAM
     // staged-page prepend cannot chain into a second load on the immediate scroll event.
+    lastOlderRequestAtRef.current = performance.now();
     postPrependWaitForUpwardGestureRef.current = true;
     armPrependSettle();
     stableOnNearTop();
@@ -1986,6 +2004,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
         },
       });
+      readingAnchor.reconcile();
     }
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [
@@ -3182,7 +3201,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       );
       return (
         <div
-          key={message.id}
+          key={stableTimelineItemKey(message)}
           {...rowTrackingProps}
           data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
           className="flow-root"
@@ -3256,6 +3275,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     inPageMargin,
     renderMemoizedLeafRow,
     resolveTimelineRowCursors,
+    stableTimelineItemKey,
     toggleAutoFoldGroup,
   ]);
 
@@ -3649,12 +3669,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   const handleTimelineCanvasClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!desktopDocumentFlow || !isJoined) return;
     if (!draftChannelMode && (!onOpenTailDraft || !channel)) return;
-    if (event.button !== 0 || hasNonEmptyDocumentSelection()) return;
+    if (
+      event.button !== 0
+      || hasNonEmptyDocumentSelection()
+      || prependSettlingRef.current
+      || olderLoading
+      || performance.now() - lastOlderRequestAtRef.current < 400
+    ) {
+      return;
+    }
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (
       target.closest(
-        ".app-message-row, [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
+        ".app-message-row, [data-testid='timeline-underfilled-top-spacer'], [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
       )
     ) {
       return;

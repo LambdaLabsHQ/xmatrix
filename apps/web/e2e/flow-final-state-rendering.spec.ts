@@ -720,13 +720,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
       await waitForStableFrames(page);
       expect(await page.locator('[id="message:cap-prose-13"]').count()).toBe(0);
-      // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or mobile touch tap.
+      // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or real mobile touchscreen tap
+      // on the blank top space (which fires touchstart + touchend + synthesized click).
       const scroller = page.locator(".app-message-timeline");
       if (device === "desktop") {
         await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
       } else {
-        await scroller.dispatchEvent("touchstart", { bubbles: true });
-        await scroller.dispatchEvent("touchend", { bubbles: true });
+        const box = (await scroller.boundingBox())!;
+        await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
       }
       await expect(page.locator('[id="message:cap-prose-13"]')).toBeAttached();
       await expect(page.getByText("335 calls")).toBeVisible();
@@ -739,6 +740,40 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       const capInitialTop = capFrames[0]!.top;
       const capMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - capInitialTop)));
       expect(capMaxDrift, `cap initial=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
+    });
+
+    test("editing a middle call inside a folded stretch into prose splits into two distinct fold groups without dropping either side", async ({ page }) => {
+      const socket = await routeHumanSocket(page);
+      const calls = Array.from({ length: 8 }, (_, idx) =>
+        foldHistoryMessage(`split-call-${idx + 1}`, idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`));
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 8, lastMessageSequence: 8, updatedAt: E2E_NOW }],
+      });
+      await fixtureRule(page, {
+        id: "fold-split-open",
+        method: "POST",
+        pattern: "**/api/xmatrix/channels/open",
+        responder: { kind: "sequence", delayMs: 20, responses: [foldHistoryPage(calls, false)] },
+      });
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      await expect(page.getByText("8 calls")).toBeVisible();
+      await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+
+      socket.send({
+        type: "channel_message_updated",
+        channelId: E2E_CHANNEL.id,
+        message: {
+          ...calls[2]!,
+          entityVersion: 2,
+          body: "Edited middle summary prose.",
+          editedAt: new Date(Date.parse(E2E_NOW) + 20_000).toISOString(),
+        },
+      });
+      await expect(page.getByText("Edited middle summary prose.")).toBeVisible();
+      await expect(page.getByText("2 calls")).toBeVisible();
+      await expect(page.getByText("5 calls")).toBeVisible();
     });
 
     if (device === "mobile") {
