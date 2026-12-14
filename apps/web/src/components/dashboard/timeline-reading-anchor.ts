@@ -45,13 +45,35 @@ const USER_SCROLL_TAIL_MS = 200;
 
 /* The row wrapper carries the anchor id; its message content is the last child
    before any transient `[data-live-insert-slot]` editor mounted beneath the row
-   (and below any day divider the wrapper also renders). */
-function readingRowContentElement(row: HTMLElement): HTMLElement {
+   (and below any day divider the wrapper also renders). When that content wrapper
+   carries continuation-dependent top padding (`pt-3.5` headed vs `pt-0.5`
+   continuation), anchor on the inner visual body so prepending a same-author
+   message above the anchored row never shifts visible pixels by 12px. */
+export function readingRowContentElement(row: HTMLElement): HTMLElement {
+  if (typeof row.closest === "function") {
+    const fold = row.closest<HTMLElement>("[data-testid='connector-calls-fold'][data-connector-calls-expanded='false']");
+    const foldToggle = fold && typeof fold.querySelector === "function"
+      ? fold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
+  if (typeof row.querySelector === "function") {
+    const ownFold = row.querySelector<HTMLElement>(":scope > [data-testid='connector-calls-fold']");
+    const foldToggle = ownFold && typeof ownFold.querySelector === "function"
+      ? ownFold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
   let child = row.lastElementChild as HTMLElement | null;
   while (child && typeof child.hasAttribute === "function" && child.hasAttribute("data-live-insert-slot")) {
     child = child.previousElementSibling as HTMLElement | null;
   }
-  return child ?? row;
+  const target = child ?? row;
+  if (typeof target.querySelector === "function") {
+    const inner = target.querySelector<HTMLElement>("[data-message-row-content='true']");
+    if (inner) return inner;
+  }
+  return target;
 }
 
 function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | null {
@@ -186,9 +208,10 @@ function installSingleOwnerScrollByGateway(
   return {
     applyScrollDelta,
     dispose: () => {
-      if (root.scrollBy !== wrapped) return;
-      if (hasOwn) root.scrollBy = original;
-      else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
+      if (root.scrollBy === wrapped) {
+        if (hasOwn) root.scrollBy = original;
+        else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
+      }
     },
   };
 }
@@ -317,6 +340,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     let prependCorrected = false;
     let missingAnchorNotified = false;
     let inputNeedsPaint = false;
+    let userInputDuringPrepend = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let settleFrame: number | null = null;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -400,7 +424,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
             prependConfig.onMissingAnchor(state.rowId, state.desiredOffset);
             return null;
           }
-          releasePrepend();
+          if (prependCorrected) releasePrepend();
           return null;
         }
         captureCurrent();
@@ -454,29 +478,41 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       return true;
     };
 
-    const gateway = installSingleOwnerScrollByGateway(root, (topDelta, nativeScrollBy) => {
-      // On iOS WebKit, Virtuoso only invokes `scrollBy` after its own `isScrolling`
-      // settles to flush deferred `marginTop` back to `0px`. Never swallow that flush.
-      if (SCROLLING_MOVES_NO_ROWS) {
-        nativeScrollBy(topDelta);
+    const advanceMissingAnchorScroll = (prevScrollTop: number) => {
+      if (!state) return;
+      const applied = root.scrollTop - prevScrollTop;
+      state.heldScrollTop = root.scrollTop;
+      state.heldViewportDocTop += applied;
+      if (state.backup) state.backup.heldViewportDocTop += applied;
+    };
+
+    const gateway = installSingleOwnerScrollByGateway(
+      root,
+      (topDelta, nativeScrollBy) => {
+        // On iOS WebKit, Virtuoso only invokes `scrollBy` after its own `isScrolling`
+        // settles to flush deferred `marginTop` back to `0px`. Never swallow that flush.
+        if (SCROLLING_MOVES_NO_ROWS) {
+          nativeScrollBy(topDelta);
+          if (state && resolveContent()) {
+            settleBaseline();
+          } else if (!isPrepend) {
+            captureCurrent();
+          }
+          return;
+        }
         if (state && resolveContent()) {
-          settleBaseline();
-        } else if (!isPrepend) {
+          reconcileLayout();
+          return;
+        }
+        const prevScrollTop = root.scrollTop;
+        nativeScrollBy(topDelta);
+        if (isPrepend) {
+          advanceMissingAnchorScroll(prevScrollTop);
+        } else {
           captureCurrent();
         }
-        return;
-      }
-      if (state && resolveContent()) {
-        reconcileLayout();
-        return;
-      }
-      nativeScrollBy(topDelta);
-      if (isPrepend) {
-        if (state) state.heldScrollTop = root.scrollTop;
-      } else {
-        captureCurrent();
-      }
-    });
+      },
+    );
 
     const applyLayoutCorrection = (correction: number) => {
       const { applied, clamped, hitBound } = gateway.applyScrollDelta(correction);
@@ -499,6 +535,30 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
     };
 
+    const creditBrowserBottomClamp = (sample: { scrollDelta: number; layoutDelta: number }): boolean => {
+      if (!state) return false;
+      const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+      const atClampBound = root.scrollTop >= maxScrollTop - 1 && state.heldScrollTop > maxScrollTop + 0.5;
+      const passiveShrinkClamp =
+        isPrepend
+        && !userInputDuringPrepend
+        && sample.scrollDelta >= sample.layoutDelta - 2;
+      if (
+        sample.scrollDelta <= -0.5
+        && sample.layoutDelta <= -0.5
+        && (atClampBound || passiveShrinkClamp)
+      ) {
+        const clampedDelta = root.scrollTop - state.heldScrollTop;
+        state.heldScrollTop = root.scrollTop;
+        state.heldViewportDocTop += clampedDelta;
+        if (state.backup) state.backup.heldViewportDocTop += clampedDelta;
+        sample.scrollDelta = 0;
+        sample.layoutDelta -= clampedDelta;
+        return true;
+      }
+      return false;
+    };
+
     const reconcileLayout = () => {
       if (activeModeRef.current !== mode) return;
       if (releaseIfIosPrependScrolled()) return;
@@ -510,6 +570,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const sample = inspectAnchor();
       if (!sample || !state) return;
       if (isPrepend) lastActivityAt = now;
+
+      // When layout shrinks above a bottom-pinned reader (e.g. Virtuoso refining
+      // prepended row estimates downward), the browser clamps `scrollTop` down to
+      // the new `maxScrollTop` before firing ResizeObserver/scroll. Credit that
+      // involuntary clamp so we only apply the remaining uncompensated delta.
+      creditBrowserBottomClamp(sample);
 
       const blockWriteDuringScroll = isIosUserScrolling(now);
       const plan = scrollPlanReadingCompensate({
@@ -561,6 +627,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (isPrepend && Math.abs(sample.scrollDelta) >= 0.5) {
         lastActivityAt = now;
       }
+      if (creditBrowserBottomClamp(sample)) {
+        if (Math.abs(sample.layoutDelta) >= 0.5) {
+          applyLayoutCorrection(sample.layoutDelta);
+        }
+        return;
+      }
       const plan = scrollPlanReadingScrollEvent({
         layoutDelta: sample.layoutDelta,
         scrollDelta: sample.scrollDelta,
@@ -598,6 +670,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         }
       }
       if (isPrepend) {
+        userInputDuringPrepend = true;
         lastActivityAt = now;
         lastInputAt = now;
         inputNeedsPaint = true;
