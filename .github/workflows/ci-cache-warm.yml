@@ -188,8 +188,23 @@ jobs:
       - name: Prepare the restored Turbo cache for LRU pruning
         if: steps.turbo-cache.outputs.cache-matched-key != ''
         run: node scripts/turbo-cache.mjs prepare
+      - name: Restore Web content-addressed test pass cache
+        id: web-test-pass-cache
+        if: matrix.scope == 'web-unit'
+        uses: ./.github/actions/test-pass-cache-restore
+        with:
+          scope: web-unit
       - name: Warm fixture Web ${{ matrix.partition }} caches
+        env:
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ matrix.scope == 'web-unit' && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: read-write
         run: node scripts/ci.mjs ${{ matrix.partition }}
+      - name: Save Web content-addressed test pass cache
+        if: matrix.scope == 'web-unit' && success()
+        uses: ./.github/actions/test-pass-cache-save
+        with:
+          scope: web-unit
+          cache-hit: ${{ steps.web-test-pass-cache.outputs.cache-hit }}
       # `actions/cache/save` only warns when the path is missing and still
       # leaves the job green. After a Next cache budget drop that silent
       # no-op stranded every later PR on a stale `next-cache-*` seed.

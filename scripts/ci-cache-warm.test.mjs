@@ -81,6 +81,13 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     hubPackages: true,
     hubFiles: true,
   });
+  assert.deepEqual(cacheWarmTargets(["scripts/test-content-cache.mjs"]), {
+    node: true,
+    web: true,
+    rust: false,
+    hubPackages: true,
+    hubFiles: true,
+  });
   assert.deepEqual(cacheWarmTargets(["docs/operations/ci-lint-and-public-runners.md"]), {
     node: true,
     web: false,
@@ -154,7 +161,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(ciNodeSave.with["save-test-pass-cache"], /inputs\.ref == ''/u);
 
   const turbo = JSON.parse(readRepoFile("turbo.json"));
-  for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit"]) {
+  for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit", "@xmatrix/web#test:ci", "@xmatrix/web#test"]) {
     assert.ok(
       turbo.tasks[taskName]?.passThroughEnv?.includes("XMATRIX_TEST_CONTENT_CACHE_DIR"),
       `${taskName} passes XMATRIX_TEST_CONTENT_CACHE_DIR through Turbo`,
@@ -231,6 +238,35 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(
     stepByName(warmWebSteps, "Warm fixture Web ${{ matrix.partition }} caches").run,
     /node scripts\/ci\.mjs \$\{\{ matrix\.partition \}\}/u,
+  );
+  const ciWebTestPassRestore = stepById(ciWebSteps, "web-test-pass-cache");
+  const warmWebTestPassRestore = stepById(warmWebSteps, "web-test-pass-cache");
+  const ciWebTestPassSave = stepByName(ciWebSteps, "Save Web content-addressed test pass cache");
+  const warmWebTestPassSave = stepByName(warmWebSteps, "Save Web content-addressed test pass cache");
+  const ciWebRun = stepByName(ciWebSteps, "Run shared web checks");
+  const testPassRestoreAction = parse(readRepoFile(".github/actions/test-pass-cache-restore/action.yml"));
+  const testPassSaveAction = parse(readRepoFile(".github/actions/test-pass-cache-save/action.yml"));
+  assert.equal(ciWebTestPassRestore.uses, "./.github/actions/test-pass-cache-restore");
+  assert.equal(warmWebTestPassRestore.uses, ciWebTestPassRestore.uses);
+  assert.equal(ciWebTestPassRestore.with.scope, "web-unit");
+  assert.equal(warmWebTestPassRestore.with.scope, "web-unit");
+  assert.equal(ciWebTestPassRestore.with["lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+  assert.match(ciWebTestPassRestore.if, /inputs\.ref == ''/u);
+  assert.match(ciWebRun.env.XMATRIX_TEST_CONTENT_CACHE_DIR, /inputs\.ref == ''/u);
+  assert.match(ciWebTestPassSave.if, /inputs\.ref == ''/u);
+  assert.equal(ciWebTestPassSave.uses, "./.github/actions/test-pass-cache-save");
+  assert.equal(warmWebTestPassSave.uses, ciWebTestPassSave.uses);
+  assert.equal(ciWebTestPassSave.with.scope, "web-unit");
+  assert.equal(warmWebTestPassSave.with.scope, "web-unit");
+  assert.equal(ciWebTestPassSave.with["cache-hit"], "${{ steps.web-test-pass-cache.outputs.cache-hit }}");
+  assert.equal(warmWebTestPassSave.with["cache-hit"], "${{ steps.web-test-pass-cache.outputs.cache-hit }}");
+  assert.equal(
+    stepById(testPassRestoreAction.runs.steps, "test-pass-cache").with["lookup-only"],
+    "${{ inputs.lookup-only == 'true' }}",
+  );
+  assert.match(
+    stepByName(testPassSaveAction.runs.steps, "Save content-addressed test pass cache").if,
+    /inputs\.cache-hit != 'true'/u,
   );
 
   const scopedRestore = parse(readRepoFile(".github/actions/scoped-turbo-cache-restore/action.yml"));

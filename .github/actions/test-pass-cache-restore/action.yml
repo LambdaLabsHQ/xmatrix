@@ -1,0 +1,27 @@
+name: Restore a scoped content-addressed test pass cache
+description: >-
+  Restores `~/.cache/xmatrix/test-pass-cache` for one test scope (such as
+  `web-unit`) with the exact-SHA key and prefix fallback shared by `ci.yml`
+  and `ci-cache-warm.yml`.
+inputs:
+  scope:
+    description: Test pass cache scope segment (must not be a prefix of another scope)
+    required: true
+  lookup-only:
+    description: Probe exact-SHA presence without downloading entries (for full-tier runs)
+    required: false
+    default: "false"
+outputs:
+  cache-hit:
+    value: ${{ steps.test-pass-cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Restore content-addressed test pass cache
+      id: test-pass-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/test-pass-cache
+        key: test-pass-cache-${{ runner.os }}-${{ inputs.scope }}-${{ github.sha }}
+        restore-keys: test-pass-cache-${{ runner.os }}-${{ inputs.scope }}-
+        lookup-only: ${{ inputs.lookup-only == 'true' }}

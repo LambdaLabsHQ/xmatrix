@@ -23,6 +23,8 @@ const CALL_IMPORT_RE = /(import|require)\s*\(\s*["']([^"']+)["']/gu;
 const URL_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/gu;
 const CJS_SOURCE_RE = /compileCommonJsSourceModule\s*\([^,]+,\s*["']([^"']+)["']/gu;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'])/u;
+const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'])/u;
+const OPAQUE_IO_RE = /\b(?:readFileSync|readdirSync|readFile|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/u;
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
 const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
 const REPO_META_RE = /\.github\/|workflows\/ci\.yml|turbo\.json|git\s+ls-files|readdirSync\s*\(/u;
@@ -40,6 +42,7 @@ const RELATIVE_EXTENSIONS = [
   ".json",
   ".md",
   "/index.ts",
+  "/index.tsx",
   "/index.mts",
   "/index.js",
   "/index.mjs",
@@ -665,6 +668,16 @@ function createTestHasher(rootDir) {
     return digest;
   }
 
+  function resolvePathWithExtensions(absResolved, cleanSpec) {
+    const candidates = [...mapDistPathToSrc(absResolved), absResolved];
+    if (cleanSpec.endsWith(".js")) {
+      candidates.push(`${absResolved.slice(0, -3)}.ts`, `${absResolved.slice(0, -3)}.tsx`);
+    } else if (cleanSpec.endsWith(".mjs")) {
+      candidates.push(`${absResolved.slice(0, -4)}.mts`);
+    }
+    return resolveCandidateFile(candidates);
+  }
+
   function resolveRelativeImport(fromFile, specifier) {
     const key = `${fromFile}|${specifier}`;
     const cached = resolveRelCache.get(key);
@@ -672,16 +685,21 @@ function createTestHasher(rootDir) {
     const baseDir = path.dirname(fromFile);
     const clean = specifier.split("?")[0].split("#")[0];
     const absResolved = path.resolve(baseDir, clean);
-    const candidates = [...mapDistPathToSrc(absResolved), absResolved];
-    if (clean.endsWith(".js")) {
-      candidates.push(path.resolve(baseDir, `${clean.slice(0, -3)}.ts`));
-      candidates.push(path.resolve(baseDir, `${clean.slice(0, -3)}.tsx`));
-    } else if (clean.endsWith(".mjs")) {
-      candidates.push(path.resolve(baseDir, `${clean.slice(0, -4)}.mts`));
-    }
-    const found = resolveCandidateFile(candidates);
+    const found = resolvePathWithExtensions(absResolved, clean);
     resolveRelCache.set(key, found);
     return found;
+  }
+
+  function resolvePackageSrcAlias(fromFile, specifier) {
+    const ownerDir = owningPackageDir(fromFile);
+    if (!ownerDir) return { kind: "unresolved", target: null, pkgName: null };
+    const clean = specifier.slice(2).split("?")[0].split("#")[0];
+    const absResolved = path.resolve(ownerDir, "src", clean);
+    const found = resolvePathWithExtensions(absResolved, clean);
+    const ownerMeta = workspaceByDir.get(ownerDir);
+    return found
+      ? { kind: "file", target: found, pkgName: ownerMeta?.name ?? null }
+      : { kind: "unresolved", target: null, pkgName: null };
   }
 
   function owningPackageDir(absFile) {
@@ -697,6 +715,9 @@ function createTestHasher(rootDir) {
     if (specifier.startsWith("./") || specifier.startsWith("../")) {
       const target = resolveRelativeImport(fromFile, specifier);
       return target ? { kind: "file", target, pkgName: null } : { kind: "unresolved", target: null, pkgName: null };
+    }
+    if (specifier.startsWith("@/")) {
+      return resolvePackageSrcAlias(fromFile, specifier);
     }
     if (specifier.startsWith("#")) {
       const ownerDir = owningPackageDir(fromFile);
@@ -878,6 +899,7 @@ function createTestHasher(rootDir) {
         workspaceManifests: [],
         unresolvedRelative: true,
         dynamicImport: false,
+        opaqueIo: false,
         fullHub: false,
         postgres: false,
         repoMeta: false,
@@ -990,6 +1012,7 @@ function createTestHasher(rootDir) {
       workspaceManifests: [...workspaceManifests].sort(),
       unresolvedRelative,
       dynamicImport: DYNAMIC_IMPORT_RE.test(stripped),
+      opaqueIo: OPAQUE_IO_RE.test(stripped) || DYNAMIC_REQUIRE_RE.test(stripped),
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
       postgres: POSTGRES_OR_MIGRATION_RE.test(source),
       repoMeta: REPO_META_RE.test(source),
@@ -1003,8 +1026,14 @@ function createTestHasher(rootDir) {
   const hashLockfileForImporters = createLockfileHasher(lockfilePath, globalLockHash);
   const selfHash = hashFile(path.join(rootDir, "scripts/test-content-cache.mjs"));
 
-  function computeTestInputHash(testRelPath, { extraFiles = [], forcePostgres = false } = {}) {
+  function computeTestInputHash(
+    testRelPath,
+    { extraFiles = [], forcePostgres = false, skipOpaqueIo = false, ignoreOpaqueFiles = [] } = {},
+  ) {
     const absEntry = path.resolve(rootDir, testRelPath);
+    const ignoreOpaqueSet = skipOpaqueIo && ignoreOpaqueFiles.length > 0
+      ? new Set(ignoreOpaqueFiles.map((file) => toPosix(file)))
+      : null;
     const visited = new Set();
     const queue = [absEntry];
     const workspacePkgs = new Set();
@@ -1023,6 +1052,9 @@ function createTestHasher(rootDir) {
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
       if (ownerMeta) workspaceManifests.add(ownerMeta.name);
       const analysis = analyzeFile(current);
+      if (skipOpaqueIo && analysis.opaqueIo && !ignoreOpaqueSet?.has(relPosix(current))) {
+        return null;
+      }
       for (const relTarget of analysis.relativeImports) {
         if (!visited.has(relTarget)) queue.push(relTarget);
       }
@@ -1131,6 +1163,8 @@ export function partitionCachedTests({
   files,
   extraFiles = [],
   forcePostgres = false,
+  skipOpaqueIo = false,
+  ignoreOpaqueFiles = [],
   env = process.env,
 }) {
   const cacheFile = resolveTestContentCacheFile(scope, env);
@@ -1141,6 +1175,7 @@ export function partitionCachedTests({
       hashes: new Map(),
       cachedFiles: [],
       uncachedFiles: [...files],
+      uncacheableFiles: [],
       existingEntries: new Map(),
       recordPassed() {},
     };
@@ -1151,9 +1186,20 @@ export function partitionCachedTests({
   const hashes = new Map();
   const cachedFiles = [];
   const uncachedFiles = [];
+  const uncacheableFiles = [];
   for (const file of files) {
     const key = toPosix(file);
-    const digest = hasher.computeTestInputHash(key, { extraFiles, forcePostgres });
+    const digest = hasher.computeTestInputHash(key, {
+      extraFiles,
+      forcePostgres,
+      skipOpaqueIo,
+      ignoreOpaqueFiles,
+    });
+    if (digest === null) {
+      uncacheableFiles.push(file);
+      uncachedFiles.push(file);
+      continue;
+    }
     hashes.set(key, digest);
     if (!writeOnly && existingEntries.get(key) === digest) {
       cachedFiles.push(file);
@@ -1167,6 +1213,7 @@ export function partitionCachedTests({
     hashes,
     cachedFiles,
     uncachedFiles,
+    uncacheableFiles,
     existingEntries,
     recordPassed(passedFiles = uncachedFiles) {
       const next = new Map(existingEntries);

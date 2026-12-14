@@ -1,0 +1,22 @@
+name: Save a scoped content-addressed test pass cache
+description: >-
+  Saves `~/.cache/xmatrix/test-pass-cache` for one test scope (such as
+  `web-unit`) under the exact-SHA key shared by `ci.yml` and
+  `ci-cache-warm.yml`, skipping exact-SHA cache hits to avoid save collisions.
+inputs:
+  scope:
+    description: Test pass cache scope segment (must not be a prefix of another scope)
+    required: true
+  cache-hit:
+    description: Exact-key hit flag from test-pass-cache-restore
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Save content-addressed test pass cache
+      if: inputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/test-pass-cache
+        key: test-pass-cache-${{ runner.os }}-${{ inputs.scope }}-${{ github.sha }}

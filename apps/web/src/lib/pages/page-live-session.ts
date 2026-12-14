@@ -58,6 +58,7 @@ export class PageLiveSession {
   private reached = false;
   /** Left while being made: it closes once what was written since has reached the made page. */
   private leaving = false;
+  private leaveFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
   private parked: boolean;
   private accessRevoked = false;
@@ -372,7 +373,7 @@ export class PageLiveSession {
     if (making) {
       if (this.leaving) return;
       this.leaving = true;
-      setTimeout(() => this.close(), PAGE_LEAVE_FLUSH_MS);
+      this.leaveFlushTimer = setTimeout(() => this.close(), PAGE_LEAVE_FLUSH_MS);
       making.catch(() => this.close());
       return;
     }
@@ -382,6 +383,10 @@ export class PageLiveSession {
   private close(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.leaveFlushTimer !== null) {
+      clearTimeout(this.leaveFlushTimer);
+      this.leaveFlushTimer = null;
+    }
     // Clear `parked` before removing local awareness so any residual local state
     // is never swallowed by the parked-session awareness guard while closing.
     this.parked = false;

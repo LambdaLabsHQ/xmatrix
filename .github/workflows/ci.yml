@@ -373,6 +373,13 @@ jobs:
         id: turbo-prepare
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/'))
         run: node scripts/turbo-cache.mjs prepare --github-output
+      - name: Restore Web content-addressed test pass cache
+        id: web-test-pass-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == ''))
+        uses: ./.github/actions/test-pass-cache-restore
+        with:
+          scope: web-unit
+          lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Restore Playwright browsers and Linux libraries
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.shard != ''
         uses: actions/cache@v6
@@ -383,9 +390,18 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
       - name: Run shared web checks
         if: steps.ledger.outputs.hit != 'true'
+        env:
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
         run: node scripts/ci.mjs ${{ matrix.partitions }}
+      - name: Save Web content-addressed test pass cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && success()
+        uses: ./.github/actions/test-pass-cache-save
+        with:
+          scope: web-unit
+          cache-hit: ${{ steps.web-test-pass-cache.outputs.cache-hit }}
       # One writer per run. `main` refreshes when webpack actually updated the
       # cache; pull requests also save when a divergent compile crosses the
       # duration threshold so multi-push PRs reuse their own warm webpack packs
