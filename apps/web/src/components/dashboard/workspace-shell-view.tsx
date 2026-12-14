@@ -1902,6 +1902,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const standbyCollaboratorHintRef = useRef(standby.collaboratorHint);
   standbyCollaboratorHintRef.current = standby.collaboratorHint;
+  const draftStandbyProps = {
+    locale: welcomeLocale,
+    collaborator: standby.collaborator,
+    candidates: standby.candidates,
+    loading: standby.loading,
+    switching: standby.switching,
+    error: standby.error,
+    loaded: standby.loaded,
+    onSelectCollaborator: standby.selectCollaborator,
+    onRetry: standby.retry,
+    onConnectAgent: () => changeAppView("machines"),
+  };
   const mainSurfaceTarget = useMemo(
     () => resolveConversationSurfaceTarget({ isMainDraftChannel, draftSession: draftChannelSession, selectedChannel }),
     [isMainDraftChannel, draftChannelSession, selectedChannel],
@@ -2892,9 +2904,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder={
                 isDraftTarget && standby.collaborator
-                  ? (welcomeLocale === "zh"
-                    ? `直接写下要做的事，@${standby.collaborator.agentName} 正在等你；或输入 @ 换一位协作者…`
-                    : `Write what you need — @${standby.collaborator.agentName} is standing by, or type @ to switch…`)
+                  ? (!isDesktopDetailsRailViewport
+                    ? (welcomeLocale === "zh" ? "直接写下要做的事…" : "Write what you need…")
+                    : (welcomeLocale === "zh"
+                      ? `直接写下任务，@${standby.collaborator.agentName} 会自动接手…`
+                      : `Write a task — @${standby.collaborator.agentName} will take it…`))
                   : isDraftTarget && !standby.loading && welcomeLocale === "zh"
                     ? "先接入你的 Agent，或直接写下想法…"
                     : "Write, or @agent…"
@@ -3141,6 +3155,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlineEngaged,
     inlineMentionCandidates,
     inlinePopover,
+    isDesktopDetailsRailViewport,
     isMobileViewport,
     liveBlockCompletionContext,
     mainSurfaceTarget,
@@ -3324,13 +3339,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
-            locale={welcomeLocale}
-            collaborator={standby.collaborator}
-            candidates={standby.candidates}
-            loading={standby.loading}
-            switching={standby.switching}
-            onSelectCollaborator={standby.selectCollaborator}
-            onConnectAgent={() => changeAppView("machines")}
+            {...draftStandbyProps}
           />
         )}
         {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && (
@@ -3427,15 +3436,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       )}
       {!companion && isDraftSurface && !canDockDesktopDetails && (
         <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-4 pt-2 sm:px-6")}>
-          <DraftStandbyCollaboratorBar
-            locale={welcomeLocale}
-            collaborator={standby.collaborator}
-            candidates={standby.candidates}
-            loading={standby.loading}
-            switching={standby.switching}
-            onSelectCollaborator={standby.selectCollaborator}
-            onConnectAgent={() => changeAppView("machines")}
-          />
+          <DraftStandbyCollaboratorBar {...draftStandbyProps} />
         </div>
       )}
       {showingChannelHistory && selectedChannel && token ? (
@@ -4024,7 +4025,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}
-              draftTitle={newConversationCustomName.trim() || (newConversationTitleBody.trim() ? automaticConversationName(newConversationTitleBody) : undefined)}
+              draftTitle={newConversationCustomName.trim() || (newConversationTitleBody.trim() ? automaticConversationName(newConversationTitleBody) : (welcomeLocale === "zh" ? "新建 Flow" : "New flow"))}
               draftMode={newConversationMode}
               draftModeDisabled={newConversationLocked}
               onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}

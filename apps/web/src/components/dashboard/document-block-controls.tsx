@@ -219,7 +219,10 @@ export function DraftFlowDetailsDrawer({
   candidates = [],
   loading = false,
   switching = false,
+  error = false,
+  loaded = true,
   onSelectCollaborator,
+  onRetry,
   onConnectAgent,
 }: {
   readonly author: { readonly id: string; readonly name: string } | null;
@@ -228,7 +231,10 @@ export function DraftFlowDetailsDrawer({
   readonly candidates?: readonly SpaceStandbyCollaborator[];
   readonly loading?: boolean;
   readonly switching?: boolean;
+  readonly error?: boolean;
+  readonly loaded?: boolean;
   readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onRetry?: () => void;
   readonly onConnectAgent?: () => void;
 }) {
   return (
@@ -262,7 +268,10 @@ export function DraftFlowDetailsDrawer({
                 candidates={candidates}
                 loading={loading}
                 switching={switching}
+                error={error}
+                loaded={loaded}
                 onSelectCollaborator={onSelectCollaborator}
+                onRetry={onRetry}
                 onConnectAgent={onConnectAgent}
               />
             </div>
