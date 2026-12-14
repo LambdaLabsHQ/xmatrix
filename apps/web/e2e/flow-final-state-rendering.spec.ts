@@ -1212,8 +1212,34 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           prose: [foldHistoryMessage("cap-prose-1", 1, "Single short cap prose.")],
           continuousScrollUp: false,
         },
+        {
+          id: "fold-only-cap-preview",
+          targetId: "cap-prose-1",
+          prose: [foldHistoryMessage("cap-prose-1", 1, "Gesture during preview.")],
+          continuousScrollUp: false,
+        },
       ]) {
         await observeFoldToggle(page, variant.targetId);
+        const duringPreview = variant.id === "fold-only-cap-preview";
+        if (duringPreview) {
+          // Dispatch at the first visible frame, while the preview still owns
+          // the rows. No second gesture may be needed to load the staged page.
+          await page.addInitScript((desktop) => {
+            const gesture = () => {
+              const fold = document.querySelector<HTMLElement>('[data-testid="connector-calls-fold-toggle"]');
+              if (!fold || !fold.textContent?.includes("330 calls") || !fold.checkVisibility({ checkVisibilityCSS: true })) {
+                requestAnimationFrame(gesture);
+                return;
+              }
+              const root = fold.closest(".app-message-timeline");
+              if (!root?.querySelector(".app-message-timeline-opening-tail")) return;
+              root.dispatchEvent(desktop
+                ? new WheelEvent("wheel", { deltaY: -1, bubbles: true })
+                : new Event("touchstart", { bubbles: true }));
+            };
+            requestAnimationFrame(gesture);
+          }, device === "desktop");
+        }
         // Supply a contiguous snapshot. The catalog and the newest row must
         // agree or admission correctly discards the first response as stale.
         const calls = makeCallBatch(variant.prose.length + 1, 335);
@@ -1226,17 +1252,19 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           foldHistoryPage([...variant.prose, ...calls.slice(0, 5)], false),
         ], 30);
         await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-        await conversationOpened(page);
-        await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
-        await waitForStableFrames(page);
-        await expect(page.getByText("330 calls")).toBeVisible();
-        expect(await page.locator(`[id="message:${variant.targetId}"]`).count()).toBe(0);
         const scroller = page.locator(".app-message-timeline");
-        if (device === "desktop") {
-          await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
-        } else {
-          const box = (await scroller.boundingBox())!;
-          await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
+        if (!duringPreview) {
+          await conversationOpened(page);
+          await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
+          await waitForStableFrames(page);
+          await expect(page.getByText("330 calls")).toBeVisible();
+          expect(await page.locator(`[id="message:${variant.targetId}"]`).count()).toBe(0);
+          if (device === "desktop") {
+            await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
+          } else {
+            const box = (await scroller.boundingBox())!;
+            await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
+          }
         }
         const assertCapTopCleared = async () => {
           await scroller.evaluate((el) => { el.scrollTop = 0; });
@@ -1280,6 +1308,8 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
         );
         expect(capFrames.length).toBeGreaterThan(2);
+        expect(capFrames[0]!.text).toContain("330 calls");
+        expect(capFrames[0]!.hasProse).toBe(false);
         expect(capFrames.every((f) => !f.missing)).toBe(true);
         expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
         expect(capFrames[0]!.capSpacer).toBeGreaterThan(0);

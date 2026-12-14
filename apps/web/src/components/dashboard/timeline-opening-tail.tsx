@@ -236,7 +236,7 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, deferCapGesture = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
@@ -246,6 +246,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
   hidden?: boolean;
   /** Prevents premature handover to the virtual list while filling the opening viewport. */
   holdSettle?: boolean;
+  deferCapGesture?: boolean;
   /** Changes whenever the set of rendered opening rows changes, triggering synchronous re-measurement before paint. */
   measureKey?: string;
   header: ReactNode;
@@ -443,6 +444,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       }
     };
     const onUserScrollGesture = () => {
+      // An underfilled capped tail has no scroll travel. Its first gesture
+      // requests a prepend after handover, so keep the end alignment intact.
+      if (deferCapGesture) return;
       userInteracted = true;
       // Release immediately once the virtual list has rendered visible rows;
       // if it is still hidden while landing, let the landing observer hand over
@@ -576,7 +580,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [deferCapGesture, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   useLayoutEffect(() => {
     measureNowRef.current?.();

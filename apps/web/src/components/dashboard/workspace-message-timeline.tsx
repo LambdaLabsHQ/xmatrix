@@ -2188,6 +2188,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     });
   }, [cancelPrependSettle]);
 
+  // A wheel/tap can arrive on the first painted preview, before Virtuoso
+  // owns its rows. Remember that intent for this visit only. Prepending now
+  // would skip the live reading anchor (`!opening`) and shift the preview.
+  const pendingCapGestureRef = useRef<string | null>(null);
   const requestOlderHistoryIfEligible = useStableCallback(() => {
     if (
       loading ||
@@ -2198,6 +2202,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       timeline.length === 0 ||
       !timelineUserGestureRef.current
     ) return;
+    if (opening && capTailSpacerActive) {
+      pendingCapGestureRef.current = openingVisitKey;
+      return;
+    }
+    pendingCapGestureRef.current = null;
     // Arm settle synchronously before firing `onNearTop` so a synchronous RAM
     // staged-page prepend cannot chain into a second load on the immediate scroll event.
     lastOlderRequestAtRef.current = performance.now();
@@ -2205,6 +2214,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     armPrependSettle();
     stableOnNearTop();
   });
+
+  useLayoutEffect(() => {
+    if (pendingCapGestureRef.current !== openingVisitKey || !capTailSpacerActive) {
+      pendingCapGestureRef.current = null;
+      return;
+    }
+    if (opening) return;
+    const frame = requestAnimationFrame(() => {
+      if (pendingCapGestureRef.current !== openingVisitKey) return;
+      pendingCapGestureRef.current = null;
+      requestOlderHistoryIfEligible();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [capTailSpacerActive, opening, openingVisitKey, requestOlderHistoryIfEligible]);
 
   const cancelPendingTailPinRef = useRef<(() => void) | null>(null);
   const handleTimelineScrollGesture = useStableCallback(() => {
@@ -2221,7 +2244,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
   const handleTimelineScrollStart = useStableCallback(() => {
     clearPointerDownEditIntent(timelineScrollRef.current?.ownerDocument);
-    if (settling) handleOpeningSettled();
+    if (settling && !capTailSpacerActive) handleOpeningSettled();
   });
   const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") {
@@ -4358,6 +4381,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     focusIndex={focusIndex}
                     hidden={openingHoldActive}
                     holdSettle={openingHoldActive}
+                    deferCapGesture={capTailSpacerActive}
                     measureKey={openingMeasureKey}
                     header={pendingPlacement?.header ? <><span hidden data-flow-layout-pending />{timelineHeader}</> : timelineHeader}
                     footer={
