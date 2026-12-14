@@ -941,6 +941,9 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             if !installed.has_watchdog() {
                 println!("Warning: {WATCHDOG_RESTART_ABSENT}");
             }
+            if config::load_session_for_hub(&hub_url).await.is_some() {
+                xmatrix_cli_account::report_daemon_connection().await;
+            }
             Ok(())
         }
         Some(Commands::Setup {
