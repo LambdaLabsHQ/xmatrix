@@ -404,6 +404,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openWorkspaceSearch,
     selectedChannel,
     historyRenderAuthorized,
+    openingFrameVersion,
     renderableHistory,
     currentSpaceId,
     currentSpace,
@@ -3580,6 +3581,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
         loading={isDraftSurface ? false : timelineLoading}
+        openingFrameVersion={isDraftSurface ? undefined : openingFrameVersion}
         openingJumpTarget={isDraftSurface ? undefined : (openingJumpTarget ?? undefined)}
         highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
         timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}

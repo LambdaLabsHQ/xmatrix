@@ -2705,6 +2705,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         onlinePage.messages,
         onlinePage.hasMore,
         earliestPositionCursor(onlinePage.messages),
+        onlinePage.contentRevision ?? null,
       );
       recordHistoryTailBase(channelId);
       setHistoryError(null);
@@ -2779,7 +2780,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     stagedPage: NonNullable<ReturnType<typeof olderHistoryPrefetcher.takeReady>>,
   ) {
     if (stagedPage.openBundle && s.authenticatedUserId) {
-      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
+      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle, stagedPage.serverContentRevision);
     }
     const noProgress = Boolean(
       olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
@@ -2790,7 +2791,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       stagedPage.hasMore,
       true,
       stagedPage.nextCursor,
-      stagedPage.serverContentRevision ?? null,
+      stagedPage.serverContentRevision,
+      stagedPage.serverContentRevision === undefined,
     );
     setHistoryError(null);
     setOlderErrorChannelId(noProgress ? channelId : null);
@@ -2871,7 +2873,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               signal: controller.signal,
             });
       if ("openBundle" in olderPage && olderPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle);
+        const bundleRev = "serverContentRevision" in olderPage ? olderPage.serverContentRevision : olderPage.contentRevision;
+        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle, bundleRev);
       }
       if (
         controller.signal.aborted ||
@@ -2904,7 +2907,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         olderPage.hasMore,
         true,
         nextCursor,
-        olderPageContentRevision ?? null,
+        olderPageContentRevision,
+        olderPageContentRevision === undefined,
       );
       setHistoryError(null);
       setOlderErrorChannelId(noProgress ? channelId : null);

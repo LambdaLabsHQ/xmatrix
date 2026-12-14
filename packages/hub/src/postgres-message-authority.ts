@@ -1220,6 +1220,7 @@ export interface PostgresBatchChannelHistoryTail {
   hasMore: boolean;
   historyHeadSequence: number;
   contentAuthority: { protocolVersion: 1; contentRevision: number };
+  pageEdits?: { spaceId: string; messageIds: string[]; edits: unknown[] };
 }
 
 export async function postgresBatchChannelHistoryTails(
@@ -1251,6 +1252,7 @@ export async function postgresBatchChannelHistoryTails(
     hasMore: boolean;
     historyHeadSequence: number;
     contentRevision: number;
+    hasPageEdits?: boolean;
   }>();
   const underfilledChannelIds: string[] = [];
   for (const tail of result.tails) {
@@ -1260,6 +1262,7 @@ export async function postgresBatchChannelHistoryTails(
       hasMore: tail.hasMore,
       historyHeadSequence: tail.historyHeadSequence,
       contentRevision: tail.contentRevision,
+      ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
     });
     if (expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
       const fold = selectFoldAwareHistoryWindow(
@@ -1295,6 +1298,7 @@ export async function postgresBatchChannelHistoryTails(
         hasMore: tail.hasMore || selection.hasMoreFromScan,
         historyHeadSequence: tail.historyHeadSequence,
         contentRevision: tail.contentRevision,
+        ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
       });
     }
   }
@@ -1315,12 +1319,23 @@ export async function postgresBatchChannelHistoryTails(
     }
     kept.reverse();
     if (decoded.length > 0 && kept.length === 0) break;
+    const agentMessageIds = resolved.hasPageEdits === false
+      ? kept
+        .filter((entry) => {
+          const from = entry.from as { kind?: unknown } | undefined;
+          return from?.kind === "agent" && typeof entry.messageId === "string" && entry.messageId.length > 0;
+        })
+        .map((entry) => entry.messageId as string)
+      : undefined;
     tails.push({
       channelId: tail.channelId,
       messages: kept,
       hasMore: resolved.hasMore || kept.length < decoded.length,
       historyHeadSequence: resolved.historyHeadSequence,
       contentAuthority: { protocolVersion: 1, contentRevision: resolved.contentRevision },
+      ...(agentMessageIds !== undefined
+        ? { pageEdits: { spaceId: input.spaceId, messageIds: agentMessageIds, edits: [] } }
+        : {}),
     });
   }
   return { tails };
