@@ -14,7 +14,7 @@ import {
   newestSequence,
   warmedHistoryWindow,
 } from "./channel-history-warmup";
-import { seedEmptyConversationMemory, seedBundledPageEdits, seedBundledPageSummaries } from "./channel-open-bundle-cache";
+import { applyChannelOpenBundleToCaches, seedEmptyConversationMemory, seedBundledPageEdits, seedBundledPageSummaries } from "./channel-open-bundle-cache";
 import { resolveChannelWarmupBudget } from "./mobile-dock-policy";
 import {
   fetchChannelHistory,
@@ -194,6 +194,9 @@ export function useChannelHistoryWarmup(input: {
         contentRevision: page.contentRevision ?? null,
         ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
       });
+      if (userId && page.openBundle) {
+        applyChannelOpenBundleToCaches(queryClient, userId, page.openBundle, page.contentRevision);
+      }
       if (userId && spaceId && page.emptyMemoryContext) {
         seedEmptyConversationMemory(queryClient, userId, spaceId, channelId);
       }

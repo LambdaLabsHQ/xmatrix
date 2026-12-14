@@ -108,6 +108,26 @@ export type DocumentOpeningAnchor =
  *   2. Active working Agent cursor on an earlier block -> focus that active block.
  *   3. Otherwise (settled document or active tail item) -> open at the latest document frontier (`LAST`).
  */
+/**
+ * True when a sidebar line-2 preview target has been superseded by a newer
+ * appended tail row (strictly lower sequence and no newer edit timestamp).
+ * Mid-document inserts and mid-document edits keep newer sequence or activity
+ * time than the tail and therefore remain valid preview targets.
+ */
+export function isSupersededPreviewTarget(
+  targetRow: Pick<TimelineItem, "sequence" | "sentAt" | "editedAt"> | undefined,
+  tailRow: Pick<TimelineItem, "sequence" | "sentAt" | "editedAt"> | undefined,
+): boolean {
+  const targetSeq = targetRow?.sequence;
+  const tailSeq = tailRow?.sequence;
+  if (typeof targetSeq !== "number" || typeof tailSeq !== "number" || targetSeq >= tailSeq) {
+    return false;
+  }
+  const targetActivityMs = Date.parse(targetRow?.editedAt || targetRow?.sentAt || "");
+  const tailActivityMs = Date.parse(tailRow?.editedAt || tailRow?.sentAt || "");
+  return !Number.isFinite(targetActivityMs) || !Number.isFinite(tailActivityMs) || targetActivityMs <= tailActivityMs;
+}
+
 export function resolveDocumentOpeningAnchor(params: {
   readonly rows: readonly TimelineItem[];
   readonly openRedexes: readonly OpenRedexEntry[];
@@ -127,8 +147,13 @@ export function resolveDocumentOpeningAnchor(params: {
     && targetRowIndex <= lastIndex;
 
   // 0. Explicit jump target (or mid-document Flow row preview target) paints directly at that row on frame 1.
+  // A sidebar preview target whose row has been superseded by newer appended tail rows is a stale tail
+  // preview (not a mid-document change) and must open at the live tail instead of stranding the reader above it.
   if (hasValidTarget && (targetRowIndex < lastIndex || targetSource !== "preview")) {
     if (targetRowIndex >= lastIndex) {
+      return { index: "LAST", align: "end", useTailOpening: true };
+    }
+    if (targetSource === "preview" && isSupersededPreviewTarget(rows[targetRowIndex], rows[lastIndex])) {
       return { index: "LAST", align: "end", useTailOpening: true };
     }
     return { index: targetRowIndex, align: "center", useTailOpening: false };
