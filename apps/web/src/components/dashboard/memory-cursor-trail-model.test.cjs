@@ -403,3 +403,49 @@ test("projectMemoryCursorTrail keeps older unloaded editing trail entries off th
   assert.equal(expandedProjection.slicesByMessageId.has("activity:pr-414"), false);
   assert.equal(expandedProjection.slicesByMessageId.has("m-588"), false);
 });
+
+test("projectMemoryCursorTrail suppresses duplicate activeLiveItems when PageEditCard already covers the edited page or section", () => {
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const descriptor = {
+    actorKind: "agent",
+    actorId: "inst-1",
+    color: "#2f6f5e",
+    label: "claude:1",
+    verbText: "正在改",
+    showCaret: true,
+  };
+  const projected = projectMemoryCursorTrail({
+    trailEntries: [],
+    liveMemoryCursors: [
+      {
+        instanceId: "inst-1",
+        pageId,
+        blockId: "",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-1" }, targetPageId: pageId, blockId: "", verb: "editing", since: 1000 },
+      },
+      {
+        instanceId: "inst-2",
+        pageId,
+        blockId: "covered-section",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-2" }, targetPageId: pageId, blockId: "covered-section", verb: "editing", since: 1000 },
+      },
+      {
+        instanceId: "inst-3",
+        pageId,
+        blockId: "fresh-section",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-3" }, targetPageId: pageId, blockId: "fresh-section", verb: "editing", since: 1000 },
+      },
+    ],
+    messages: [{ id: "m-1", sentAt: "2026-12-14T10:00:00.000Z", body: "Working", isAgent: true, senderInstanceId: "inst-1" }],
+    editedWholePageIds: new Set([pageId]),
+    editedSectionKeys: new Set([`${pageId}#covered-section`]),
+  });
+
+  assert.deepEqual(
+    projected.activeLiveItems.map((item) => [item.pageId, item.blockId]),
+    [[pageId, "fresh-section"]],
+  );
+});

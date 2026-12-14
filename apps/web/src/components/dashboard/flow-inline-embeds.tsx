@@ -157,6 +157,16 @@ export function useFlowInlineEmbedPortals(
     }
   }, [activeSlots]);
 
+  useEffect(() => {
+    const hosts = hostsRef.current;
+    return () => {
+      for (const host of hosts.values()) {
+        host.remove();
+      }
+      hosts.clear();
+    };
+  }, []);
+
   const getSlotHost = useCallback((slotKey: string): HTMLDivElement | null => {
     if (typeof document === "undefined") return null;
     let host = hostsRef.current.get(slotKey);

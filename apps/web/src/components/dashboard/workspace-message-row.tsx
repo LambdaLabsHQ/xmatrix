@@ -2311,7 +2311,7 @@ export const MessageRow = memo(function MessageRow({
             {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}
           >
             <RowLiveBlockEditorWithCursors
-              key={isAlwaysLiveSurface ? message.messageId : `${message.messageId}:${liveEditSeed}`}
+              key={message.messageId}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
               persistent={isAlwaysLiveSurface}
@@ -2322,7 +2322,7 @@ export const MessageRow = memo(function MessageRow({
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               focusRequest={
-                isAlwaysLiveSurface && liveEditActive && liveEditSeed > 0
+                liveEditActive && liveEditSeed > 0
                   ? {
                       seed: liveEditSeed,
                       caret: liveEditCaret,
