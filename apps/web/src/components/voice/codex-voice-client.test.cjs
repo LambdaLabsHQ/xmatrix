@@ -17,7 +17,7 @@ function installGlobal(t, name, value) {
   });
 }
 
-async function startVoiceSession(t, { playTurns = false } = {}) {
+async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
   const actions = [];
   const capturedConstraints = [];
   const audioElements = [];
@@ -135,7 +135,7 @@ async function startVoiceSession(t, { playTurns = false } = {}) {
             type: "media-source",
             kind: "audio",
             trackIdentifier: "mic-track-1",
-            audioLevel: 0.1,
+            audioLevel: mic,
           },
         ],
       ]);
@@ -378,6 +378,48 @@ for (const event of [
     assert.deepEqual(sentDataChannelFrames, []);
     assert.equal(actions.some((a) => a.action === "append_speech"), false);
     assert.ok(session.getDiagnostics().events.some((e) => e.kind === "opening_greeting_skipped"));
+  });
+}
+
+async function openQuietCall(t) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_000 });
+  const call = await startVoiceSession(t, { mic: 0 });
+  const opening = call.session.speakProactively("Hello", undefined, "opening_greeting_sent");
+  await advanceCall(t, 600);
+  assert.equal(typeof await opening, "number");
+  const emit = (data) => call.createdDataChannel.onmessage({ data: JSON.stringify(data) });
+  return { ...call, emit };
+}
+
+test("an acknowledged but silent opening gets one bounded follow-up, never a retry loop", async (t) => {
+  const { actions, emit, sentDataChannelFrames } = await openQuietCall(t);
+  const acknowledge = () => emit({ type: "session.context.appended" });
+  acknowledge();
+  await advanceCall(t, 2_000);
+  assert.deepEqual(sentDataChannelFrames, []);
+  await advanceCall(t, 3_000);
+  assert.deepEqual(sentDataChannelFrames.map((frame) => frame.channel), ["speakable"]);
+  acknowledge();
+  await advanceCall(t, 10_000);
+  assert.equal(sentDataChannelFrames.length, 1);
+  assert.equal(actions.filter((a) => a.action === "append_speech").length, 1);
+});
+
+for (const interruption of ["user", "assistant", "hangup", "no receipt", "other context"]) {
+  test(`opening recovery stays silent after ${interruption}`, async (t) => {
+    const { session, emit, sentDataChannelFrames } = await openQuietCall(t);
+    emit({ type: interruption === "no receipt" ? "response.done" : "session.context.appended" });
+    if (interruption === "other context") {
+      await session.appendContext("developer", "New context");
+      assert.equal(sentDataChannelFrames.shift()?.channel, "commentary");
+      emit({ type: "session.context.appended" });
+    }
+    if (interruption === "hangup") await session.stop({ notifyRemote: false });
+    if (interruption === "user" || interruption === "assistant") {
+      emit({ type: "turn.created", turn: { role: interruption } });
+    }
+    await advanceCall(t, 6_000);
+    assert.deepEqual(sentDataChannelFrames, []);
   });
 }
 

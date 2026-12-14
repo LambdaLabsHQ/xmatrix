@@ -119,6 +119,7 @@ export type VoiceDiagnosticEventKind =
   | "context_appended"
   | "proactive_speech_sent"
   | "opening_greeting_sent"
+  | "opening_greeting_reminder_sent"
   | "opening_greeting_skipped"
   | "delegation_dispatched"
   | "delegation_result_sent"
@@ -919,6 +920,7 @@ export function createVoiceCallDiagnostics(
         break;
       case "proactive_speech_sent":
       case "opening_greeting_sent":
+      case "opening_greeting_reminder_sent":
       case "agent_reply_speech_sent":
       case "agent_question_speech_sent":
         proactiveSpeechCount += 1;
