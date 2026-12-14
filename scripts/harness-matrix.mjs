@@ -393,6 +393,14 @@ function runTestBinary(testBin, testName, env, timeoutMs) {
   });
 }
 
+function cleanupSandbox(sandbox) {
+  try {
+    fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+  } catch (error) {
+    process.stderr.write(`[matrix] warning: could not remove sandbox ${sandbox}: ${error.message}\n`);
+  }
+}
+
 function prepareSandbox(prefix, fileName, cleanPath, extraEnv) {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const resultFile = path.join(sandbox, fileName);
@@ -476,7 +484,7 @@ async function runCommand(flags) {
       .map(([k, v]) => `${k}:${v.status}`)
       .join(" ");
     process.stderr.write(`[matrix] ${presetId} done (${Math.round(report.durationMs / 1000)}s) -> ${summaryLine}\n`);
-    fs.rmSync(sandbox, { recursive: true, force: true });
+    cleanupSandbox(sandbox);
   }
 
   const scenarioReports = [];
@@ -512,7 +520,7 @@ async function runCommand(flags) {
     }
     scenarioReports.push(report);
     process.stderr.write(`[scenario] ${scenario} -> ${report.status} (${report.summary || ""})\n`);
-    fs.rmSync(sandbox, { recursive: true, force: true });
+    cleanupSandbox(sandbox);
   }
 
   const shardReport = {
