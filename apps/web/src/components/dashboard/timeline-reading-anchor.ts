@@ -840,15 +840,23 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     if (!root || !pending || pending.key !== key) return 0;
     const content = readingAnchorContent(root, pending.snapshot.rowId);
     if (!content) return 0;
-    const layoutDelta = (root.scrollTop + content.getBoundingClientRect().top) - pending.snapshot.heldViewportDocTop;
-    if (Math.abs(layoutDelta) < 0.5) return 0;
+    // Measure viewport-relative shift (`afterTop - beforeTop`) rather than raw
+    // document-top delta so involuntary browser bottom-clamping of `scrollTop`
+    // when a header shrinks at the bottom of the scrollport is already credited
+    // and never subtracted a second time.
+    const beforeContentTop = pending.snapshot.heldViewportDocTop - pending.snapshot.heldScrollTop;
+    const viewportShift = content.getBoundingClientRect().top - beforeContentTop;
+    if (Math.abs(viewportShift) < 0.5) {
+      sessionSyncBaselineRef.current?.(0, false);
+      return 0;
+    }
     const { applied, clamped } = sessionApplyScrollDeltaRef.current
-      ? sessionApplyScrollDeltaRef.current(layoutDelta)
+      ? sessionApplyScrollDeltaRef.current(viewportShift)
       : (() => {
           const before = root.scrollTop;
-          root.scrollTop += layoutDelta;
+          root.scrollTop += viewportShift;
           const actual = root.scrollTop - before;
-          return { applied: actual, clamped: Math.abs(layoutDelta - actual) >= 1 };
+          return { applied: actual, clamped: Math.abs(viewportShift - actual) >= 1 };
         })();
     sessionSyncBaselineRef.current?.(applied, clamped);
     return applied;

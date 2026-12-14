@@ -1026,6 +1026,15 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         }
         await expect(page.locator(`[id="message:${variant.targetId}"]`)).toBeAttached();
         await expect(page.getByText("335 calls")).toBeVisible();
+        if (variant.id === "fold-only-cap-long") {
+          await expect.poll(
+            () => page.evaluate(() => document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0),
+          ).toBe(0);
+        } else {
+          await expect.poll(
+            () => page.evaluate(() => document.querySelector<HTMLElement>(".app-message-timeline")?.scrollTop ?? 999),
+          ).toBeLessThanOrEqual(1);
+        }
         await waitForStableFrames(page);
         const capFrames = await page.evaluate(
           () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
@@ -1037,7 +1046,22 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
         const beforeGestureTop = capFrames[0]!.top;
         const fullGestureMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - beforeGestureTop)));
-        expect(fullGestureMaxDrift, `${variant.id} first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
+        const offending = capFrames
+          .map((f, idx) => ({ idx, ...f }))
+          .filter((f) => Math.abs(f.top - beforeGestureTop) > 1)
+          .slice(0, 8);
+        expect(fullGestureMaxDrift, `${variant.id} first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))} offending=${JSON.stringify(offending)}`).toBeLessThanOrEqual(1);
+        if (variant.id === "fold-only-cap-long") {
+          expect(capFrames.at(-1)!.capSpacer).toBe(0);
+          await scroller.evaluate((el) => { el.scrollTop = 0; });
+          await waitForStableFrames(page);
+          const firstOffset = await page.locator('[id="message:cap-prose-1"]').evaluate((row) =>
+            row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
+          expect(firstOffset).toBeLessThanOrEqual(80);
+        } else {
+          expect(capFrames.at(-1)!.capSpacer).toBeLessThan(capFrames[0]!.capSpacer);
+          expect(capFrames.at(-1)!.scrollTop).toBeLessThanOrEqual(1);
+        }
       }
     });
 

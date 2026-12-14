@@ -871,7 +871,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     ready: false,
     active: false,
   });
-  const capTailSpacerRef = useRef<HTMLDivElement | null>(null);
   const openingFillRef = useRef<{
     listKey: string;
     rounds: number;
@@ -1439,19 +1438,32 @@ export const MessageTimeline = memo(function MessageTimeline({
   const awaitingCapTailSpacer =
     opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady;
   const allRowsFoldOnly = rows.length > 0 && rows.every(isFoldOnlyTimelineRow);
+  const capTailSpacerRafRef = useRef(0);
   const reconcileCapTailSpacer = useCallback(() => {
     const root = timelineScrollRef.current;
-    const spacerEl = capTailSpacerRef.current;
-    if (!root || !spacerEl) return;
-    const currentSpacer = spacerEl.getBoundingClientRect().height;
+    if (!root) return;
     const list = root.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
+    const headerEl = list?.previousElementSibling as HTMLElement | null;
+    // Query the live Virtuoso header spacer directly rather than a shared React ref:
+    // `timelineHeader` mounts inside both `TimelineOpeningTail` and `Virtuoso`, so
+    // unmounting the preview would otherwise null out a shared ref.
+    const spacerEl =
+      headerEl?.querySelector<HTMLElement>("[data-testid='timeline-cap-tail-spacer']")
+      ?? root.querySelector<HTMLElement>("[data-testid='timeline-cap-tail-spacer']");
+    if (!spacerEl) return;
+    const rootRect = root.getBoundingClientRect();
+    const lastRow = list?.lastElementChild as HTMLElement | null;
+    const lastRowRect = lastRow?.getBoundingClientRect();
+    if (!lastRowRect || lastRowRect.height <= 0 || lastRowRect.bottom <= rootRect.top || lastRowRect.top >= rootRect.bottom) {
+      return;
+    }
+    const currentSpacer = spacerEl.getBoundingClientRect().height;
     let contentWithoutSpacer: number;
     if (
       list
       && Number.parseFloat(list.style.paddingTop || "0") < 1
       && Number.parseFloat(list.style.paddingBottom || "0") < 1
     ) {
-      const headerEl = list.previousElementSibling as HTMLElement | null;
       const footerEl = list.nextElementSibling as HTMLElement | null;
       const headerWithoutSpacer = Math.max(0, (headerEl?.getBoundingClientRect().height ?? 0) - currentSpacer);
       const footerHeight = footerEl?.getBoundingClientRect().height ?? 0;
@@ -1459,16 +1471,36 @@ export const MessageTimeline = memo(function MessageTimeline({
     } else {
       contentWithoutSpacer = Math.max(0, root.scrollHeight - currentSpacer);
     }
-    const nextSpacer = Math.max(0, Math.round(root.clientHeight - contentWithoutSpacer));
-    if (Math.abs(nextSpacer - currentSpacer) >= 0.5) {
-      spacerEl.style.height = `${nextSpacer}px`;
-      setCapTailSpacer((prev) => (
-        prev.listKey === timelineListKey && prev.heightPx === nextSpacer
-          ? prev
-          : { listKey: timelineListKey, heightPx: nextSpacer, ready: true, active: prev.active }
-      ));
+    const targetSpacer = Math.max(0, Math.round(root.clientHeight - contentWithoutSpacer));
+    const rawDelta = targetSpacer - currentSpacer;
+    if (Math.abs(rawDelta) < 0.5) return;
+    // Step below Virtuoso's viewport preload buffer (320px mobile / 640px desktop)
+    // and pair each step with `applyHeaderShift` so shrinking a tall cap spacer
+    // never outruns Virtuoso's header ResizeObserver or unmounts the anchored row.
+    const MAX_CAP_SPACER_STEP_PX = 180;
+    const stepDelta = Math.sign(rawDelta) * Math.min(Math.abs(rawDelta), MAX_CAP_SPACER_STEP_PX);
+    const nextSpacer = Math.max(0, Math.round(currentSpacer + stepDelta));
+    if (Math.abs(nextSpacer - currentSpacer) < 0.5) return;
+    const shiftKey = Symbol("cap-tail-spacer");
+    readingAnchor.snapshotHeaderShift(shiftKey);
+    spacerEl.style.height = `${nextSpacer}px`;
+    const applied = readingAnchor.applyHeaderShift(shiftKey);
+    if (applied !== 0) {
+      lastObservedTimelineScrollTopRef.current = root.scrollTop;
     }
-  }, [timelineListKey, timelineScrollRef]);
+    setCapTailSpacer((prev) => (
+      prev.listKey === timelineListKey && prev.heightPx === nextSpacer
+        ? prev
+        : { listKey: timelineListKey, heightPx: nextSpacer, ready: true, active: prev.active }
+    ));
+    if (Math.abs(targetSpacer - nextSpacer) >= 1) {
+      cancelAnimationFrame(capTailSpacerRafRef.current);
+      capTailSpacerRafRef.current = requestAnimationFrame(() => {
+        capTailSpacerRafRef.current = 0;
+        reconcileCapTailSpacer();
+      });
+    }
+  }, [readingAnchor, timelineListKey, timelineScrollRef]);
   const canFillOlderDuringOpening =
     opening
     && !inPageMargin
@@ -1721,32 +1753,56 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady && openingMeasuredContentPx !== null) {
       const nextHeight = Math.max(0, Math.round(openingViewportHeightPx - openingMeasuredContentPx));
       setCapTailSpacer({ listKey: timelineListKey, heightPx: nextHeight, ready: true, active: nextHeight > 0 });
-      return;
-    }
-    if (!opening && capTailSpacerActive) {
-      reconcileCapTailSpacer();
     }
   }, [
     capExhaustedNeedsBottomAlign,
-    capTailSpacerActive,
     capTailSpacerReady,
     opening,
     openingMeasuredContentPx,
     openingViewportHeightPx,
-    reconcileCapTailSpacer,
-    rows.length,
     timelineListKey,
   ]);
 
   useEffect(() => {
     if (opening || !capTailSpacerActive || !timelineScrollRoot) return;
-    const observer = new ResizeObserver(() => {
-      reconcileCapTailSpacer();
-    });
+    let cancelled = false;
+    let lastHeight = -1;
+    let lastTop = -1;
+    let quietCount = 0;
+    const waitQuietAndReconcile = () => {
+      if (cancelled) return;
+      const h = timelineScrollRoot.scrollHeight;
+      const t = timelineScrollRoot.scrollTop;
+      if (!prependSettlingRef.current && h === lastHeight && Math.abs(t - lastTop) < 0.5) {
+        quietCount += 1;
+      } else {
+        lastHeight = h;
+        lastTop = t;
+        quietCount = 0;
+      }
+      if (quietCount >= 2) {
+        capTailSpacerRafRef.current = 0;
+        reconcileCapTailSpacer();
+        return;
+      }
+      capTailSpacerRafRef.current = requestAnimationFrame(waitQuietAndReconcile);
+    };
+    const scheduleReconcile = () => {
+      quietCount = 0;
+      cancelAnimationFrame(capTailSpacerRafRef.current);
+      capTailSpacerRafRef.current = requestAnimationFrame(waitQuietAndReconcile);
+    };
+    scheduleReconcile();
+    const observer = new ResizeObserver(scheduleReconcile);
     observer.observe(timelineScrollRoot);
     const list = timelineScrollRoot.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
     if (list) observer.observe(list);
-    return () => observer.disconnect();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(capTailSpacerRafRef.current);
+      capTailSpacerRafRef.current = 0;
+      observer.disconnect();
+    };
   }, [capTailSpacerActive, opening, reconcileCapTailSpacer, rows.length, timelineScrollRoot]);
 
   useEffect(() => {
@@ -2430,7 +2486,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       />
       {capTailSpacerActive && (
         <div
-          ref={capTailSpacerRef}
           aria-hidden="true"
           data-testid="timeline-cap-tail-spacer"
           style={{ height: `${storedCapTailSpacerPx}px` }}
