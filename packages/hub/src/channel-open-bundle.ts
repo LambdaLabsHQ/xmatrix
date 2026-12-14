@@ -40,6 +40,22 @@ const MAX_BUNDLE_PAGE_REVISIONS = 24;
 const MAX_BUNDLE_LINKED_PAGES = 12;
 const MAX_BATCH_TAIL_PAGE_SUMMARIES = 48;
 
+/** Only attest a version the history or edits read actually supplied. */
+export function channelOpenContentAuthority(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)
+    || !("protocolVersion" in raw) || raw.protocolVersion !== 1 || !("contentRevision" in raw)) return undefined;
+  const revision = raw.contentRevision;
+  return typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0
+    ? { protocolVersion: 1 as const, contentRevision: revision }
+    : undefined;
+}
+
+/** Separate reads may straddle a commit, even when sent in one response.
+ * An unverified empty answer would suppress the client's own edit lookup. */
+export function editsMatchOpeningHistory(historyRevision: number | null, editsAuthority: unknown): boolean {
+  return historyRevision !== null && historyRevision === channelOpenContentAuthority(editsAuthority)?.contentRevision;
+}
+
 export interface ChannelOpenParallelReads {
   readonly route: Promise<{ placement: PostgresMessagePlacement; fromCache: boolean } | null>;
   readonly regionOnly: boolean;
@@ -378,6 +394,7 @@ export async function finishChannelOpenBundle(
     readonly channelId: string;
     readonly actorUserId: string;
     readonly historyMessages: readonly BundleMessageLike[];
+    readonly historyContentRevision: number | null;
     readonly parallelReads: ChannelOpenParallelReads;
   },
 ): Promise<ChannelOpenBundle | null> {
@@ -418,6 +435,7 @@ export async function finishChannelOpenBundle(
       messageIds: agentMessageIds,
       principal,
     }).then((result) => {
+      if (!editsMatchOpeningHistory(input.historyContentRevision, result.contentAuthority)) return undefined;
       // Pipeline: kick off edited page docs and exact diff revisions the instant
       // pageEdits resolves instead of waiting for unrelated Wave 1/2 reads.
       let startedRevs = 0;
@@ -645,7 +663,7 @@ export async function openChannelBootstrap(
       order: "sequence",
       afterSequence: input.afterSequence,
     });
-    const rev = (delta.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;
+    const rev = channelOpenContentAuthority(delta.contentAuthority)?.contentRevision;
     if (rev === input.ifContentRevision && delta.hasMore === false) {
       history = delta;
       unchanged = true;
@@ -681,6 +699,7 @@ export async function openChannelBootstrap(
     channelId: input.channelId,
     actorUserId: input.actorUserId,
     historyMessages,
+    historyContentRevision: channelOpenContentAuthority(history.contentAuthority)?.contentRevision ?? null,
     parallelReads,
   });
   return { history, ...(unchanged !== undefined ? { unchanged } : {}), openBundle };

@@ -3,13 +3,24 @@ import test from "node:test";
 import { Hono } from "hono";
 import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
-import { extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
+import { editsMatchOpeningHistory, extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
 import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
 import { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } from "../src/relay-v2-message-record.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
+
+test("bundled page edits must match the independently read history, including an empty answer", () => {
+  const authority = (contentRevision) => ({ protocolVersion: 1, contentRevision });
+  assert.equal(editsMatchOpeningHistory(0, authority(0)), true);
+  assert.equal(editsMatchOpeningHistory(4, authority(4)), true);
+  for (const edits of [undefined, null, authority(3), authority(5), authority("4"), { protocolVersion: 2, contentRevision: 4 }]) {
+    assert.equal(editsMatchOpeningHistory(4, edits), false);
+  }
+  assert.equal(editsMatchOpeningHistory(null, authority(0)), false);
+  assert.equal(editsMatchOpeningHistory(null, undefined), false);
+});
 
 function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
   const extraFrames = [];
@@ -41,10 +52,10 @@ function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
 }
 
 test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_history when ready within budget", async () => {
-  let seenHistoryMessages;
+  let seenWindow;
   const { focus, extraFrames } = makeFocusHarness({
     readOpenBundle: async ({ historyPromise }) => {
-      seenHistoryMessages = await historyPromise;
+      seenWindow = await historyPromise;
       return {
         channelId: "ch-1",
         spaceId: "sp-1",
@@ -59,7 +70,8 @@ test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_his
 
   assert.equal(historyFrame.type, "channel_history");
   assert.equal(historyFrame.channelId, "ch-1");
-  assert.equal(seenHistoryMessages.length, 1);
+  assert.equal(seenWindow.messages.length, 1);
+  assert.equal(seenWindow.contentRevision, 1);
   assert.equal(historyFrame.openBundle?.spaceId, "sp-1");
   assert.equal(extraFrames.length, 0);
 });
@@ -90,6 +102,7 @@ test("PostgresHumanPort.focusChannel degrades gracefully to streaming channel_op
   assert.equal(extraFrames.length, 1);
   assert.equal(extraFrames[0].type, "channel_open_bundle");
   assert.equal(extraFrames[0].requestId, "req-slow");
+  assert.deepEqual(extraFrames[0].contentAuthority, historyFrame.contentAuthority);
 });
 
 test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bundle when readHistory rejects", async () => {

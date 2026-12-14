@@ -966,7 +966,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           break;
         }
         case "channel_open_bundle": {
-          applyChannelOpenBundleToCaches(queryClient, userId, message);
+          const revision = parseChannelContentRevision(message.contentAuthority);
+          applyChannelOpenBundleToCaches(queryClient, userId, message, revision);
           break;
         }
         case "channel_message_received": {
