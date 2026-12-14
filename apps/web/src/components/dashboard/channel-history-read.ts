@@ -144,25 +144,16 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     historyChannelIdRef.current = channelId;
     if (enteringChannel) {
       queueChannelTimelineScroll(channelId);
-      const liveFocus = lastHumanFocusRequestRef.current;
-      const liveResponse = lastHumanHistoryResponseRef.current;
-      const waitingForFocusPage = Boolean(
-        liveFocus &&
-        liveFocus.channelId === channelId &&
-        liveFocus.socket.readyState === WebSocket.OPEN &&
-        (!liveResponse ||
-          liveResponse.channelId !== channelId ||
-          liveResponse.receivedAt < liveFocus.sentAt)
-      );
-      if (!cachedHistory?.messages.length && waitingForFocusPage) {
-        // A focus page is already in flight. Do not paint an empty window
-        // that can flush after that page and look like "No messages yet."
+      if (!cachedHistory?.messages.length) {
+        // Entering an uncached Channel: hold loading state immediately until
+        // the focus page or HTTP history read answers so we never flash
+        // "No messages yet." or poison settledEmptyListKeyRef on frame 0.
+        setHistoryError(null);
         setLoadingHistory(true);
       } else {
         setHistoryError(null);
         setLoadingHistory(false);
-        if (cachedHistory?.messages.length &&
-            hasMissingPrivateConnectorResults(queryClient, userId, channelId, cachedHistory.messages)) {
+        if (hasMissingPrivateConnectorResults(queryClient, userId, channelId, cachedHistory.messages)) {
           void prefetchChannelPrivateConnectorResults(queryClient, {
             userId, token: accessToken, channelId, messages: cachedHistory.messages, signal: windowRead.signal,
           });

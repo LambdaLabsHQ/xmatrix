@@ -1962,6 +1962,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
+    Boolean(selectedChannelId && !selectedChannel && catalogPending) ||
     Boolean(
       selectedChannel &&
       // A failed read is an answer: its error shows in place of the skeleton.
@@ -4114,7 +4115,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 openLocalAgentDiscovery();
               } : undefined}
             />
-          ) : (view === "messages" && (Boolean(selectedChannel) || composingConversation)) || mobileDockPager ? (
+          ) : (view === "messages" && (!isMobileViewport || Boolean(selectedChannel) || composingConversation)) || mobileDockPager ? (
             // The conversation stays at a fixed position, so a viewport change
             // keeps it mounted instead of rebuilding it.
             <>

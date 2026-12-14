@@ -3259,8 +3259,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   // above `<Virtuoso>` even after `xmatrix-summon:<id>` or early Agent replies
   // arrive below it, preserving both document order and uninterrupted focus/IME.
   const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
-  const [parkedInEmpty, setParkedInEmpty] = useState(true);
-  const [heldOpeningForHandover, setHeldOpeningForHandover] = useState(false);
+  const [parkedInEmptyState, setParkedInEmptyState] = useState<{ listKey: string; parked: boolean }>({ listKey: "", parked: true });
+  const [heldOpeningState, setHeldOpeningState] = useState<{ listKey: string; held: boolean }>({ listKey: "", held: false });
+  const parkedInEmpty = parkedInEmptyState.listKey === timelineListKey ? parkedInEmptyState.parked : true;
+  const heldOpeningForHandover = heldOpeningState.listKey === timelineListKey ? heldOpeningState.held : false;
   const effectiveParkedInEmpty = tailInList ? false : parkedInEmpty;
   const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !effectiveParkedInEmpty && timelineScrollRoot);
 
@@ -3271,15 +3273,23 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     if (!tailInList) {
       if (emptyTailSlotRef.current) adoptTimelineRowHost(emptyTailSlotRef.current, tailDraftHost);
-      if (!parkedInEmpty) setParkedInEmpty(true);
+      if (parkedInEmptyState.listKey !== timelineListKey || !parkedInEmptyState.parked) {
+        setParkedInEmptyState({ listKey: timelineListKey, parked: true });
+      }
       return;
     }
-    if (parkedInEmpty) setParkedInEmpty(false);
-    setHeldOpeningForHandover((prev) => (prev === tailMounted ? prev : tailMounted));
+    if (parkedInEmptyState.listKey !== timelineListKey || parkedInEmptyState.parked) {
+      setParkedInEmptyState({ listKey: timelineListKey, parked: false });
+    }
+    setHeldOpeningState((prev) => (
+      prev.listKey === timelineListKey && prev.held === tailMounted
+        ? prev
+        : { listKey: timelineListKey, held: tailMounted }
+    ));
     if (!opening && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
     }
-  }, [opening, parkedInEmpty, tailDraftHost, tailInList, tailMounted, timelineListKey]);
+  }, [opening, parkedInEmptyState.listKey, parkedInEmptyState.parked, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
   const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
@@ -3719,6 +3729,36 @@ export const MessageTimeline = memo(function MessageTimeline({
       />
     ) : null
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
+  const sharedTimelineFooterTrailing = useMemo(() => (
+    <>
+      {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
+        const presented = resolveRemoteDraftPresentation(draft);
+        return (
+          <div key={`${draft.actor.id}:${draft.draftId}`} className={cn(!compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+            <RemoteLiveInsertBlock
+              draft={draft}
+              color={presented.color}
+              label={presented.label}
+              face={presented.face}
+              compactLayout={compactLayout}
+            />
+          </div>
+        );
+      })}
+      {tailAttentionElement}
+      {showUnjoinedTailNotice && (
+        <div
+          className={cn(
+            !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+            compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            "text-sm text-muted-foreground/70",
+          )}
+        >
+          Join this channel to write.
+        </div>
+      )}
+    </>
+  ), [remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, showUnjoinedTailNotice]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
@@ -3732,40 +3772,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         style={openingFooterMinHeight !== undefined ? { minHeight: openingFooterMinHeight } : undefined}
       >
         <div ref={attachVirtuosoTailSlot} />
-        {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
-          const presented = resolveRemoteDraftPresentation(draft);
-          return (
-            <div key={`${draft.actor.id}:${draft.draftId}`} className={cn(!compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
-              <RemoteLiveInsertBlock
-                draft={draft}
-                color={presented.color}
-                label={presented.label}
-                face={presented.face}
-                compactLayout={compactLayout}
-              />
-            </div>
-          );
-        })}
-        {tailAttentionElement}
+        {sharedTimelineFooterTrailing}
         {tailTriggerElement}
-        {showUnjoinedTailNotice && (
-          <div
-            className={cn(
-              !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-              compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
-              "text-sm text-muted-foreground/70",
-            )}
-          >
-            Join this channel to write.
-          </div>
-        )}
         <TimelineHeightProbe />
       </div>
     ),
   }), [
     opening, openingIncludesHeader, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    tailAttentionElement, tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
+    sharedTimelineFooterTrailing, tailTriggerElement,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
@@ -3949,13 +3964,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
                     focusIndex={focusIndex}
                     hidden={openingHoldActive}
-                    holdSettle={holdingForViewportFill || openingNeedsLocalExpansion}
+                    holdSettle={openingHoldActive}
                     measureKey={openingMeasureKey}
                     header={timelineHeader}
                     footer={
-                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer ? (
+                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer || tailAttentionElement || showUnjoinedTailNotice || Boolean(remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.length) ? (
                         <>
                           {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
+                          {sharedTimelineFooterTrailing}
                           {(showDesktopTailTrigger || showDesktopTailRefocusSpacer) ? (
                             <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} />
                           ) : null}
@@ -3992,7 +4008,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   />
                 )}
               </div>
-              {!draftChannelMode && !hasSuppressedTailBlock && holdingForViewportFill && (
+              {!draftChannelMode && !hasSuppressedTailBlock && (openingHoldActive || (hasTimelineContent && !timelineScrollRoot)) && (
                 <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
                   <MessageTimelineSkeleton
                     messageCount={catalogChannel?.messageCount}

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -183,16 +183,18 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const measureNowRef = useRef<(() => void) | null>(null);
+  const [listAttachTick, setListAttachTick] = useState(0);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
     const footerNode = footerRef.current;
-    const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
-    if (!viewport || !content || !footerNode || (!holdSettle && !list)) {
-      onSettled();
-      return;
+    if (!viewport || !content || !footerNode) {
+      // Never invoke `onSettled()` (which calls `flushSync`) synchronously inside `useLayoutEffect`.
+      const frame = requestAnimationFrame(() => onSettled());
+      return () => cancelAnimationFrame(frame);
     }
+    const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
     viewport.style.height = `${scrollRoot.clientHeight}px`;
 
     // Both scrollports clamp at their own edges. A question near the top or
@@ -244,7 +246,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       viewport.style.height = `${scrollRoot.clientHeight}px`;
       measureAgain();
     };
-    if (holdSettle || !list) {
+    if (holdSettle) {
       const holdSizes = new ResizeObserver(() => {
         viewport.style.height = `${scrollRoot.clientHeight}px`;
         measureAgain();
@@ -255,6 +257,47 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       return () => {
         measureNowRef.current = null;
         holdSizes.disconnect();
+      };
+    }
+    if (!list) {
+      // Virtuoso is a later sibling in React's commit tree and may attach its
+      // item list right after this layout effect. Measure and wait for it
+      // instead of calling flushSync inside useLayoutEffect.
+      let cancelled = false;
+      const holdSizes = new ResizeObserver(() => {
+        viewport.style.height = `${scrollRoot.clientHeight}px`;
+        measureAgain();
+      });
+      for (const element of [content, footerNode, scrollRoot]) {
+        holdSizes.observe(element, { box: "border-box" });
+      }
+      const waitObserver = new MutationObserver(() => {
+        if (cancelled) return;
+        if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
+          waitObserver.disconnect();
+          setListAttachTick((n) => n + 1);
+        }
+      });
+      waitObserver.observe(scrollRoot, { childList: true, subtree: true });
+      const fallbackFrame = requestAnimationFrame(() => {
+        if (cancelled) return;
+        if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
+          waitObserver.disconnect();
+          setListAttachTick((n) => n + 1);
+        }
+      });
+      const fallbackTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        waitObserver.disconnect();
+        onSettled();
+      }, SETTLE_WITHIN_MS);
+      return () => {
+        cancelled = true;
+        measureNowRef.current = null;
+        holdSizes.disconnect();
+        waitObserver.disconnect();
+        cancelAnimationFrame(fallbackFrame);
+        window.clearTimeout(fallbackTimer);
       };
     }
 
@@ -443,7 +486,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [focusIndex, holdSettle, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   useLayoutEffect(() => {
     measureNowRef.current?.();
