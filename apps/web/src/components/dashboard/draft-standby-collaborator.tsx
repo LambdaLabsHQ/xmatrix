@@ -296,25 +296,32 @@ function RegisteredNoAutoStandbySection({
 }
 
 function StandbySwitchTrigger({
-  label,
+  locale,
+  variant,
   open,
   disabled,
   onToggle,
-  className,
 }: {
-  readonly label: string;
+  readonly locale: OnboardingLocale;
+  readonly variant: "rail" | "bar";
   readonly open: boolean;
   readonly disabled: boolean;
   readonly onToggle: () => void;
-  readonly className: string;
 }) {
+  const label = variant === "bar"
+    ? (locale === "zh" ? "换一位协作者" : "Switch AI")
+    : (locale === "zh" ? "换一位" : "Switch");
   return (
     <button
       type="button"
       disabled={disabled}
       onClick={onToggle}
       data-testid="draft-standby-switch"
-      className={className}
+      className={
+        variant === "bar"
+          ? "ml-auto -mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+          : "-mr-1.5 inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+      }
     >
       {label}
       <ChevronDown
@@ -484,18 +491,11 @@ export function DraftStandbyCollaboratorSection(props: DraftStandbyCollaboratorP
                 {locale === "zh" ? "写下内容即自动接手" : "Replies as soon as you write"}
               </span>
               {canSwitch && (
-                <StandbySwitchTrigger
-                  label={locale === "zh" ? "换一位" : "Switch"}
-                  open={pickerOpen}
-                  disabled={switching}
-                  onToggle={() => setPickerOpen((open) => !open)}
-                  className="-mr-1.5 inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                />
+                <StandbySwitchTrigger locale={locale} variant="rail" open={pickerOpen} disabled={switching} onToggle={() => setPickerOpen((open) => !open)} />
               )}
             </div>
             {switchError && <StandbySwitchErrorAlert locale={locale} className="mt-1 pl-7" />}
           </div>
-
           <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="rail" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
         </div>
       );
@@ -624,18 +624,10 @@ export function DraftStandbyCollaboratorBar(
               </span>
             )}
             {canSwitch && (
-              <StandbySwitchTrigger
-                label={locale === "zh" ? "换一位协作者" : "Switch AI"}
-                open={pickerOpen}
-                disabled={switching}
-                onToggle={() => setPickerOpen((open) => !open)}
-                className="ml-auto -mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-              />
+              <StandbySwitchTrigger locale={locale} variant="bar" open={pickerOpen} disabled={switching} onToggle={() => setPickerOpen((open) => !open)} />
             )}
           </div>
-
           {switchError && <StandbySwitchErrorAlert locale={locale} className="pb-1" />}
-
           <StandbyActivePickerSlot open={pickerOpen} view={view} locale={locale} variant="bar" onSelect={onSelectCollaborator} onClose={() => setPickerOpen(false)} />
         </div>
       );
