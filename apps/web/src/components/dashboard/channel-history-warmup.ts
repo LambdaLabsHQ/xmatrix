@@ -62,7 +62,9 @@ export function channelFrameHistoryVersion(cached: {
   readonly contentRevision?: number;
   readonly historyHeadSequence?: number;
 } | undefined): ChannelFrameVersion | null {
-  if (!cached || cached.messages.length === 0) return null;
+  // An explicit empty reply has a version to validate. Only the absence
+  // of a reply is unknown (e.g. hover raced the first message).
+  if (!cached) return null;
   return {
     headSequence: Math.max(newestSequence(cached.messages), cached.historyHeadSequence ?? 0),
     contentRevision: typeof cached.contentRevision === "number" ? cached.contentRevision : null,
@@ -76,7 +78,7 @@ export function channelFrameHistoryVersion(cached: {
  * Fresh windows return `false` so 0-RTT cache opens stay immediate.
  */
 export function isCachedHistoryStaleForChannel(
-  cached: { readonly messages: readonly { sequence?: number }[]; readonly contentRevision?: number } | undefined,
+  cached: Parameters<typeof channelFrameHistoryVersion>[0],
   channel: ChannelCatalogVersion | null | undefined,
 ): boolean {
   const history = channelFrameHistoryVersion(cached);

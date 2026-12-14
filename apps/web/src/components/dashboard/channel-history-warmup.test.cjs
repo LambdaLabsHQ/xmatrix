@@ -92,6 +92,8 @@ test("isCachedHistoryStaleForChannel detects sequence lag, contentRevision lag, 
   const rev1Channel = { historyHeadSequence: 56, contentAuthority: { contentRevision: 1 } };
   const rev2Channel = { historyHeadSequence: 56, contentAuthority: { contentRevision: 2 } };
   const seq57Channel = { historyHeadSequence: 57, contentAuthority: { contentRevision: 1 } };
+  assert.equal(isCachedHistoryStaleForChannel({ messages: [], historyHeadSequence: 0 }, rev1Channel), true);
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1, historyHeadSequence: 57 }, seq57Channel), false);
   // Fresh prewarm window matches head and contentRevision -> immediate 0-RTT open.
   assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1 }, rev1Channel), false);
   // Head sequence advanced -> stale.

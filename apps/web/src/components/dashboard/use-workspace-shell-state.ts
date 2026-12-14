@@ -315,6 +315,56 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  // Monotonic per-channel catalog high-water mark (head sequence & contentRevision)
+  // scoped to the active user so a late catalog refresh rolling rev 2 -> 1 never
+  // tricks stale-cache detection or warmup into admitting an older prewarm window.
+  const catalogHighWaterRef = useRef<{
+    userId: string | null;
+    byChannel: Map<string, { headSequence: number; contentRevision?: number }>;
+  }>({ userId: null, byChannel: new Map() });
+  if (catalogHighWaterRef.current.userId !== (authenticatedUserId ?? null)) {
+    catalogHighWaterRef.current = { userId: authenticatedUserId ?? null, byChannel: new Map() };
+  }
+  const mergeChannelHighWater = useCallback((
+    channelId: string,
+    channel: ChannelSnapshot | null | undefined,
+  ): {
+    readonly historyHeadSequence?: number;
+    readonly lastMessageSequence?: number;
+    readonly contentAuthority?: { readonly contentRevision?: number };
+  } | undefined => {
+    const byChannel = catalogHighWaterRef.current.byChannel;
+    const prev = byChannel.get(channelId);
+    const realtime = realtimeChannels.get(channelId);
+    const nextHead = Math.max(
+      prev?.headSequence ?? 0,
+      channelCatalogHeadSequence(channel),
+      channelCatalogHeadSequence(realtime),
+    );
+    const candidateRev = Math.max(
+      channelCatalogContentRevision(channel) ?? 0,
+      channelCatalogContentRevision(realtime) ?? 0,
+    );
+    const nextRev = candidateRev > 0
+      ? Math.max(prev?.contentRevision ?? 0, candidateRev)
+      : prev?.contentRevision;
+    if (
+      nextHead > (prev?.headSequence ?? 0)
+      || (nextRev !== undefined && nextRev > (prev?.contentRevision ?? 0))
+    ) {
+      byChannel.set(channelId, {
+        headSequence: nextHead,
+        ...(nextRev !== undefined ? { contentRevision: nextRev } : {}),
+      });
+    }
+    if (!channel && !realtime && !prev) return undefined;
+    return {
+      historyHeadSequence: nextHead,
+      lastMessageSequence: nextHead,
+      ...(nextRev !== undefined ? { contentAuthority: { contentRevision: nextRev } } : {}),
+    };
+  }, [realtimeChannels]);
+
   const historyPreloadRef = useRef(new ChannelHistoryPreload<Awaited<ReturnType<typeof fetchChannelHistory>>>());
   const setChannelsRef = useRef<((updater: (current: LiveChannel[]) => LiveChannel[]) => void) | null>(null);
   const historyPreloadKey = useCallback((accessToken: string, channelId: string) =>
@@ -341,6 +391,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         includeOpenBundle: true,
         signal,
       });
+      // The catalog may have advanced since hover. Do not install an older
+      // speculative bundle while the selected window is being rebuilt.
+      if (isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined))) return page;
       if (page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
       }
@@ -358,7 +411,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       });
       return page;
     });
-  }, [realtimeChannels, historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
+  }, [realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -388,12 +441,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     options: Parameters<typeof fetchChannelHistory>[2],
   ) => {
     const channelSnapshot = realtimeChannels.get(channelId);
-    const knownHead = channelSnapshot?.historyHeadSequence ?? 0;
-    const contentRevision = olderHistoryQueryScopeKey(
-      latestChannelContentRevision(channelId)
-        ?? (typeof channelSnapshot?.contentAuthority?.contentRevision === "number"
-          ? channelSnapshot.contentAuthority.contentRevision
-          : undefined),
+    const required = mergeChannelHighWater(channelId, channelSnapshot);
+    const knownHead = channelCatalogHeadSequence(required);
+    // Use the same lower bounds as the frame gate, including an edit that
+    // kept the head unchanged. The last HTTP page may still be older.
+    const contentRevision = Math.max(
+      olderHistoryQueryScopeKey(latestChannelContentRevision(channelId)),
+      channelCatalogContentRevision(required) ?? 0,
     );
     const { signal: callerSignal, ...sharedOptions } = options;
     const isSequenceOlderQuery = options.beforeSequence !== undefined;
@@ -421,7 +475,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             options.beforeSequence === undefined && options.beforePosition === undefined &&
             options.afterSequence === undefined) {
           const preloaded = await historyPreloadRef.current.take(
-            historyPreloadKey(accessToken, channelId), knownHead,
+            historyPreloadKey(accessToken, channelId), () => mergeChannelHighWater(channelId, undefined),
           );
           if (preloaded) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
@@ -494,7 +548,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [realtimeChannels, authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [realtimeChannels, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
   const timelineActiveRef = useRef(true);
 
@@ -1505,55 +1559,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     hydrateSpaceCatalog(resolvedSpaceId);
   }, [hydrateSpaceCatalog, resolvedSpaceId]);
 
-  // Monotonic per-channel catalog high-water mark (head sequence & contentRevision)
-  // scoped to the active user so a late catalog refresh rolling rev 2 -> 1 never
-  // tricks stale-cache detection or warmup into admitting an older prewarm window.
-  const catalogHighWaterRef = useRef<{
-    userId: string | null;
-    byChannel: Map<string, { headSequence: number; contentRevision?: number }>;
-  }>({ userId: null, byChannel: new Map() });
-  if (catalogHighWaterRef.current.userId !== (authenticatedUserId ?? null)) {
-    catalogHighWaterRef.current = { userId: authenticatedUserId ?? null, byChannel: new Map() };
-  }
-  const mergeChannelHighWater = useCallback((
-    channelId: string,
-    channel: ChannelSnapshot | null | undefined,
-  ): {
-    readonly historyHeadSequence?: number;
-    readonly lastMessageSequence?: number;
-    readonly contentAuthority?: { readonly contentRevision?: number };
-  } | undefined => {
-    const byChannel = catalogHighWaterRef.current.byChannel;
-    const prev = byChannel.get(channelId);
-    const realtime = realtimeChannels.get(channelId);
-    const nextHead = Math.max(
-      prev?.headSequence ?? 0,
-      channelCatalogHeadSequence(channel),
-      channelCatalogHeadSequence(realtime),
-    );
-    const candidateRev = Math.max(
-      channelCatalogContentRevision(channel) ?? 0,
-      channelCatalogContentRevision(realtime) ?? 0,
-    );
-    const nextRev = candidateRev > 0
-      ? Math.max(prev?.contentRevision ?? 0, candidateRev)
-      : prev?.contentRevision;
-    if (
-      nextHead > (prev?.headSequence ?? 0)
-      || (nextRev !== undefined && nextRev > (prev?.contentRevision ?? 0))
-    ) {
-      byChannel.set(channelId, {
-        headSequence: nextHead,
-        ...(nextRev !== undefined ? { contentRevision: nextRev } : {}),
-      });
-    }
-    if (!channel && !realtime && !prev) return undefined;
-    return {
-      historyHeadSequence: nextHead,
-      lastMessageSequence: nextHead,
-      ...(nextRev !== undefined ? { contentAuthority: { contentRevision: nextRev } } : {}),
-    };
-  }, [realtimeChannels]);
   for (const ch of channels) {
     mergeChannelHighWater(ch.id, ch);
   }
