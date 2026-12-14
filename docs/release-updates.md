@@ -15,7 +15,9 @@ To roll back, revert this change and ship a verified Web beta.
 The CLI waits for the Hub to confirm the connection before reporting the
 Machine online and starting Agent discovery. A profile restart can interrupt
 a stalled enrollment. Login and daemon setup give recovery steps if the
-connection is still pending. CLI only, with no Hub or data migration.
+connection is still pending. `xmatrix daemon profile-status --json` prints a
+single JSON document so automation can read the connection stage. CLI only,
+with no Hub or data migration.
 To roll back, revert this change and publish a verified CLI beta.
 
 ## Unreleased — readable Memory edits in Flow
