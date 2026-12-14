@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 
-import { verifyAndroidReleaseChecksums } from "./android-release-assets.mjs";
+import { verifyAndroidReleaseChecksums, verifyAndroidWebEntries } from "./android-release-assets.mjs";
 
 function writeAsset(directory, name, contents) {
   const filePath = path.join(directory, name);
@@ -51,4 +51,19 @@ test("verifyAndroidReleaseChecksums rejects a missing sibling named by checksums
     () => verifyAndroidReleaseChecksums(directory),
     /asset missing for checksums entry: xMatrix-Android-0\.16\.279\.apk/u,
   );
+});
+
+test("APK and Play bundle must contain the offline pages and every declared asset, including _astro", () => {
+  const manifest = { immutableStaticAssets: ["assets/main.js", "_astro/site.css", "static/mermaid/chunk.mjs"] };
+  const assets = [
+    "xmatrix-android-web-manifest.json", "index.html", "docs.html", "download.html",
+    "login.html", "app.html", "console.html", ...manifest.immutableStaticAssets,
+  ];
+  for (const bundle of [false, true]) {
+    const entries = assets.map(name => (bundle ? "base/" : "") + "assets/xmatrix-web/" + name);
+    verifyAndroidWebEntries(entries, manifest, bundle);
+    const filtered = entries.filter(name => !name.includes("/_astro/"));
+    assert.throws(() => verifyAndroidWebEntries(filtered, manifest, bundle), /missing Web assets .*_astro/u);
+    assert.throws(() => verifyAndroidWebEntries(entries, manifest, !bundle), /missing/u);
+  }
 });

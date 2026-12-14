@@ -8,6 +8,10 @@ image or a smaller viewport can use that space without adding empty scroll
 range. Longer histories still compensate for rows inserted above the reader.
 To roll back, revert the change and ship a verified Web beta.
 
+## Unreleased — include Astro resources in Android offline pages
+
+Android now includes the scripts and styles used by the packaged home, docs and download pages. Both the APK and Play bundle are checked against the offline manifest before publication. If needed, restore the last verified complete Android package.
+
 ## Unreleased — Web startup checks and idle caret rendering
 
 Both Web deployment paths now check the live workspace and all published Vite and Astro scripts and styles before recording success. Live carets keep their breathing cadence with fewer style updates while idle. To roll back, revert the change and ship a verified Web beta.
