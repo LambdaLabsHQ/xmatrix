@@ -9,7 +9,7 @@ import {
  * Pure geometry and placement engine for the local human editing cursor so
  * human editing renders the exact same pure solid-color collaborative cursor
  * (`2.5px` vertical bar + `24px` concentric avatar pill) as AI Agents without
- * mutating ProseMirror's DOM or obscuring adjacent text.
+ * mutating ProseMirror's DOM.
  *
  * Delegated to the Z3-proved MoonBit core (`packages/core-mbt/mbt/table_scroll_and_cursor.mbt`)
  * with horizontal scrollport clipping so carets inside `.message-table-scroll`
@@ -39,10 +39,8 @@ export interface LocalHumanCursorGeometryInput {
   readonly containerWidth: number;
   /** Measured width of the solid avatar pill (CSS px; falls back to default if <= 0). */
   readonly pillWidth: number;
-  /** True when characters exist to the right of the caret on the same visual line. */
-  readonly hasContentAfterCaretOnLine: boolean;
-  /** True when an empty-editor placeholder sits immediately to the right of the caret. */
-  readonly hasPlaceholder: boolean;
+  /** Used line height of the text at the insertion point, in CSS pixels. */
+  readonly lineHeight: number;
   /** Visible vertical clearance above `caretTop` before hitting the scroll/viewport top edge (CSS px). */
   readonly availableSpaceAbove: number;
   /** Optional visible horizontal viewport bounds of an enclosing scroller (e.g. `.message-table-scroll`). */

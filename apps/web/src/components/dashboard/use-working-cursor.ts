@@ -195,7 +195,7 @@ function parseComputedTransformOffset(transform: string): GlideOffset {
   return ZERO_GLIDE_OFFSET;
 }
 
-function readActiveGlideOffset(
+export function readActiveGlideOffset(
   caretEl: HTMLElement | null,
   observedAnimations?: WeakSet<Animation>,
   onGlideSettled?: () => void,

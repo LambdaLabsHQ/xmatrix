@@ -23,12 +23,12 @@ import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/da
 import { rememberTaskPress, taskPressMatches } from "@/components/dashboard/task-checkbox-edit";
 import { buildPageCursorElement } from "@/components/pages/collaborative-cursor";
 import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS, findVerticalScrollContainer } from "@/components/pages/cursor-motion";
+import { observeFloatingCursorFlags } from "@/components/pages/floating-cursor-flags";
 import { codeHighlight } from "@/components/pages/page-code-highlight";
 import {
   buildUnifiedPageSelectionAttrs,
   formatPageAwarenessActivity,
   isPrimaryAgentAwarenessClient,
-  resolvePageCursorPillPlacement,
   syncPageCursorStatusNode,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
@@ -1047,62 +1047,19 @@ function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
   return findVerticalScrollContainer(el);
 }
 
-function hasTextAfterCursorOnSameLine(cursor: HTMLElement, cursorRect: DOMRect): boolean {
-  const block = cursor.closest("p, h1, h2, h3, h4, h5, h6, li, pre, th, td, blockquote");
-  if (!block) return false;
-  const doc = cursor.ownerDocument;
-  const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  let passedCursor = false;
-  let node: Node | null = walker.nextNode();
-  while (node) {
-    if (cursor.contains(node)) {
-      passedCursor = true;
-      node = walker.nextNode();
-      continue;
-    }
-    if (!passedCursor) {
-      if ((cursor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
-        passedCursor = true;
-      } else {
-        node = walker.nextNode();
-        continue;
-      }
-    }
-    if (node.parentElement?.closest(".ProseMirror-yjs-cursor")) {
-      node = walker.nextNode();
-      continue;
-    }
-    const raw = node.nodeValue ?? "";
-    for (let i = 0; i < raw.length; i += 1) {
-      const ch = raw[i]!;
-      if (ch === "\u2060" || ch === "\u200B" || ch === "\uFEFF" || /\s/u.test(ch)) continue;
-      try {
-        const range = doc.createRange();
-        range.setStart(node, i);
-        range.setEnd(node, i + 1);
-        const charRect = range.getClientRects()[0] ?? range.getBoundingClientRect();
-        if (charRect.width === 0 && charRect.height === 0) return true;
-        return Math.abs(charRect.top - cursorRect.top) < Math.max(12, cursorRect.height * 0.7);
-      } catch {
-        return true;
-      }
-    }
-    node = walker.nextNode();
-  }
-  return false;
-}
-
 const REMOTE_CURSOR_TYPING_SETTLE_MS = 450;
 
 /**
  * Unified remote Human/Agent cursor motion & pill placement across Memory and Flow:
- * places pills inline at line ends to avoid covering text above, and glides
+ * floats flags half a line up without measuring text siblings, and glides
  * `.ProseMirror-yjs-cursor` smoothly via Web Animations API FLIP whenever a
  * collaborator moves across characters, lines, or sections.
  */
 function cursorGlide(awareness: Awareness): Plugin {
   return new Plugin({
     view: (initialView) => {
+      const releaseFlags = initialView.dom.closest(".app-message-timeline")
+        ? undefined : observeFloatingCursorFlags(initialView.dom);
       const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const anchors = new Map<number, {
         docX: number;
@@ -1224,7 +1181,6 @@ function cursorGlide(awareness: Awareness): Plugin {
         if (!docChanged && !awarenessDirty) return;
         awarenessDirty = false;
         const now = Date.now();
-        const editorRect = initialView.dom.getBoundingClientRect();
         const scrollEl = scrollElRef?.isConnected ? scrollElRef : findVerticalScrollParent(initialView.dom);
         if (liveCursors.length > 0) attachScroll(scrollEl);
         const seenClients = new Set<number>();
@@ -1258,18 +1214,6 @@ function cursorGlide(awareness: Awareness): Plugin {
 
           const current = measure(cursor, scrollEl, now);
           if (!current) continue;
-
-          const pill = cursor.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-label");
-          const pillWidth = pill?.getBoundingClientRect().width ?? 0;
-          const placement = resolvePageCursorPillPlacement({
-            hasContentAfterOnLine: hasTextAfterCursorOnSameLine(cursor, current.rect),
-            caretRightX: current.rect.right,
-            pillWidth,
-            containerRightX: editorRect.right,
-          });
-          if (cursor.dataset.pillPlacement !== placement) {
-            cursor.dataset.pillPlacement = placement;
-          }
 
           anchors.set(clientId, current);
           if (origin && origin.scrollEl === current.scrollEl && typeof cursor.animate === "function") {
@@ -1324,6 +1268,7 @@ function cursorGlide(awareness: Awareness): Plugin {
       return {
         update: sync,
         destroy: () => {
+          releaseFlags?.();
           awareness.off("change", onAwarenessChange);
           for (const unobserve of visibilityCleanups.values()) unobserve();
           visibilityCleanups.clear();

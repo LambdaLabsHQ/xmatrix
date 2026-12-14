@@ -35,8 +35,6 @@ export interface LocalHumanEditorCursorProps {
   readonly barColor?: string;
   /** Collaborator face rendered inside the leftmost `20px` concentric avatar circle. */
   readonly face: FaceOf;
-  /** True when an empty-editor placeholder sits at the start of the first line. */
-  readonly hasPlaceholder?: boolean;
   /** False when the editor is read-only. */
   readonly editable?: boolean;
   /** Temporarily hides the pill flag (e.g. while a Page selection formatting bar sits above the selection). */
@@ -75,8 +73,7 @@ export interface LocalHumanCursorMeasuredCaret {
   readonly left: number;
   readonly top: number;
   readonly bottom: number;
-  readonly hasContentAfterOnLine: boolean;
-  readonly hasPlaceholder: boolean;
+  readonly lineHeight: number;
   readonly horizontalClip?: LocalHumanCursorHorizontalClip | null;
 }
 
@@ -95,6 +92,15 @@ export interface LocalHumanCursorSurfaceAdapter {
   readonly setup?: (hooks: { readonly onSync: () => void; readonly onInstantSync: () => void }) => () => void;
 }
 
+function revealUnderPointer(
+  flag: HTMLElement, pointer: { x: number; y: number },
+  left: number, top: number, width: number, height: number,
+) {
+  const inside = pointer.x >= left && pointer.x < left + width && pointer.y >= top && pointer.y < top + height;
+  const opacity = inside ? "0" : "";
+  if (flag.style.opacity !== opacity) flag.style.opacity = opacity;
+}
+
 /**
  * Shared local human cursor controller used by BOTH ProseMirror editors (`LocalHumanEditorCursor`)
  * and inline comment `<textarea>`/`<input>` controls (`LocalHumanInputCursor`).
@@ -110,10 +116,8 @@ export function useLocalHumanCursorController(params: {
   readonly color: string;
   readonly barColor?: string;
   readonly face: FaceOf;
-  readonly hasPlaceholder: boolean;
   readonly editable: boolean;
   readonly hideFlag: boolean;
-  readonly initialPlacement: LocalHumanCursorPillPlacement;
   readonly typingStatusText?: string;
   readonly idleStatusText?: string;
 }) {
@@ -126,10 +130,8 @@ export function useLocalHumanCursorController(params: {
     color,
     barColor,
     face,
-    hasPlaceholder,
     editable,
     hideFlag,
-    initialPlacement,
     typingStatusText,
     idleStatusText,
   } = params;
@@ -137,6 +139,7 @@ export function useLocalHumanCursorController(params: {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLSpanElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const internalSyncRef = useRef<(() => void) | null>(null);
   const surfaceElRef = useRef<HTMLElement | null>(null);
   const adapterFactoryRef = useRef(adapterFactory);
@@ -155,10 +158,10 @@ export function useLocalHumanCursorController(params: {
   );
 
   const effectiveBarColor = barColor ?? color;
-  const configRef = useRef({ color: effectiveBarColor, hasPlaceholder, editable });
+  const configRef = useRef({ color: effectiveBarColor, editable });
 
   useEffect(() => {
-    configRef.current = { color: effectiveBarColor, hasPlaceholder, editable };
+    configRef.current = { color: effectiveBarColor, editable };
     const surfaceEl = surfaceElRef.current;
     if (!surfaceEl) return;
     if (editable) {
@@ -171,7 +174,7 @@ export function useLocalHumanCursorController(params: {
       surfaceEl.style.removeProperty("--local-human-selection-bg");
     }
     internalSyncRef.current?.();
-  }, [effectiveBarColor, hasPlaceholder, editable, label, hideFlag, typingStatusText, idleStatusText]);
+  }, [effectiveBarColor, editable, label, hideFlag, typingStatusText, idleStatusText]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -202,7 +205,7 @@ export function useLocalHumanCursorController(params: {
     let lastBarTransition = "";
     let lastBarHeight = -1;
     let lastPillTransition = "";
-    let currentPlacement: LocalHumanCursorPillPlacement = initialPlacement;
+    let currentPlacement: LocalHumanCursorPillPlacement = "above";
 
     const finePointerMql = typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(pointer: fine)")
@@ -325,8 +328,7 @@ export function useLocalHumanCursorController(params: {
         caretHeight,
         containerWidth,
         pillWidth,
-        hasContentAfterCaretOnLine: caretBox.hasContentAfterOnLine,
-        hasPlaceholder: cfg.hasPlaceholder && caretBox.hasPlaceholder,
+        lineHeight: caretBox.lineHeight,
         availableSpaceAbove,
         horizontalClip: caretBox.horizontalClip ?? null,
       });
@@ -372,10 +374,17 @@ export function useLocalHumanCursorController(params: {
       const pillEl = pillRef.current;
       if (pillEl) {
         if (lastPillTransition !== transitionValue) {
-          pillEl.style.transition = transitionValue;
+          pillEl.style.transition = reducedMotion ? "none" : transitionValue === "none"
+            ? "opacity 120ms" : `${transitionValue}, opacity 120ms`;
           lastPillTransition = transitionValue;
         }
         pillEl.style.transform = `translate3d(${layout.pillLeft}px, ${layout.pillTop}px, 0)`;
+        // The flag can also move under (or away from) a stationary mouse.
+        if (pointerRef.current) {
+          revealUnderPointer(pillEl, pointerRef.current,
+            hostRect.left + layout.pillLeft * scale, hostRect.top + layout.pillTop * scale,
+            pillWidth * scale, 24 * scale);
+        }
       }
 
       hasPaintedOnce = true;
@@ -495,11 +504,39 @@ export function useLocalHumanCursorController(params: {
       surfaceEl.style.removeProperty("--local-human-selection-bg");
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [containerRef, syncRef, initialPlacement, ...adapterDeps]);
+  }, [containerRef, syncRef, ...adapterDeps]);
 
   useEffect(() => {
     internalSyncRef.current?.();
-  }, [visible, hasPlaceholder, editable, label, color, effectiveBarColor, hideFlag]);
+  }, [visible, editable, label, color, effectiveBarColor, hideFlag]);
+
+  // The local flag must never intercept clicks or drag-selection. Only the
+  // focused editor has a visible flag, so only that editor tracks a pointer.
+  useEffect(() => {
+    const flag = pillRef.current;
+    if (!visible || hideFlag || !flag) return;
+    const reveal = (event: PointerEvent) => {
+      const rect = flag.getBoundingClientRect();
+      pointerRef.current = { x: event.clientX, y: event.clientY };
+      revealUnderPointer(flag, pointerRef.current, rect.left, rect.top, rect.width, rect.height);
+    };
+    const clear = () => { pointerRef.current = null; flag.style.opacity = ""; };
+    const releaseTouch = (event: PointerEvent) => { if (event.pointerType !== "mouse") clear(); };
+    const doc = flag.ownerDocument;
+    doc.addEventListener("pointermove", reveal, { passive: true });
+    doc.addEventListener("pointerdown", reveal, { passive: true });
+    doc.addEventListener("pointerleave", clear);
+    doc.addEventListener("pointercancel", clear);
+    doc.addEventListener("pointerup", releaseTouch);
+    return () => {
+      clear();
+      doc.removeEventListener("pointermove", reveal);
+      doc.removeEventListener("pointerdown", reveal);
+      doc.removeEventListener("pointerleave", clear);
+      doc.removeEventListener("pointercancel", clear);
+      doc.removeEventListener("pointerup", releaseTouch);
+    };
+  }, [visible, hideFlag]);
 
   const statusText = typing ? typingStatusText : idleStatusText;
 
@@ -508,7 +545,7 @@ export function useLocalHumanCursorController(params: {
       ref={rootRef}
       aria-hidden="true"
       data-local-human-cursor={visible ? "true" : "hidden"}
-      data-local-human-cursor-placement={initialPlacement}
+      data-local-human-cursor-placement="above"
       data-local-human-cursor-typing={typing ? "true" : undefined}
       data-local-human-cursor-color={effectiveBarColor}
       className={cn(
@@ -532,7 +569,7 @@ export function useLocalHumanCursorController(params: {
         ref={pillRef}
         data-local-human-cursor-flag="true"
         className={cn(
-          "absolute left-0 top-0 inline-flex h-[24px] max-w-[18rem] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
+          "absolute left-0 top-0 inline-flex h-[24px] max-w-[min(18rem,100%)] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
           (!visible || hideFlag || !label) && "hidden",
         )}
         style={{ backgroundColor: color, color: "#ffffff" }}
@@ -589,30 +626,6 @@ function findCaretHorizontalScrollport(view: EditorView): HTMLElement | null {
   return null;
 }
 
-function detectContentAfterCaretOnLine(
-  view: EditorView,
-  caretBox: { readonly left: number; readonly top: number; readonly bottom: number },
-): boolean {
-  const { $head } = view.state.selection;
-  if ($head.parentOffset >= $head.parent.content.size) return false;
-  const afterNode = $head.nodeAfter;
-  if (!afterNode) return false;
-  if (afterNode.type.name === "hard_break") return false;
-  if (afterNode.isText && afterNode.text?.startsWith("\n")) return false;
-  const nextPos = Math.min(view.state.doc.content.size, $head.pos + 1);
-  if (nextPos <= $head.pos) return false;
-  try {
-    const nextBox = view.coordsAtPos(nextPos);
-    const lineHeight = Math.max(12, caretBox.bottom - caretBox.top);
-    if (Math.abs(nextBox.top - caretBox.top) > Math.max(4, lineHeight * 0.45)) {
-      return false;
-    }
-    return nextBox.left > caretBox.left + 1;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Renders the local human editor's own cursor with the exact same visual language as AI
  * collaborative cursors (`2.5px` pure solid vertical bar + `24px` pure solid rounded-full
@@ -629,7 +642,6 @@ export function LocalHumanEditorCursor({
   color,
   barColor,
   face,
-  hasPlaceholder = false,
   editable = true,
   hideFlag = false,
   typingStatusText = "正在改",
@@ -642,10 +654,8 @@ export function LocalHumanEditorCursor({
     color,
     barColor,
     face,
-    hasPlaceholder,
     editable,
     hideFlag,
-    initialPlacement: "inline",
     typingStatusText,
     idleStatusText,
     adapterDeps: [view],
@@ -675,12 +685,13 @@ export function LocalHumanEditorCursor({
                 };
               })()
             : null;
+          const { node } = view.domAtPos(view.state.selection.head);
+          const line = node instanceof Element ? node : node.parentElement ?? view.dom;
           return {
             left: caretBox.left,
             top: caretBox.top,
             bottom: caretBox.bottom,
-            hasContentAfterOnLine: detectContentAfterCaretOnLine(view, caretBox),
-            hasPlaceholder: true,
+            lineHeight: parseFloat(getComputedStyle(line).lineHeight),
             horizontalClip,
           };
         },

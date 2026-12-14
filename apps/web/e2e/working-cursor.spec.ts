@@ -1213,6 +1213,7 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
     const flagRect = flag.getBoundingClientRect();
     const avatarRect = avatar.getBoundingClientRect();
     return {
+      halfLine: parseFloat(getComputedStyle(p).lineHeight) / 2,
       textMidY: textRect.top + textRect.height / 2,
       barMidY: barRect.top + barRect.height / 2,
       flagMidY: flagRect.top + flagRect.height / 2,
@@ -1230,7 +1231,7 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
     };
   });
   expect(Math.abs(align.barMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
-  expect(Math.abs(align.flagMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
+  expect(Math.abs(align.barMidY - align.flagMidY - align.halfLine)).toBeLessThan(1);
   expect(align.flagHeight).toBeGreaterThanOrEqual(23.5);
   expect(align.avatarWidth).toBeCloseTo(20, 0);
   expect(align.avatarHeight).toBeCloseTo(20, 0);
@@ -1537,8 +1538,8 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
     let samples = 0;
     let frame = 0;
     const sample = () => {
-      const writer = el.querySelector(`[data-cursor-actor-key="${writerKey}"]`);
-      const reader = el.querySelector(`[data-cursor-actor-key="${readerKey}"]`);
+      const writer = el.querySelector(`[data-cursor-actor-key="${writerKey}"] > [data-working-cursor-flag]`);
+      const reader = el.querySelector(`[data-cursor-actor-key="${readerKey}"] > [data-working-cursor-flag]`);
       if (writer?.textContent?.includes(nextStatus) && reader) {
         const leading = writer.getBoundingClientRect();
         const trailing = reader.getBoundingClientRect();
