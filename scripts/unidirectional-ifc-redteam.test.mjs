@@ -1772,6 +1772,187 @@ test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted use
   ctrl.destroy();
 });
 
+test("TCB DOM envelope & input guard isolate nested inline comment textareas and embedded editors from outer block", () => {
+  const { EditorState, TextSelection } = webRequire("prosemirror-state");
+  const bridge = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+  const schema = createSimplePmSchema();
+
+  const makeMockEl = (tagName, attrs = {}, classes = []) => {
+    const attrMap = new Map(Object.entries(attrs));
+    const classSet = new Set(classes);
+    const el = {
+      nodeType: 1,
+      tagName,
+      parentNode: null,
+      children: [],
+      firstChild: null,
+      nextSibling: null,
+      textContent: "",
+      type: attrs.type ?? "",
+      contentEditable: attrs.contenteditable ?? "inherit",
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      hasAttribute: (k) => attrMap.has(k),
+      classList: { contains: (c) => classSet.has(c) },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      append(child) {
+        child.parentNode = el;
+        const prev = el.children[el.children.length - 1];
+        if (prev) prev.nextSibling = child;
+        else el.firstChild = child;
+        el.children.push(child);
+        return child;
+      },
+    };
+    return el;
+  };
+
+  const outerDom = makeMockEl("DIV", { contenteditable: "true" }, ["ProseMirror"]);
+  const ownP = outerDom.append(makeMockEl("P"));
+  const ownText = { nodeType: 3, nodeValue: "最后一行结尾。", parentNode: ownP, nextSibling: null };
+  ownP.firstChild = ownText;
+  ownP.children.push(ownText);
+
+  // 1. Inline comment widget with <textarea> (even without contenteditable="false" on the slot)
+  const commentSlot = outerDom.append(makeMockEl("DIV", { "data-inline-comment-slot": "true" }, ["ProseMirror-widget"]));
+  const commentTextarea = commentSlot.append(makeMockEl("TEXTAREA"));
+
+  // 2. Embedded Memory editor inside flow embed slot
+  const embedSlot = outerDom.append(makeMockEl("DIV", { "data-flow-embed-slot-key": "m1", contenteditable: "false" }));
+  const memoryWrap = embedSlot.append(makeMockEl("DIV", { "data-memory-embed": "true" }));
+  const innerEditorDom = memoryWrap.append(makeMockEl("DIV", { contenteditable: "true" }, ["ProseMirror"]));
+  const innerP = innerEditorDom.append(makeMockEl("P"));
+  const innerCheckbox = innerEditorDom.append(makeMockEl("INPUT", { type: "checkbox", contenteditable: "false", "data-task-checkbox": "unchecked" }));
+
+  // 3. Direct task checkbox owned by outer editor
+  const ownLi = outerDom.append(makeMockEl("LI"));
+  const ownCheckbox = ownLi.append(makeMockEl("INPUT", { type: "checkbox", contenteditable: "false", "data-task-checkbox": "unchecked" }));
+
+  // Ownership predicate matrix
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, outerDom), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownP), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownText), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, commentSlot), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, commentTextarea), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerEditorDom), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerP), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerEditorDom), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerP), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownCheckbox), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownCheckbox, { allowTaskCheckbox: true }), true);
+  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerCheckbox, { allowTaskCheckbox: true }), false);
+  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerCheckbox, { allowTaskCheckbox: true }), true);
+
+  // readEditableDomText must ignore text inside comment slots even if contenteditable="false" is absent
+  const slotNoCe = outerDom.append(makeMockEl("DIV", { "data-inline-comment-slot": "true" }));
+  const leakedTextNode = { nodeType: 3, nodeValue: "这是什么", parentNode: slotNoCe, nextSibling: null };
+  slotNoCe.firstChild = leakedTextNode;
+  assert.equal(bridge.readEditableDomText(outerDom), "最后一行结尾。");
+
+  // Full attachTcbDomInputEnvelope isolation test: IME + beforeinput(historyUndo/insertText) + keydown + blur on comment textarea
+  const listeners = new Map();
+  const docListeners = new Map();
+  outerDom.ownerDocument = {
+    defaultView: { getSelection: () => ({ rangeCount: 0 }) },
+    addEventListener: (type, fn) => docListeners.set(type, fn),
+    removeEventListener: (type) => docListeners.delete(type),
+  };
+  outerDom.addEventListener = (type, fn) => listeners.set(type, fn);
+  outerDom.removeEventListener = (type) => listeners.delete(type);
+
+  const doc = schema.node("doc", null, [schema.node("paragraph", null, [schema.text("最后一行结尾。")])]);
+  let state = EditorState.create({ schema, doc, selection: TextSelection.atEnd(doc) });
+  const inserts = [];
+  const historyIntents = [];
+  const imeEffects = [];
+  let undoPrevented = false;
+
+  const ctrl = bridge.attachTcbDomInputEnvelope(outerDom, {
+    readAuthoritativeText: () => state.doc.textContent,
+    applyTrustedInsert: (from, to, text) => {
+      inserts.push({ from, to, text });
+      const pFrom = bridge.proseMirrorPosOfFlatTextOffset(state.doc, from, from < to);
+      const pTo = to === from ? pFrom : Math.max(pFrom, bridge.proseMirrorPosOfFlatTextOffset(state.doc, to, false));
+      state = state.apply(bridge.sealKernelTransaction(state.tr.insertText(text, pFrom, pTo)));
+    },
+    applyHistoryIntent: (dir) => historyIntents.push(dir),
+    reconcileDomFromAuthoritative: () => {},
+    onImeEffect: (e) => imeEffects.push(e),
+  });
+
+  // Simulate Chinese IME typing "这是什么" inside the inline comment textarea
+  listeners.get("compositionstart")({ isTrusted: true, data: "", target: commentTextarea });
+  listeners.get("beforeinput")({ isTrusted: true, isComposing: true, inputType: "insertCompositionText", data: "这是什么", target: commentTextarea, cancelable: false, preventDefault: () => {} });
+  listeners.get("compositionupdate")({ isTrusted: true, data: "这是什么", target: commentTextarea });
+  listeners.get("compositionend")({ isTrusted: true, data: "这是什么", target: commentTextarea });
+  // Simulate Cmd+Z inside the comment textarea — must NOT preventDefault or undo outer block
+  listeners.get("beforeinput")({
+    isTrusted: true,
+    isComposing: false,
+    inputType: "historyUndo",
+    data: null,
+    target: commentTextarea,
+    cancelable: true,
+    preventDefault: () => { undoPrevented = true; },
+  });
+  // Simulate plain typing & blur inside embedded Memory editor — must NOT leak to outer block
+  listeners.get("beforeinput")({ isTrusted: true, isComposing: false, inputType: "insertText", data: "x", target: innerEditorDom, cancelable: true, preventDefault: () => {} });
+  listeners.get("compositionstart")({ isTrusted: true, data: "", target: innerP });
+  listeners.get("compositionend")({ isTrusted: true, data: "嵌入正文", target: innerP });
+  listeners.get("blur")({ isTrusted: true, target: commentTextarea });
+
+  assert.equal(state.doc.textContent, "最后一行结尾。", "comment textarea & embedded editor IME must never leak into outer block");
+  assert.deepEqual(inserts, []);
+  assert.deepEqual(historyIntents, []);
+  assert.deepEqual(imeEffects, []);
+  assert.equal(undoPrevented, false, "historyUndo in comment textarea must not be intercepted by outer block");
+  assert.equal(ctrl.getImeState().core.phase, "idle");
+  assert.equal(ctrl.getPendingInputIdentity(), null);
+
+  // Clicking into the inline comment slot while outer editor has an active IME session signals focus-leave
+  listeners.get("compositionstart")({ isTrusted: true, data: "", target: outerDom });
+  assert.equal(ctrl.getImeState().core.phase, "composing");
+  docListeners.get("pointerdown")({ isTrusted: true, target: commentTextarea });
+  assert.equal(ctrl.getImeState().userFocusGesturePending, true, "pointerdown into nested comment textarea must register focus-leave on outer editor");
+
+  // Guard plugin isolation: nested comment textarea events must NEVER open pendingTrusted on the outer editor
+  const guardListeners = new Map();
+  outerDom.addEventListener = (type, fn) => guardListeners.set(type, fn);
+  outerDom.removeEventListener = (type) => guardListeners.delete(type);
+  const rejected = [];
+  const guardPlugin = bridge.createTcbInputGuardPlugin({
+    onRejectedTransaction: (r) => rejected.push(r),
+  });
+  let guardedState = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("正文")])]),
+    plugins: [guardPlugin],
+  });
+  const fakeView = {
+    dom: outerDom,
+    isDestroyed: false,
+    get state() { return guardedState; },
+    updateState() {},
+  };
+  const pluginView = guardPlugin.spec.view(fakeView);
+  guardListeners.get("beforeinput")({ isTrusted: true, isComposing: false, inputType: "insertText", data: "x", target: commentTextarea });
+  guardListeners.get("keydown")({ isTrusted: true, isComposing: false, key: "a", target: commentTextarea });
+  guardListeners.get("compositionend")({ isTrusted: true, data: "这是什么", target: commentTextarea });
+  const rogueTr = guardedState.tr.insertText("泄露", 1, 1);
+  guardedState = guardedState.apply(rogueTr);
+  assert.equal(guardedState.doc.textContent, "正文", "nested comment textarea events must not authorize outer untrusted transactions");
+  assert.equal(rejected.length, 1);
+  pluginView.destroy();
+
+  ctrl.destroy();
+});
+
 test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
   const pw = getPlaywrightIfChromiumAvailable(t);
   if (!pw) return;
@@ -1780,9 +1961,9 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
   const built = await esbuild.build({
     stdin: {
       contents: `
-        import { EditorState, TextSelection } from "prosemirror-state";
+        import { EditorState, Plugin, TextSelection } from "prosemirror-state";
         import { Schema } from "prosemirror-model";
-        import { EditorView } from "prosemirror-view";
+        import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
         import {
           attachTcbDomInputEnvelope,
           createTcbInputGuardPlugin,
@@ -1798,6 +1979,8 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         });
         window.__rejected = [];
         window.__tampers = [];
+        window.__historyIntents = [];
+        window.__commentWidgetSlot = null;
         const host = document.getElementById("pm-host");
         const state = EditorState.create({
           schema,
@@ -1806,6 +1989,20 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
             createTcbInputGuardPlugin({
               onRejectedTransaction: (r) => window.__rejected.push(r),
               onTamperRejected: (d) => window.__tampers.push(d),
+            }),
+            new Plugin({
+              props: {
+                decorations(st) {
+                  if (!window.__commentWidgetSlot) return null;
+                  return DecorationSet.create(st.doc, [
+                    Decoration.widget(1, window.__commentWidgetSlot, {
+                      side: -1,
+                      stopEvent: () => true,
+                      ignoreSelection: true,
+                    }),
+                  ]);
+                },
+              },
             }),
           ],
         });
@@ -1829,7 +2026,8 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
             if (!text) return;
             view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, from + 1, to + 1)));
           },
-          applyHistoryIntent: () => {
+          applyHistoryIntent: (dir) => {
+            window.__historyIntents.push(dir);
             // Simulate undo back to "prefix"
             view.dispatch(sealKernelTransaction(view.state.tr.replaceWith(1, view.state.doc.content.size - 1, schema.text("prefix"))));
           },
@@ -1841,6 +2039,17 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         });
         window.__pmView = view;
         window.__tcbEnvelope = envelope;
+        window.__mountCommentTextarea = () => {
+          const slot = document.createElement("div");
+          slot.dataset.inlineCommentSlot = "true";
+          slot.contentEditable = "false";
+          const ta = document.createElement("textarea");
+          ta.id = "comment-ta";
+          slot.appendChild(ta);
+          window.__commentWidgetSlot = slot;
+          view.setProps({});
+          return ta;
+        };
         window.__sealUndoToPrefix = () => {
           view.dispatch(sealKernelTransaction(view.state.tr.replaceWith(1, view.state.doc.content.size - 1, schema.text("prefix"))));
         };
@@ -1969,6 +2178,31 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
     await page.waitForTimeout(80);
     const afterCjkType = await page.evaluate(() => window.__pmView.state.doc.textContent);
     assert.equal(afterCjkType, "我已经打的新消息", "CJK keyboard.type must not be swallowed by premature microtask clear");
+
+    // 7. Inline comment widget <textarea> mounted inside view.dom: typing Chinese IME "这是什么"
+    //    inside the comment textarea MUST land ONLY in the textarea and NEVER leak to the end of
+    //    the outer ProseMirror document!
+    await page.evaluate(() => {
+      window.__imeEffects = [];
+      window.__historyIntents = [];
+      const ta = window.__mountCommentTextarea();
+      ta.focus();
+    });
+    await page.waitForTimeout(30);
+    await cdp.send("Input.imeSetComposition", { text: "zheshishenme", selectionStart: 12, selectionEnd: 12 });
+    await page.waitForTimeout(30);
+    await cdp.send("Input.insertText", { text: "这是什么" });
+    await page.waitForTimeout(60);
+    const afterCommentIme = await page.evaluate(() => ({
+      docText: window.__pmView.state.doc.textContent,
+      commentValue: document.getElementById("comment-ta")?.value ?? "",
+      imeEffects: window.__imeEffects,
+      historyIntents: window.__historyIntents,
+    }));
+    assert.equal(afterCommentIme.commentValue, "这是什么", "IME text must land inside the inline comment textarea");
+    assert.equal(afterCommentIme.docText, "我已经打的新消息", "inline comment IME text must NEVER leak into the end of the outer block");
+    assert.equal(afterCommentIme.imeEffects.length, 0, "outer editor must emit zero IME effects while typing in a nested comment textarea");
+    assert.deepEqual(afterCommentIme.historyIntents, []);
   } finally {
     await browser.close();
   }
