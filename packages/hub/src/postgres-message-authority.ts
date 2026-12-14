@@ -33,7 +33,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, defaultMessagePosition, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -1067,40 +1067,33 @@ export async function postgresMessageHistory(
       if (initialFold.visibleBlocks >= requestedLimit) {
         return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
       }
-      const earliest = initialDecoded[0]!;
-      const earliestPosition = typeof earliest.position === "string" && earliest.position.length > 0
-        ? earliest.position
-        : typeof earliest.sequence === "number" && Number.isSafeInteger(earliest.sequence) && earliest.sequence >= 1
-          ? defaultMessagePosition(earliest.sequence)
-          : undefined;
-      const earliestMessageId = typeof earliest.messageId === "string" && earliest.messageId.length > 0
-        ? earliest.messageId
-        : undefined;
-      const remainingBudget = expandCap - initialDecoded.length;
-      if (!earliestPosition || remainingBudget <= 0) {
-        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
-      }
-      const older = await repository.history({
+      // Re-read from the original request boundary so the entire expanded page
+      // and its version metadata (historyHeadSequence, contentRevision, read
+      // cursors) come from one atomic PostgreSQL snapshot — never splicing two
+      // reads across concurrent appends or moves.
+      const expandedPage = await repository.history({
         requestId: `${requestId}:fold`,
         spaceId: route.spaceId,
         channelId: scopedChannelId,
         principal: actor,
         resolvedPlacement: route.placement,
+        before: input.before,
+        beforeSequence: input.beforeSequence,
         order: "position",
-        beforePosition: earliestPosition,
-        ...(earliestMessageId ? { beforeMessageId: earliestMessageId } : {}),
-        limit: remainingBudget,
+        beforePosition: input.beforePosition,
+        beforeMessageId: input.beforeMessageId,
+        limit: expandCap,
         authorKind: input.senderKind,
       });
-      const combined = [...older.messages.map(postgresProductMessage), ...initialDecoded];
+      const expandedDecoded = expandedPage.messages.map(postgresProductMessage);
       const expanded = selectFoldAwareHistoryWindow(
-        combined as readonly FoldableHistoryMessageLike[],
+        expandedDecoded as readonly FoldableHistoryMessageLike[],
         { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
       );
       return {
-        result: initial,
+        result: expandedPage,
         candidates: expanded.messages as Record<string, unknown>[],
-        hasMore: older.hasMore || expanded.hasMoreFromScan,
+        hasMore: expandedPage.hasMore || expanded.hasMoreFromScan,
       };
     },
   );
@@ -1167,7 +1160,7 @@ export async function postgresBatchChannelHistoryTails(
   const actor = principal(input.principal);
   const authorityDatabase = dependencies.database ?? database(env);
   const requestedLimit = input.limit ?? 10;
-  const expandCap = Math.min(MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, Math.max(requestedLimit, requestedLimit * 4));
+  const expandCap = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
   const requestId = `message-batch-tails:${crypto.randomUUID()}`;
   const result = await readBatchChannelHistoryTails(authorityDatabase, {
     requestId,

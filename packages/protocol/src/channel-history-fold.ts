@@ -9,7 +9,7 @@ import { githubWorkflowRunFactOf } from "./github-workflow-run-fact.js";
 export const MAX_FOLD_EXPANDED_HISTORY_LIMIT = 100;
 
 /** Maximum raw rows scanned per Channel in a batch tail warmup query when expanding past folded stretches. */
-export const MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT = 40;
+export const MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT = 100;
 
 export type FoldableHistoryRowKind =
   | "zero"

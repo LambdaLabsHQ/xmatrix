@@ -415,19 +415,57 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(plain.hasMore, true);
   assert.equal(historyQueries.length - queriesBeforeProse, 1);
 
-  // 4. Batch warmup tails -> expands ONLY ch-health (to 40 rows), never re-queries ch-prose (stays 10 rows).
+  // 4. Batch warmup tails -> expands ONLY ch-health (to full 46 rows = 10 visible blocks), never re-queries ch-prose (stays 10 rows).
   const batch = await postgresBatchChannelHistoryTails(env, {
     spaceId: "sp-1", channelIds: ["ch-health", "ch-prose"], limit: 10, principal,
   }, { database });
   const healthTail = batch.tails.find((t) => t.channelId === "ch-health");
   const proseTail = batch.tails.find((t) => t.channelId === "ch-prose");
-  assert.equal(healthTail?.messages.length, 40);
-  assert.equal(healthTail?.messages[0].messageId, "prose-10");
+  assert.equal(healthTail?.messages.length, 46);
+  assert.equal(healthTail?.messages[0].messageId, "prose-4");
   assert.equal(healthTail?.messages.at(-1).messageId, "call-37");
   assert.equal(healthTail?.hasMore, true);
   assert.equal(proseTail?.messages.length, 10);
   assert.equal(proseTail?.messages[0].messageId, "plain-11");
   assert.equal(batchQueries.length, 2);
   assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-prose"], limit: 10 });
-  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health"], limit: 40 });
+  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health"], limit: 100 });
+
+  // 5. Concurrent move + append between Phase 1 and Phase 2 -> Phase 2 re-reads one atomic snapshot
+  //    from the original boundary with zero duplicate IDs and matching historyHeadSequence.
+  const liveRows = healthRows.map((row) => ({ ...row }));
+  const appendedRow = await encodeSqlMessageRow({
+    channelId: "ch-live", messageId: "call-38", seq: 50,
+    body: "@cloudflare:query_database:acct-123/demo-db SELECT 38",
+  });
+  let liveReadCount = 0;
+  const liveMock = makeFoldMockDb(new Map([["ch-live", liveRows]]));
+  const origQuery = liveMock.database.query;
+  const wrappedQuery = async (q) => {
+    if (q.name === "message_history_position_tail_v3") {
+      liveReadCount += 1;
+      if (liveReadCount === 2) {
+        // Simulate moving a tail call earlier AND appending seq 50 between Phase 1 and Phase 2.
+        const moved = liveRows.splice(liveRows.length - 2, 1)[0];
+        moved.position = "0000000000000000012.5";
+        liveRows.splice(12, 0, moved);
+        liveRows.push(appendedRow);
+      }
+    }
+    return origQuery(q);
+  };
+  const liveDb = {
+    ...liveMock.database,
+    query: wrappedQuery,
+    transaction: async (_ctx, run) => run({ query: wrappedQuery }),
+    openSession: () => ({ cacheMode: "disabled", query: wrappedQuery, transaction: async (_c, r) => r({ query: wrappedQuery }), close: async () => {} }),
+  };
+  const concurrent = await postgresMessageHistory(env, {
+    channelId: "ch-live", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database: liveDb });
+  const uniqueIds = new Set(concurrent.messages.map((m) => m.messageId));
+  assert.equal(uniqueIds.size, concurrent.messages.length);
+  assert.equal(concurrent.messages.length, 47);
+  assert.equal(concurrent.messages.at(-1).messageId, "call-38");
+  assert.equal(concurrent.historyHeadSequence, 50);
 });
