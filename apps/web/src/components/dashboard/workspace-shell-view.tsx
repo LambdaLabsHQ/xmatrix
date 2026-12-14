@@ -3329,7 +3329,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             candidates={standby.candidates}
             loading={standby.loading}
             switching={standby.switching}
+            error={standby.error}
+            loaded={standby.loaded}
             onSelectCollaborator={standby.selectCollaborator}
+            onRetry={standby.retry}
             onConnectAgent={() => changeAppView("machines")}
           />
         )}
@@ -3433,7 +3436,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             candidates={standby.candidates}
             loading={standby.loading}
             switching={standby.switching}
+            error={standby.error}
+            loaded={standby.loaded}
             onSelectCollaborator={standby.selectCollaborator}
+            onRetry={standby.retry}
             onConnectAgent={() => changeAppView("machines")}
           />
         </div>

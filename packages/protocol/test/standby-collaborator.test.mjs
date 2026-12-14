@@ -2,12 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   MACHINE_STANDBY_SLOTS_MAX,
+  MACHINE_STANDBY_SLOT_TTL_MS,
   parseChannelStandbyCollaboratorHint,
   parseMachineStandbySlots,
   parseStandbyCollaboratorKey,
   resolveStandbyCollaboratorState,
   standbyCollaboratorKeyEquals,
   standbySlotMatchesCandidate,
+  withMachineSpawnHarness,
 } from "../dist/index.js";
 
 test("parseMachineStandbySlots validates entries and enforces upper bound", () => {
@@ -94,4 +96,58 @@ test("parseStandbyCollaboratorKey and parseChannelStandbyCollaboratorHint parse 
     effort: "medium",
   });
   assert.equal(standbyCollaboratorKeyEquals(key, hint), true);
+});
+
+test("standbySlotMatchesCandidate enforces spaceId scope and 30-minute freshness TTL", () => {
+  const now = Date.parse("2026-12-14T15:00:00.000Z");
+  const freshStartedAt = String(now - 5 * 60 * 1000);
+  const expiredStartedAt = String(now - MACHINE_STANDBY_SLOT_TTL_MS - 60_000);
+
+  // Same Space + fresh -> ready
+  assert.equal(
+    resolveStandbyCollaboratorState(
+      [{ spaceId: "space-a", harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
+      { spaceId: "space-a", harness: "codex", agentName: "codex" },
+      now,
+    ),
+    "ready",
+  );
+  // Different Space -> must not match
+  assert.equal(
+    resolveStandbyCollaboratorState(
+      [{ spaceId: "space-b", harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
+      { spaceId: "space-a", harness: "codex", agentName: "codex" },
+      now,
+    ),
+    "online",
+  );
+  // Missing spaceId on slot when candidate is Space-scoped -> must not match
+  assert.equal(
+    resolveStandbyCollaboratorState(
+      [{ harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
+      { spaceId: "space-a", harness: "codex", agentName: "codex" },
+      now,
+    ),
+    "online",
+  );
+  // Expired slot (> 30 min old) -> must not match
+  assert.equal(
+    resolveStandbyCollaboratorState(
+      [{ spaceId: "space-a", harness: "codex", agentName: "codex", phase: "ready", startedAt: expiredStartedAt }],
+      { spaceId: "space-a", harness: "codex", agentName: "codex" },
+      now,
+    ),
+    "online",
+  );
+});
+
+test("withMachineSpawnHarness attaches harness spec on machine_warm_standby", () => {
+  const decorated = withMachineSpawnHarness({
+    type: "machine_warm_standby",
+    runtime: "claude",
+    agentPresetId: "claude",
+  });
+  assert.ok(decorated.harness);
+  assert.equal(decorated.harness.id, "claude");
+  assert.equal(decorated.harness.backend, "claude-print");
 });
