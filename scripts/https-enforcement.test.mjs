@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { execFileSync } from "node:child_process";
+import { test } from "node:test";
 import { copyFile, readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -34,6 +34,7 @@ async function webWorkerFixture(prefix, openNextSource) {
   // transport source, outside any workspace node_modules.
   const web = `${dir}/apps/web`;
   await mkdir(`${web}/.open-next/assets`, { recursive: true });
+  await mkdir(`${web}/worker`, { recursive: true });
   await writeFile(`${web}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
   await mkdir(`${dir}/packages/protocol/src`, { recursive: true });
@@ -41,7 +42,9 @@ async function webWorkerFixture(prefix, openNextSource) {
   await copyFile(new URL(`../${transport}`, import.meta.url), `${dir}/${transport}`);
   const workerModules = [
     "worker.mjs",
+    "worker-runtime.mjs",
     "wrangler.jsonc",
+    "next-config-environment.mjs",
     "site-host.mjs",
     "release-download.mjs",
     "public-share-cache.mjs",
@@ -49,6 +52,17 @@ async function webWorkerFixture(prefix, openNextSource) {
   ];
   for (const file of workerModules) {
     await copyFile(new URL(`../apps/web/${file}`, import.meta.url), `${web}/${file}`);
+  }
+  const runtimeSubmodules = [
+    "middleware.mjs",
+    "request-context.mjs",
+    "request-context-store.mjs",
+    "robots-sitemap.mjs",
+    "security-headers.mjs",
+    "site-manifest.mjs",
+  ];
+  for (const file of runtimeSubmodules) {
+    await copyFile(new URL(`../apps/web/worker/${file}`, import.meta.url), `${web}/worker/${file}`);
   }
   return dir;
 }
@@ -86,9 +100,10 @@ test("Web redirects before assets or OpenNext and preserves secure routing", asy
         ["/_next/static/chunks/main-app-0123456789abcdef.js", 302, false],
         ["/_next/static/chunks/main-app.js", 200, false],
         ["/_next/static/development/_buildManifest.js", 200, false],
+        ["/assets/app-AbCdEf12.js", 200, true],
+        ["/_astro/page.AbCdEf12.css", 200, true],
+        ["/static/mermaid/12.4.1/mermaid.esm.min.mjs", 200, true],
         ["/app", 200, false],
-        ["/api/auth/token", 200, false],
-        ["/api/version", 200, false],
         ["/public-0123456789abcdef.js", 200, false],
       ]) {
         const original = new Response(status === 304 ? null : "asset", {
@@ -500,7 +515,7 @@ test("Web serves R2 release downloads directly from worker with SHA-256 edge cac
       assert.equal(badRange.status, 416);
       assert.equal(badRange.headers.get("content-range"), "bytes */10");
 
-      // 5. Manifest routes still fall through to OpenNext.
+      // 5. Without a native apiHandler mounted (prebuilt OpenNext wrapper), manifest routes fall through to OpenNext.
       const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
       assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
     },

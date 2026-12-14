@@ -395,7 +395,7 @@ function releaseResponseInit(status, headers, precompressed) {
   return precompressed ? { status, headers, encodeBody: "manual" } : { status, headers };
 }
 
-function buildReleaseAssetHeaders(
+export function buildReleaseAssetHeaders(
   object,
   asset,
   { cacheControl, range, contentEncoding, varyAcceptEncoding = false },

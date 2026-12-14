@@ -98,6 +98,19 @@ export function appendServerTiming(headers, value) {
   headers.set("server-timing", existing ? `${existing}, ${value}` : value);
 }
 
+export function appendHubHopServerTiming(headers, phase, startedAt, hop) {
+  appendServerTiming(
+    headers,
+    formatHubServerTiming({
+      phase,
+      totalMs: Date.now() - startedAt,
+      hubDurationMs: hop.hubDurationMs,
+      transport: hop.transport,
+      placement: hop.placement,
+    }),
+  );
+}
+
 /**
  * Fetches a Hub route through Cloudflare Service Binding (`env.XMATRIX_HUB`)
  * when bound, falling back to public HTTPS (`fetchImpl`) when unbound or when
@@ -215,16 +228,7 @@ export async function tryServeEdgeClientCompatibility(request, url, env, fetchIm
       "set-cookie": serializeEdgeCompatibilityCookie(identity, !hop.response.ok),
       [HUB_TRANSPORT_HEADER]: hop.transport,
     });
-    appendServerTiming(
-      responseHeaders,
-      formatHubServerTiming({
-        phase: "edge-compat",
-        totalMs: Date.now() - startedAt,
-        hubDurationMs: hop.hubDurationMs,
-        transport: hop.transport,
-        placement: hop.placement,
-      }),
-    );
+    appendHubHopServerTiming(responseHeaders, "edge-compat", startedAt, hop);
     return new Response(body, {
       status: hop.response.status,
       headers: responseHeaders,
@@ -315,16 +319,7 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
   if (!responseHeaders.has("cache-control")) {
     responseHeaders.set("cache-control", "no-store");
   }
-  appendServerTiming(
-    responseHeaders,
-    formatHubServerTiming({
-      phase: "edge-hub",
-      totalMs: Date.now() - startedAt,
-      hubDurationMs: hop.hubDurationMs,
-      transport: hop.transport,
-      placement: hop.placement,
-    }),
-  );
+  appendHubHopServerTiming(responseHeaders, "edge-hub", startedAt, hop);
   return new Response(hop.response.body, {
     status: hop.response.status,
     statusText: hop.response.statusText,
@@ -332,7 +327,7 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
   });
 }
 
-function parseCookieHeader(header) {
+export function parseCookieHeader(header) {
   const cookies = new Map();
   for (const part of (header || "").split(";")) {
     const eq = part.indexOf("=");
@@ -349,7 +344,7 @@ function parseCookieHeader(header) {
   return cookies;
 }
 
-function decodeBase64UrlJson(segment) {
+export function decodeBase64UrlJson(segment) {
   if (typeof segment !== "string" || !segment) return null;
   const normalized = segment.replace(/-/gu, "+").replace(/_/gu, "/");
   const padding = (4 - (normalized.length % 4)) % 4;
@@ -363,10 +358,26 @@ function decodeBase64UrlJson(segment) {
   }
 }
 
-function decodeJwtClaims(token) {
+export function decodeJwtClaims(token) {
   const parts = typeof token === "string" ? token.split(".") : [];
   if (parts.length !== 3) return null;
   return decodeBase64UrlJson(parts[1]);
+}
+
+export function decodeNativeSessionProfileForSubject(rawProfile, expectedSub) {
+  if (!rawProfile || !expectedSub) return null;
+  const profile = decodeBase64UrlJson(rawProfile);
+  const user = profile?.user;
+  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
+  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
+  if (
+    !user || typeof user !== "object" || Array.isArray(user)
+    || typeof user.id !== "string" || user.id.trim() !== expectedSub
+    || !hubUrl || !relayUrl
+  ) {
+    return null;
+  }
+  return { user, hubUrl, relayUrl };
 }
 
 function normalizeAuthProvider(value) {
@@ -405,17 +416,11 @@ export function tryServeFastNativeSession(request, url, nowSeconds = Math.floor(
     return null;
   }
 
-  const profile = decodeBase64UrlJson(rawProfile);
-  const user = profile?.user;
-  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
-  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
-  if (
-    !user || typeof user !== "object" || Array.isArray(user)
-    || typeof user.id !== "string" || user.id.trim() !== sub
-    || !hubUrl || !relayUrl
-  ) {
+  const verifiedProfile = decodeNativeSessionProfileForSubject(rawProfile, sub);
+  if (!verifiedProfile) {
     return null;
   }
+  const { user, hubUrl, relayUrl } = verifiedProfile;
 
   const authProvider = normalizeAuthProvider(cookies.get(NATIVE_PROVIDER_COOKIE));
   return new Response(JSON.stringify({
