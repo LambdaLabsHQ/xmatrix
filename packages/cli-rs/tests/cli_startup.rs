@@ -1,11 +1,11 @@
-use std::process::Command;
+mod support;
 
 #[test]
 fn cli_help_starts_without_overflowing_the_platform_stack() {
     // Force plain help text: clap may inject ANSI SGR around the binary name
     // when a color terminal is detected, which breaks exact "Usage: xmatrix"
     // substring matches on Windows.
-    let output = Command::new(env!("CARGO_BIN_EXE_xmatrix"))
+    let output = support::standalone_cli()
         .env("NO_COLOR", "1")
         .env("CLICOLOR", "0")
         .env_remove("CLICOLOR_FORCE")
@@ -31,13 +31,10 @@ fn daemon_profile_status_reserves_stdout_for_json_only_when_requested() {
     let dir = std::env::temp_dir().join(format!("xmatrix-daemon-output-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let status = |flags: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_xmatrix"))
+        let output = support::standalone_cli()
             .args(["daemon", "profile-status"])
             .args(flags)
             .env("XMATRIX_CONFIG_DIR", &dir)
-            .env_remove("XMATRIX_PROFILE")
-            .env_remove("XMATRIX_RUN_PROFILE_ID")
-            .env_remove("XMATRIX_HUB_URL")
             .output()
             .expect("profile-status starts");
         assert!(
