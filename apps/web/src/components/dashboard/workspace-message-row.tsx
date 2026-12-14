@@ -1198,12 +1198,9 @@ export const MessageRow = memo(function MessageRow({
     // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
     // refuses active streams unconditionally and preserves persisted DO overlays
     // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
-    const authoritativeSeedRaw =
-      persistedStreamOverlayBody
-      ?? (remoteEditDraft ? remoteEditDraft.draft.body : undefined)
-      ?? optimisticCrdtBody
-      ?? message.body;
-    const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
+    const editSeedBody = persistedStreamOverlayBody === undefined && remoteEditDraft
+      ? normalizeMessageBodyForDisplay(remoteEditDraft.draft.body, message.senderKind)
+      : committedDisplayBody;
     const seedPlan = channelEditSeedPlan({
       isWritingNew: writing,
       isStreamActive: blockStreamProjection.streaming,
@@ -1733,6 +1730,23 @@ export const MessageRow = memo(function MessageRow({
     }, event.currentTarget.ownerDocument);
   };
 
+  // Keep one optimistic commit and rollback path for both inline commands
+  // and editor saves. The action reports failures in the Channel itself.
+  const submitHttpEdit = (body: string, options: Parameters<typeof onEdit>[2]) => {
+    const channelId = channel?.id ?? message.channelId;
+    const blockId = message.messageId;
+    const token = body.trim() && channelId && blockId
+      ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+      : undefined;
+    if (token && channelId && blockId) {
+      blockStreamStore?.recordLocalCommit({ channelId, blockId, body, token });
+    }
+    return onEdit(message, body, options)?.catch((error) => {
+      if (token && blockId) blockStreamStore?.clearLocalCommit(blockId, token);
+      throw error;
+    });
+  };
+
   // Cached React chunks and the resting serializer both return an edit against
   // the exact source they drew. Validate it again at the Channel write boundary.
   const commitTaskEdit = (edit: TaskCheckboxEdit) => {
@@ -1740,7 +1754,7 @@ export const MessageRow = memo(function MessageRow({
     const seed = resolveEditSeed();
     if (!seed || seed.seedPlan === "seed_from_remote_draft" || seed.baseBody !== edit.baseBody) return;
     if (blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
-    void onEdit(message, edit.body, { notifyAgents: true, baseBody: edit.baseBody });
+    void submitHttpEdit(edit.body, { notifyAgents: true, baseBody: edit.baseBody })?.catch(() => undefined);
   };
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -2377,34 +2391,13 @@ export const MessageRow = memo(function MessageRow({
                     || hasRecoveryOpIds
                   )
                 ) {
-                  const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
-                    ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
-                    : undefined;
-                  if (commitToken && targetChannelId && message.messageId) {
-                    blockStreamStore?.recordLocalCommit({
-                      channelId: targetChannelId,
-                      blockId: message.messageId,
-                      body: effectiveBody,
-                      token: commitToken,
-                    });
-                  }
-                  const editResult = onEdit(message, effectiveBody, {
+                  pending = submitHttpEdit(effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
-                  if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {
-                    pending = (editResult as Promise<LiveBlockOpeningReceipt | void>).catch((err) => {
-                      if (commitToken && message.messageId) {
-                        blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
-                      }
-                      throw err;
-                    });
-                  } else {
-                    pending = editResult;
-                  }
                 }
                 if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
