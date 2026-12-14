@@ -1,5 +1,6 @@
 "use client";
 
+import { documentOutlineHeadings } from "../document/document-prose-dom";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { Disposer, Scope } from "@/lib/lifecycle/scope";
@@ -216,8 +217,7 @@ export function findHeadingElementInMessageRow(
   headingIndexInMessage?: number,
 ): HTMLElement | null {
   if (!rowEl || typeof headingIndexInMessage !== "number" || headingIndexInMessage < 0) return null;
-  const headings = rowEl.querySelectorAll<HTMLElement>("h1, h2, h3");
-  return headings[headingIndexInMessage] ?? null;
+  return documentOutlineHeadings(rowEl)[headingIndexInMessage] ?? null;
 }
 
 /** Finds the rendered row index matching `messageId` (direct, folded/attached member, or alias). */

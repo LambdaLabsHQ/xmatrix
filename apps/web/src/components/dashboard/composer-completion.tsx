@@ -1,5 +1,6 @@
 "use client";
 
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -643,7 +644,7 @@ export function useComposerCompletion({
     ? pageReferenceCandidates(referencePages.data ?? [], activeReference.query)[0] ?? null : null;
   const sectionPageId = sectionPage?.kind === "page" ? sectionPage.pageId : null;
   const sectionDocument = useQuery({
-    queryKey: xmatrixQueryKeys.domain(referenceIdentity, "page-document", [referenceSpaceId ?? "", sectionPageId ?? ""]),
+    ...currentPageDocumentQuery(referenceIdentity, referenceSpaceId ?? "", sectionPageId ?? ""),
     enabled: Boolean(enabled && sectionPageId && referenceSpaceId && token && user?.id),
     staleTime: 15_000,
     retry: false,

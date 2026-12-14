@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
   headRevision: 4, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW };
@@ -124,6 +124,26 @@ test("page edit cards render section diffs cleanly without top bookmark cards, w
   await back.click();
   await expect(page).toHaveURL(/channel-general/u);
   await expect(page.locator(".app-message-row", { hasText: "Wrote the outline" })).toBeVisible();
+});
+
+test("opening an old edit while the current Page is loading never presents the old revision as live", async ({ page }) => {
+  await setupPageEditCardFixtures(page);
+  await fixtureRule(page, {
+    id: "held-current", pattern: /\/pages\/p-plan$/u, method: "GET",
+    responder: { kind: "deferred", json: { page: {
+      ...PAGE, body: "# Bali plan\n\n## Itinerary\n\nConfirmed for December.",
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    } } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const card = page.getByTestId("page-edit-card");
+  await expect(card).toContainText("GA 859");
+  await card.getByRole("button", { name: "Open page" }).click();
+  await expect(page.getByTestId("page-back-to-message")).toBeVisible();
+  const preview = page.getByTestId("page-preview");
+  await expect(preview.filter({ hasText: "GA 859" })).toHaveCount(0);
+  await releaseFixture(page, "held-current");
+  await expect(preview).toContainText("Confirmed for December.");
 });
 
 test("PageEditCard opens focused multi-slice Memory windows inside Flow without inner scroll traps", async ({ page }) => {
@@ -266,7 +286,9 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
     },
   }, { method: "GET" });
   await fixtureJson(page, "edit-page-inline", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
-    page: { ...refPage, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nUpdated via double-click in Flow.\n" },
+    // The save acknowledges r5. A following GET still answers r4, and must
+    // not erase this edit or bring back a stale diff in the other window.
+    revision: 5, headRevision: 5,
   }, { method: "PUT" });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
@@ -282,6 +304,8 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(stayWindow).toHaveCount(1);
   await expect(stayWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(stayWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("› Stay");
+  await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
 
   const latestRow = page.locator(".app-message-row", { hasText: "Decision aligned with" });
   const liveWindow = latestRow.getByTestId("memory-live-window");
@@ -342,10 +366,10 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
 
   // Intentional "View full page" action opens the full Memory document (now showing all sections including Notes).
-  await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await stayWindow.getByTestId("memory-live-window-open-full").click();
   await expect(page.getByTestId("page-preview")).toContainText("Secret untouched notes.");
+  await expect(page.getByTestId("page-preview")).toContainText("Updated via direct WYSIWYG click in Flow.");
 });
 
 test("Long edited Memory section renders only the focused changed range and preserves untouched blocks on live save", async ({ page }) => {
