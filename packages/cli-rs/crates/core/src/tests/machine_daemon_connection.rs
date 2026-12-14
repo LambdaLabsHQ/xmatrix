@@ -483,6 +483,35 @@ fn machine_parser_reads_cli_update_checks() {
 }
 
 #[test]
+fn machine_parser_reads_warm_standby_and_serializes_standby_status() {
+    match parse_machine_daemon_server_event(
+        r#"{"type":"machine_warm_standby","requestId":"warm:1","spaceId":"s1","ownerUserId":"u1","machineId":"m1","agentName":"antigravity","runtime":"agy","agentPresetId":"antigravity","prewarmInference":true}"#,
+    ) {
+        Some(MachineDaemonConnectionEvent::WarmStandby(cmd)) => {
+            assert_eq!(cmd.request_id, "warm:1");
+            assert_eq!(cmd.agent_name, "antigravity");
+            assert!(cmd.prewarm_inference);
+        }
+        other => panic!("expected WarmStandby event, got {other:?}"),
+    }
+    let report = MachineDaemonReport::MachineStandbyStatus {
+        slots: vec![MachineStandbySlotSummary {
+            harness: "antigravity".into(),
+            agent_name: "antigravity".into(),
+            agent_preset_id: Some("antigravity".into()),
+            model: None,
+            effort: None,
+            phase: "ready".into(),
+            started_at: Some("1700000000000".into()),
+        }],
+    };
+    let encoded = serde_json::to_value(&report).unwrap();
+    assert_eq!(encoded["type"], "machine_standby_status");
+    assert_eq!(encoded["slots"][0]["agentName"], "antigravity");
+    assert_eq!(encoded["slots"][0]["phase"], "ready");
+}
+
+#[test]
 fn machine_parser_reads_log_excerpt_requests_and_their_result_is_the_protocol_shape() {
     match parse_machine_daemon_server_event(
         r#"{"type":"machine_log_excerpt","requestId":"logs:1","relayLease":{"leaseOwner":"o","leaseGeneration":1,"entityVersion":2,"daemonEpoch":3}}"#,

@@ -2232,6 +2232,10 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
             Some(request_id) => MachineDaemonConnectionEvent::CliUpdateCheck { request_id },
             None => daemon_error_event("Invalid CLI update check"),
         }),
+        "machine_warm_standby" => Some(match serde_json::from_value::<MachineDaemonWarmStandby>(value) {
+            Ok(command) => MachineDaemonConnectionEvent::WarmStandby(Box::new(command)),
+            Err(error) => daemon_error_event(format!("Invalid warm standby hint: {error}")),
+        }),
         "machine_handoff_relay" => Some(
             match (
                 bounded_str_field(&value, "transferId", 128),

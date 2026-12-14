@@ -2463,6 +2463,67 @@ impl CodexAppSession {
         Ok(())
     }
 
+    /// Run one isolated static `ready` turn on a disposable read-only thread
+    /// during proactive New Flow standby warm-up (zero user or Space content),
+    /// warming the provider connection and prefix cache without polluting the
+    /// Run's own thread.
+    async fn warm_up_inference(&mut self, cwd: Option<&str>) {
+        let mut thread_params = serde_json::json!({
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+        });
+        if let Some(dir) = cwd.filter(|value| !value.trim().is_empty()) {
+            thread_params["cwd"] = Value::String(dir.to_string());
+        }
+        let thread_result = match tokio::time::timeout(
+            Duration::from_secs(15),
+            self.request("thread/start", thread_params),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => {
+                eprintln!(
+                    "{} codex standby warm-up thread failed: {err}",
+                    "⚠".yellow().bold()
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+        let Some(thread_id) = thread_result
+            .get("thread")
+            .and_then(|thread| thread.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let turn_params = serde_json::json!({
+            "threadId": thread_id,
+            "input": [{
+                "type": "text",
+                "text": "Reply with ready only. Do not run tools or call commands.",
+            }],
+        });
+        if let Err(err) = self.request("turn/start", turn_params).await {
+            eprintln!(
+                "{} codex standby static pre-inference skipped: {err}",
+                "⚠".yellow().bold()
+            );
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(25), async {
+            while let Some(message) = self.inbox.recv().await {
+                if message.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
     async fn initialize(
         &mut self,
         cwd: Option<&str>,
