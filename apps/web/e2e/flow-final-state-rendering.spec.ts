@@ -102,7 +102,9 @@ async function observe(page: Page) {
           range.setStart(n, at);
           range.setEnd(n, at + 1);
           const r = range.getBoundingClientRect();
-          if (r.height > 0) return { x: r.left, y: r.top };
+          // The phone pane slides in horizontally. Measure text inside
+          // its scrollport while still checking absolute vertical drift.
+          if (r.height > 0) return { x: r.left - bounds.left, y: r.top };
         }
         return null;
       };

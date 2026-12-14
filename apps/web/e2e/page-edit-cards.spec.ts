@@ -138,6 +138,8 @@ test("opening an old edit while the current Page is loading never presents the o
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
   const card = page.getByTestId("page-edit-card");
   await expect(card).toContainText("GA 859");
+  await expect(card.getByRole("button", { name: "Show live" })).toBeVisible();
+  await expect(card.getByTestId("memory-live-window")).toHaveCount(0);
   await card.getByRole("button", { name: "Open page" }).click();
   await expect(page.getByTestId("page-back-to-message")).toBeVisible();
   const preview = page.getByTestId("page-preview");

@@ -5,6 +5,7 @@ import {
   E2E_NOW,
   E2E_SPACE,
   E2E_USER_SENDER,
+  conversationOpened,
   fixtureJson,
   installWorkspaceStubs,
 } from "./workspace-fixtures";
@@ -86,6 +87,29 @@ test("tapping a channel row lands on the newest message", async ({ page }) => {
 
   await expect(page.locator(".app-message-row").last()).toBeInViewport();
   await expect.poll(() => distanceFromNewestMessage(page)).toBeLessThanOrEqual(AT_TAIL_PX);
+});
+
+test("a warm preview of a tall last message keeps the tail after the phone slide", async ({ page }) => {
+  const last = { ...HISTORY[0]!, body: "A long final paragraph. ".repeat(160) };
+  const channel = {
+    ...CHANNEL, messageCount: 1, historyHeadSequence: 1, lastMessageSequence: 1,
+    lastMessage: { ...last, bodyPreview: last.body.slice(0, 80) },
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, "tall-tail", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [last], hasMore: false,
+  });
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  const row = page.locator('[data-mobile-channel-row-id="channel-general"]');
+  for (const visit of ["first", "return"]) {
+    await row.tap();
+    await expect(page.locator(`[id="message:${last.messageId}"]`)).toBeVisible();
+    await conversationOpened(page);
+    // Let the queued preview jump and the transition finish before checking.
+    await page.waitForTimeout(400);
+    expect(await distanceFromNewestMessage(page), visit).toBeLessThanOrEqual(AT_TAIL_PX);
+    if (visit === "first") await page.getByRole("button", { name: "Back to channels" }).tap();
+  }
 });
 
 test("the newest message keeps a visible scroll-end reserve", async ({ page }) => {
