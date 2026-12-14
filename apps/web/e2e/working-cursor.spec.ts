@@ -2128,3 +2128,24 @@ test("clicking an offscreen cursor pill scrolls directly to the cursor inside a 
   await expectInTimelineViewport(tallCaret);
   await expect(tallAbovePill).toHaveCount(0);
 });
+
+test("a single presence frame with the opening history shows the offscreen agent without scrolling", async ({ page }) => {
+  const space = workingAgentsSpace(1, "opening", { focusedInstances: 1 });
+  const instance = space.agents[0]!.instances[0]!;
+  const history = channelHistory(40, "opening-target", (row) => `Section ${row}: ${"Detailed status. ".repeat(20)}`);
+  let sent = false;
+  await openWorkingAgentsSpace(page, space, history, "Section 40:", {
+    routeSocket: (target, onFrame) => routeHumanSocket(target, (frame, reply, connection) => {
+      onFrame?.(frame, reply, connection);
+      if (sent || frame.type !== "user_focus_channel" || frame.channelId !== E2E_CHANNEL.id) return;
+      sent = true;
+      reply({ type: "working_presence", channelId: E2E_CHANNEL.id, record: {
+        actor: { kind: "agent", id: instance.id, name: instance.label },
+        blockId: history[2]!.messageId, verb: "thinking", since: Date.now(),
+      } });
+    }),
+  });
+
+  const rail = page.getByTestId("working-cursor-edge-above");
+  await expect(rail.locator(`[data-offscreen-actor="agent:${instance.id}"]`)).toBeVisible();
+});
