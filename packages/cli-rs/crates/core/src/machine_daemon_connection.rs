@@ -414,7 +414,7 @@ impl MachineDaemonConnectionClient {
         let (ready_tx, ready_rx) = oneshot::channel();
         let connected = Arc::new(AtomicBool::new(false));
         let connection_epoch = Arc::new(AtomicU64::new(0));
-        let task = tokio::spawn(run_machine_daemon_connection(
+        let task = crate::config::spawn_profile_task(run_machine_daemon_connection(
             dial,
             self.enrollment_token.clone(),
             self.identity.clone(),
@@ -427,6 +427,10 @@ impl MachineDaemonConnectionClient {
             self.activation_receipt.clone(),
         ));
 
+        // Registration can be cancelled while the network is down. Own the
+        // task before the first await so dropping the client or replacing
+        // this attempt cannot leave a detached dial racing its successor.
+        *self.task.lock().unwrap_or_else(|err| err.into_inner()) = Some(task);
         match tokio::time::timeout(INITIAL_READY_TIMEOUT, ready_rx).await {
             Ok(Ok(Ok(daemon))) => {
                 self.instruction_tx = instruction_tx;
@@ -434,23 +438,20 @@ impl MachineDaemonConnectionClient {
                 self.connection_epoch = connection_epoch;
                 self.event_rx = Some(event_rx);
                 self.machine_credential_rx = machine_credential_rx;
-                if let Ok(mut slot) = self.task.lock() {
-                    *slot = Some(task);
-                }
                 Ok(daemon)
             }
             Ok(Ok(Err(message))) => {
-                task.abort();
+                self.disconnect();
                 Err(CliError::Relay(message))
             }
             Ok(Err(_)) => {
-                task.abort();
+                self.disconnect();
                 Err(CliError::Relay(
                     "Machine Daemon connection stopped before authentication completed".into(),
                 ))
             }
             Err(_) => {
-                task.abort();
+                self.disconnect();
                 Err(CliError::RelayTransient(
                     "Timed out waiting for Machine Daemon authentication".into(),
                 ))
@@ -943,8 +944,11 @@ impl MachineDaemonConnectionClient {
         self.connected.store(false, Ordering::Release);
         self.connection_epoch.store(0, Ordering::Release);
         let _ = self.instruction_tx.send(ConnectionInstruction::Close);
-        if let Ok(mut slot) = self.task.lock()
-            && let Some(task) = slot.take()
+        if let Some(task) = self
+            .task
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
         {
             task.abort();
         }
@@ -1146,7 +1150,6 @@ async fn after_failed_attempt(
     events: &mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
     failure: AttemptFailure,
     backoff: &mut Backoff,
-    offline_announced: &mut bool,
 ) -> bool {
     if ready.is_some() {
         if matches!(failure.kind, AttemptFailureKind::Transient) {
@@ -1174,7 +1177,6 @@ async fn after_failed_attempt(
         AttemptFailureKind::Transient => failure.reason,
     };
     let _ = events.send(MachineDaemonConnectionEvent::Disconnected { reason });
-    *offline_announced = true;
     backoff.wait().await;
     false
 }
@@ -1193,11 +1195,6 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
     activation_receipt: Arc<RwLock<Option<MachineDaemonActivationReceipt>>>,
 ) {
     let mut ready_tx = Some(ready_tx);
-    // Whether the daemon host has been told the connection is down. Every
-    // session ends with such a report, so this only stays false for a first
-    // session that no failure preceded: any other session is announced as
-    // restored, including a first one that followed a failed attempt.
-    let mut offline_announced = false;
     let mut backoff = Backoff::new(RECONNECT_BASE, RECONNECT_MAX);
 
     loop {
@@ -1258,7 +1255,6 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
                     return;
                 }
                 let _ = event_tx.send(MachineDaemonConnectionEvent::Disconnected { reason });
-                offline_announced = true;
                 backoff.wait().await;
                 continue;
             }
@@ -1294,15 +1290,7 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         let (socket, daemon, epoch, receipt) = match opened {
             Ok(session) => session,
             Err(failure) => {
-                if after_failed_attempt(
-                    &mut ready_tx,
-                    &event_tx,
-                    failure,
-                    &mut backoff,
-                    &mut offline_announced,
-                )
-                .await
-                {
+                if after_failed_attempt(&mut ready_tx, &event_tx, failure, &mut backoff).await {
                     return;
                 }
                 continue;
@@ -1323,11 +1311,10 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         let connected_at = Instant::now();
         if let Some(sender) = ready_tx.take() {
             let _ = sender.send(Ok(daemon.clone()));
-        } else if offline_announced {
-            let _ = event_tx.send(MachineDaemonConnectionEvent::Reconnected {
-                daemon: daemon.clone(),
-            });
         }
+        // Enrollment starts local services. Only this authenticated socket
+        // can wake discovery, publish online status or replay pending results.
+        let _ = event_tx.send(MachineDaemonConnectionEvent::Connected { daemon, epoch });
 
         let (out_tx, out_rx) = mpsc::channel(WRITE_QUEUE_CAPACITY);
         let (fail_tx, mut fail_rx) = mpsc::channel(1);
@@ -1388,7 +1375,7 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
                         Some(ConnectionInstruction::Report(report)) => {
                             // Instructions survive reconnect; observations do not. Never
                             // restamp an old snapshot as current absence evidence. The
-                            // host takes a fresh full snapshot after Reconnected. Spawn
+                            // host takes a fresh full snapshot after Connected. Spawn
                             // results retain their causal tuple for reconciliation.
                             if matches!(&report, MachineDaemonReport::MachineRunSnapshot {
                                 registry_connection_epoch: Some(captured_epoch), ..
@@ -1695,7 +1682,6 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         let _ = event_tx.send(MachineDaemonConnectionEvent::Disconnected {
             reason: disconnect_reason,
         });
-        offline_announced = true;
         backoff.reset_if_healthy(connected_at.elapsed());
         backoff.wait().await;
     }

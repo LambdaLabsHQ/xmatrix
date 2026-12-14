@@ -1184,8 +1184,10 @@ pub enum MachineDaemonConnectionEvent {
     CommandCompletionAcked {
         control_id: String,
     },
-    Reconnected {
+    /// Every authenticated socket, including the first one after enrollment.
+    Connected {
         daemon: SerializedMachineDaemon,
+        epoch: u64,
     },
     Disconnected {
         reason: String,
