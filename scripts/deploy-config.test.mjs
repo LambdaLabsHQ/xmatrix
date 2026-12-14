@@ -405,7 +405,7 @@ test("external DNS must name distinct origins already owned by that Worker", () 
   assert.throws(() => resolve([web.origin + "/app"]), /bare https origin/u);
 });
 
-test("hub.clientOrigin steers Web traffic to a mounted Hub origin while keeping HUB_URL unchanged", () => {
+test("hub.clientOrigin accelerates clients while Worker requests stay on the canonical Hub", () => {
   const clientHub = {
     origin: "https://hub.acme.sh",
     clientOrigin: "https://hub.acme.page",
@@ -418,8 +418,8 @@ test("hub.clientOrigin steers Web traffic to a mounted Hub origin while keeping 
     web: { origin: "https://acme.page", beta: { workerName: "acme-web-beta", origin: "https://beta.acme.page" } },
   }), env);
   assert.equal(renderHubConfig(hubBase, resolved).vars.HUB_URL, "https://hub.acme.sh");
-  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.page");
-  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.page");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
+  assert.equal(renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta").vars.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
   const webEnv = profileEnvironment(resolved, "web");
   assert.equal(webEnv.XMATRIX_HUB_ORIGIN, "https://hub.acme.sh");
   assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.page");
