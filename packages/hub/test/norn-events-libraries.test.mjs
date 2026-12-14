@@ -277,14 +277,36 @@ test("read-only previewNornEdit and verifyNornLedgerMigration preserve legacy re
 test("connector event manifests declare typed Norn Events kinds and fields for connected apps", () => {
   const github = nornConnectorEventSpecs("github");
   const gmail = nornConnectorEventSpecs("gmail");
+  const gcp = nornConnectorEventSpecs("gcp");
   const asc = nornConnectorEventSpecs("appstoreconnect");
   assert.ok(github.some(e => e.kind === "issues.opened" && e.fields.some(f => f.name === "number")));
   assert.ok(github.some(e => e.kind === "workflow_run.completed" && e.fields.some(f => f.name === "conclusion")));
   assert.ok(gmail.some(e => e.kind === "message.received" && e.fields.some(f => f.name === "messageId")));
+  assert.ok(gcp.some(e => e.kind === "fired" && e.fields.some(f => f.name === "summary")));
+  assert.ok(gcp.some(e => e.kind === "resolved" && e.fields.some(f => f.name === "summary")));
   assert.ok(asc.some(e => e.kind === "feedback" && e.fields.some(f => f.name === "feedbackId") && e.fields.some(f => f.name === "feedbackKind")));
   assert.ok(asc.some(e => e.kind === "version" && e.fields.some(f => f.name === "next")));
   assert.ok(asc.some(e => e.kind === "build" && e.fields.some(f => f.name === "next")));
   assert.ok(asc.some(e => e.kind === "beta" && e.fields.some(f => f.name === "next")));
+
+  const gcpSource = `
+    open Std
+    type alert = { summary: string }
+    let fired: Events.kind<alert> = Events.kind("gcp", "fired")
+    let resolved: Events.kind<alert> = Events.kind("gcp", "resolved")
+    Events.events(fired, ~source="gcp:xmatrix-hk-edge")
+      ->or(Events.events(resolved, ~source="gcp:xmatrix-hk-edge"))
+      ->forEach(~each=Latest, ev => {
+        let msg = switch ev { | First(e) => e.data.summary | Second(e) => e.data.summary }
+        ignore(run(@auto, "handle " ++ msg, ~by=1h)->wait)
+      })
+  `;
+  const checkedGcp = checkNornProgram(gcpSource);
+  assert.ok(!("refusal" in checkedGcp), "refusal" in checkedGcp ? checkedGcp.refusal : "");
+  const gcpProg = makeProgram(gcpSource);
+  const waits = gcpProg.step().write.waits;
+  assert.equal(waits.filter(eventsStream("gcp", "fired", "gcp:xmatrix-hk-edge")).length, 1);
+  assert.equal(waits.filter(eventsStream("gcp", "resolved", "gcp:xmatrix-hk-edge")).length, 1);
 });
 
 test("AppStoreConnect built-in library drives real-time AI fixes from TestFlight crash reports and filters out screenshots", () => {
