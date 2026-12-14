@@ -20,6 +20,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
+import { rememberTaskPress, taskPressMatches } from "@/components/dashboard/task-checkbox-edit";
 import { buildPageCursorElement } from "@/components/pages/collaborative-cursor";
 import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS, findVerticalScrollContainer } from "@/components/pages/cursor-motion";
 import { codeHighlight } from "@/components/pages/page-code-highlight";
@@ -393,11 +394,12 @@ export class ListItemView implements NodeView {
       box.checked = this.node.attrs.checked === true;
       box.dataset.stepState = stepState;
       box.className = taskCheckboxClass(stepState) ?? "";
+      box.addEventListener("pointerdown", () => rememberTaskPress(box, this.view.state.doc));
       box.addEventListener("mousedown", (event) => event.preventDefault());
       box.addEventListener("click", (event) => {
         event.preventDefault();
         const pos = this.getPos();
-        if (pos === undefined || !this.view.editable) return;
+        if (pos === undefined || !this.view.editable || !taskPressMatches(box, this.view.state.doc)) return;
         this.view.dispatch(
           this.view.state.tr
             .setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked })

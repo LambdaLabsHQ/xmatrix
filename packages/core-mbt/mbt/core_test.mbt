@@ -2637,3 +2637,21 @@ test "comment_crystallize_transition: fail-closed status, peer/auto launch conse
   assert_eq(explicit_auto.allowed, true)
   assert_eq(explicit_auto.needs_launch, true)
 }
+
+///|
+test "task marker edits stay inside the selected source item and check its old state" {
+  let source : FixedArray[Int] = [45, 32, 91, 32, 93, 10, 45, 32, 91, 88, 93]
+  assert_eq(@core.task_checkbox_replacement(source, 0, 5, 3, false), 120)
+  assert_eq(@core.task_checkbox_replacement(source, 6, 11, 9, true), 32)
+  assert_eq(@core.task_checkbox_replacement(source, 6, 11, 9, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 0, 5, 3, true), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 0, 5, 9, true), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 6, 11, 3, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, -1, 5, 3, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 0, 12, 3, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 6, 5, 3, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 0, 5, 1, false), -1)
+  assert_eq(@core.task_checkbox_replacement([91, 120, 93], 0, 3, 1, true), 32)
+  assert_eq(@core.task_checkbox_replacement([91, 33, 93], 0, 3, 1, false), -1)
+  assert_eq(@core.task_checkbox_replacement([91, 32, 41], 0, 3, 1, false), -1)
+}

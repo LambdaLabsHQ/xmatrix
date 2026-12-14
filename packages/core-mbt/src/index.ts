@@ -2098,6 +2098,17 @@ export const channelEditSeedPlan = (input: {
   return "seed_from_committed";
 };
 
+/** Apply only the single source-unit replacement authorized for this task. */
+export function patchTaskCheckbox(
+  source: string,
+  item: { readonly start: number; readonly end: number },
+  marker: number,
+  wasChecked: boolean,
+): string | null {
+  const code = mbt.task_checkbox_replacement(toUtf16Codes(source), item.start, item.end, marker, wasChecked);
+  return code < 0 ? null : source.slice(0, marker) + String.fromCharCode(code) + source.slice(marker + 1);
+}
+
 export function replaceMarkdownBracketTargets(
   text: string,
   options: {
