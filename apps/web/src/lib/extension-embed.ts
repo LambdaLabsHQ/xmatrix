@@ -200,7 +200,7 @@ export type EmbedOutboxChannelCreate = {
   body?: string;
   mode: "open" | "closed";
   memberName: string;
-  metadata?: Record<string, string | boolean>;
+  metadata?: Record<string, unknown>;
 };
 
 /** Durable background outbox entry registered while an extension surface sends a message. */

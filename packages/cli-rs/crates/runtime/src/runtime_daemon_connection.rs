@@ -2105,6 +2105,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "bootstrap_prompt_texts_v1",
     // The daemon keeps the Hub's harness registry and uses it over its compiled copy.
     xmatrix_cli_core::hub_harness_registry::CAPABILITY,
+    // Proactive standby pool warming and live standby slot status reporting.
+    xmatrix_cli_core::machine_daemon_connection::MACHINE_WARM_STANDBY_CAPABILITY,
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -2261,6 +2263,7 @@ async fn run_daemon_connection(
     )
     .await?;
     let daemon_auth_refresh_requested = Arc::new(tokio::sync::Notify::new());
+    set_standby_status_relay(Some(relay.clone()));
     let _daemon_auth_refresh_handle = spawn_daemon_auth_refresh_task(
         relay.clone(),
         daemon_session.clone(),
@@ -2763,6 +2766,25 @@ async fn run_daemon_connection(
                             );
                             cli_update_gate.request(&cli_release_notices, &relay);
                         }
+                    }
+                    MachineDaemonConnectionEvent::WarmStandby(cmd) => {
+                        let hub_url = hub_url.to_string();
+                        let auth_url = auth_broker.as_ref().map(|broker| broker.url.clone());
+                        let req_url = request_broker.as_ref().map(|broker| broker.url.clone());
+                        config::spawn_profile_task(async move {
+                            if let Err(error) = warm_standby_from_hub(
+                                &hub_url,
+                                &cmd,
+                                auth_url.as_deref(),
+                                req_url.as_deref(),
+                            ) {
+                                eprintln!(
+                                    "{} standby warm request {} skipped: {error}",
+                                    "⚠".yellow().bold(),
+                                    cmd.request_id
+                                );
+                            }
+                        });
                     }
                     MachineDaemonConnectionEvent::HandoffRelay {
                         transfer_id,

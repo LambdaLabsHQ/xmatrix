@@ -15,7 +15,11 @@ import {
 } from "./human-port";
 import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
 import { isLiveAgentStatus, type AgentRuntimeWaiting, type AgentStatus } from "@xmatrix/protocol";
-import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
+import type {
+  MachineDaemonCliReleaseNotice,
+  MachineDaemonServerMessage,
+  MachineDaemonWarmStandbyCommand,
+} from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
 import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
 import type { InstanceLiveDelivery } from "./live-output-delivery";
@@ -48,6 +52,8 @@ export const RELAY_RUNTIME_BROWSER_READ_WAIT_PATH = "/internal/product-control/b
 export const RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH = "/internal/product-control/browser-read-answer";
 export const RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH = "/internal/product-control/cli-release-notice";
 export const RELAY_RUNTIME_CLI_UPDATE_CHECK_PATH = "/internal/product-control/cli-update-check";
+export const RELAY_RUNTIME_STANDBY_STATUS_PATH = "/internal/product-control/standby-status";
+export const RELAY_RUNTIME_WARM_STANDBY_PATH = "/internal/product-control/warm-standby";
 export const RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH = "/internal/product-trace/instance-terminal";
 export const RELAY_RUNTIME_CHANNEL_MESSAGE_PATH = "/internal/product/channel-message";
 export const RELAY_RUNTIME_BLOCK_VIEW_FRAME_PATH = "/internal/product/block-view-frame";
@@ -845,6 +851,14 @@ export class RelayRuntimeProductCallbackAdapter {
     signal: { transferId: string; pipePath: string; pipeToken: string },
   ): Promise<boolean> {
     return this.machineDaemon.notifyHandoffRelay(identity, signal);
+  }
+
+  standbySlotsForOwner(ownerUserId: string, machineIds?: readonly string[]) {
+    return this.machineDaemon.standbySlotsForOwner(ownerUserId, machineIds);
+  }
+
+  warmStandby(identity: MachineDaemonRouteIdentity, command: MachineDaemonWarmStandbyCommand): Promise<boolean> {
+    return this.machineDaemon.warmStandby(identity, command);
   }
 
   fetch(request: Request): Response {

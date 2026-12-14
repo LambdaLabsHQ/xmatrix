@@ -16,6 +16,7 @@ import type {
   MachineRequestNoticeAcceptedMessage,
   MachineRequestNoticeMessage,
 } from "../machine-request-review.js";
+import type { MachineStandbySlotSummary } from "../standby-collaborator.js";
 
 /** First message accepted by the Machine Daemon control-plane endpoint. */
 export interface MachineDaemonConnectMessage {
@@ -779,6 +780,47 @@ export interface MachineDaemonQuotaProbeResultReport {
   relayLease?: MachineDaemonCommandLease;
 }
 
+/**
+ * Transient hint asking an online daemon to proactively warm one standby slot
+ * matching the Space registration's managed launch shape (zero model tokens).
+ * Not a durable command: nothing is claimed or persisted; the daemon reports
+ * live slot readiness via `machine_standby_status`.
+ */
+export interface MachineDaemonWarmStandbyCommand {
+  type: "machine_warm_standby";
+  requestId: string;
+  spaceId: string;
+  ownerUserId: string;
+  machineId: string;
+  agentName: string;
+  runtime: string;
+  runtimeArgs?: string[];
+  agentBackend?: "codex-app" | "claude-print" | "grok-acp" | "acp" | "pty";
+  agentPresetId?: string;
+  harness?: AgentHarnessSpec;
+  agentAcpArgs?: string[];
+  access?: import("../authority.js").AgentAccessGrant;
+  roleInitialPrompt?: string;
+  bootstrapPrompts?: import("../agent-bootstrap.js").AgentBootstrapPrompts;
+  workingMode?: AgentWorkingMode;
+  spaceRulesPageId?: string;
+  connectedApps?: string[];
+  requestedModel?: string;
+  requestedEffort?: string;
+  /** Run one isolated static `ready` warm-up turn (zero user/space text) when supported. */
+  prewarmInference?: boolean;
+}
+
+/**
+ * Live standby pool inventory pushed by a daemon whenever a slot starts
+ * warming, becomes `ready`, is claimed, or is discarded. Held on the daemon's
+ * Runtime socket attachment rather than PostgreSQL.
+ */
+export interface MachineDaemonStandbyStatusReport {
+  type: "machine_standby_status";
+  slots: MachineStandbySlotSummary[];
+}
+
 export type MachineDaemonClientMessage =
   | MachineDaemonSleepResultReport
   | MachineDaemonLogExcerptResultReport
@@ -787,6 +829,7 @@ export type MachineDaemonClientMessage =
   | MachineDaemonWorktreeActionResultReport
   | MachineDaemonTextTaskResultReport
   | MachineDaemonQuotaProbeResultReport
+  | MachineDaemonStandbyStatusReport
   | MachineDaemonConnectMessage
   | { type: "ping"; requestId?: string }
   | { type: "refresh_auth"; requestId?: string; token: string }
@@ -841,6 +884,7 @@ export type MachineDaemonServerMessage =
   | MachineDaemonShutdown
   | MachineDaemonCliReleaseNotice
   | MachineDaemonCliUpdateCheck
+  | MachineDaemonWarmStandbyCommand
   | MachineDaemonHandoffRelayCommand
   | { type: "machine_daemon_connected"; daemon: SerializedMachineDaemon; connectionEpoch: number; activation?: MachineDaemonActivationReceipt;
       /** The Hub's harness registry (`agent-presets.json` text), for a daemon declaring `hub_harness_registry_v1`. */

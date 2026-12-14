@@ -2378,19 +2378,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     mode: "open" | "closed",
     failed?: (error: unknown) => void,
     customName?: string,
+    standbyCollaborator?: import("@xmatrix/protocol").ChannelStandbyCollaboratorHint,
   ) {
     if (!s.token || !s.user || !s.currentSpaceId) throw new UserFacingProblem("Choose a Space first");
     const explicitName = customName?.trim() || "";
-    const extensionMeta: Record<string, string | boolean> = isExtensionCompanion()
-      ? { createdBy: "chrome-extension" }
-      : {};
+    const extraMeta: Record<string, unknown> = {
+      ...(isExtensionCompanion() ? { createdBy: "chrome-extension" } : {}),
+      ...(standbyCollaborator ? { standbyCollaborator } : {}),
+    };
+    const hasExtraMeta = Object.keys(extraMeta).length > 0;
     const { channel, created } = await beginConversation({
       spaceId: s.currentSpaceId,
       memberName: s.user.name || s.user.email || "Human",
       mode,
       ...(explicitName
-        ? { name: explicitName, metadata: extensionMeta }
-        : { body, ...(isExtensionCompanion() ? { metadata: extensionMeta } : {}) }),
+        ? { name: explicitName, metadata: extraMeta }
+        : { body, ...(hasExtraMeta ? { metadata: extraMeta } : {}) }),
     });
     created.catch((error: unknown) => {
       if (!retryChannelCreateRef.current.has(channel.id)) failed?.(error);

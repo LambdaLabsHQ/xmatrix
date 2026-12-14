@@ -21,6 +21,7 @@ const MACHINE_DAEMON_MESSAGE_TYPES = new Set([
   "machine_worktree_cleanup_result",
   "machine_recover_reply_result",
   "machine_quota_probe_result",
+  "machine_standby_status",
   "machine_harness_action_result",
   "machine_worktree_action_result",
   "machine_text_task_result",

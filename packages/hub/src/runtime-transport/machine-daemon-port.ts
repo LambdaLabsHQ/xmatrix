@@ -1,3 +1,4 @@
+import { AGENT_BOOTSTRAP_PROMPTS, AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS, BOOTSTRAP_PROMPT_TEXTS_CAPABILITY } from "../agent-bootstrap";
 import {
   type MachineDaemonActivationReceipt,
   type MachineDaemonCliReleaseNotice,
@@ -5,6 +6,7 @@ import {
   type MachineDaemonCommandCompletionAcked,
   type MachineDaemonConnectMessage,
   type MachineDaemonServerMessage,
+  type MachineDaemonWarmStandbyCommand,
 } from "@xmatrix/protocol/connections/machine-daemon";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
@@ -13,6 +15,10 @@ import {
   MACHINE_CLI_RELEASE_CAPABILITY,
   MACHINE_CLI_UPDATE_CHECK_CAPABILITY,
   MACHINE_HANDOFF_P2P_CAPABILITY,
+  MACHINE_WARM_STANDBY_CAPABILITY,
+  parseMachineStandbySlots,
+  withMachineSpawnHarness,
+  type MachineStandbySlotSummary,
 } from "@xmatrix/protocol";
 
 import {
@@ -127,6 +133,8 @@ export interface MachineDaemonRuntimeSession {
    * reason to read the catalog again.
    */
   catalogHealNotBefore?: string;
+  /** Live standby slots reported by the daemon over this socket. */
+  standbySlots?: readonly MachineStandbySlotSummary[];
 }
 
 export interface MachineDaemonRouteIdentity {
@@ -497,6 +505,50 @@ export class MachineDaemonRuntimeTransport {
     return await this.deliver(identity, { type: "machine_handoff_relay", ...signal }) > 0;
   }
 
+  /** Read live standby slots and warm capability across an owner's connected machines. */
+  standbySlotsForOwner(
+    ownerUserId: string,
+    machineIds?: readonly string[],
+  ): Record<string, { warmCapable: boolean; slots: MachineStandbySlotSummary[] }> {
+    const filter = machineIds && machineIds.length > 0 ? new Set(machineIds) : null;
+    const byMachine: Record<string, { warmCapable: boolean; slots: MachineStandbySlotSummary[]; epoch: number }> = {};
+    for (const [ws, session] of this.sockets.entries()) {
+      if (session.activationPhase || !isWebSocketOpen(ws)) continue;
+      if (session.principal.ownerUserId !== ownerUserId) continue;
+      const machineId = session.principal.machineId;
+      if (filter && !filter.has(machineId)) continue;
+      const prev = byMachine[machineId];
+      if (prev && prev.epoch > session.connectionEpoch) continue;
+      byMachine[machineId] = {
+        warmCapable: session.capabilities.includes(MACHINE_WARM_STANDBY_CAPABILITY),
+        slots: session.standbySlots ? [...session.standbySlots] : [],
+        epoch: session.connectionEpoch,
+      };
+    }
+    const result: Record<string, { warmCapable: boolean; slots: MachineStandbySlotSummary[] }> = {};
+    for (const [machineId, entry] of Object.entries(byMachine)) {
+      result[machineId] = { warmCapable: entry.warmCapable, slots: entry.slots };
+    }
+    return result;
+  }
+
+  /** Transient hint asking one online daemon to warm a standby slot (zero tokens). */
+  async warmStandby(
+    identity: MachineDaemonRouteIdentity,
+    command: MachineDaemonWarmStandbyCommand,
+  ): Promise<boolean> {
+    const route = this.resolveSoleRoute(identity);
+    if (!route.owner || !route.owner[1].capabilities.includes(MACHINE_WARM_STANDBY_CAPABILITY)) return false;
+    const [, session] = route.owner;
+    const decorated = withMachineSpawnHarness({
+      ...command,
+      bootstrapPrompts: session.capabilities.includes(BOOTSTRAP_PROMPT_TEXTS_CAPABILITY)
+        ? AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS
+        : AGENT_BOOTSTRAP_PROMPTS,
+    }) as MachineDaemonWarmStandbyCommand;
+    return await this.deliver(identity, decorated) > 0;
+  }
+
   /**
    * Authority-owned reverse commands use the sole enrolled machine owner.
    * The send joins the same per-socket queue as inbound frames so a command
@@ -721,6 +773,11 @@ export class MachineDaemonRuntimeTransport {
       }
       if (!session.activationPhase && activationMessage) {
         throw new RuntimeClientOperationError("machine_activation_context_required");
+      }
+      if (message.type === "machine_standby_status") {
+        session.standbySlots = Object.freeze(parseMachineStandbySlots(message.slots));
+        session.lastSeenAt = new Date().toISOString();
+        return;
       }
       const sendDeferredCompletion = message.type === "machine_text_task_result"
         ? (reply: MachineDaemonCommandCompletionAcked) => this.sockets.answerOperation(

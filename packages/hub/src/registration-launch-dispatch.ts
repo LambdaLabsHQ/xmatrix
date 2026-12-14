@@ -7,7 +7,7 @@ import { registrationLaunchContextReader, registrationLaunchPreviewContextReader
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
 import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
-import type { AutoLaunchTags, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
+import type { AutoLaunchTags, ChannelStandbyCollaboratorHint, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
 import {
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
@@ -335,6 +335,7 @@ export async function executeChannelAutoSummon(input: {
   messageId: string;
   body: string;
   preferFastReply?: true;
+  preferredCollaborator?: ChannelStandbyCollaboratorHint;
   claimed?: () => Promise<void>;
 }): Promise<FirstMessageDecision> {
   if (!isAutoSummonCandidateBody(input.body)) return { claimed: false };
@@ -380,7 +381,8 @@ export async function executeChannelAutoSummon(input: {
   try {
     selection = await repository.previewLaunch(
       { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1,
-        ...(input.preferFastReply ? { preferFastReply: true } : {}) },
+        ...(input.preferFastReply ? { preferFastReply: true } : {}),
+        ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}) },
       choose,
     );
   } catch (error) {
@@ -675,6 +677,7 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
  * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
   commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
+  preferredCollaborator?: ChannelStandbyCollaboratorHint;
 }, dependencies?: { evaluator?: typeof jevEvaluator; execute?: typeof executeChannelAutoSummon; placement?: typeof runtimePlacement }) {
   const evaluatorFor = (dependencies?.evaluator ?? jevEvaluator)(env, { feature: "start_intent", actorUserId: input.actorUserId,
     channelId: input.channelId, sourceMessageId: input.messageId, invocationId: input.commandId });
@@ -685,6 +688,7 @@ export function decideNewConversationLaunch(env: Env, input: {
     commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
     messageId: input.messageId, body: input.body,
     ...(input.preferFastReply ? { preferFastReply: true } : {}),
+    ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
     claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
       console.warn("First message summon handover failed", { channelId: input.channelId, messageId: input.messageId,
         error: error instanceof Error ? error.message : String(error) })) });

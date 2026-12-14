@@ -263,6 +263,7 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     space: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}`,
     space_restore: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/restore`,
     space_welcome: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/welcome`,
+    space_standby_collaborator: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/standby-collaborator`,
     space_deletions: `${api}/space-deletions` as const,
     personal_space: `${api}/personal-space` as const,
     setup_intents: `${api}/setup-intents` as const,
