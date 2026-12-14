@@ -268,9 +268,10 @@ impl AppServerChild {
 }
 
 /// The last few non-blank stderr lines of an app-server, ANSI escapes and
-/// control bytes removed.
+/// control bytes removed, paired with a monotonic write revision so a turn can
+/// tell whether new stderr arrived while it ran.
 #[derive(Clone, Default)]
-struct StderrTail(Arc<Mutex<VecDeque<String>>>);
+struct StderrTail(Arc<Mutex<(VecDeque<String>, u64)>>);
 
 impl StderrTail {
     const LINES: usize = 6;
@@ -282,21 +283,26 @@ impl StderrTail {
         if line.is_empty() {
             return;
         }
-        let mut lines = self.0.lock_unpoisoned();
-        if lines.len() == Self::LINES {
-            lines.pop_front();
+        let mut state = self.0.lock_unpoisoned();
+        if state.0.len() == Self::LINES {
+            state.0.pop_front();
         }
-        lines.push_back(line.to_string());
+        state.0.push_back(line.to_string());
+        state.1 = state.1.saturating_add(1);
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.lock_unpoisoned().1
     }
 
     /// The kept lines joined, cut from the front to `CHARS`; None when the
     /// child wrote nothing.
     fn text(&self) -> Option<String> {
-        let lines = self.0.lock_unpoisoned();
-        if lines.is_empty() {
+        let state = self.0.lock_unpoisoned();
+        if state.0.is_empty() {
             return None;
         }
-        let joined = lines.iter().cloned().collect::<Vec<_>>().join(" | ");
+        let joined = state.0.iter().cloned().collect::<Vec<_>>().join(" | ");
         let skip = joined.chars().count().saturating_sub(Self::CHARS);
         Some(joined.chars().skip(skip).collect())
     }

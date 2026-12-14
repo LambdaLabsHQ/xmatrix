@@ -929,6 +929,10 @@ export function agentUsageLimitFromError(error: string | undefined | null): { re
     "hit your weekly limit", "insufficient_quota", "exceeded your current quota", "quota exceeded",
     // Gemini CLI on a personal account: "You have exhausted your daily quota on this model."
     "exhausted your daily quota",
+    // ConnectRPC / gRPC resource exhaustion surfaced as a terminal turn failure
+    // (e.g. Cursor ACP `Internal error | code=-32603 | [resource_exhausted] Error`,
+    // Google/gRPC `RESOURCE_EXHAUSTED`) after the harness's own retries failed.
+    "resource_exhausted", "resource exhausted",
     ...ACCOUNT_BILLING_REFUSAL_PHRASES]
     .some((phrase) => lower.includes(phrase))
     || ((lower.includes("limit reached") || lower.includes("quota reached")) && lower.includes("reset"));

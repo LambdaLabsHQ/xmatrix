@@ -1543,12 +1543,13 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 )?;
                 (payload, blocks, None)
             };
-        write_current_run_status("turn_running", false, None);
+        let initial_message_id = non_empty_env("XMATRIX_INITIAL_MESSAGE_ID");
+        write_current_run_status("turn_running", false, initial_message_id.as_deref());
         let cancelled = run
             .execute_turn_with_recovery(
                 &mut events,
                 auto_join_channel_id.as_deref(),
-                None,
+                initial_message_id.as_deref(),
                 &payload,
                 initial_content_blocks,
                 goal_command.as_ref(),
