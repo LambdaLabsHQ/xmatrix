@@ -191,7 +191,7 @@ test("renderServerBetaConfigs resolves async production profile and stamps beta 
   assert.equal(inlineEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.xmatrix.page");
   assert.equal(inlineEnv.NEXT_PUBLIC_SENTRY_DSN, "https://dsn.example/1");
   assert.equal(inlineEnv.XMATRIX_WEB_SOURCE_MAPS, "1");
-  assert.equal(inlineEnv.XMATRIX_NEXT_BUILD_SKIP_CHECKS, "1");
+  assert.equal(inlineEnv.XMATRIX_WEB_BUILD_SKIP_CHECKS, "1");
 });
 
 test("createSiblingReleaseCommit keeps beta tags off main's merged history and passes release-commit check", () => {
@@ -266,5 +266,5 @@ test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) a
   assert.ok(precheckStep, "server-beta must precheck R2 Web handoff before restoring Next cache");
   assert.ok(cacheRestoreStep, "server-beta must restore production Next cache on R2 prebuild miss");
   assert.match(cacheRestoreStep.if ?? "", /steps\.web-prebuild\.outputs\.hit != 'true'/u);
-  assert.equal(cacheRestoreStep.with?.path, "~/.cache/xmatrix/next-cache/prod");
+  assert.equal(cacheRestoreStep.with?.path, "~/.cache/xmatrix/web-compiler-cache/prod");
 });

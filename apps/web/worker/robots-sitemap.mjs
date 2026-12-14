@@ -78,7 +78,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
 }
 
 /**
- * Renders the canonical `/sitemap.xml` document matching `src/app/sitemap.ts`.
+ * Renders the canonical `/sitemap.xml` document.
  */
 export function renderSitemapXml(env = {}, requestUrl = null) {
   const siteOrigin = resolveSiteOrigin(env, requestUrl);

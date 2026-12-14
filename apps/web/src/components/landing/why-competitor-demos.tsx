@@ -21,7 +21,6 @@ function TrafficLights({ active = true }: { active?: boolean }) {
 function VendorMark({ harness, className = "size-4" }: { harness: string; className?: string }) {
   const url = agentFaceUrl(harness);
   if (!url) return <Terminal className={className} />;
-  // eslint-disable-next-line @next/next/no-img-element -- static vendor mark
   return <img src={url} alt="" className={`${className} shrink-0 rounded-[4px] object-contain`} />;
 }
 

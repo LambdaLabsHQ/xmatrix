@@ -195,8 +195,8 @@
   "ignore": [
     "**/node_modules/**",
     "**/dist/**",
-    "**/.next/**",
-    "**/.open-next/**",
+    "**/.cache/react/**",
+    "**/.astro/**",
     "**/.wrangler/**",
     "**/target/**",
     "**/build/**",

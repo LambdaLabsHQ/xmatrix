@@ -37,10 +37,11 @@ const NODE_CACHE_PATHS = [
 const WEB_CACHE_PATHS = [
   ...SHARED_CONFIG_PATHS,
   "apps/web",
+  "apps/chrome-extension/scripts/build-app-cache.mjs",
   "docs/guide",
   "packages/core-mbt",
   "packages/protocol",
-  "scripts/next-build-cache.mjs",
+  "scripts/web-build-cache.mjs",
   "scripts/test-content-cache.mjs",
   "scripts/turbo-cache.mjs",
   "scripts/ci.mjs",

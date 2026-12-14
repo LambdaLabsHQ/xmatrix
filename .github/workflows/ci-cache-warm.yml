@@ -145,13 +145,13 @@ jobs:
         include:
           - scope: product
             partition: web-build
-            next: "true"
+            compile: "true"
           - scope: web-check
             partition: web-check
-            next: "false"
+            compile: "false"
           - scope: web-unit
             partition: web-unit
-            next: "false"
+            compile: "false"
     concurrency:
       group: ci-cache-warm-web-${{ matrix.scope }}
       cancel-in-progress: true
@@ -165,21 +165,21 @@ jobs:
         with:
           setup-node: "false"
           pnpm-filter: ". @xmatrix/web..."
-      - name: Point the Next.js build cache at the Actions cache
-        if: matrix.next == 'true'
+      - name: Point the React Compiler cache at the Actions cache
+        if: matrix.compile == 'true'
         shell: bash
         run: |
-          echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
-          echo "XMATRIX_NEXT_CACHE_REPORT_PATH=$RUNNER_TEMP/xmatrix-next-cache-report.json" >> "$GITHUB_ENV"
-      - name: Restore the Next.js build cache
-        if: matrix.next == 'true'
-        id: next-cache
+          echo "XMATRIX_WEB_COMPILER_CACHE_DIR=$HOME/.cache/xmatrix/web-compiler-cache/hosted" >> "$GITHUB_ENV"
+          echo "XMATRIX_WEB_COMPILER_CACHE_REPORT_PATH=$RUNNER_TEMP/xmatrix-web-compiler-cache-report.json" >> "$GITHUB_ENV"
+      - name: Restore the React Compiler cache
+        if: matrix.compile == 'true'
+        id: web-compiler-cache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/xmatrix/next-cache/hosted
-          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          path: ~/.cache/xmatrix/web-compiler-cache/hosted
+          key: web-compiler-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
-            next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+            web-compiler-cache-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: Restore the Turbo cache
         id: turbo-cache
         uses: ./.github/actions/scoped-turbo-cache-restore
@@ -206,22 +206,22 @@ jobs:
           scope: web-unit
           cache-hit: ${{ steps.web-test-pass-cache.outputs.cache-hit }}
       # `actions/cache/save` only warns when the path is missing and still
-      # leaves the job green. After a Next cache budget drop that silent
-      # no-op stranded every later PR on a stale `next-cache-*` seed.
-      - name: Require a seeded Next.js build cache after warm
-        if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
+      # leaves the job green. After a compiler cache budget drop that silent
+      # no-op stranded every later PR on a stale `web-compiler-cache-*` seed.
+      - name: Require a seeded React Compiler cache after warm
+        if: matrix.compile == 'true' && success() && steps.web-compiler-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -d "$HOME/.cache/xmatrix/next-cache/hosted" ]; then
-            echo "::error title=Next.js build cache missing after warm::web-build warm finished without a saveable next-cache directory; refusing an empty Actions save so the last good seed is not silently abandoned."
+          if [ ! -d "$HOME/.cache/xmatrix/web-compiler-cache/hosted" ]; then
+            echo "::error title=React Compiler cache missing after warm::web-build warm finished without a saveable web-compiler-cache directory; refusing an empty Actions save so the last good seed is not silently abandoned."
             exit 1
           fi
-      - name: Save the Next.js build cache
-        if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/next-build-cache-save
+      - name: Save the React Compiler cache
+        if: matrix.compile == 'true' && success() && steps.web-compiler-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/web-build-cache-save
         with:
-          matched-key: ${{ steps.next-cache.outputs.cache-matched-key }}
+          matched-key: ${{ steps.web-compiler-cache.outputs.cache-matched-key }}
           is-main: "true"
       - name: Save the Turbo cache
         if: success() && steps.turbo-cache.outputs.cache-hit != 'true'

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { renderRobotsTxt, renderSitemapXml } from "./worker/robots-sitemap.mjs";
 import { test } from "node:test";
 import { isSitePath, legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 
@@ -15,7 +15,7 @@ test("the site origin serves the site's pages, files and assets", () => {
     "/p/space-1/page-1", "/f/space-1/channel-1",
     "/p/k8x4m2n9q7p2", "/p/delaware-llc-2026-k8x4m2n9q7p2", "/f/launch-log-k8x4m2n9q7p2",
     "/subprocessors", "/cookies", "/robots.txt", "/sitemap.xml", "/llms.txt", "/index.md", "/pricing.md",
-    "/install.sh", "/_next/static/chunks/main-0123456789abcdef.js", "/assets/index-AbCdEf12.js",
+    "/install.sh", "/assets/index-AbCdEf12.js",
     "/_astro/guide.AbCdEf12.css", "/static/mermaid/12.4.1/mermaid.esm.min.mjs", "/brand/xmatrix-share-card.jpg",
     "/fonts/inter.0123456789.woff2", "/icon-192.png", "/api/releases/latest",
     "/71d38a28828cfa8a824127e9320a4668.txt",
@@ -84,19 +84,16 @@ test("legacyPushServiceWorkerCleanup serves a 200 self-unregistering worker on r
 });
 
 test("every page the sitemap lists is served at the site origin, not redirected away from it", () => {
-  const source = readFileSync(new URL("./src/app/sitemap.ts", import.meta.url), "utf8");
-  const list = source.match(/const publicPaths = \[([^\]]*)\]/u)?.[1];
-  assert.ok(list, "sitemap.ts names its pages in publicPaths");
-  const paths = [...list.matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
-  assert.ok(paths.length > 5, "publicPaths lists the site's pages");
+  const paths = [...renderSitemapXml(env).matchAll(/<loc>([^<]+)<\/loc>/gu)].map(match => new URL(match[1]).pathname);
+  assert.ok(paths.length > 100);
   for (const path of paths) assert.equal(isSitePath(path), true, path);
 });
 
-test("robots.ts allows mainstream AI search and training crawlers while blocking high-volume scrapers", () => {
-  const source = readFileSync(new URL("./src/app/robots.ts", import.meta.url), "utf8");
-  const list = source.match(/const blockedScrapers = \[([^\]]*)\]/u)?.[1];
-  assert.ok(list, "robots.ts names blockedScrapers");
-  const blocked = new Set([...list.matchAll(/"([^"]+)"/gu)].map((match) => match[1]));
+test("robots.txt allows mainstream AI search and training crawlers while blocking high-volume scrapers", () => {
+  const [blockedRules, generalRules] = renderRobotsTxt(env).split("\n\n");
+  assert.match(generalRules, /User-Agent: \*\nAllow: \//u);
+  assert.match(blockedRules, /Disallow: \//u);
+  const blocked = new Set([...blockedRules.matchAll(/^User-Agent: (.+)$/gmu)].map(match => match[1]));
   for (const scraper of ["Amazonbot", "Bytespider", "TikTokSpider"]) {
     assert.equal(blocked.has(scraper), true, `${scraper} should stay blocked`);
   }

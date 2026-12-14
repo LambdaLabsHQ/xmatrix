@@ -1,4 +1,4 @@
-import { forwardXMatrixRequest, proxyXMatrixRequest } from "@/lib/xmatrix-proxy";
+import { forwardXMatrixRequest, proxyXMatrixRequest } from "@/extension-app/hub-proxy";
 import { ROUTES, type Method, type Params, type RouteSpec, type RouteTarget } from "@/lib/xmatrix-proxy-routes";
 
 type CompiledSegment = { kind: "static"; value: string } | { kind: "param"; name: string } | { kind: "rest" };

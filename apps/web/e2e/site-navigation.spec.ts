@@ -66,7 +66,7 @@ test("the guide serves every page, and every link inside it reaches a section th
     await page.goto(href);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     // What a search result and a shared link show is this page's own, not the site's.
-    // Inside <head>, where every crawler reads it (next.config.ts htmlLimitedBots).
+    // Inside <head>, where every crawler reads it.
     const head = (selector: string) => page.locator(`head ${selector}`).getAttribute(selector.startsWith("link") ? "href" : "content");
     const title = await page.title();
     const description = (await head('meta[name="description"]'))!;
@@ -240,3 +240,8 @@ for (const width of [393, 820, 1440]) {
     }
   });
 }
+
+test("the glass lab is absent in production builds", async ({ request }) => {
+  const response = await request.get("/dev/glass-lab");
+  expect(response.status()).toBe(404);
+});

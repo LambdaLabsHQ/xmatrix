@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import Link from "next/link";
+import Link from "@/web/link";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { AppleSpaceBillingSection } from "./settings-apple-billing";
 import { GooglePlaySpaceBillingSection } from "./settings-google-play-billing";

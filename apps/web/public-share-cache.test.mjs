@@ -96,7 +96,7 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     ),
     null,
   );
-  // After cutover to xmatrix.page, legacy xmatrix.sh hits still bypass edge cache so OpenNext serves 308.
+  // After cutover to xmatrix.page, legacy xmatrix.sh hits still bypass edge cache so the page handler serves 308.
   assert.equal(
     matchPublicShareCacheTarget(
       new Request("https://xmatrix.sh/p/1s84ff2bfjfv"),

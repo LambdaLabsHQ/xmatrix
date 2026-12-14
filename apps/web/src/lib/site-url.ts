@@ -52,7 +52,7 @@ export const legacyOrigins: readonly URL[] = parseLegacyOrigins(process.env.NEXT
 /**
  * A link from a public site page into the Web app (/app, /login, /console…). Where the site has its own origin or a
  * retired legacy origin still serves the marketing site, that secondary origin forwards app addresses to the app with
- * a 302, so the link names the app origin itself instead (avoiding cross-origin Next.js RSC prefetch CORS failures).
+ * a 302, so the link names the app origin itself instead.
  */
 export function appHref(path: `/${string}`): string {
   const hasSecondarySiteOrigin =

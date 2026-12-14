@@ -1,6 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import dynamic from "@/web/dynamic";
 import type { ComponentProps } from "react";
 import type { ComposerEditor, ComposerField, ComposerKeyEvent } from "./composer-editor";
 

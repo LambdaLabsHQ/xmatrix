@@ -1,5 +1,5 @@
-import Image from "next/image";
-import Link from "next/link";
+import Image from "@/web/image";
+import Link from "@/web/link";
 import { AGENT_PRESETS } from "@xmatrix/protocol";
 import { FleetStage } from "@/components/landing/fleet-stage";
 import { StageCaption } from "@/components/landing/section-intro";
@@ -29,7 +29,7 @@ export function Agents({ locale = "en" }: { locale?: Locale }) {
           className="mt-[clamp(2.5rem,5vw,4rem)] grid grid-cols-7 gap-x-2 gap-y-3 sm:grid-cols-[repeat(auto-fill,minmax(5.75rem,1fr))] sm:items-start sm:gap-y-6 min-[1200px]:grid-cols-12">
           {AGENTS.map((preset) => (
             <li key={preset.id} className="flex min-w-0 flex-col items-center gap-2">
-              <Image src={preset.avatarUrl!} alt="" width={44} height={44} unoptimized={preset.avatarUrl!.endsWith(".svg")}
+              <Image src={preset.avatarUrl!} alt="" width={44} height={44}
                 className="size-10 rounded-[24%] bg-[var(--site-paper)] object-cover shadow-[0_0_0_0.5px_oklch(0.3_0.03_60/0.16),2px_4px_10px_-3px_oklch(0.3_0.05_60/0.3)] sm:size-11" />
               <span className="sr-only sm:not-sr-only sm:w-full sm:text-center sm:text-xs sm:font-medium sm:leading-[1.3] sm:text-[var(--site-ink-muted)]">
                 {preset.displayName}

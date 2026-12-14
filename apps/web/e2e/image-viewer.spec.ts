@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./fixtures";
 import type { Locator } from "@playwright/test";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, conversationOpened, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 /* The image viewer is driven with real input: CDP touches become the same
    pointer events a phone sends, and Playwright's mouse sends real wheel and
@@ -170,6 +170,8 @@ test("dragging the picture down fades the viewer and puts it away", async ({ pag
 
 test("a tap beside the picture closes the viewer and does not reach the page behind it", async ({ page }) => {
   await openGallery(page, ["beside.png"]);
+  await expect(page.getByText("Pictures", { exact: true })).toBeVisible();
+  await conversationOpened(page);
   // The message's text lies under the dim area around the picture: a tap on it would open the message's actions.
   const text = await page.getByText("Pictures", { exact: true }).boundingBox();
   if (!text) throw new Error("message text has no box");

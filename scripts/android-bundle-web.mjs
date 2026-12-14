@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -94,17 +95,6 @@ function collectRelativeFiles(dir, baseDir = dir, out = []) {
   return out;
 }
 
-function copyFileIfExists(from, targets) {
-  if (!fs.existsSync(from)) {
-    return false;
-  }
-  for (const target of targets) {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(from, target);
-  }
-  return true;
-}
-
 function webBuildEnv() {
   const isBeta = /-beta(?:\.|$)/u.test(String(canonicalVersion ?? "").trim());
   const profile = JSON.parse(fs.readFileSync(path.join(rootDir, "deploy", "profiles", "production.json"), "utf8"));
@@ -134,41 +124,30 @@ if (process.env.SKIP_ANDROID_WEB_BUILD !== "1") {
   run("pnpm", ["--filter", "@xmatrix/web", "build"], { env: webBuildEnv() });
 }
 
-const nextStaticDir = path.join(webDir, ".next", "static");
-const nextServerAppDir = path.join(webDir, ".next", "server", "app");
+const workerDir = path.join(webDir, "dist", "worker");
+const staticRoot = path.join(workerDir, "assets");
+const immutableRoots = ["assets", "_astro", "static/mermaid"];
+const { default: pages } = await import(pathToFileURL(path.join(workerDir, "worker.mjs")).href);
 
 fs.rmSync(androidAssetsDir, { recursive: true, force: true });
 fs.mkdirSync(androidAssetsDir, { recursive: true });
-
-copyDirectory(nextStaticDir, path.join(androidAssetsDir, "next", "static"));
 copyDirectory(path.join(webDir, "public"), androidAssetsDir, shouldIncludePublicEntry);
-
-const htmlRoutes = [
-  ["index.html", ["index.html"]],
-  // Every /app address is the prerendered /workspace shell, as middleware.ts
-  // rewrites it on the Web; there is no /app page of its own (#1403).
-  // PackagedWebAssets.assetPathFor resolves every route to its root `.html` file,
-  // so duplicate `<route>/index.html` copies are omitted to keep APK size lean.
-  ["workspace.html", ["app.html"]],
-  ["login.html", ["login.html"]],
-  ["docs.html", ["docs.html"]],
-  ["download.html", ["download.html"]],
-  ["console.html", ["console.html"]],
-];
-
-for (const [sourceName, targetNames] of htmlRoutes) {
-  copyFileIfExists(
-    path.join(nextServerAppDir, sourceName),
-    targetNames.map((targetName) => path.join(androidAssetsDir, targetName)),
-  );
+for (const root of immutableRoots) {
+  copyDirectory(path.join(staticRoot, root), path.join(androidAssetsDir, root), file => !file.endsWith(".map"));
 }
-
-if (!fs.existsSync(path.join(androidAssetsDir, "app.html"))) {
-  throw new Error("Packaged /app HTML was not generated: the Web build wrote no .next/server/app/workspace.html. Ensure apps/web/src/app/(en)/workspace can be statically prerendered.");
+for (const page of ["index", "docs", "download"]) {
+  fs.copyFileSync(path.join(staticRoot, page + ".html"), path.join(androidAssetsDir, page + ".html"));
 }
-
-const buildIdPath = path.join(webDir, ".next", "BUILD_ID");
-const immutableStaticAssets = collectRelativeFiles(path.join(androidAssetsDir, "next", "static")).sort();
+for (const page of ["app", "login", "console"]) {
+  const response = await pages.fetch(new Request(new URL("/" + page, webBuildEnv().NEXT_PUBLIC_APP_URL)));
+  if (response.status !== 200 || !response.headers.get("content-type")?.includes("text/html")) {
+    throw new Error(`Missing packaged Web entry /${page}`);
+  }
+  fs.writeFileSync(path.join(androidAssetsDir, page + ".html"), await response.text());
+}
+const buildIdPath = path.join(workerDir, "BUILD_ID");
+const immutableStaticAssets = immutableRoots.flatMap(root =>
+  collectRelativeFiles(path.join(androidAssetsDir, root), androidAssetsDir)).sort();
 const manifest = {
   version: canonicalVersion,
   buildId: fs.existsSync(buildIdPath) ? fs.readFileSync(buildIdPath, "utf8").trim() : null,

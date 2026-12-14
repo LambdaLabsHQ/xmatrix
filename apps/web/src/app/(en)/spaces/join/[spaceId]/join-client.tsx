@@ -2,8 +2,8 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useMutation } from "@tanstack/react-query";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import Link from "@/web/link";
+import { useRouter } from "@/web/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";

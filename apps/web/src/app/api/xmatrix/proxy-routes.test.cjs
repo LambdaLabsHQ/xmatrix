@@ -11,19 +11,20 @@ const loadTs = (filePath, mocks) => loadTypeScriptModule(filePath, {
   fallbackRequire: null,
 });
 
+const { standaloneApiPaths } = require("../../../../worker/api-router.mjs");
 const handlersMod = loadTs(path.resolve(__dirname, "../../../lib/xmatrix-proxy-handlers.ts"), {});
 
 const registry = loadTs(path.join(__dirname, "../../../lib/xmatrix-proxy-routes.ts"), {
   "@xmatrix/protocol": protocol,
   "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
-  "@/lib/xmatrix-proxy-handlers": handlersMod,
+  "./xmatrix-proxy-handlers.ts": handlersMod,
 });
 
 function loadRoute(proxy) {
   const handlers = handlersMod.createHubRouteHandlers(proxy);
   return loadTs(path.join(__dirname, "[...path]", "route.ts"), {
     "@/lib/xmatrix-proxy-routes": registry,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: proxy,
       ...handlers,
     },
@@ -193,7 +194,7 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
   const calls = [];
   const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
     "@xmatrix/protocol": protocol,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: (input) => {
         calls.push(input);
         return new Response("{}", { status: 200 });
@@ -348,6 +349,7 @@ test("standalone API handlers have a transport or a Web-owned responsibility", (
   const handlers = readdirSync(path.join(__dirname, ".."), { recursive: true })
     .map((file) => file.split(path.sep).join("/"))
     .filter((file) => file.endsWith("/route.ts")).map((file) => file.slice(0, -"/route.ts".length));
+  handlers.push(...standaloneApiPaths.map(path => path.slice("/api/".length)));
   const webOwned = {
     distribution: ["web-build", "cli/install", "releases/latest"],
     session: ["xmatrix/native-session", "xmatrix/native-auth/[...path]", "client-compatibility", "xmatrix/client-compatibility"],
@@ -372,6 +374,7 @@ test("literal browser API paths point into the Web registry", () => {
   const ts = require("typescript");
   const src = path.resolve(__dirname, "../../..");
   const patterns = registry.ROUTES.map(([pattern]) => `/api/xmatrix/${pattern}`.split("/"));
+  patterns.push(...standaloneApiPaths.map(path => path.split("/")));
   const apiDir = path.join(src, "app/api");
   for (const file of fs.readdirSync(apiDir, { recursive: true })) {
     const relative = file.split(path.sep).join("/");
