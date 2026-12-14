@@ -319,16 +319,34 @@ fn readiness(preset_id: &str) -> Option<Readiness> {
 
 /// The part of a refusal the harness wrote itself: the longest of the
 /// `provider_error_detail` parts once the launch's own "... failed: " lead is cut.
-fn harness_own_words(detail: &str) -> String {
+/// Normalized to one single-line string bounded by 300 UTF-16 code units so
+/// `parseHarnessInventory` never drops the machine's inventory on multiline stderr.
+fn harness_own_words(detail: &str) -> Option<String> {
     let own = detail
         .split(" | ")
         .map(|part| part.rsplit_once("failed: ").map_or(part, |(_, rest)| rest))
         .max_by_key(|part| part.chars().count())
         .unwrap_or(detail);
-    xmatrix_cli_core::failure_detail::sanitize(own.trim(), 600)
-        .chars()
-        .take(300)
-        .collect()
+    let sanitized = xmatrix_cli_core::failure_detail::sanitize(own.trim(), 600);
+    let collapsed = sanitized
+        .split(|ch: char| ch.is_control() || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut utf16_len = 0usize;
+    let mut bounded = String::new();
+    for ch in collapsed.chars() {
+        let next = utf16_len + ch.len_utf16();
+        if next > 300 {
+            break;
+        }
+        bounded.push(ch);
+        utf16_len = next;
+    }
+    (!bounded.is_empty()).then_some(bounded)
 }
 
 /// Start every installed ACP harness that has no status command up to an open
@@ -360,7 +378,7 @@ pub(crate) async fn refresh_readiness_of(preset: &AgentPreset) -> bool {
             Some(Ok(())) => Some(("signed_in", None)),
             Some(Err(reason)) => {
                 eprintln!("{} cannot take work: {reason}", preset.display_name);
-                Some(("signed_out", Some(harness_own_words(&reason))))
+                Some(("signed_out", harness_own_words(&reason)))
             }
             None => None,
         },
@@ -761,15 +779,26 @@ mod tests {
         let detail = "Qwen Code authentication required: Launch failed: qwen code agent authenticate failed: \
             Internal error | code=-32603 | Missing API key for openai auth. Set OPENAI_API_KEY.";
         assert_eq!(
-            harness_own_words(detail),
-            "Missing API key for openai auth. Set OPENAI_API_KEY."
+            harness_own_words(detail).as_deref(),
+            Some("Missing API key for openai auth. Set OPENAI_API_KEY.")
         );
         assert_eq!(
             harness_own_words(
                 "Cursor authentication required: cursor agent authenticate failed: Not logged in"
-            ),
-            "Not logged in"
+            )
+            .as_deref(),
+            Some("Not logged in")
         );
+        assert_eq!(
+            harness_own_words("Gemini failed: Please sign in\n\tRun `gemini` to authenticate.\r\n")
+                .as_deref(),
+            Some("Please sign in Run `gemini` to authenticate.")
+        );
+        assert_eq!(harness_own_words(" \n\t "), None);
+        let emoji_heavy = "⚠️ ".repeat(200);
+        let bounded = harness_own_words(&emoji_heavy).expect("non-empty bounded detail");
+        assert!(bounded.encode_utf16().count() <= 300);
+        assert!(!bounded.chars().any(char::is_control));
     }
 
     #[test]
