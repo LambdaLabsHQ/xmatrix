@@ -33,7 +33,7 @@ const TARGET = "chrome116";
 /** What a proxy route may import and still run in a page: the protocol, and the hop this build supplies. */
 const PAGE_SAFE_IMPORTS = [
   /^@xmatrix\/protocol(?:\/.*)?$/u,
-  /^@\/lib\/xmatrix-proxy$/u,
+  /^@\/lib\/xmatrix-proxy(?:-routes)?$/u,
   /^@\/lib\/xmatrix$/u,
   /^@\/lib\/relay-v2\/message-attachment-upload-proxy$/u,
 ];

@@ -1,22 +1,36 @@
 import {
   evaluateClientCompatibility,
   type ClientCompatibilityIdentity,
+  type ClientCompatibilityDecision,
   type ClientCompatibilityAdvisory,
 } from "@xmatrix/protocol";
+import { ClientAdmissionCache } from "./client-admission-cache";
 
-/** The gate writes this once per admission. Both sockets and HTTP read it. */
-let acceptedAdmission: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory } | undefined;
+export type CompatibilityResult = { identity: ClientCompatibilityIdentity; decision: ClientCompatibilityDecision };
+type PageAdmission = {
+  cache: ClientAdmissionCache<CompatibilityResult>;
+  accepted?: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory };
+};
 
-export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {
-  return acceptedAdmission?.advisory;
+// Both the in-flight check and its decision belong to this page. A server
+// render never retains an admission for another request.
+const pages = new WeakMap<Window, PageAdmission>();
+
+export function appAdmission(): PageAdmission {
+  if (typeof window === "undefined") return { cache: new ClientAdmissionCache() };
+  const existing = pages.get(window);
+  if (existing) return existing;
+  const page = { cache: new ClientAdmissionCache<CompatibilityResult>() };
+  pages.set(window, page);
+  return page;
 }
 
-export function recordAppAdmission(admission: typeof acceptedAdmission): void {
-  acceptedAdmission = admission;
+export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {
+  return appAdmission().accepted?.advisory;
 }
 
 export function admittedAppIdentity(): ClientCompatibilityIdentity | undefined {
-  const identity = acceptedAdmission?.identity;
+  const identity = appAdmission().accepted?.identity;
   return identity && evaluateClientCompatibility(identity).compatible ? identity : undefined;
 }
 

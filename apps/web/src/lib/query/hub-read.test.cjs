@@ -124,8 +124,13 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   assert.deepEqual(await read(), { pages: ["from the Web"] });
   assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
 
-  // 9. POST tickets travel over /_hub with JSON body and fall back to Web on 401.
+  // 9. A different page needs its own admission before sending a ticket.
   freshWindow();
+  requests.length = 0;
+  await read();
+  assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
   edge = () => Response.json({ protocol: "ticket" }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } });
   const posted = [];
   serve(t, async (url, init) => {

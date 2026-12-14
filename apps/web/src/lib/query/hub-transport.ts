@@ -6,21 +6,17 @@ import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
 
-// Every query key names the Hub; the URL is parsed once for the address it is built from.
-let hubOrigin: { from: string; origin: string } | undefined;
+// The public origin is a build setting shared by the transport and query keys.
+const hubOrigin = (() => {
+  try {
+    return new URL(normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL)).origin;
+  } catch {
+    return "xmatrix-hub";
+  }
+})();
 
 export function xmatrixHubOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL;
-  if (hubOrigin?.from !== configured) {
-    let origin = "xmatrix-hub";
-    try {
-      origin = new URL(normalizeHubUrl(configured)).origin;
-    } catch {
-      // An address that does not parse keys every query under the fallback.
-    }
-    hubOrigin = { from: configured, origin };
-  }
-  return hubOrigin.origin;
+  return hubOrigin;
 }
 
 /** Only an admitted app or its packaged extension can use bearer transport. */
