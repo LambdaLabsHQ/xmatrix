@@ -172,7 +172,7 @@ same content hash verified under a policy at least as strict; any other
 lockfile or policy is checked in full.
 Only a job that runs `next build` restores the Next.js build cache. The unit
 tests and the lint/typecheck job do not, so they do not compete with the
-compile for that egress. Both `ci.yml` and `ui-visual-review.yml` restore only
+compile for that egress. `ci.yml` restores only
 `next-cache-<lockfile>-*` (and production keeps an isolated
 `next-cache-prod-<lockfile>-*` family): a bare `next-cache-` / `next-cache-prod-`
 fallback was removed after CI Budget showed cross-lockfile restores still cold
