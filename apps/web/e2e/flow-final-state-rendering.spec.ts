@@ -336,8 +336,9 @@ for (const { device, context } of VIEWPORT_TARGETS) {
   test.describe(`final-state region rendering (${device})`, () => {
     test.use(context);
 
-    for (const stale of [false, true]) {
-      const scenario = stale ? "older cached bodies and newer summaries" : "no cached bodies";
+    for (const scenario of ["no cached bodies", "older cached bodies and newer summaries", "an outdated first body response"]) {
+      const stale = scenario !== "no cached bodies";
+      const outdatedRead = scenario === "an outdated first body response";
       test(`bundled /channels/open with ${scenario} reveals Memory and chip title together with <=1px drift`, async ({ page }) => {
         await observe(page);
         const socket = await setupBundledChannel(page, {
@@ -357,10 +358,15 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         });
 
         if (stale) {
+          const fresh = { page: { ...record, revision: 2, headRevision: 2 } };
           await fixtureRule(page, {
             id: "current-memory-body",
             pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`,
-            responder: { kind: "deferred", json: { page: { ...record, headRevision: 2 } } },
+            responder: outdatedRead ? {
+              kind: "sequence",
+              delayMs: 120,
+              responses: [{ json: { page: { ...record, body: "Late r1" } } }, { json: fresh }],
+            } : { kind: "deferred", json: fresh },
           });
         }
         await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
@@ -379,7 +385,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         // Before releasing the batched open response, zero partial prose frames may paint.
         expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
         await releaseFixture(page, "open-bundle");
-        if (stale) {
+        if (stale && !outdatedRead) {
           await expect.poll(async () => (await fixtureRequests(page, "current-memory-body")).length).toBeGreaterThan(0);
           await waitForStableFrames(page);
           expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
@@ -398,6 +404,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
 
         await expectStableMemoryScreen(page);
         if (stale) {
+          expect((await fixtureRequests(page, "current-memory-body")).length).toBe(outdatedRead ? 2 : 1);
           // A later prefetch has metadata alone. It must not pull the
           // already-visible body off screen while its successor is absent.
           socket.send({

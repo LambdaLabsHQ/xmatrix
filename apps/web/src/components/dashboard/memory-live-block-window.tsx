@@ -281,7 +281,7 @@ export function MemoryLiveBlockWindow({
 
   const summary = usePageReferenceSummary(user?.id, spaceId, pageId);
   const pageQuery = useQuery<PageDocument, Error, PageDocument | undefined>({
-    ...currentPageDocumentQuery(identity, spaceId, pageId),
+    ...currentPageDocumentQuery(identity, spaceId, pageId, token),
     enabled: Boolean(spaceId && pageId && token && !placedBlock),
     // A recently cached body can predate the opening bundle. Keep the shared
     // document intact for its other readers, but do not measure that old text.
@@ -297,7 +297,6 @@ export function MemoryLiveBlockWindow({
           : (activity ?? "linked");
       return shouldAwaitRevisionSummary(doc, expectedActivity) ? 6_000 : false;
     },
-    queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((result) => result.page),
   });
 
   const headRevision = pageQuery.data?.headRevision ?? null;

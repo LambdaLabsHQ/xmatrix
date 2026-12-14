@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChannelOpenBundlePageSummary } from "@xmatrix/protocol";
-import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
+import { pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 
 /** The opening bundle supplies a lower bound for this mount. Another
  * Channel's speculative summary cannot withdraw a visible Memory body.

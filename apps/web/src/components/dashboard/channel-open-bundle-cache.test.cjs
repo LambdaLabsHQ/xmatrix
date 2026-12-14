@@ -7,13 +7,13 @@ const {
   hasMissingWindowLayoutDeps,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
-  pageReferenceSummaryQueryKey,
   purgeStaleChannelPageEdits,
   readBundledAgentLaunches,
   readBundledPageEdits,
   seedBundledPageEdits,
   seedBundledPageSummaries,
 } = require("./channel-open-bundle-cache.ts");
+const { currentPageDocumentQuery, pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
 const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 
@@ -237,9 +237,8 @@ test("an older region can fill revision history without refreshing or replacing 
 });
 
 test("a pending current-page read cannot rewind a newer bundle from a second Flow", async () => {
-  const { currentPageDocumentQuery } = require("../../lib/pages/page-document-query.ts");
   const client = new QueryClient();
-  const query = currentPageDocumentQuery({ userId: "u" }, "s", "p");
+  const query = currentPageDocumentQuery({ userId: "u" }, "s", "p", "test");
   const pending = Promise.withResolvers();
   const fetch = client.fetchQuery({ ...query, queryFn: () => pending.promise });
   const page = { pageId: "p", headRevision: 3, title: "Guide", body: "Updated" };

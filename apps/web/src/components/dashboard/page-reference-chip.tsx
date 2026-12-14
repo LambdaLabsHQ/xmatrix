@@ -426,7 +426,7 @@ export const PageReferenceChip = memo(function PageReferenceChip({
   const identity = { userId: user?.id ?? "anonymous" };
   const spaceId = scope?.spaceId ?? "";
   const bundled = usePageReferenceSummary(user?.id, spaceId, span.pageId);
-  const documentQuery = currentPageDocumentQuery(identity, spaceId, span.pageId);
+  const documentQuery = currentPageDocumentQuery(identity, spaceId, span.pageId, scope?.token ?? "");
   const cached = queryClient.getQueryData<PageDocument>(documentQuery.queryKey);
   const hasCachedDocument = Boolean(pageReferenceSnapshot(cached, bundled).document);
   // Layout only requires title + section heading + revision. When a lightweight summary
@@ -444,8 +444,6 @@ export const PageReferenceChip = memo(function PageReferenceChip({
     staleTime: hasCachedDocument ? 15_000 : 0,
     refetchInterval: paneActive && enabled ? () => refetchUnlessHumanPush(30_000) : false,
     retry: false,
-    queryFn: ({ signal }) =>
-      pageApi.read(scope!.spaceId, span.pageId, scope!.token, undefined, signal).then((result) => result.page),
   });
   const { document: currentPage, summary } = pageReferenceSnapshot(page.data, bundled);
   const title = sanitizePageChipTitle(currentPage?.title ?? summary?.title);

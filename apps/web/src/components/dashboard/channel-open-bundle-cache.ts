@@ -1,5 +1,5 @@
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
-import { currentPageDocumentQuery, olderPageHead } from "@/lib/pages/page-document-query";
+import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   messageReferenceSpans,
@@ -42,14 +42,6 @@ function bundledLaunchesKey(userId: string, channelId: string) {
 
 function bundledPageEditsKey(userId: string, channelId: string) {
   return ["channel-open-bundle-page-edits", userId, channelId] as const;
-}
-
-export function pageReferenceSummaryQueryKey(
-  userId: string | null | undefined,
-  spaceId: string,
-  pageId: string,
-) {
-  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-reference-summary", [spaceId, pageId]);
 }
 
 function mergeByKey<T>(
@@ -530,12 +522,10 @@ export async function hydrateMissingWindowLayoutDeps(
       // A first open measures the mounted rows itself. Prepending to an
       // already visible document still needs the baselines before commit.
       const docRequest = queryClient.fetchQuery<PageDocument>({
-        ...currentPageDocumentQuery(identity, spaceId, pageId),
+        ...currentPageDocumentQuery(identity, spaceId, pageId, token),
         // Even a fresh cache entry can be behind the summary in this bundle.
         staleTime: 0,
         retry: false,
-        queryFn: ({ signal: querySignal }) =>
-          pageApi.read(spaceId, pageId, token, undefined, querySignal).then((res) => res.page),
       });
       if (!input.prepending) {
         void docRequest.catch(() => undefined);

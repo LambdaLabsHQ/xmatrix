@@ -7,7 +7,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { useAuth } from "@/lib/auth-context";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
-import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
+import { pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { channelLabel } from "./reference-complete";
