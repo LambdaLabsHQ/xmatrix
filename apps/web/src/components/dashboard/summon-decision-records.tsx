@@ -74,7 +74,8 @@ export function useJevDecisions({
   rejectedAt?: string;
   enabled?: boolean;
 }): JevDecisionState {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
+  const token = session?.access_token;
   const queryClient = useQueryClient();
   const fetcher = useXMatrixQueryFetch(user?.id ?? "");
   const [records, setRecords] = useState<Array<DecisionRecord & { payload: unknown }> | null>(null);
@@ -86,7 +87,7 @@ export function useJevDecisions({
     setBusy(true);
     setError("");
     try {
-      const response = await fetcher(`${route}${after ? `?after=${encodeURIComponent(after)}` : ""}`, { cache: "no-store" });
+      const response = await fetcher(`${route}${after ? `?after=${encodeURIComponent(after)}` : ""}`, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : undefined });
       if (response.status === 403 || response.status === 404) {
         throw new UserFacingProblem("Routing decisions are visible only to the summoning user.");
       }
@@ -97,7 +98,7 @@ export function useJevDecisions({
         const payload = await queryClient.fetchQuery({
           queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "" }, "jev-decision-payload", [key]),
           queryFn: async () => {
-            const detail = await fetcher(key, { cache: "no-store" });
+            const detail = await fetcher(key, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : undefined });
             if (!detail.ok) throw new Error("unavailable");
             return detail.json() as Promise<unknown>;
           },
@@ -113,7 +114,7 @@ export function useJevDecisions({
     } finally {
       setBusy(false);
     }
-  }, [fetcher, queryClient, route, user?.id]);
+  }, [fetcher, queryClient, route, token, user?.id]);
 
   useEffect(() => {
     if (user && enabled) void load(null);
