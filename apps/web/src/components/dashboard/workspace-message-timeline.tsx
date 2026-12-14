@@ -139,6 +139,7 @@ findTimelineJumpRowIndex,
 isTimelineJumpTargetLanded,
 resolveTimelineJumpTarget,
 scrollTimelineJumpTarget,
+shouldAutoExpandFoldForJump,
 timelineJumpKey,
 type TimelineJumpTarget,
 } from "./use-message-jump";
@@ -243,6 +244,7 @@ export type TimelineJumpOutcome = "landed" | "settling" | "opening" | "unavailab
 export type TimelineJumpOptions = {
   readonly target?: TimelineJumpTarget;
   readonly requestId?: number;
+  readonly source?: "explicit" | "preview";
 };
 export type TimelineJumpHandle = {
   scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
@@ -1684,25 +1686,27 @@ export const MessageTimeline = memo(function MessageTimeline({
     const commentThreadId = commentTargetsByBlockId.get(messageId)?.threadId;
     const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target, commentThreadId);
     let expandingGroup = false;
-    if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
-      expandAutoFoldGroup(matchedRow.autoFold.id);
-      expandingGroup = true;
-    }
-    if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
-      expandAutoFoldGroup(matchedRow.id);
-      expandingGroup = true;
-    }
-    if (matchedRow.ownedConnectorGroups?.length) {
-      for (const group of matchedRow.ownedConnectorGroups) {
-        const calls = group.connectorCalls ?? [group];
-        if (
-          !expandedAutoFoldIds.has(group.id)
-          && calls.some((call) =>
-            call.messageId === messageId
-            || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
-        ) {
-          expandAutoFoldGroup(group.id);
-          expandingGroup = true;
+    if (shouldAutoExpandFoldForJump(options)) {
+      if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
+        expandAutoFoldGroup(matchedRow.autoFold.id);
+        expandingGroup = true;
+      }
+      if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
+        expandAutoFoldGroup(matchedRow.id);
+        expandingGroup = true;
+      }
+      if (matchedRow.ownedConnectorGroups?.length) {
+        for (const group of matchedRow.ownedConnectorGroups) {
+          const calls = group.connectorCalls ?? [group];
+          if (
+            !expandedAutoFoldIds.has(group.id)
+            && calls.some((call) =>
+              call.messageId === messageId
+              || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
+          ) {
+            expandAutoFoldGroup(group.id);
+            expandingGroup = true;
+          }
         }
       }
     }
@@ -1777,8 +1781,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index !== rows.length - 1) return false;
     if (commentTargetsByBlockId.has(messageId)) return false;
-    const tail = rows[index]!;
-    if (tail.autoFold?.collapsed || tail.connectorCalls?.length) return false;
     return true;
   });
 

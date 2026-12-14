@@ -46,6 +46,23 @@ export function shouldHighlightMessageJump(intent: MessageJumpIntent | null): bo
   return intent?.target.kind !== "heading";
 }
 
+/**
+ * Preview jumps (clicking a Flow row in the sidebar), cursor-locating jumps,
+ * and document heading jumps must never auto-expand default-collapsed fold
+ * rows (`ConnectorCallsFoldRow`, `PrLifecycleFoldRow`, `ownedConnectorGroups`).
+ * Collapsed fold rows already carry addressable `#message:<id>` anchors,
+ * jump-highlight styling, and Exact-1 host-row cursors.
+ * Only an explicit message-level jump (such as a `#doc:<id>` deep link or
+ * search result) expands a fold to reveal a specific nested message.
+ */
+export function shouldAutoExpandFoldForJump(options?: {
+  readonly source?: "explicit" | "preview";
+  readonly target?: TimelineJumpTarget;
+}): boolean {
+  if (options?.source === "preview") return false;
+  return (options?.target?.kind ?? "message") === "message";
+}
+
 function normalizeJumpTarget(actorKey?: string, target?: TimelineJumpTarget): TimelineJumpTarget {
   if (target?.kind === "heading") {
     const idx = Number.isInteger(target.headingIndexInMessage) && target.headingIndexInMessage >= 0
