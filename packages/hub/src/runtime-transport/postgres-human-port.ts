@@ -1,5 +1,5 @@
 import type { HumanServerMessage } from "@xmatrix/protocol/connections/human";
-import type { ChannelMessage } from "@xmatrix/protocol";
+import { MAX_FOLD_EXPANDED_HISTORY_LIMIT, type ChannelMessage } from "@xmatrix/protocol";
 import { InvalidAuthTokenError, verifyAuthToken, type AuthUser } from "../auth";
 import type { Env } from "../types";
 import {
@@ -156,6 +156,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
             channelId: message.channelId,
             limit: message.historyLimit,
             ...(message.order ? { order: message.order } : {}),
+            ...(message.order === "position" ? { expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT } : {}),
             principal: { kind: "user", id: session.user.id },
           });
         }
@@ -164,6 +165,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
           channelId: message.channelId,
           limit: message.historyLimit,
           ...(message.order ? { order: message.order } : {}),
+          ...(message.order === "position" ? { expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT } : {}),
           principal: { kind: "user", id: session.user.id },
         });
       }
@@ -251,7 +253,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
 }
 
 function exactHotChannelHistory(value: unknown, channelId: string): ChannelMessage[] {
-  if (!Array.isArray(value) || value.length > 50) {
+  if (!Array.isArray(value) || value.length > MAX_FOLD_EXPANDED_HISTORY_LIMIT) {
     throw new Error("PostgreSQL returned an invalid channel history window");
   }
   return value.map((entry) => {
