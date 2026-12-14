@@ -345,7 +345,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   const hasInspectedAgent = Boolean(
     inspectedAgentId && onlineAgentItems.some((item) => item.instance.id === inspectedAgentId),
   );
-  const hideNonAgentBlocks = runsOnlyOverlay || hasInspectedAgent;
+  const hideNonAgentBlocks = runsOnlyOverlay;
   const channelOutlineQuery = useQuery({
     queryKey: ["channel-outline", channelId],
     enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
