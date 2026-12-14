@@ -551,8 +551,29 @@ test("Open page from PageEditCard lands instantaneously at the exact edited line
   expect(metrics!.elapsedMs).toBeLessThan(250);
 });
 
+for (const flag of [false, undefined]) {
+  test(`Flow skips placement reads when its own Space flag is ${flag}`, async ({ page }) => {
+    await installWorkspaceStubs(page, {
+      spaces: [
+        { ...E2E_SPACE, blockPlacementsEnabled: flag },
+        { ...E2E_SPACE, id: "other-space", name: "Other", blockPlacementsEnabled: true },
+      ],
+      channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }],
+    });
+    await fixtureJson(page, "placement-probe", /\/containers\/[^/]+\/blocks(?:\?.*)?$/u, { blocks: [] });
+    await fixtureJson(page, "flow-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: [{ messageId: "ready", channelId: E2E_CHANNEL.id, sequence: 1,
+        body: "Flow loaded without placements", sentAt: E2E_NOW, from: E2E_USER_SENDER }],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/channel-general");
+    await expect(page.locator(".app-message-row", { hasText: "Flow loaded without placements" })).toBeVisible();
+    expect(await fixtureRequests(page, "placement-probe")).toEqual([]);
+  });
+}
+
 test("Placed external Memory blocks render live in Flow, honor read-only permissions, and unplace safely", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [{ ...E2E_SPACE, blockPlacementsEnabled: true }], channels: [E2E_CHANNEL] });
   await fixtureJson(page, "container-blocks", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks$/u, {
     containerId: E2E_CHANNEL.id,
     blocks: [

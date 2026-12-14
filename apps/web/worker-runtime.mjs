@@ -16,7 +16,6 @@ import {
   serveReleaseAssetFromWorker,
 } from "./release-download.mjs";
 import { legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
-import { handleWorkerApiRequest } from "./worker/api-router.mjs";
 import { tryHandleWorkerMiddleware } from "./worker/middleware.mjs";
 import {
   applyQueuedWorkerSetCookies,
@@ -167,7 +166,7 @@ export function withFixedContentLength(request, response, ctx) {
  */
 export function createWebWorker({
   fallbackHandler,
-  apiHandler = handleWorkerApiRequest,
+  apiHandler = null,
   applyHeaders = true,
 } = {}) {
   // Settled-only isolate cache for the build-immutable prerendered app shell HTML.
@@ -232,6 +231,20 @@ export function createWebWorker({
           if (typeof apiHandler === "function") {
             const apiResponse = await apiHandler(request, url, env, ctx);
             if (apiResponse) return finalize(apiResponse);
+          } else if (url.pathname === "/api/web-build" && (request.method === "GET" || request.method === "HEAD")) {
+            const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
+            const version = typeof env?.XMATRIX_RELEASE_VERSION === "string" ? env.XMATRIX_RELEASE_VERSION.trim() : "";
+            if (buildId) {
+              const body = request.method === "HEAD" ? null : JSON.stringify({ buildId, ...(version ? { version } : {}) });
+              return finalize(new Response(body, {
+                status: 200,
+                headers: {
+                  "content-type": "application/json",
+                  "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+                  pragma: "no-cache",
+                },
+              }));
+            }
           }
 
           const robotsOrSitemap = tryServeRobotsOrSitemap(request, url, env);

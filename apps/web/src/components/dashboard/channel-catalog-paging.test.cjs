@@ -798,3 +798,21 @@ test("catalog changes drop ephemeral search queries instead of refetching closed
     assert.equal(searchFetches, 0, "no background refetch ran for closed search queries");
   });
 });
+
+test("catalogOptions reads live token via getter so prefetched intake refetches never reuse a rotated token", () => {
+  assert.match(
+    pagingSource,
+    /function catalogOptions\(input:\s*\{\s*getToken:\s*\(\)\s*=>\s*string;/u,
+    "catalogOptions must accept a live getToken getter rather than freezing a token string",
+  );
+  assert.match(
+    pagingSource,
+    /token:\s*input\.getToken\(\)/u,
+    "catalogOptions queryFn must read the current token on every refetch/invalidation",
+  );
+  assert.doesNotMatch(
+    pagingSource,
+    /catalogOptions\(\{\s*token\b/u,
+    "call sites must not pass a frozen token string into catalogOptions",
+  );
+});

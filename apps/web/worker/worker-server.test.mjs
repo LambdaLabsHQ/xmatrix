@@ -14,8 +14,8 @@ import {
   NATIVE_REFRESH_COOKIE,
 } from "../edge-hub-proxy.mjs";
 import { isSitePath } from "../site-host.mjs";
-import { createWebWorker, isImmutableStaticAssetPath } from "../worker-runtime.mjs";
-import { handleWorkerApiRequest } from "./api-router.mjs";
+import { isImmutableStaticAssetPath } from "../worker-runtime.mjs";
+import { createNativeWebWorker, handleWorkerApiRequest } from "./api-router.mjs";
 import { serializeAppCompatibilityCookie } from "./api/client-compatibility.mjs";
 import { encodeNativeSessionProfile } from "./api/native-session-core.mjs";
 import { XMATRIX_PROXY_ROUTE_PATTERNS } from "./api/xmatrix-routes.mjs";
@@ -570,9 +570,9 @@ test("native Worker release routes serve manifests and assets from R2 without Op
   assert.equal(aggJson.releases.android.version, "4.2.0");
 });
 
-test("createWebWorker passes original URL and live WorkerRequestContext to fallbackHandler, and caches Vite/Astro assets immutably", async () => {
+test("createNativeWebWorker passes original URL and live WorkerRequestContext to fallbackHandler, and caches Vite/Astro assets immutably", async () => {
   const seenInFallback = [];
-  const worker = createWebWorker({
+  const worker = createNativeWebWorker({
     fallbackHandler: {
       async fetch(request, env, ctx) {
         seenInFallback.push({

@@ -14,7 +14,9 @@
  *    synchronous cross-ocean `GET Hub/api/auth/me` round trip.
  */
 
-import { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed } from "@xmatrix/protocol/hub-transport";
+// With a prebuilt OpenNext handoff Wrangler has the tagged sources, but no
+// Web workspace links or protocol/dist. Bundle the dependency-free source.
+import { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed } from "../../packages/protocol/src/hub-transport.ts";
 export { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed };
 export const HUB_SERVICE_BINDING_NAME = "XMATRIX_HUB";
 export const HUB_TRANSPORT_HEADER = "x-xmatrix-hub-transport";

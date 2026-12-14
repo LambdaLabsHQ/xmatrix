@@ -1,3 +1,4 @@
+import { createWebWorker } from "../worker-runtime.mjs";
 import { handleAvatarProxyRoute, handleMeAvatarRoute } from "./api/avatar.mjs";
 import { handleClientCompatibilityRoute } from "./api/client-compatibility.mjs";
 import { handleClientDefectsRoute } from "./api/client-defects.mjs";
@@ -91,4 +92,16 @@ export async function handleWorkerApiRequest(request, url, env = {}, ctx = {}, o
   }
 
   return Response.json({ error: "Not found" }, { status: 404 });
+}
+
+/**
+ * Creates a full native Cloudflare Worker with all 28 `/api/*` handlers mounted
+ * ahead of `fallbackHandler` (used by the prebundled native Worker build).
+ */
+export function createNativeWebWorker({ fallbackHandler, applyHeaders = true } = {}) {
+  return createWebWorker({
+    fallbackHandler,
+    apiHandler: handleWorkerApiRequest,
+    applyHeaders,
+  });
 }
