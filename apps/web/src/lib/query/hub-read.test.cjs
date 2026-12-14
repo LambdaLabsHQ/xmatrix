@@ -229,3 +229,116 @@ test("a stale bearer can renew via cookies without an extra failed edge hop or a
   assert.deepEqual(requests.map((r) => r.url), [url, "/_hub/api/channels/page?spaceId=s", url]);
   assert.deepEqual(events, ["xmatrix:auth-token-rejected", "xmatrix:auth-token-rejected"]);
 });
+
+function jwtToken(claims) {
+  return `hdr.${Buffer.from(JSON.stringify(claims), "utf8").toString("base64url")}.sig`;
+}
+
+test("stale JWT closures upgrade in 0 ms and concurrent expired requests share one renewal without hitting OpenNext", async (t) => {
+  freshWindow();
+  const { registerLiveSessionTokenBridge } = require("../auth-events.ts");
+  const { xmatrixApiRequest } = require("./api-client.ts");
+  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiredU1 = jwtToken({ sub: "u1", exp: nowSec - 120 });
+  const freshU1 = jwtToken({ sub: "u1", exp: nowSec + 3600 });
+  const freshU1Rotated = jwtToken({ sub: "u1", exp: nowSec + 7200 });
+  const expiredU2 = jwtToken({ sub: "u2", exp: nowSec - 120 });
+  const url = "/api/xmatrix/channels/page?spaceId=s&view=intake";
+
+  let liveToken = freshU1;
+  const renewCalls = [];
+  let renewImpl = async (rejected, opts) => {
+    renewCalls.push({ rejected, ...opts });
+    return null;
+  };
+  const unregister = registerLiveSessionTokenBridge({
+    getToken: () => liveToken,
+    renewToken: (rejected, opts) => renewImpl(rejected, opts),
+  });
+  t.after(unregister);
+
+  const requests = serve(t, (reqUrl, init) => {
+    const auth = new Headers(init.headers).get("authorization");
+    if (reqUrl.startsWith("/_hub/") && auth === `Bearer ${freshU1}`) {
+      return Response.json({ ok: "edge-fresh1" }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } });
+    }
+    if (reqUrl.startsWith("/_hub/") && auth === `Bearer ${freshU1Rotated}`) {
+      return Response.json({ ok: "edge-rotated" }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } });
+    }
+    if (reqUrl.startsWith("/_hub/")) {
+      return new Response("{}", { status: 401, headers: { "x-xmatrix-edge-hub-proxy": "1" } });
+    }
+    return Response.json({ ok: "web-fallback" });
+  });
+
+  // 1. Stale closure carrying expiredU1 upgrades immediately to live freshU1 and hits /_hub directly.
+  assert.deepEqual(await xmatrixApiRequest({ url, token: expiredU1 }), { ok: "edge-fresh1" });
+  assert.deepEqual(requests.map((r) => r.url), ["/_hub/api/channels/page?spaceId=s&view=intake"]);
+  assert.equal(requests[0].headers.get("authorization"), `Bearer ${freshU1}`);
+  assert.equal(renewCalls.length, 0);
+
+  // 2. Account isolation: expiredU2 (different sub) is NEVER swapped to u1's token.
+  requests.length = 0;
+  assert.deepEqual(await xmatrixApiRequest({ url, token: expiredU2 }), { ok: "web-fallback" });
+  assert.deepEqual(requests.map((r) => r.url), [url]);
+  assert.equal(requests[0].headers.get("authorization"), `Bearer ${expiredU2}`);
+
+  // 3. Waking tab: liveToken is also expired; 4 concurrent requests share one non-forced renewal and stay on /_hub.
+  liveToken = expiredU1;
+  requests.length = 0;
+  renewCalls.length = 0;
+  let shared = null;
+  renewImpl = (rejected, opts) => {
+    if (!shared) {
+      renewCalls.push({ rejected, ...opts });
+      shared = Promise.resolve().then(() => {
+        liveToken = freshU1;
+        return freshU1;
+      }).finally(() => { shared = null; });
+    }
+    return shared;
+  };
+  const waking = await Promise.all([
+    xmatrixApiRequest({ url, token: expiredU1 }),
+    xmatrixApiRequest({ url, token: expiredU1 }),
+    xmatrixApiRequest({ url, token: expiredU1 }),
+    xmatrixApiRequest({ url, token: expiredU1 }),
+  ]);
+  assert.deepEqual(waking, Array(4).fill({ ok: "edge-fresh1" }));
+  assert.equal(renewCalls.length, 1);
+  assert.equal(renewCalls[0].forceRefresh, false);
+  assert.equal(requests.every((r) => r.url.startsWith("/_hub/")), true, "zero OpenNext fallbacks after shared renewal");
+
+  // 4. Active 401 on an unexpired token triggers forced renewal once, retries /_hub once, and succeeds without OpenNext.
+  const unexpiredRevoked = jwtToken({ sub: "u1", exp: nowSec + 1800 });
+  liveToken = unexpiredRevoked;
+  requests.length = 0;
+  renewCalls.length = 0;
+  renewImpl = async (rejected, opts) => {
+    renewCalls.push({ rejected, ...opts });
+    liveToken = freshU1Rotated;
+    return freshU1Rotated;
+  };
+  assert.deepEqual(await xmatrixApiRequest({ url, token: unexpiredRevoked }), { ok: "edge-rotated" });
+  assert.equal(renewCalls.length, 1);
+  assert.equal(renewCalls[0].forceRefresh, true);
+  assert.deepEqual(requests.map((r) => r.url), [
+    "/_hub/api/channels/page?spaceId=s&view=intake",
+    "/_hub/api/channels/page?spaceId=s&view=intake",
+  ]);
+  assert.equal(requests[1].headers.get("authorization"), `Bearer ${freshU1Rotated}`);
+
+  // 5. Caller AbortSignal aborts cleanly while awaiting renewal without falling back to Web.
+  liveToken = expiredU1;
+  requests.length = 0;
+  const controller = new AbortController();
+  renewImpl = () => new Promise(() => {});
+  const abortedReq = xmatrixApiRequest({ url, token: expiredU1, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(abortedReq, (err) => err.name === "AbortError");
+  assert.equal(requests.length, 0);
+});
