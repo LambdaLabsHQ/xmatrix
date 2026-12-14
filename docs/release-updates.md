@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — native Web deployment
+
+The workspace now loads as a Vite React application. The public site and guides are generated in six languages with Astro. A single Cloudflare Worker serves API requests, checks sharing access with the Hub and renders public previews and release notes. Existing links and desktop and mobile launch paths remain supported. Android packages offline assets from the same build.
+
 ## Unreleased: single document layout contract, shared static DOM decorators, and 4-way Z3 typography parity
 
 Consolidates Flow block spacing, tail trigger, and editor placeholder styling into one author- and focus-agnostic contract (`document-layout-contract.ts`), removing the retired `MESSAGE_ROW_HEADED_CLASS_NAME` / `MESSAGE_ROW_CONTINUATION_CLASS_NAME` split and `message.continuation` padding branches; extracts shared static DOM decorators (`static-document-decorators.ts`) used verbatim by both Memory Pages (`page-document-render.ts`) and Flow Resting blocks (`resting-live-block-surface.tsx`); fixes `.page-document` vs `.app-document-prose` drift on `blockquote`, `h3`–`h6`, and `a` with zero added CSS rules; and extends `channel-edit-layout-parity.test.cjs` with real-source Z3 proofs covering inter-block 8px pitch conservation, trigger-to-editor zero-jump, 4-way Memory/Flow typography parity, and zero production layout bypasses. Web only. To roll back, revert the change and ship a CI-validated Web beta.

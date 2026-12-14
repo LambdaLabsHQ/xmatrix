@@ -114,16 +114,16 @@ test("Cache.put NetworkError never breaks static chunk delivery or shell navigat
     putError,
     fetchImpl: async (req) => {
       const url = typeof req === "string" ? req : req.url;
-      if (url.includes("/_next/static/")) {
+      if (url.includes("/assets/") || url.includes("/static/mermaid/") || url.includes("/_astro/")) {
         return worker.response("export const chunk = 1;", { contentType: "application/javascript" });
       }
       return worker.response("<html>shell</html>");
     },
   });
 
-  const staticRes = await worker.fetchStatic("/_next/static/chunks/app-12345678.js");
+  const staticRes = await worker.fetchStatic("/assets/app-b6G8_k1-.js");
   assert.equal(staticRes.body, "export const chunk = 1;");
-  const mermaidRes = await worker.fetchStatic("/_next/static/mermaid/12.4.1/mermaid.esm.min.mjs");
+  const mermaidRes = await worker.fetchStatic("/static/mermaid/12.4.1/mermaid.esm.min.mjs");
   assert.equal(mermaidRes.body, "export const chunk = 1;");
   assert.equal(await worker.navigate("reload"), "<html>shell</html>");
   assert.equal(worker.putCalls.length, 3);
@@ -137,8 +137,8 @@ test("deduplicates concurrent static chunk fetches and skips non-200 Cache.put",
     fetchImpl: () => new Promise((resolve) => { resolveFetch = resolve; markStarted(); }),
   });
 
-  const p1 = worker.fetchStatic("/_next/static/chunks/main-abcdef12.js");
-  const p2 = worker.fetchStatic("/_next/static/chunks/main-abcdef12.js");
+  const p1 = worker.fetchStatic("/_astro/main.xY7_9mCa.js");
+  const p2 = worker.fetchStatic("/_astro/main.xY7_9mCa.js");
   await started;
   resolveFetch(worker.response("chunk-body", { contentType: "application/javascript" }));
   const [r1, r2] = await Promise.all([p1, p2]);
@@ -150,7 +150,7 @@ test("deduplicates concurrent static chunk fetches and skips non-200 Cache.put",
   const partialWorker = loadWorker({
     fetchImpl: async () => partialWorker.response("partial", { status: 206, contentType: "application/javascript" }),
   });
-  const partialRes = await partialWorker.fetchStatic("/_next/static/chunks/part-abcdef12.js");
+  const partialRes = await partialWorker.fetchStatic("/assets/part-abcdef12.js");
   assert.equal(partialRes.status, 206);
   assert.equal(partialWorker.putCalls.length, 0);
 });
@@ -164,7 +164,7 @@ test("retries a transient static chunk failure once and relays throttled SW_ERRO
       return recovering.response("recovered", { contentType: "application/javascript" });
     },
   });
-  const ok = await recovering.fetchStatic("/_next/static/chunks/retry-1234abcd.js");
+  const ok = await recovering.fetchStatic("/assets/retry-1234abcd.js");
   assert.equal(attempts, 2);
   assert.equal(ok.body, "recovered");
   assert.equal(recovering.clientMessages.length, 0);
@@ -172,20 +172,20 @@ test("retries a transient static chunk failure once and relays throttled SW_ERRO
   const failing = loadWorker({
     fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
   });
-  const errRes = await failing.fetchStatic("/_next/static/chunks/broken-1234abcd.js");
+  const errRes = await failing.fetchStatic("/assets/broken-1234abcd.js");
   assert.equal(errRes.type, "error");
   assert.equal(failing.fetched.length, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(failing.clientMessages)), [
-    { type: "SW_ERROR", kind: "static_asset_fetch_failed", path: "/_next/static/chunks/broken-1234abcd.js" },
+    { type: "SW_ERROR", kind: "static_asset_fetch_failed", path: "/assets/broken-1234abcd.js" },
   ]);
 
   // Same path within cooldown is throttled; aborted client request skips retry and reporting.
-  await failing.fetchStatic("/_next/static/chunks/broken-1234abcd.js");
+  await failing.fetchStatic("/assets/broken-1234abcd.js");
   assert.equal(failing.clientMessages.length, 1);
 
   const ac = new AbortController();
   ac.abort();
-  const aborted = await failing.fetchStatic("/_next/static/chunks/aborted-1234abcd.js", { signal: ac.signal });
+  const aborted = await failing.fetchStatic("/assets/aborted-1234abcd.js", { signal: ac.signal });
   assert.equal(aborted.type, "error");
   assert.equal(failing.clientMessages.length, 1);
 });

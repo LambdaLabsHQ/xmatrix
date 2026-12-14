@@ -1,5 +1,5 @@
 /**
- * Zero-OpenNext Cloudflare Edge fast-paths for `apps/web/worker.mjs`:
+ * Native Cloudflare Edge fast-paths for `apps/web/worker.mjs`:
  *
  * 1. Same-origin Hub API passthrough (`/_hub/api/*`):
  *    Eliminates 100% of cross-origin CORS `OPTIONS` preflight round trips (especially
@@ -246,10 +246,10 @@ function serializeEdgeCompatibilityCookie(identity, clear) {
 }
 
 /**
- * Zero-OpenNext edge fast path for `POST /api/client-compatibility` and
+ * Native edge fast path for `POST /api/client-compatibility` and
  * `POST /api/xmatrix/client-compatibility`. Always calls Hub's authoritative
  * compatibility endpoint (never bypasses checks); malformed/non-app payloads
- * fall through untouched to OpenNext for canonical `@xmatrix/protocol` 426 output.
+ * fall through untouched to the page handler for canonical `@xmatrix/protocol` 426 output.
  */
 export async function tryServeEdgeClientCompatibility(request, url, env, fetchImpl = fetch) {
   if (request.method.toUpperCase() !== "POST" || !CLIENT_COMPATIBILITY_PATHS.has(url.pathname)) {
@@ -327,7 +327,7 @@ export async function tryServeEdgeClientCompatibility(request, url, env, fetchIm
 
 /**
  * Streams an allowlisted Bearer-authenticated `/_hub/api/*` request straight to the
- * Hub without entering OpenNext or sending Cookies.
+ * Hub without entering the page handler or sending Cookies.
  */
 export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetch) {
   if (!url.pathname.startsWith(`${EDGE_HUB_PROXY_PREFIX}/api/`)) return null;
@@ -454,7 +454,7 @@ function normalizeAuthProvider(value) {
 /**
  * Answers `GET /api/xmatrix/native-session` directly at the Cloudflare Edge PoP
  * when the client holds an unexpired access JWT and matching HttpOnly profile cookie.
- * Returns `null` to fall through to OpenNext when refresh or verification is needed.
+ * Returns `null` to fall through to the page handler when refresh or verification is needed.
  */
 export function tryServeFastNativeSession(request, url, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (request.method !== "GET" || url.pathname !== "/api/xmatrix/native-session") return null;

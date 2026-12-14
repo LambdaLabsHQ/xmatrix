@@ -7,6 +7,7 @@ import {
   fixtureJson,
   fixtureRequestBodies,
   openGeneralChannelWithHistory,
+  conversationOpened,
 } from "./workspace-fixtures";
 
 /* A channel reads as a document: nothing about a block appears on hover. The
@@ -39,6 +40,10 @@ async function open(page: Parameters<typeof openGeneralChannelWithHistory>[0], f
     lastMessageSequence: messages.length,
     updatedAt: E2E_NOW,
   }, messages);
+  // Measure and select on the virtualized rows that receive the interaction.
+  // The first paint is a separate, temporary copy of the same text.
+  await expect(page.locator('[data-message-body="m-2"]')).toBeVisible();
+  await conversationOpened(page);
   return {
     first: page.locator(".app-message-timeline .app-message-row").filter({ hasText: "Starting on the page tree." }),
     continuation: page.locator(".app-message-timeline .app-message-row").filter({ hasText: "Progress: the menu is gone" }),

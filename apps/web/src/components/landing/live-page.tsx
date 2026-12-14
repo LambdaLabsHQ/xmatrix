@@ -1,6 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import dynamic from "@/web/dynamic";
 import { Phone } from "@/components/landing/app-window";
 import { StageCaption } from "@/components/landing/section-intro";
 import { StoreBadges } from "@/components/landing/store-badges";

@@ -4,7 +4,7 @@ import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-events";
 import { withCurrentSignupSource } from "@/lib/signup-source";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/web/navigation";
 import { HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
 import {
   loadBetterAuthSession,

@@ -2,7 +2,7 @@ import {
   configuredHubConnectSources,
   configuredHubImageSources,
   configuredHubOrigin,
-} from "../next-config-environment.mjs";
+} from "../web-environment.mjs";
 
 const CONNECT_NO_STORE_PATHS = new Set([
   "/connect/sentry",
@@ -30,7 +30,7 @@ function readEnvValue(env, keys) {
 }
 
 /**
- * Builds the merged environment view expected by `next-config-environment.mjs`
+ * Builds the merged environment view expected by `web-environment.mjs`
  * from Cloudflare Worker `env` + `process.env` (supporting both native `XMATRIX_*`
  * and transitional `NEXT_PUBLIC_*` variable names).
  */
@@ -59,7 +59,7 @@ export function isBetaWebEnvironment(env) {
 }
 
 /**
- * Computes the canonical site-wide Content-Security-Policy string matching `next.config.ts`.
+ * Computes the canonical site-wide Content-Security-Policy string for Web documents.
  */
 export function buildContentSecurityPolicy(env = {}, options = {}) {
   const development = options.development ?? (readEnvValue(env, ["NODE_ENV"]) === "development");
@@ -100,7 +100,7 @@ export function buildContentSecurityPolicy(env = {}, options = {}) {
 }
 
 /**
- * Applies all canonical security headers (previously defined in `next.config.ts`)
+ * Applies all canonical security headers
  * onto a Worker response. Preserves stricter upstream CSP/X-Robots-Tag when already set,
  * and always enforces path-specific overrides on `/connect/*` and product-media routes.
  */

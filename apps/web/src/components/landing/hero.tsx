@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import Image from "next/image";
+import Image from "@/web/image";
 import { preload } from "react-dom";
 import { HeroDownload } from "@/components/landing/hero-download";
 import { landingCopy, type Locale } from "@/lib/landing-copy";

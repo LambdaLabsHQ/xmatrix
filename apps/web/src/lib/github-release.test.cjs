@@ -3,15 +3,17 @@ const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
-  findDesktopReleaseAssetByAlias,
   fetchPublishedReleaseNotes,
-  getLatestReleaseManifest,
   hasCompleteDesktopMacReleaseAssets,
-  hasCompleteDesktopWindowsReleaseAssets,
-  parseReleaseAssetRange,
   releaseFromR2ChannelPointer,
   selectLatestPublishedGitHubReleaseByTagPrefix,
 } = require("./github-release.ts");
+
+const { buildReleaseManifest, hasCompleteDesktopWindowsReleaseAssets } = require("../../worker/api/releases.mjs");
+function getLatestReleaseManifest(release, origin, path, downloadOrigin) {
+  return buildReleaseManifest(release, origin, path, { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin });
+}
+const { findDesktopReleaseAssetByAlias, parseReleaseAssetRange } = require("../../release-download.mjs");
 
 test("update manifests identify the component release and exact publication provenance", () => {
   const manifest = getLatestReleaseManifest({

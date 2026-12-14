@@ -31,7 +31,7 @@ function decodeSegments(rawPath) {
  *
  * Returns `null` for non-`/api/*` requests so static assets and HTML/SSR
  * fallbacks proceed untouched. Every `/api/*` path is answered natively
- * without entering Next.js or OpenNext.
+ * without invoking the HTML handler.
  */
 export async function handleWorkerApiRequest(request, url, env = {}, ctx = {}, options = {}) {
   const { pathname } = url;

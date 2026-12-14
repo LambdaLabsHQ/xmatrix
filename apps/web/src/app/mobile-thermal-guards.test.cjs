@@ -172,7 +172,7 @@ test("zero-seesaw loading & mobile thermal guardrails: edge fast-paths, conditio
   const worker = fs.readFileSync(path.join(webSrc, "../worker.mjs"), "utf8");
   const workerRuntime = fs.readFileSync(path.join(webSrc, "../worker-runtime.mjs"), "utf8");
   assert.match(worker, /createWebWorker\(/u, "worker.mjs must delegate to createWebWorker");
-  assert.match(workerRuntime, /tryProxyEdgeHubRequest\(/u, "worker-runtime.mjs must run zero-OpenNext /_hub/api/* passthrough before fallbackHandler");
+  assert.match(workerRuntime, /tryProxyEdgeHubRequest\(/u, "worker-runtime.mjs must run direct /_hub/api/* passthrough before fallbackHandler");
   assert.match(workerRuntime, /tryServeFastNativeSession\(/u, "worker-runtime.mjs must answer unexpired native-session cookies at the edge with 0 Hub RTT");
 
   const warmup = read("components/dashboard/use-channel-history-warmup.ts");

@@ -23,7 +23,7 @@ import {
   pickSearchParams,
   proxyXMatrixRequest,
   withSearchParams,
-} from "@/lib/xmatrix-proxy";
+} from "@/extension-app/hub-proxy";
 
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Params = Record<string, string>;

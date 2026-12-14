@@ -18,7 +18,7 @@ function loadRoute(proxy) {
   return loadTs(path.join(__dirname, "[...path]", "route.ts"), {
     "@xmatrix/protocol": protocol,
     "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: proxy,
       pickSearchParams: handlersMod.pickSearchParams,
       withSearchParams: handlersMod.withSearchParams,
@@ -190,7 +190,7 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
   const calls = [];
   const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
     "@xmatrix/protocol": protocol,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: (input) => {
         calls.push(input);
         return new Response("{}", { status: 200 });

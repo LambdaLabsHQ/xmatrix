@@ -39,21 +39,20 @@
     },
     "apps/web": {
       "entry": [
-        "next.config.ts",
-        // next.config.ts names it by path as the loader for the guide's Markdown.
-        "markdown-source-loader.cjs",
-        // next.config.ts injects these by path via NormalModuleReplacementPlugin to keep Mermaid out of Webpack.
+        "vite.config.mjs",
+        "astro.config.mjs",
+        "site/pages/*.astro!",
+        "src/web/{main,reader-client,startup-frame,site}.tsx!",
         "mermaid-server-stub.mjs!",
         "mermaid-browser-loader.mjs!",
-        "open-next.config.ts",
         "worker.mjs!",
         "worker/*.test.mjs",
         "postcss.config.mjs",
-        "src/middleware.ts",
-        "src/app/**/*.{ts,tsx}",
+        "src/app/**/*.{ts,tsx}!",
+        "src/web/application.tsx!",
         "src/components/dashboard/agent-trace-stream.ts",
         // The app the Chrome extension packages: apps/chrome-extension/scripts/build-app.mjs
-        // bundles main.tsx, and resolves the Next modules the shell imports to the files beside it.
+        // bundles main.tsx and resolves proxy routes to its browser transport.
         // They are production code of the extension, so the production pass starts from them too.
         "src/extension-app/*.{ts,tsx}!",
         "src/extension-app/*.{cjs,css}",
@@ -67,7 +66,7 @@
         "scripts/*.mjs",
       ],
       // `xmatrix-extension:api-routes` is a module the extension's build writes (src/extension-app/build-modules.d.ts).
-      "ignoreDependencies": ["eslint", "eslint-config-next", "shadcn", "tailwindcss", "tw-animate-css", "xmatrix-extension"],
+      "ignoreDependencies": ["eslint", "shadcn", "tailwindcss", "tw-animate-css", "xmatrix-extension"],
     },
     // Internal libraries: every consumer lives in this repository, so an
     // export no workspace imports is dead even though package.json exports it.

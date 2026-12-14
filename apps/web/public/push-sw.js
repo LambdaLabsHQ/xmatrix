@@ -2,7 +2,7 @@
    - Push: shows what the Hub pushed when no xMatrix window is focused and opens
      that conversation on click.
    - App-shell cache: serves canonical `/app*` navigation HTML stale-while-revalidate
-     and content-addressed static assets (`/_next/static/`, hashed fonts/textures)
+     and content-addressed static assets (Vite, Astro and Mermaid, hashed fonts/textures)
      cache-first, so repeat opens paint immediately with 0 network RTT.
    - Security boundary: NEVER caches `/api/*`, auth/OAuth routes, or user data. */
 
@@ -87,12 +87,12 @@ function isAppShellPath(pathname) {
 function isImmutableStaticPath(pathname) {
   const filename = pathname.split("/").at(-1) || "";
   if (
-    /^\/_next\/static\/(?:chunks|css)\//.test(pathname) &&
-    /(?:^|[-.])[0-9a-f]{8,}\.(?:js|css)$/.test(filename)
+    /^\/(?:assets|_astro)\//.test(pathname) &&
+    /(?:^|[-.])[a-zA-Z0-9_-]{8,}\.(?:js|css)$/.test(filename)
   ) {
     return true;
   }
-  if (/^\/_next\/static\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/.test(pathname)) {
+  if (/^\/static\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/.test(pathname)) {
     return true;
   }
   return /^\/(?:fonts|textures)\/[^/]+\.[0-9a-f]{10}\.(?:woff2|webp)$/.test(pathname);

@@ -27,7 +27,7 @@ export function playwrightPortIsFree(port) {
  * Choosing the port is `leasePort` in ci-port-lease.mjs, which walks up from
  * the preferred port using this probe.
  *
- * A cancelled CI run can leave its `next start` holding the port: the next run
+ * A cancelled CI run can leave its the preview server holding the port: the next run
  * then fails with "is already used" before Playwright ever runs the webServer
  * command, and the failure looks like a product regression. Stepping aside also
  * lets two runners on one host test at the same time. Reusing a leftover
@@ -35,7 +35,7 @@ export function playwrightPortIsFree(port) {
  *
  * An ephemeral fallback used to cover the "preferred port is taken" case, but
  * an OS-assigned port is only free at the instant it is handed out; it is
- * closed again before `next start` binds, so it could still collide with a
+ * closed again before the preview server binds, so it could still collide with a
  * neighbouring worktree. The lease decides ownership instead, and this probe is
  * left to answer the one question it can: is anything listening right now.
  */

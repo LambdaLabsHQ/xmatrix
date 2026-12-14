@@ -265,51 +265,24 @@ prefetch and interactive reads overtaking queued speculation.
 
 ## Prerendered app page
 
-`/app` (rewritten to `/workspace` by `middleware.ts`) is prerendered (○ in
-`next build`): no server component on the route reads cookies, headers or
-search params, the gate and shell are client components, and the signed-out
-redirect runs in the browser, so the page carries no per-request data. OpenNext
-reads it from a read-only cache in the Worker's static assets
-(`open-next.config.ts`: static-assets incremental cache with cache
-interception), keyed by build id under `cdn-cgi/_next_cache/` and copied there
-by `apps/web/scripts/populate-static-page-cache.mjs`, which fails the build if
-`/workspace` was not prerendered. Interception answers the HTML and its RSC
-payload before any route module loads; middleware, next.config headers and the
-rewrite still apply. The copies are uploaded in the same `wrangler deploy` as
-the chunks they name. `worker.mjs` replaces OpenNext's
-`s-maxage=31536000` on every prerendered response with
-`public, max-age=0, must-revalidate`, so no shared or browser cache keeps a page
-past a deploy; the Cloudflare zone does not cache Worker responses, so the year
-bought nothing and only risked a proxy serving removed chunks. The Hub preconnect
-hint stays as `<link rel="preconnect">` at the top of `<head>`; the prerendered
-response no longer repeats it as a `Link` header. Every other shell address
-(`/app/<space>`, `/app/<space>/<view>`, `/app/<space>/channels/<id>`;
-`apps/web/src/lib/app-shell-route.ts`) is rewritten to the same `/workspace`
-page: the shell reads its Space, view and channel from `location`, so the
-bytes are identical. A reload, a notification link or a desktop window restored
-on a channel therefore no longer waits for a cold isolate to render the
-startup frame; before, a reload kept the old page on screen for that whole
-render (0.1–0.9 s p50–p90 from US-East on 2026-11-04, `/app` 0.07–0.16 s). Only
-the legacy redirect addresses (`direct`, `roles`, `analytics`,
-`/app/<space>/<channel>`) still run route code.
-
-Local `wrangler dev` of the production OpenNext build, fresh Worker per sample,
-first-request TTFB: `/app` 1.37–1.76 s before, 0.15–0.28 s after (warm 0.02–0.06
-s). The isolate's own start is not removed: on the deployed beta a cold Worker
-answering a static file measured 0.5–0.7 s, which remains the floor for a cold
-`/app`. Serving the HTML without the Worker (assets-first routing) is not used:
-it matches paths only, so the router's RSC requests for `/app` would receive the
-HTML and fall back to full page loads.
+The build renders the anonymous startup frame once, with no request state.
+The native Worker uses the same HTML for `/workspace` and all canonical
+`/app` addresses. The Vite manifest supplies the entry, module preload links
+and stylesheets. The document sets the native platform before the first paint
+and hides the duplicate iOS dock even while CSS is in flight. Runtime build
+identity comes from the Worker bindings. The Worker caches only complete
+shell responses without cookies, scoped to the origin. It revalidates the
+ETag on navigation. The SPA reads the selected Space, Flow and view from
+the browser location. Legacy addresses redirect before an app mounts.
 
 ## Native repeat-start asset caching
 
-The Web Worker applies `public, max-age=31536000, immutable` only to successful
-200/304 responses for hash-named JS/CSS under `/_next/static/chunks` and
-`/_next/static/css`. The policy is applied where the ASSETS response is returned;
-Next.js headers do not govern that branch. HTML, APIs, unhashed files, redirects,
-and error responses retain their prior behavior. A new Web build uses new asset
-URLs, so native shells keep loading live Web updates. This does not change asset
-retention, offline fallback, native signing, or the release workflow.
+The Worker serves versioned Mermaid modules, hashed Vite and Astro assets,
+and fingerprinted fonts and textures with one year of immutable caching
+on successful 200 and 304 responses. HTML uses revalidation or private
+no-store. Public readers check visibility with the Hub before serving cached
+HTML. Android packages the startup HTML and matching assets from the same
+build, leaving the dynamic API and reader routes on the network.
 
 ## Electron browser storage
 

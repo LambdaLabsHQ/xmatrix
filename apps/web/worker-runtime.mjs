@@ -80,23 +80,15 @@ export async function withRuntimeReleaseMeta(response, env, method) {
 
 export function isImmutableStaticAssetPath(pathname) {
   const filename = pathname.split("/").at(-1) || "";
-  // Legacy Next.js hashed chunks & CSS
   if (
-    /^\/_next\/static\/(?:chunks|css)\//u.test(pathname) &&
-    /(?:^|[-.])[0-9a-f]{8,}\.(?:js|css)$/u.test(filename)
-  ) {
-    return true;
-  }
-  // Legacy Next.js and native Vite/Astro versioned Mermaid bundles
-  if (
-    /^\/(?:_next\/static|static)\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/u.test(pathname)
+    /^\/static\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/u.test(pathname)
   ) {
     return true;
   }
   // Native Vite (`/assets/`) and Astro (`/_astro/`) content-hashed bundles
   if (
     /^\/(?:assets|_astro)\//u.test(pathname) &&
-    /(?:^|[-.])[0-9A-Za-z_-]{8,}\.(?:js|mjs|css|woff2|webp|avif|png|svg)$/u.test(filename)
+    /[-.][0-9A-Za-z_-]{8,}\.(?:js|mjs|css|woff2|webp|avif|png|svg)$/u.test(filename)
   ) {
     return true;
   }
@@ -265,7 +257,7 @@ export function createWebWorker({
                 response.headers.set("cache-control", "public, max-age=86400, stale-while-revalidate=604800");
                 return finalize(response);
               }
-              return finalize(asset);
+              return finalize(await withRuntimeReleaseMeta(asset, env, request.method));
             }
             await asset.body?.cancel();
           }
@@ -288,7 +280,7 @@ export function createWebWorker({
             isShellNav &&
             request.method === "GET" &&
             response.status === 200 &&
-            response.headers.get("x-nextjs-prerender") === "1" &&
+            response.headers.get("x-xmatrix-shell") === "1" &&
             (response.headers.get("content-type") || "").includes("text/html") &&
             !response.headers.has("set-cookie")
           ) {

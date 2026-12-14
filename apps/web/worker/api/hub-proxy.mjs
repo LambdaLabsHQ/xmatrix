@@ -142,7 +142,7 @@ function authorizationJwtPayload(authorization) {
   return match?.[1] ? decodeUnverifiedJwtClaims(match[1]) : null;
 }
 
-function requestAuthorizationNeedsRefresh(
+export function requestAuthorizationNeedsRefresh(
   authorization,
   nowSeconds = Math.floor(Date.now() / 1000),
   refreshMarginSeconds = 5 * 60,
@@ -157,7 +157,7 @@ function authorizationSubjectsMatch(left, right) {
   return typeof leftSubject === "string" && leftSubject.length > 0 && leftSubject === rightSubject;
 }
 
-function resolveProxyAuthorization({ requestAuthorization, cookieAuthorization }) {
+export function resolveProxyAuthorization({ requestAuthorization, cookieAuthorization }) {
   const explicit = requestAuthorization?.trim();
   const fromCookie = cookieAuthorization?.trim();
   if (explicit) {

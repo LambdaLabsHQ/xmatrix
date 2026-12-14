@@ -4,9 +4,9 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { renderSVG } from "uqr";
-import { useRouter, useSearchParams } from "next/navigation";
-import Link from "next/link";
-import Image from "next/image";
+import { useRouter, useSearchParams } from "@/web/navigation";
+import Link from "@/web/link";
+import Image from "@/web/image";
 import {
   ArrowRight,
   Loader2,
@@ -342,7 +342,6 @@ function LoginContent() {
     }
 
     startDesktopDeviceLoginPolling(pending);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- resumes a pending login when its inputs change, not per render
   }, [authLoading, cliMode, desktopBridge, nextPath, user]);
 
   function startDesktopDeviceLoginPolling(pendingLogin: PendingDesktopDeviceLogin) {

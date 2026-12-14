@@ -46,7 +46,7 @@ const pureContractFiles = Object.freeze([
   "scripts/macos-signing-keychain.test.mjs",
   "scripts/mcp-edge-policy.test.mjs",
   "scripts/new-branch.test.mjs",
-  "scripts/next-build-cache.test.mjs",
+  "scripts/web-build-cache.test.mjs",
   "scripts/on-demand-release-authorization.test.mjs",
   "scripts/playwright-linux-deps.test.mjs",
   "scripts/playwright-runtime-policy.test.mjs",

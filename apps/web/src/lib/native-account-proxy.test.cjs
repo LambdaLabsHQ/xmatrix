@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { nativeAccountCall } = require("./native-account-proxy.ts");
+const { nativeAccountCall } = require("../../worker/api/native-auth.mjs");
 
 test("an app page's session reaches only its own account calls, nothing else on the Hub's auth surface", () => {
   for (const allowed of [["get-session"], ["two-factor", "verify-totp"], ["list-accounts"], ["link-social"],
@@ -17,14 +17,15 @@ test("an app page's session reaches only its own account calls, nothing else on 
   }
 });
 
-// Exercise the actual Next route with its request cookie store. The upstream
-// responses are fixtures; credential filtering and cookie adoption are production.
-globalThis.AsyncLocalStorage = require("node:async_hooks").AsyncLocalStorage;
-const { workAsyncStorage } = require("next/dist/server/app-render/work-async-storage.external");
-const { workUnitAsyncStorage } = require("next/dist/server/app-render/work-unit-async-storage.external");
-const { RequestCookies } = require("next/dist/compiled/@edge-runtime/cookies");
-const accountRoute = require("../app/api/xmatrix/native-auth/[...path]/route.ts");
-const { NATIVE_REFRESH_COOKIE, NATIVE_ACCESS_COOKIE } = require("./native-session.ts");
+// Test the Worker's HTTP responses. Only the upstream transport is a fixture.
+const { createWebWorker } = require("../../worker-runtime.mjs");
+const { fetch: GET } = createWebWorker();
+function refreshCookie(response) {
+  const header = response.headers.getSetCookie().find(item => item.startsWith(NATIVE_REFRESH_COOKIE + "="));
+  assert.ok(header);
+  return header;
+}
+const { NATIVE_REFRESH_COOKIE, NATIVE_ACCESS_COOKIE } = require("../../worker/api/native-session-core.mjs");
 
 const APP = "https://app.native.test";
 const SESSION_TOKEN = "fixture-long-lived-session";
@@ -37,8 +38,7 @@ async function accountCall(t, path, upstream, { method = "GET", origin = APP, co
     return upstream;
   });
   const request = new Request(`${APP}/api/xmatrix/native-auth/${path}`, { method, headers });
-  return workAsyncStorage.run({ route: "/api/xmatrix/native-auth/[...path]" }, () => workUnitAsyncStorage.run({ type: "request", phase: "render", cookies: new RequestCookies(headers) },
-    () => accountRoute[method](request, { params: Promise.resolve({ path: path.split("/") }) })));
+  return GET(request);
 }
 
 test("native account reads expose account facts without exposing the session credential", async (t) => {
@@ -67,15 +67,14 @@ test("native two-factor confirmation keeps its replacement session in cookies on
   assert.equal(payload.token, undefined);
   const cookies = response.headers.getSetCookie().join("; ");
   assert.doesNotMatch(cookies, /better-auth.session_token/);
-  assert.equal(response.cookies.get(NATIVE_REFRESH_COOKIE).value, replacement);
-  assert.equal(response.cookies.get(NATIVE_REFRESH_COOKIE).httpOnly, true);
-  assert.equal(response.cookies.get(NATIVE_REFRESH_COOKIE).secure, true);
+  assert.equal(refreshCookie(response).split(";")[0], `${NATIVE_REFRESH_COOKIE}=${replacement}`);
+  assert.match(refreshCookie(response), /; httpOnly(?:;|$)/iu);
+  assert.match(refreshCookie(response), /; secure(?:;|$)/iu);
   assert.match(cookies, new RegExp(`${NATIVE_ACCESS_COOKIE}=;`), "the old access token is refreshed next load");
   assert.equal(response.headers.get("set-auth-token"), null);
 });
 
 test("a native replacement session refreshes on the next load without returning its credential", async (t) => {
-  const { GET } = require("../app/api/xmatrix/native-session/route.ts");
   t.mock.method(globalThis, "fetch", async (_target, init) => {
     assert.equal(JSON.parse(init.body).refreshToken, SESSION_TOKEN);
     return Response.json({ token: "new-access", refreshToken: SESSION_TOKEN, user: { id: "user-id" },
@@ -87,11 +86,10 @@ test("a native replacement session refreshes on the next load without returning 
   const payload = await response.json();
   assert.equal(payload.session.token, "new-access");
   assert.equal(payload.session.refreshToken, undefined);
-  assert.equal(response.cookies.get(NATIVE_REFRESH_COOKIE).value, SESSION_TOKEN);
+  assert.equal(refreshCookie(response).split(";")[0], `${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}`);
 });
 
 test("native-session skips the doomed /api/auth/me round trip when the cached access JWT is expired", async (t) => {
-  const { GET } = require("../app/api/xmatrix/native-session/route.ts");
   const expiredPayload = Buffer.from(JSON.stringify({ sub: "user-id", exp: Math.floor(Date.now() / 1000) - 60 })).toString("base64url");
   const expiredJwt = `eyJhbGciOiJIUzI1NiJ9.${expiredPayload}.sig`;
   const urls = [];
@@ -111,7 +109,6 @@ test("native-session skips the doomed /api/auth/me round trip when the cached ac
 });
 
 test("native-session returns 503 without clearing cookies when Hub verification or refresh is transiently unavailable (XMATRIX-WEB-1C)", async (t) => {
-  const { GET } = require("../app/api/xmatrix/native-session/route.ts");
   t.mock.method(console, "warn", () => {});
   const freshPayload = Buffer.from(JSON.stringify({ sub: "user-id", exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
   const freshJwt = `eyJhbGciOiJIUzI1NiJ9.${freshPayload}.sig`;
@@ -172,7 +169,7 @@ test("foreign writes, wrong methods and unlisted calls never forward the native 
     ["sign-out", "GET", APP, 404], ["two-factor/new-provider-endpoint", "POST", APP, 404],
     ["token", "GET", APP, 404], ["constructor", "GET", APP, 404],
   ]) {
-    const response = await accountRoute[method](new Request(`${APP}/api/xmatrix/native-auth/${path}`,
+    const response = await GET(new Request(`${APP}/api/xmatrix/native-auth/${path}`,
       { method, headers: origin ? { origin } : {} }), { params: Promise.resolve({ path: path.split("/") }) });
     assert.equal(response.status, status, path);
   }

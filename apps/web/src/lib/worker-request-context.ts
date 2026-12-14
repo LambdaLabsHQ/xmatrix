@@ -1,8 +1,7 @@
 /**
  * Typed bridge to the native Cloudflare Worker request context (`apps/web/worker/request-context.mjs`).
  *
- * Available to Worker API handlers, Astro/Vite dynamic pages, and shared server helpers
- * without importing `@opennextjs/cloudflare` or `next/headers`.
+ * Available to Worker API handlers, Astro/Vite dynamic pages, and shared server helpers.
  */
 import {
   applyQueuedWorkerSetCookies as applyQueuedWorkerSetCookiesImpl,

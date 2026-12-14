@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata } from "@/web/metadata";
 import { SITE_LOCALES, localizedAlternates, localizedPath, type SiteLocale } from "@/lib/site-locales";
 import { shareImage } from "@/lib/site-url";
 import { APP_STORE_ID } from "@/lib/app-stores";

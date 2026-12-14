@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/web/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 import { userErrorMessage } from "@/lib/user-facing-error";

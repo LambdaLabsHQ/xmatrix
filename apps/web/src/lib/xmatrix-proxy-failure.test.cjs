@@ -1,7 +1,5 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { classifyProxyFailure, ProxySessionRefreshError } = require("./xmatrix-proxy-failure.ts");
@@ -49,15 +47,6 @@ test("only a genuine transport failure keeps the unavailable-Hub wording", () =>
   assert.equal(failure.error, "xMatrix hub is unavailable right now.");
 });
 
-test("every proxy catch classifies instead of hard-coding one message", () => {
-  for (const relativePath of ["xmatrix-proxy.ts", "relay-v2/message-attachment-upload-proxy.ts"]) {
-    const source = readFileSync(join(__dirname, relativePath), "utf8");
-    assert.match(source, /classifyProxyFailure\(\{ cause, timedOut: controller\.signal\.aborted \}\)/, relativePath);
-    assert.match(source, /logProxyFailure\(/, relativePath);
-    assert.doesNotMatch(source, /"xMatrix hub is unavailable right now\."/, relativePath);
-  }
-});
-
 test("only a dropped Hub connection is retryable", () => {
   assert.equal(classifyProxyFailure({ cause: new TypeError("fetch failed"), timedOut: false }).retryable, true);
   const abort = new Error("aborted");
@@ -69,19 +58,36 @@ test("only a dropped Hub connection is retryable", () => {
   }).retryable, false);
 });
 
-test("xmatrix-proxy propagates caller abort signal into auth refresh, Hub fetch, and stream cancel", () => {
-  const proxySource = readFileSync(join(__dirname, "xmatrix-proxy.ts"), "utf8");
-  const nativeSessionSource = readFileSync(join(__dirname, "native-session.ts"), "utf8");
-  assert.match(proxySource, /AbortSignal\.any\(\[controller\.signal, input\.signal\]\)/);
-  assert.match(proxySource, /getProxyAuthorization\(input\.authorization, fetchSignal\)/);
-  assert.match(proxySource, /if \(input\.signal\?\.aborted && !controller\.signal\.aborted\)/);
-  assert.match(proxySource, /response\.body\?\.cancel\(\)/);
-  assert.match(nativeSessionSource, /postRefreshToken\(HUB_ROUTES\.refresh, refreshToken, signal\)/);
+const { proxyXMatrixRequest } = require("../../worker/api/hub-proxy.mjs");
+const input = { route: "/api/auth/me", method: "GET", skipAuthorization: true };
+
+test("a dropped connection is classified by the Worker proxy", async () => {
+  const response = await proxyXMatrixRequest(input, { fetch: async () => { throw new TypeError("fetch failed"); } });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /unavailable/);
 });
 
-test("xmatrix-proxy passes null body for null-body HTTP statuses (204/205/304)", () => {
-  const proxySource = readFileSync(join(__dirname, "xmatrix-proxy.ts"), "utf8");
-  assert.match(proxySource, /response\.status === 204 \|\| response\.status === 205 \|\| response\.status === 304/);
-  assert.match(proxySource, /const body = isNullBodyStatus\s*\?\s*null/m);
-  assert.match(proxySource, /if \(isNullBodyStatus\) continue;/);
+test("the Worker propagates caller abort to the Hub and cancels the late response stream", async () => {
+  const controller = new AbortController();
+  let cancelled = false;
+  const response = await proxyXMatrixRequest({ ...input, signal: controller.signal }, {
+    fetch: async (_url, init) => {
+      controller.abort();
+      assert.equal(init.signal.aborted, true);
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+    },
+  });
+  assert.equal(response.status, 499);
+  assert.equal(cancelled, true);
+});
+
+test("the Worker forwards null-body statuses without body headers", async () => {
+  for (const status of [204, 205, 304]) {
+    const response = await proxyXMatrixRequest(input, {
+      fetch: async () => new Response(null, { status, headers: { "content-length": "0" } }),
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.body, null);
+    assert.equal(response.headers.has("content-length"), false);
+  }
 });

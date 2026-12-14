@@ -93,7 +93,7 @@ test("WorkerRequestContext isolates concurrent async requests and flushes queued
   assert.equal(r2.headers.get("set-cookie"), null);
 });
 
-test("security headers mirror next.config.ts including CSP, beta noindex, /connect/* no-store, and product-media sandbox", () => {
+test("security headers include CSP, beta noindex, /connect/* no-store, and product-media sandbox", () => {
   const prodEnv = {
     XMATRIX_AUTH_ORIGIN: "https://auth.xmatrix.page",
     XMATRIX_CLIENT_HUB_ORIGIN: "https://hub.xmatrix.page",
@@ -229,10 +229,10 @@ test("external middleware blocks internal render prefixes, redirects retired com
 });
 
 test("xmatrix-routes.mjs maintains 100% route pattern parity with src/app/api/xmatrix/[...path]/route.ts", () => {
-  const nextRouteSource = readFileSync(new URL("../src/app/api/xmatrix/[...path]/route.ts", import.meta.url), "utf8");
-  const nextPatterns = [...nextRouteSource.matchAll(/^\s*\["([^"]+)",/gmu)].map((m) => m[1]);
-  assert.ok(nextPatterns.length > 100, "expected full route table");
-  assert.deepEqual([...XMATRIX_PROXY_ROUTE_PATTERNS], nextPatterns);
+  const extensionRouteSource = readFileSync(new URL("../src/app/api/xmatrix/[...path]/route.ts", import.meta.url), "utf8");
+  const extensionPatterns = [...extensionRouteSource.matchAll(/^\s*\["([^"]+)",/gmu)].map((m) => m[1]);
+  assert.ok(extensionPatterns.length > 100, "expected full route table");
+  assert.deepEqual([...XMATRIX_PROXY_ROUTE_PATTERNS], extensionPatterns);
 });
 
 test("native API router handles misc, compatibility, defects, avatar, uploads, native-session, native-auth, and xmatrix proxy routes", async () => {
@@ -486,7 +486,7 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
   assert.equal(unknownApi?.status, 404);
 });
 
-test("native Worker release routes serve manifests and assets from R2 without OpenNext", async () => {
+test("native Worker release routes serve manifests and assets from R2 directly", async () => {
   const objects = new Map();
   const addPointer = (component, channel, version, files) => {
     const prefix = `releases/${component}-v${version}`;

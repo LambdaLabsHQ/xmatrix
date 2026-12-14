@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/web/link";
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAccountRevoked, lowercaseHex, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
