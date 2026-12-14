@@ -572,6 +572,7 @@ export function MemoryLiveBlockWindow({
     activity: effectiveActivity,
     diffLoadFailed: previousPageQuery.isError,
     diffLoadedEmpty,
+    sectionDiffState,
   });
   // Z3-proved per-block reveal isolation: when the region bundle already hydrated
   // both `page-document` and `previousPageQuery`, this window paints directly in
@@ -617,7 +618,7 @@ export function MemoryLiveBlockWindow({
 
   const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
   const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
-  const revisionResult = !embeddedInEditCard && (effectiveActivity === "updated" || diffOpen)
+  const revisionResult = !embeddedInEditCard && (diffOpen || (effectiveActivity === "updated" && sectionDiffState !== "unscoped"))
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
 

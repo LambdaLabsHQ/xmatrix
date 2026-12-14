@@ -171,11 +171,14 @@ test("resolveMemoryWindowDefaultDiff defaults to diff for updated windows and re
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, userOverride: false }), false);
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, activity: "read", userOverride: true }), true);
 
-  // Automatic default falls back cleanly to live body on error or empty diff.
+  // Automatic default falls back cleanly to live body on error, empty diff, or when the latest revision touched another section.
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, diffLoadFailed: true }), false);
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, diffLoadedEmpty: true }), false);
-  // Explicit user click still reveals error/empty feedback.
+  assert.equal(resolveMemoryWindowDefaultDiff({ ...base, sectionDiffState: "unscoped" }), false);
+  assert.equal(resolveMemoryWindowDefaultDiff({ ...base, sectionDiffState: "scoped" }), true);
+  // Explicit user click still reveals error/empty/unscoped-page-diff feedback.
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, userOverride: true, diffLoadFailed: true }), true);
+  assert.equal(resolveMemoryWindowDefaultDiff({ ...base, userOverride: true, sectionDiffState: "unscoped" }), true);
 
   // Never active inside edit cards, placed blocks, r1 pages, or while editing.
   assert.equal(resolveMemoryWindowDefaultDiff({ ...base, embeddedInEditCard: true }), false);
