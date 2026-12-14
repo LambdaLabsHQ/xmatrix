@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: single document layout contract, shared static DOM decorators, and 4-way Z3 typography parity
+
+Consolidates Flow block spacing, tail trigger, and editor placeholder styling into one author- and focus-agnostic contract (`document-layout-contract.ts`), removing the retired `MESSAGE_ROW_HEADED_CLASS_NAME` / `MESSAGE_ROW_CONTINUATION_CLASS_NAME` split and `message.continuation` padding branches; extracts shared static DOM decorators (`static-document-decorators.ts`) used verbatim by both Memory Pages (`page-document-render.ts`) and Flow Resting blocks (`resting-live-block-surface.tsx`); fixes `.page-document` vs `.app-document-prose` drift on `blockquote`, `h3`–`h6`, and `a` with zero added CSS rules; and extends `channel-edit-layout-parity.test.cjs` with real-source Z3 proofs covering inter-block 8px pitch conservation, trigger-to-editor zero-jump, 4-way Memory/Flow typography parity, and zero production layout bypasses. Web only. To roll back, revert the change and ship a CI-validated Web beta.
+
 ## Unreleased: submit question card freeform answers on Enter while keeping Shift+Enter for newlines
 
 Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the reply directly (previously it only submitted on `Cmd/Ctrl + Enter`), while `Shift + Enter` inserts a newline and active IME composition (`isComposing` / `keyCode === 229`) is ignored so CJK candidate confirmation never submits prematurely. Extends the same `isEnterSubmitKeyDown` Enter-to-submit and IME guard to `NornRequestCard` "Other", revision, and multi-question inputs, `QuestionnaireMessage` freeform/other inputs, and Overview's inline `Write` input. Web only. Recovery is a CI-validated beta reverting this change.
@@ -11,6 +15,10 @@ Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so
 ## Unreleased — faster workspace requests
 
 Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. Roll back by reverting and releasing a CI-validated Hub and Web beta.
+
+## Unreleased — keep task clicks on the displayed item
+
+Web now applies a task checkbox click to the saved text that supplied the displayed list, even when Channel history is still catching up or an earlier list is folded. A click that can no longer be matched to its original item leaves the text unchanged. This also preserves Markdown around tasks in embedded Memory sections. No data migration is needed. To roll back, revert the Web and core changes together and redeploy Web through the beta release train.
 
 ## Unreleased — faster secret request cards
 

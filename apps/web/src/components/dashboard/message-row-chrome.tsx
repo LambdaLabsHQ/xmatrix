@@ -16,10 +16,10 @@ import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin 
 import { MEDIA_UNAVAILABLE_CLASS, MEDIA_UNAVAILABLE_TEXT } from "./message-media-frame";
 import {
   DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
-  MESSAGE_ROW_HEADED_CLASS_NAME,
   MESSAGE_TIMESTAMP_CLASS_NAME,
   RICH_MESSAGE_CLASS_NAME,
   RICH_MESSAGE_PARAGRAPH_CLASS_NAME,
@@ -78,7 +78,7 @@ function renderMessageSkeletonRows(
       ? MESSAGE_ROW_CLASS_NAME
       : cn(DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME);
   return rows.map((lines, index) => (
-    <div key={index} className={cn(frameClassName, MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
+    <div key={index} className={cn(frameClassName, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         <div className={RICH_MESSAGE_CLASS_NAME}>
           <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>

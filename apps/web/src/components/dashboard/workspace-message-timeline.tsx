@@ -177,8 +177,14 @@ import { ReductionRequestSelectionPopover } from "./reduction-request-selection"
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import {
+  DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS,
+  DOCUMENT_TAIL_TRIGGER_TEXT_CLASS,
+  DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS,
+} from "@/components/document/document-layout-contract";
+import {
 DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
-DOCUMENT_COLUMN_CLASS_NAME,MESSAGE_COLUMN_CLASS_NAME,MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,MESSAGE_ROW_CLASS_NAME,MESSAGE_ROW_HEADED_CLASS_NAME,TIMELINE_TOP_PADDING_CLASS_NAME
+DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
+DOCUMENT_COLUMN_CLASS_NAME,MESSAGE_COLUMN_CLASS_NAME,MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,MESSAGE_ROW_CLASS_NAME,TIMELINE_TOP_PADDING_CLASS_NAME
 } from "./row-frames";
 import {
 applyAutoFoldToTimelineRows,
@@ -2787,7 +2793,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-live-insert-slot={message.messageId}
             data-document-placement={activeLiveInsert.placement}
             className={cn(
-              compactLayout ? cn("px-4", MESSAGE_ROW_HEADED_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
+              compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
             )}
           >
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
@@ -3646,13 +3652,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div
           className={cn(
             !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            compactLayout ? "px-5 pt-1.5" : "px-[var(--mobile-content-inset,1.75rem)] pt-1.5 md:px-[var(--app-doc-inset,1.25rem)]",
+            compactLayout
+              ? cn("px-5", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS)
+              : cn("px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS),
             "flex items-center justify-between gap-2",
           )}
         >
           <span
             className={cn(
-              "block min-w-0 flex-1 text-[15px] leading-[1.65] text-muted-foreground/45 select-none",
+              DOCUMENT_TAIL_TRIGGER_TEXT_CLASS,
               !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:block",
             )}
           >
@@ -3684,7 +3692,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   openTailMediaPicker();
                 }}
                 className={cn(
-                  "-my-1 -mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
+                  DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS,
                   !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >

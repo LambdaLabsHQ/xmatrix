@@ -26,7 +26,7 @@ Unit test V8 coverage (`scripts/dual-coverage.mjs`) enforces:
 1. **Exact Source Map v3 VLQ projection**: transpiled `.ts`/`.tsx` (including `typescript-require.cjs` and Hub `prebundle-worker.mjs` temporary bundles) map back to original repository source lines via inline or sibling `.map` files; unmapped transpiled files fail closed (0 lines credited; never proportionally extrapolated).
 2. **Passing-suite isolation**: each suite runs in an isolated `NODE_V8_COVERAGE` directory and contributes dumps ONLY when `exitCode === 0`; any failing suite fails `--check-ratchet`.
 3. **Honest denominators**: unimported production files stay in the denominator (0% covered), unrounded per-package `covered * 100 >= total * 60` checks prevent rounding illusions, and uninstrumented native modules (`@xmatrix/cli-rs`, `@xmatrix/ios`, `@xmatrix/android`) are listed explicitly as `unmeasured`.
-4. **Mutation classification**: `scripts/formal-mutation-coverage.mjs` proves unmutated baseline slices first, counts `killedBySolver` ONLY on explicit `Invalid` or `Unknown (sat)` counterexamples, reports `killedByWitness` independently via `moon test`, and keeps `proofInconclusive` (Why3/Z3 timeouts) in the denominator so timeouts and tool errors can never inflate Z3 kill rate.
+4. **Mutation classification**: `scripts/formal-mutation-coverage.mjs` proves unmutated baseline slices first, counts `killedBySolver` ONLY on explicit `Invalid` or `Unknown (sat)` counterexamples, reports `killedByWitness` independently via `moon test`, and keeps `proofInconclusive` (Why3/Z3 timeouts and explicit `Unknown (unknown)` results) in the denominator. These outcomes still run the witness tests. Missing solver evidence and tool failures invalidate the measurement.
 
 ---
 
