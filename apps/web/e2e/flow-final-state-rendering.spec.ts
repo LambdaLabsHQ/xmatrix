@@ -977,27 +977,37 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       // cover BOTH 13 long prose rows (overflowing viewport, capSpacer drops to 0) AND
       // 13 single-line short prose rows (still under viewport, capSpacer shrinks accurately).
       // Every frame from before the gesture through after prose lands must stay <= 1px drift.
+      const longCapProse = Array.from({ length: 13 }, (_, idx) =>
+        foldHistoryMessage(
+          `cap-prose-${idx + 1}`,
+          idx + 1,
+          `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
+        ));
       for (const variant of [
         {
           id: "fold-only-cap-long",
           targetId: "cap-prose-13",
-          prose: Array.from({ length: 13 }, (_, idx) =>
-            foldHistoryMessage(
-              `cap-prose-${idx + 1}`,
-              idx + 1,
-              `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
-            )),
+          prose: longCapProse,
+          continuousScrollUp: false,
+        },
+        {
+          id: "fold-only-cap-long-continuous-scroll",
+          targetId: "cap-prose-13",
+          prose: longCapProse,
+          continuousScrollUp: true,
         },
         {
           id: "fold-only-cap-short",
           targetId: "cap-prose-13",
           prose: Array.from({ length: 13 }, (_, idx) =>
             foldHistoryMessage(`cap-prose-${idx + 1}`, idx + 1, `Short cap prose ${idx + 1}.`)),
+          continuousScrollUp: false,
         },
         {
           id: "fold-only-cap-one",
           targetId: "cap-prose-1",
           prose: [foldHistoryMessage("cap-prose-1", 1, "Single short cap prose.")],
+          continuousScrollUp: false,
         },
       ]) {
         await observeFoldToggle(page, variant.targetId);
@@ -1023,6 +1033,30 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         } else {
           const box = (await scroller.boundingBox())!;
           await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
+        }
+        if (variant.continuousScrollUp) {
+          // Immediately send 12 continuous upward scroll steps while the cap-tail
+          // prepend is landing so the bottom fold row scrolls below the viewport
+          // before the spacer finishes shrinking; spacer must still drain to 0.
+          const box = (await scroller.boundingBox())!;
+          await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+          for (let step = 0; step < 12; step += 1) {
+            if (device === "desktop") {
+              await page.mouse.wheel(0, -360);
+            } else {
+              await scroller.evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 360); });
+            }
+            await page.waitForTimeout(25);
+          }
+          await expect.poll(
+            () => page.evaluate(() => document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0),
+          ).toBe(0);
+          await scroller.evaluate((el) => { el.scrollTop = 0; });
+          await waitForStableFrames(page);
+          const firstOffset = await page.locator('[id="message:cap-prose-1"]').evaluate((row) =>
+            row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
+          expect(firstOffset).toBeLessThanOrEqual(80);
+          continue;
         }
         await expect(page.locator(`[id="message:${variant.targetId}"]`)).toBeAttached();
         await expect(page.getByText("335 calls")).toBeVisible();

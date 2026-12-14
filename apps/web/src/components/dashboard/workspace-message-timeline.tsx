@@ -1451,10 +1451,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       headerEl?.querySelector<HTMLElement>("[data-testid='timeline-cap-tail-spacer']")
       ?? root.querySelector<HTMLElement>("[data-testid='timeline-cap-tail-spacer']");
     if (!spacerEl) return;
-    const rootRect = root.getBoundingClientRect();
-    const lastRow = list?.lastElementChild as HTMLElement | null;
-    const lastRowRect = lastRow?.getBoundingClientRect();
-    if (!lastRowRect || lastRowRect.height <= 0 || lastRowRect.bottom <= rootRect.top || lastRowRect.top >= rootRect.bottom) {
+    const firstRow = list?.firstElementChild as HTMLElement | null;
+    if (!firstRow || firstRow.getBoundingClientRect().height <= 0) {
       return;
     }
     const currentSpacer = spacerEl.getBoundingClientRect().height;
@@ -1773,6 +1771,19 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (cancelled) return;
       const h = timelineScrollRoot.scrollHeight;
       const t = timelineScrollRoot.scrollTop;
+      const spacerEl = timelineScrollRoot.querySelector<HTMLElement>("[data-testid='timeline-cap-tail-spacer']");
+      const spacerRect = spacerEl?.getBoundingClientRect();
+      const rootRect = timelineScrollRoot.getBoundingClientRect();
+      const scrollingUpTowardOffscreenSpacer =
+        !prependSettlingRef.current
+        && lastTop >= 0
+        && t < lastTop - 0.5
+        && Boolean(spacerRect && spacerRect.height >= 1 && spacerRect.bottom <= rootRect.top);
+      if (scrollingUpTowardOffscreenSpacer) {
+        capTailSpacerRafRef.current = 0;
+        reconcileCapTailSpacer();
+        return;
+      }
       if (!prependSettlingRef.current && h === lastHeight && Math.abs(t - lastTop) < 0.5) {
         quietCount += 1;
       } else {
@@ -1792,16 +1803,22 @@ export const MessageTimeline = memo(function MessageTimeline({
       cancelAnimationFrame(capTailSpacerRafRef.current);
       capTailSpacerRafRef.current = requestAnimationFrame(waitQuietAndReconcile);
     };
+    const scheduleReconcileIfIdle = () => {
+      if (capTailSpacerRafRef.current !== 0) return;
+      scheduleReconcile();
+    };
     scheduleReconcile();
-    const observer = new ResizeObserver(scheduleReconcile);
+    const observer = new ResizeObserver(scheduleReconcileIfIdle);
     observer.observe(timelineScrollRoot);
     const list = timelineScrollRoot.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
     if (list) observer.observe(list);
+    timelineScrollRoot.addEventListener("scroll", scheduleReconcileIfIdle, { passive: true });
     return () => {
       cancelled = true;
       cancelAnimationFrame(capTailSpacerRafRef.current);
       capTailSpacerRafRef.current = 0;
       observer.disconnect();
+      timelineScrollRoot.removeEventListener("scroll", scheduleReconcileIfIdle);
     };
   }, [capTailSpacerActive, opening, reconcileCapTailSpacer, rows.length, timelineScrollRoot]);
 
