@@ -269,3 +269,22 @@ test("channel share overlay applies to the pre-refresh snapshot and yields as so
   const bareLocked = { ...base, version: 4, publicSlug: "", published: true };
   assert.equal(absoluteChannelUrl(bareLocked, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/abcd1234efgh");
 });
+
+test("identically named Spaces created by Notion migration get distinct route keys and resolve accurately", async () => {
+  const { notionMigrationSpaceId } = require("@xmatrix/protocol");
+  const { spaceAppPath, spaceRouteKey } = require("./channel-links.ts");
+  const idA = await notionMigrationSpaceId("user-1", "import-key-alpha");
+  const idB = await notionMigrationSpaceId("user-1", "import-key-beta");
+  assert.notEqual(idA, idB);
+
+  const migratedSpaces = [
+    { id: idA, name: "Notion Workspace", ownerId: "user-1", members: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+    { id: idB, name: "Notion Workspace", ownerId: "user-1", members: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+  ];
+  const keyA = spaceRouteKey(migratedSpaces[0], idA);
+  const keyB = spaceRouteKey(migratedSpaces[1], idB);
+  assert.notEqual(keyA, keyB);
+  assert.equal(resolveSpaceRouteKey(migratedSpaces, keyA), idA);
+  assert.equal(resolveSpaceRouteKey(migratedSpaces, keyB), idB);
+  assert.notEqual(spaceAppPath(idA, migratedSpaces), spaceAppPath(idB, migratedSpaces));
+});

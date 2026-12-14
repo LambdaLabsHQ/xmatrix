@@ -155,7 +155,9 @@ export function ToolSurface({
       <AppsView
         connectors={APP_CONNECTORS}
         currentSpace={currentSpace}
+        spaces={model.spaces}
         token={token}
+        onOpenSpacePages={model.openMigratedSpacePages}
       />
     );
   }

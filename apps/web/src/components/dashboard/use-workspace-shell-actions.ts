@@ -24,6 +24,7 @@ import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
 import { XMatrixApiError } from "@/lib/query/api-client";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
@@ -1685,6 +1686,24 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setView("messages");
     setSelectedChannelId(null);
     const nextPath = `${spaceAppPath(spaceId, s.spaces)}/channels`;
+    pushBrowserPath(nextPath);
+    setBrowserPath(nextPath);
+    setBrowserHash("");
+  }
+
+  function openMigratedSpacePages(space: SerializedSpace) {
+    const nextSpaces = replaceSpace(s.spaces, space);
+    s.spacesRef.current = nextSpaces;
+    setSpaces((current) => replaceSpace(current, space));
+    const spacesKey = xmatrixQueryKeys.spaces({ userId: s.authenticatedUserId || "anonymous" });
+    queryClient.setQueryData<SerializedSpace[]>(spacesKey, (current) => replaceSpace(current ?? [], space));
+    void queryClient.invalidateQueries({ queryKey: spacesKey });
+    s.setSelectedPageId(null);
+    setPendingExplicitSpaceId(space.id);
+    setWorkingSpaceId(space.id);
+    setView("pages");
+    setSelectedChannelId(null);
+    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/pages`;
     pushBrowserPath(nextPath);
     setBrowserPath(nextPath);
     setBrowserHash("");
@@ -4139,6 +4158,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     openAppsForSpace,
     backToMore,
     selectSpace,
+    openMigratedSpacePages,
     openMobileChannelDetails,
     closeMobileChannelDetails,
     backToChannelList,

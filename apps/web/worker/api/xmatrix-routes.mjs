@@ -82,6 +82,7 @@ export async function dispatchXMatrixProxyRoute(request, url, segments, options 
   }
   const forwardOpts = {
     ...(opts.body !== undefined ? { body: opts.body } : {}),
+    ...(opts.binaryBody !== undefined ? { binaryBody: opts.binaryBody } : {}),
     ...(opts.requestHeaders !== undefined ? { requestHeaders: opts.requestHeaders } : {}),
     ...(opts.streamResponse !== undefined ? { streamResponse: opts.streamResponse } : {}),
     ...(opts.responseHeaders !== undefined ? { responseHeaders: opts.responseHeaders } : {}),

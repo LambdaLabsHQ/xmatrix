@@ -1028,6 +1028,48 @@ pub enum MigrateCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Import a Notion workspace (Markdown & CSV export .zip/directory, or online Notion API)
+    Notion {
+        /// Path to a Notion Markdown & CSV export .zip file or extracted directory.
+        /// Omit this to migrate from Notion API via --from-space or --notion-token.
+        export_path: Option<PathBuf>,
+        /// Notion integration token (or set NOTION_TOKEN) for online API migration.
+        #[arg(long, env = "NOTION_TOKEN")]
+        notion_token: Option<String>,
+        /// Reuse the Notion connector already configured in this xMatrix Space.
+        #[arg(long)]
+        from_space: Option<String>,
+        /// Target existing xMatrix Space ID to merge into. Omit to create a new Space.
+        #[arg(long)]
+        space: Option<String>,
+        /// Name for the newly created xMatrix Space (used when --space is omitted).
+        #[arg(long)]
+        space_name: Option<String>,
+        /// Stable idempotency key so retries after network interruption reuse the same new Space.
+        #[arg(long)]
+        import_key: Option<String>,
+        /// Optional existing parent page ID when merging into an existing Space.
+        #[arg(long)]
+        parent_page: Option<String>,
+        /// Optional wrapper root page title when merging into an existing Space.
+        #[arg(long)]
+        root_title: Option<String>,
+        /// Mark imported pages restricted to your user only (recommended for private exports into shared Spaces).
+        #[arg(long)]
+        restricted: bool,
+        /// Duplicate handling when re-importing pages into the same Space: skip or update.
+        #[arg(long, value_enum, default_value_t = NotionDuplicatePolicy::Skip)]
+        on_duplicate: NotionDuplicatePolicy,
+        /// Parse/discover and summarize without writing to the Hub.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Clone, Debug, ValueEnum)]
+pub enum NotionDuplicatePolicy {
+    Skip,
+    Update,
 }
 
 #[derive(Clone, Debug, ValueEnum)]
