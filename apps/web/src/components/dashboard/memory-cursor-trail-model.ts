@@ -4,6 +4,7 @@ import {
 } from "@xmatrix/protocol";
 import type { InlineRowCursorDescriptor, PlacedMemoryCursor } from "./channel-attention-projection";
 import {
+  earliestFlowMemoryMessageMs,
   parseFlowMemoryIsoMs,
   resolveFlowMemoryOwnerMessageId,
   type FlowLinkedMemoryMessage,
@@ -60,6 +61,7 @@ export function projectMemoryCursorTrail(input: {
   readonly trailEntries: readonly PageCursorTrailEntry[];
   readonly liveMemoryCursors: readonly PlacedMemoryCursor[];
   readonly messages: readonly FlowLinkedMemoryMessage[];
+  readonly hasOlderMessages?: boolean;
   readonly editedSectionKeys?: ReadonlySet<string>;
   readonly editedWholePageIds?: ReadonlySet<string>;
   readonly editedPageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -71,6 +73,7 @@ export function projectMemoryCursorTrail(input: {
     trailEntries,
     liveMemoryCursors,
     messages,
+    hasOlderMessages = false,
     editedSectionKeys = new Set<string>(),
     editedWholePageIds = new Set<string>(),
     editedPageIdsByMessage,
@@ -84,6 +87,7 @@ export function projectMemoryCursorTrail(input: {
     message,
     sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
   }));
+  const windowStartMs = earliestFlowMemoryMessageMs(timedMessages);
   const lastMessageId = activeMessages.at(-1)?.id ?? null;
 
   const trailCoveredPageIds = new Set<string>();
@@ -149,8 +153,14 @@ export function projectMemoryCursorTrail(input: {
       timedMessages,
       lastMessageId,
       { kind: entry.actorKind, id: entry.actorId },
+      { hasOlderMessages, windowStartMs },
     );
-    if (!ownerId) continue;
+    if (!ownerId) {
+      if (hasOlderMessages) {
+        trailCoveredPageIds.add(entry.pageId);
+      }
+      continue;
+    }
 
     // Deduplicate against inline MessageMemoryEmbeds and PageEditCard so an edited page/section never renders twice.
     if (trimmedBlockId && normalizedEmbeddedKeys.has(key)) {
