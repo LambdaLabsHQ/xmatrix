@@ -26,6 +26,8 @@ export type HubProxyRequest = {
 
 export type ForwardOptions = {
   body?: boolean;
+  /** Read raw request bytes as ArrayBuffer instead of UTF-8 text (e.g., binary uploads). */
+  binaryBody?: boolean;
   /** Request headers the Hub route reads, carried from the browser's request. */
   requestHeaders?: readonly string[];
   streamResponse?: boolean;
@@ -44,17 +46,17 @@ export function createHubRouteHandlers<Answer extends Response>(proxy: (input: H
     route: string;
     method: ProxyMethod;
   } & ForwardOptions): Promise<Answer> {
-    const { body = input.method === "POST" || input.method === "PUT" || input.method === "PATCH", requestHeaders = [],
+    const { body = input.method === "POST" || input.method === "PUT" || input.method === "PATCH", binaryBody = false, requestHeaders = [],
       ...rest } = input;
     const headers: Record<string, string> = {};
     for (const name of requestHeaders) {
       const value = request.headers.get(name);
       if (value) headers[name] = value;
     }
-    let payload: string | undefined;
+    let payload: string | ArrayBuffer | undefined;
     if (body && !request.signal?.aborted) {
       try {
-        payload = await request.text();
+        payload = binaryBody ? await request.arrayBuffer() : await request.text();
       } catch (error) {
         if (!request.signal?.aborted) throw error;
       }

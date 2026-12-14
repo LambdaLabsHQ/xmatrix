@@ -32,6 +32,7 @@ import {
 } from "./native-session-core.mjs";
 
 const MAX_PROXY_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_BINARY_PROXY_BODY_BYTES = 26 * 1024 * 1024;
 
 const PUBLIC_HISTORY_PROXY_ROUTE_RE =
   /^\/api\/public\/(?:(?:pages|channels)\/[^/]+|spaces\/[^/]+\/(?:pages|channels)\/[^/]+)\/(?:history|revisions\/[^/]+)$/u;
@@ -238,9 +239,10 @@ export async function getProxyAuthorization(requestAuthorization, signal, option
 }
 
 export async function proxyXMatrixRequest(input, options = {}) {
-  if (input.body && byteLength(input.body) > MAX_PROXY_BODY_BYTES) {
+  const maxBodyBytes = typeof input.body === "string" ? MAX_PROXY_BODY_BYTES : MAX_BINARY_PROXY_BODY_BYTES;
+  if (input.body && byteLength(input.body) > maxBodyBytes) {
     return Response.json(
-      { error: `Request body exceeds ${MAX_PROXY_BODY_BYTES} bytes` },
+      { error: `Request body exceeds ${maxBodyBytes} bytes` },
       { status: 413 },
     );
   }
@@ -372,6 +374,7 @@ export async function proxyXMatrixRequest(input, options = {}) {
 export async function forwardXMatrixRequest(request, input, options = {}) {
   const {
     body = input.method === "POST" || input.method === "PUT" || input.method === "PATCH",
+    binaryBody = false,
     requestHeaders = [],
     ...rest
   } = input;
@@ -383,7 +386,7 @@ export async function forwardXMatrixRequest(request, input, options = {}) {
   let payload;
   if (body && !request.signal?.aborted) {
     try {
-      payload = await request.text();
+      payload = binaryBody ? await request.arrayBuffer() : await request.text();
     } catch (error) {
       if (!request.signal?.aborted) throw error;
     }

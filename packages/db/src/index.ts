@@ -354,6 +354,10 @@ export type {
   PageActor, PageAuthor, PageBriefingChange, PageBriefingReader, PageBriefingSpan, PageBriefingStanding, PageCommit, PageDocument,
   PageLink, PagePrincipal, PageRepositoryOptions, PageRevision, PageSummary, PublicPage,
 } from "./page-control.js";
+export type {
+  NotionImportPagesInput,
+  NotionImportTargetInspection,
+} from "./page-notion-import.js";
 export {
   dueSpaceDreamCandidates,
   MAX_SPACE_DREAM_PAGES,

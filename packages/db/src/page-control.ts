@@ -61,6 +61,15 @@ import {
   replyPageCommentInTx,
   updatePageCommentInTx,
 } from "./page-comments.js";
+import {
+  importNotionPagesInTx,
+  inspectNotionImportTargetInTx,
+  prepareNotionImportBatch,
+  type NotionImportPagesInput,
+  type NotionImportTargetInspection,
+} from "./page-notion-import.js";
+import type { NotionMigrationBatchResponse } from "@xmatrix/protocol";
+import { notionMigratedPageId } from "@xmatrix/protocol";
 
 export type { PageAuthor, PageDocument, PageLink, PageRevision, PageSummary, PublicPage };
 
@@ -1568,6 +1577,57 @@ export class PostgresPageRepository {
     });
     created.page.publicId = await this.ensurePagePublicId(requestId, spaceId, created.page.pageId, created.initialPublicId);
     return { page: created.page };
+  }
+
+  /** Inspects a target Space for Notion migration (permissions, page budget, depth, and already-imported count). */
+  async inspectNotionImportTarget(input: {
+    requestId: string;
+    spaceId: string;
+    principal: PagePrincipal;
+    parentPageId?: string | null;
+    candidateSourceKeys?: readonly string[];
+  }): Promise<NotionImportTargetInspection> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const requestId = bounded(input.requestId, "requestId");
+    const candidatePageIds = input.candidateSourceKeys?.length
+      ? await Promise.all(
+          input.candidateSourceKeys.slice(0, MAX_PAGES).map((key) => notionMigratedPageId(spaceId, key.trim())),
+        )
+      : undefined;
+    return this.readInSpace(requestId, "page.notion.inspect", spaceId, (tx) =>
+      inspectNotionImportTargetInTx(tx, {
+        spaceId,
+        principal: input.principal,
+        parentPageId: input.parentPageId ?? null,
+        candidatePageIds,
+      }),
+    );
+  }
+
+  /** Atomically imports a topological batch of Notion pages through the page authority boundary. */
+  async importNotionPages(input: NotionImportPagesInput): Promise<NotionMigrationBatchResponse> {
+    const requestId = bounded(input.requestId, "requestId");
+    const prepared = await prepareNotionImportBatch(input);
+    const { response, createdPageIds } = await this.inSpace(
+      requestId,
+      "page.notion.import",
+      prepared.spaceId,
+      (tx) =>
+        importNotionPagesInTx(
+          tx,
+          prepared,
+          { principal: input.principal, plannedNewPages: input.plannedNewPages },
+          {
+            isBlocksEnabled: (spaceId) => this.isBlocksEnabled(spaceId),
+            mirrorRevisions: () => this.mirrorRevisions(),
+            onBlockUpgradeFallback: this.options.onBlockUpgradeFallback,
+          },
+        ),
+    );
+    if (createdPageIds.length > 0) {
+      await this.ensurePagePublicIds(requestId, prepared.spaceId, createdPageIds);
+    }
+    return response;
   }
 
   private async rootCount(tx: DatabaseTransaction, spaceId: string): Promise<number> {

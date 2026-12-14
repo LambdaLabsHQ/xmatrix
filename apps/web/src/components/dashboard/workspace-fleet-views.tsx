@@ -1027,11 +1027,15 @@ const NO_EXECUTIONS: SerializedAppConnectorExecution[] = [];
 export function AppsView({
   connectors: catalog,
   currentSpace,
+  spaces = [],
   token,
+  onOpenSpacePages,
 }: {
   connectors: AppConnectorManifest[];
   currentSpace: SerializedSpace | null;
+  spaces?: readonly SerializedSpace[];
   token?: string;
+  onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -1423,8 +1427,9 @@ export function AppsView({
   const connector = selectedConnector;
   const detail = connector && token && currentSpace && user?.id ? (
     <ConnectorDetailPage key={connector.id} connector={connector} Icon={connectorIcon(connector)}
-      connection={selectedConnection} spaceId={currentSpace.id} token={token} userId={user.id}
+      connection={selectedConnection} spaceId={currentSpace.id} spaces={spaces} token={token} userId={user.id}
       members={currentSpace.members}
+      onOpenSpacePages={onOpenSpacePages}
       oauth={oauthProviders.includes(connector.id)} native={nativeProviders.includes(connector.id)}
       executions={selectedExecutions} executionsLoading={loadingExecutions} executionsError={executionsError}
       notice={setupNotice} error={connectionsError}

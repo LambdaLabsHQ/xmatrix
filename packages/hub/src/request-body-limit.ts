@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HUB_ROUTES } from "@xmatrix/protocol";
 import { RELAY_R2_UPLOAD_PREFIX } from "./relay-r2-upload-private-api";
 import { readBoundedRequestBody } from "./request-body";
 import type { Env } from "./types";
@@ -23,6 +24,7 @@ export function registerRequestBodyLimit(app: Hono<{ Bindings: Env }>): void {
   });
   app.use("*", async (c, next) => {
     if (c.req.method === "PUT" && c.req.path.startsWith(`${RELAY_R2_UPLOAD_PREFIX}/`)) return next();
+    if (c.req.method === "POST" && c.req.path === HUB_ROUTES.migrations_notion_media) return next();
     if (c.req.path.startsWith("/api/auth/") && c.req.raw.body) {
       const body = await readBoundedRequestBody(c.req.raw, MAX_AUTH_REQUEST_BODY_BYTES);
       if (body === null) {

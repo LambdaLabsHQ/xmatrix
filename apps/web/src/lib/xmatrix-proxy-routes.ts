@@ -27,6 +27,7 @@ export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Params = Record<string, string>;
 type ForwardOpts = {
   body?: boolean;
+  binaryBody?: boolean;
   fixedBody?: string;
   requestHeaders?: readonly string[];
   streamResponse?: boolean;
@@ -261,6 +262,17 @@ export const ROUTES: readonly RouteSpec[] = [
   ["migrations/slack/oauth/approve", P, HUB_ROUTES.slack_oauth_approve, WEB_POST],
   ["migrations/slack/oauth/start", P, HUB_ROUTES.slack_oauth_start, WEB_POST],
   ["migrations/slack/oauth/token", P, HUB_ROUTES.slack_oauth_token, WEB_POST],
+  ["migrations/notion/prepare", P, HUB_ROUTES.migrations_notion_prepare, WEB_POST],
+  ["migrations/notion/discover", P, HUB_ROUTES.migrations_notion_discover, { POST: "integration" }],
+  ["migrations/notion/sync-pages", P, HUB_ROUTES.migrations_notion_sync_pages, { POST: "integration" }],
+  ["migrations/notion/import-batch", P, HUB_ROUTES.migrations_notion_import_batch, WEB_POST],
+  ["migrations/notion/media", {
+    POST: {
+      binaryBody: true,
+      requestHeaders: ["content-type", "x-xmatrix-space-id", "x-xmatrix-source-key", "x-xmatrix-parent-page-id", "x-xmatrix-filename"],
+      target: picked(HUB_ROUTES.migrations_notion_media, ["spaceId", "sourceKey", "parentPageId", "filename"]),
+    },
+  }, HUB_ROUTES.migrations_notion_media, { POST: "media" }],
   ["setup-intents", P, HUB_ROUTES.setup_intents, WEB_POST],
   ["setup-intents/:intentId", G, (p) => HUB_ROUTES.setup_intent(p.intentId)],
   ["setup-intents/:intentId/approve", P, (p) => HUB_ROUTES.setup_intent_approve(p.intentId), WEB_POST],

@@ -1,4 +1,5 @@
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
+import { parsePageFile } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageDiffSchema, pageDocBlocks, pageSchema, type PageDocHunk } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode, type Schema } from "prosemirror-model";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
@@ -72,6 +73,20 @@ function draw(
   for (const image of target.querySelectorAll("img")) {
     const media = pageMediaElement(image.getAttribute("src") ?? "", image.alt, mediaUrl ? { url: mediaUrl } : undefined);
     if (media) image.replaceWith(media);
+  }
+  // Downloadable page file attachments (`xmatrix:page-file/<sha256>.<ext>`) resolve to the authenticated file route.
+  if (mediaUrl) {
+    for (const anchor of target.querySelectorAll("a[href]")) {
+      const parsed = parsePageFile(anchor.getAttribute("href") ?? "");
+      if (!parsed) continue;
+      const base = mediaUrl(parsed.file);
+      if (!base) continue;
+      const fileEndpoint = base.replace(/\/media\/([^/?#]+)$/u, "/files/$1");
+      const label = anchor.textContent?.trim();
+      anchor.setAttribute("href", label ? `${fileEndpoint}?name=${encodeURIComponent(label)}` : fileEndpoint);
+      anchor.setAttribute("download", label || parsed.file);
+      anchor.setAttribute("rel", "noreferrer");
+    }
   }
   if (!options?.compactTasks) {
     decorateDocumentTaskLists(target);

@@ -6,6 +6,7 @@ import { Loader2, PlusCircle } from "lucide-react";
 import type { SerializedSpace } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
+import { NotionMigrationPanel } from "./notion-migration-panel";
 import { DeletedSpacesList, SpaceDangerZone } from "./space-deletion-panel";
 import { spaceRoleFor } from "./workspace-shell-recovered";
 
@@ -56,17 +57,21 @@ export function TeamOtherSpace({
 export function TeamNewSpace({
   token,
   userId,
+  spaces = [],
   creatingSpace,
   error,
   onCreateSpace,
   onRestoreSpace,
+  onOpenSpacePages,
 }: {
   token?: string;
   userId: string;
+  spaces?: readonly SerializedSpace[];
   creatingSpace: boolean;
   error: string | null;
   onCreateSpace: (name: string) => Promise<SerializedSpace | undefined>;
   onRestoreSpace: (spaceId: string) => Promise<void>;
+  onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
   const [createName, setCreateName] = useState("");
 
@@ -103,6 +108,21 @@ export function TeamNewSpace({
         </button>
       </form>
       {error && <p className="text-sm font-medium text-destructive">{error}</p>}
+      <div className="space-y-3 border-t border-border/60 pt-5">
+        <div>
+          <h3 className="text-sm font-semibold">Import from Notion</h3>
+          <p className="text-xs text-muted-foreground">
+            Migrate an entire Notion workspace directly into a new xMatrix Space or merge into an existing Space.
+          </p>
+        </div>
+        <NotionMigrationPanel
+          token={token}
+          userId={userId}
+          spaces={spaces}
+          defaultTargetMode="new_space"
+          onOpenSpacePages={onOpenSpacePages}
+        />
+      </div>
       <DeletedSpacesList token={token} userId={userId} onRestoreSpace={onRestoreSpace} />
     </div>
   );
