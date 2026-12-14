@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Hono } from "hono";
+import { registerStandbyCollaboratorRoutes } from "../src/index-routes-standby-collaborator.ts";
 import { rankStandbyCollaborators, registrationLaunchChooser } from "../src/registration-launch-choice.ts";
 import { parseMachineDaemonHibernationAttachment, serializeMachineDaemonHibernationAttachment } from "../src/runtime-transport/machine-daemon-hibernation.ts";
 
@@ -132,4 +134,16 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
   assert.ok(restored);
   assert.equal(restored.session.standbySlots?.length, 1);
   assert.equal(restored.session.standbySlots?.[0]?.phase, "ready");
+});
+
+test("registerStandbyCollaboratorRoutes matches /api/spaces/:spaceId/standby-collaborator (not 404)", async () => {
+  const app = new Hono();
+  registerStandbyCollaboratorRoutes(app);
+  const res = await app.request("/api/spaces/space-abc/standby-collaborator", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.notEqual(res.status, 404, "route must match dynamic :spaceId without URL-encoding the colon");
+  assert.equal(res.status, 401);
 });

@@ -5,7 +5,6 @@ import {
   PostgresSpacePlacementDirectory,
 } from "@xmatrix/db";
 import {
-  HUB_ROUTES,
   parseMachineStandbySlots,
   parseStandbyCollaboratorKey,
   resolveStandbyCollaboratorState,
@@ -96,7 +95,7 @@ async function pushWarmStandby(
  * collaborator in the Collaborators panel.
  */
 export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post(HUB_ROUTES.space_standby_collaborator(":spaceId"), (c) => jsonErrors(c, async () => {
+  app.post("/api/spaces/:spaceId/standby-collaborator", (c) => jsonErrors(c, async () => {
     const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
     const spaceId = c.req.param("spaceId") ?? "";
     if (!spaceId) {
