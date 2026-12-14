@@ -6,7 +6,6 @@ const {
   coalesceLiveBlockCommitRequest,
   createLiveBlockWriteLoop,
   planLiveBlockCommit,
-  questionPauseMs,
 } = require("./live-block-write-pipeline.ts");
 
 function basePlanInput(overrides = {}) {
@@ -101,7 +100,8 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
   assert.equal(shortcutPlan.notifyAgents, true);
   assert.equal(shortcutPlan.landsInPlace, true);
 
-  // Pause in a zero-agent channel defers auto-summon and arms settle flush.
+  // Settled pause in a zero-agent channel notifies directly without an extra settle cycle;
+  // mid-typing keepup writes still defer and arm settle flush.
   const pauseZeroAgent = planLiveBlockCommit(basePlanInput({
     reason: "pause",
     rawMd: "Please help investigate",
@@ -111,9 +111,22 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
     isAutoSummonCandidate: true,
   }));
   assert.equal(pauseZeroAgent.kind, "commit");
-  assert.equal(pauseZeroAgent.deferAutoSummon, true);
-  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, true);
-  assert.equal(pauseZeroAgent.notifyAgents, false);
+  assert.equal(pauseZeroAgent.deferAutoSummon, false);
+  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, false);
+  assert.equal(pauseZeroAgent.notifyAgents, true);
+
+  const keepupZeroAgent = planLiveBlockCommit(basePlanInput({
+    reason: "keepup",
+    rawMd: "Please help investigate",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    isZeroAgentChannel: true,
+    isAutoSummonCandidate: true,
+  }));
+  assert.equal(keepupZeroAgent.kind, "commit");
+  assert.equal(keepupZeroAgent.deferAutoSummon, true);
+  assert.equal(keepupZeroAgent.nextPendingAutoSummonSettle, true);
+  assert.equal(keepupZeroAgent.notifyAgents, false);
 });
 
 test("planLiveBlockCommit defers Agent wake on existing-block pause and notifies on calm settle or blur/shortcut", () => {
@@ -457,8 +470,14 @@ test("createLiveBlockWriteLoop preserves armed settle timers across no-op submit
   loop.stop();
 });
 
-test("the first settled question notifies once, including a follow-up after a partial save", () => {
-  for (const rawMd of ["潮水为什么会退去？", "Why?", "能省略这一步吗", "> 原文\n\n— [来源](https://example.org)\n\n这两段矛盾吗？"]) {
+test("zero-agent quiet pauses notify once regardless of question marks, including after a deferred keepup save", () => {
+  for (const rawMd of [
+    "我们那个秒开 AI 的频道在哪里",
+    "帮我比较一下",
+    "潮水为什么会退去？",
+    "Why?",
+    "> 原文\n\n— [来源](https://example.org)\n\n这两段矛盾吗",
+  ]) {
     for (const mode of ["insert", "edit"]) {
       const request = basePlanInput({
         mode, rawMd, isAutoSummonCandidate: true, isZeroAgentChannel: true,
@@ -466,6 +485,7 @@ test("the first settled question notifies once, including a follow-up after a pa
       });
       const first = planLiveBlockCommit(request);
       assert.equal(first.kind, "commit");
+      assert.equal(first.deferAutoSummon, false);
       assert.equal(first.notifyAgents, true);
       assert.equal(first.nextPendingAutoSummonSettle, false);
       assert.equal(first.nextPendingEditNotifySettle, false);
@@ -479,38 +499,28 @@ test("the first settled question notifies once, including a follow-up after a pa
   }
 });
 
-test("only completing deferred prose can accelerate edits in a channel with an Agent", () => {
-  const request = basePlanInput({
-    mode: "edit", reason: "pause", isZeroAgentChannel: false, isAutoSummonCandidate: true,
-    rawMd: "How deep is this pool?", baselineMarkdown: "How deep", landedMarkdown: "How deep",
-    hasUserDocChange: true, pendingEditNotifySettle: true,
-  });
-  const complete = planLiveBlockCommit(request);
-  assert.equal(complete.notifyAgents, true);
-  assert.equal(complete.nextPendingEditNotifySettle, false);
-  assert.equal(planLiveBlockCommit({ ...request, pendingEditNotifySettle: false }).notifyAgents, false);
-  assert.equal(planLiveBlockCommit({ ...request, baselineMarkdown: "How deep?" }).notifyAgents, false);
-});
-
-test("jitter, quote-only questions, code and forced keepup writes keep the normal settle window", () => {
-  for (const rawMd of ["帮我比较一下", "> Is that true?", "请看 https://example.org/path?", "~~~js\nwhy?", "？？"]) {
-    const decision = planLiveBlockCommit(basePlanInput({
-      mode: "insert", rawMd, isZeroAgentChannel: true, isAutoSummonCandidate: true,
+test("edits in a channel with an Agent always keep the calm settle window, even with a question mark", () => {
+  for (const rawMd of ["How deep is this pool?", "请帮我查一下这个日志"]) {
+    const pauseEdit = planLiveBlockCommit(basePlanInput({
+      mode: "edit", reason: "pause", isZeroAgentChannel: false, isAutoSummonCandidate: true,
+      rawMd, baselineMarkdown: "How deep", landedMarkdown: "How deep",
+      hasUserDocChange: true, pendingEditNotifySettle: true,
     }));
-    assert.equal(decision.notifyAgents, false, rawMd);
-    assert.equal(decision.nextPendingAutoSummonSettle, true);
+    assert.equal(pauseEdit.kind, "commit");
+    assert.equal(pauseEdit.deferEditNotify, true);
+    assert.equal(pauseEdit.notifyAgents, false);
+    assert.equal(pauseEdit.nextPendingEditNotifySettle, true);
   }
-  const keepup = planLiveBlockCommit(basePlanInput({
-    mode: "insert", reason: "keepup", rawMd: "Is this right?", isZeroAgentChannel: true, isAutoSummonCandidate: true,
-  }));
-  assert.equal(keepup.notifyAgents, false);
 });
 
-test("only direct question marks accelerate a first pause and ordinary keys do not serialize", () => {
-  assert.equal(questionPauseMs("？", () => "为什么？"), 200);
-  assert.equal(questionPauseMs("why?", () => "> 引文\n\nwhy?"), 200);
-  assert.equal(questionPauseMs("word", () => assert.fail("eager serialization")), 450);
-  for (const body of ["为什么", "是吗", "> 引文？", "https://example.org/a?", "???", "@codex explain?", "/help?"]) {
-    assert.equal(questionPauseMs(body, () => body), 450, body);
+test("mid-typing keepup writes in a zero-agent channel keep deferring until pause or settle", () => {
+  for (const rawMd of ["帮我比较一下", "Is this right?"]) {
+    const keepup = planLiveBlockCommit(basePlanInput({
+      mode: "insert", reason: "keepup", rawMd, isZeroAgentChannel: true, isAutoSummonCandidate: true,
+    }));
+    assert.equal(keepup.kind, "commit");
+    assert.equal(keepup.deferAutoSummon, true);
+    assert.equal(keepup.notifyAgents, false);
+    assert.equal(keepup.nextPendingAutoSummonSettle, true);
   }
 });

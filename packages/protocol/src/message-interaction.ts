@@ -20,6 +20,7 @@ import {
 } from "./collaborator-declaration.js";
 import { parseConnectorInvocation } from "./connector-command.js";
 import { stripMarkdownImages } from "./conversation-name.js";
+import { splitDiscussionHead } from "./discussion-head.js";
 import { parseRebornInstanceMentions, parseHandoffInstanceMentions,
   type RebornInstanceMention, type HandoffInstanceMention } from "./agent-lifecycle-command.js";
 import {
@@ -200,34 +201,13 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
   };
 }
 
-function endsInUrl(line: string): boolean {
-  let tokenStart = line.length;
-  while (tokenStart > 0 && !/\s/u.test(line[tokenStart - 1]!)) tokenStart -= 1;
-  const lastToken = line.slice(tokenStart).toLowerCase();
-  const httpIdx = lastToken.indexOf("http://");
-  if (httpIdx >= 0 && httpIdx + 7 < lastToken.length) return true;
-  const httpsIdx = lastToken.indexOf("https://");
-  return httpsIdx >= 0 && httpsIdx + 8 < lastToken.length;
-}
-
-/** Scheduling hint shared by the editor and Hub. Ignore punctuation in
- * quoted passages, URLs and code. Intent still belongs to the router. */
-export function endsInQuestion(markdown: string): boolean {
-  const body = markdown.trimEnd();
-  const line = body.slice(body.lastIndexOf("\n") + 1).trimStart();
-  if (!line || line.startsWith(">") || line.startsWith("— [") || line.startsWith("/")) return false;
-  if (!/[?？吗呢]$/u.test(line) || !/[\p{Letter}\p{Number}]/u.test(line.slice(0, -1))) return false;
-  if (endsInUrl(line) || /^[ \t]*(?:```|~~~)/mu.test(body)) return false;
-  return true;
-}
-
 /**
  * Pure half-finished content guard for document auto-summon ("半成品不抢跑").
  *
- * Returns true only when `body` holds settled prose suitable for Jev to decide
- * whether to insert a declarative summon block below it:
- * - Rejects empty / whitespace-only or attachment/image-only drafts (e.g., user
- *   pasted a screenshot before typing their question).
+ * Returns true only when the authored prose (excluding any leading discussion
+ * quote head) holds settled text suitable for first-reply evaluation:
+ * - Rejects empty / whitespace-only, quote-only, or attachment/image-only drafts
+ *   (e.g., user pasted a screenshot or selected a passage before typing).
  * - Rejects single-character fragments and unfinished mention/command triggers
  *   (`@`, `#`, `[[`, `/`, trailing `@word`, or incomplete agent declarations).
  * - Rejects explicit operational summons, slash commands, connector invocations,
@@ -236,14 +216,17 @@ export function endsInQuestion(markdown: string): boolean {
 export function isAutoSummonCandidateBody(body: string): boolean {
   const trimmed = body.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith("/")) return false;
-  if (hasTrailingIncompleteTrigger(trimmed)) return false;
-  if (hasIncompleteAgentDeclaration(body)) return false;
-  if (hasNornRunLine(body)) return false;
-  if (parseConnectorInvocation(body)) return false;
-  const prose = stripMarkdownImages(trimmed).trim();
+  const head = splitDiscussionHead(trimmed);
+  const authored = head ? head.rest.trim() : trimmed;
+  if (!authored) return false;
+  if (authored.startsWith("/")) return false;
+  if (hasTrailingIncompleteTrigger(authored)) return false;
+  if (hasIncompleteAgentDeclaration(authored)) return false;
+  if (hasNornRunLine(authored)) return false;
+  if (parseConnectorInvocation(authored)) return false;
+  const prose = stripMarkdownImages(authored).trim();
   if ([...prose.replace(/\s+/gu, "")].length < 2) return false;
-  const plan = parseMessageInteraction(body);
+  const plan = parseMessageInteraction(authored);
   if (
     plan.refused ||
     plan.stop ||
@@ -259,10 +242,10 @@ export function isAutoSummonCandidateBody(body: string): boolean {
   ) {
     return false;
   }
-  const bareMentions = [...body.matchAll(/(?:^|\s)([@＠][^\s]+)/gu)].map((match) => ({
+  const bareMentions = [...authored.matchAll(/(?:^|\s)([@＠][^\s]+)/gu)].map((match) => ({
     start: (match.index ?? 0) + match[0].length - match[1]!.length,
     end: (match.index ?? 0) + match[0].length,
   }));
-  if (filterOperationalMentions(body, bareMentions).length > 0) return false;
+  if (filterOperationalMentions(authored, bareMentions).length > 0) return false;
   return true;
 }
