@@ -1,6 +1,7 @@
 import { utf8ByteLength } from "@xmatrix/protocol";
-import { ProviderRequestError } from "../http";
+import { ConnectorRemedy, ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement } from "../provider";
+import type { RetiredXAccountView } from "../x-accounts";
 import { validateXMediaCombination, type XMediaCategory } from "../x-media";
 import { quoteRetrievedText } from "./common";
 import { createXArticleActions } from "./x-article";
@@ -31,6 +32,13 @@ async function accounts(context: ConnectorActionContext): Promise<XAccount[]> {
   return values;
 }
 
+async function retiredAccounts(context: ConnectorActionContext): Promise<RetiredXAccountView[]> {
+  const cap = capability(context);
+  if (!cap.retiredAccounts) return [];
+  const values = await cap.retiredAccounts();
+  return values.filter(value => ID.test(value.id) && USERNAME.test(value.username));
+}
+
 function selector(statement: ConnectorActionStatement, withPost = false): Record<string, string> | string {
   if (withPost) {
     const match = statement.target.match(ACCOUNT_POST);
@@ -39,12 +47,42 @@ function selector(statement: ConnectorActionStatement, withPost = false): Record
   return ACCOUNT.test(statement.target) ? { account: statement.target } : "name an explicit X account ID or @handle; there is no default account";
 }
 
+function matchesAccountSelector(value: { id: string; username: string }, selectorValue: string | undefined): boolean {
+  return selectorValue?.startsWith("@")
+    ? value.username.toLowerCase() === selectorValue.slice(1).toLowerCase()
+    : value.id === selectorValue;
+}
+
 async function resolveAccount(context: ConnectorActionContext, input: Record<string, string>): Promise<XAccount> {
-  const candidates = (await accounts(context)).filter(value => input.account?.startsWith("@")
-    ? value.username.toLowerCase() === input.account.slice(1).toLowerCase() : value.id === input.account);
-  if (candidates.length !== 1) throw new ProviderRequestError(409,
+  const active = await accounts(context);
+  const candidates = active.filter(value => matchesAccountSelector(value, input.account));
+  if (candidates.length === 1) return candidates[0]!;
+  if (candidates.length === 0) {
+    const retired = await retiredAccounts(context);
+    if (retired.some(value => matchesAccountSelector(value, input.account))) {
+      throw new ConnectorRemedy(
+        401,
+        "This X account used retired OAuth 2.0; reconnect it with your X Developer App OAuth 1.0a keys in Apps → X",
+        { kind: "reconnect" },
+      );
+    }
+    if (active.length === 0 && retired.length > 0) {
+      throw new ConnectorRemedy(
+        401,
+        "Your X accounts used retired OAuth 2.0; reconnect them with your X Developer App OAuth 1.0a keys in Apps → X",
+        { kind: "reconnect" },
+      );
+    }
+    if (active.length === 0) {
+      throw new ConnectorRemedy(
+        409,
+        "You have no connected X accounts; add one with your X Developer App OAuth 1.0a keys in Apps → X",
+        { kind: "reconnect" },
+      );
+    }
+  }
+  throw new ProviderRequestError(409,
     "Select exactly one of your connected X accounts by account ID or @handle");
-  return candidates[0]!;
 }
 
 /** An approval binds to the stable provider identity and this exact OAuth grant. */
@@ -226,8 +264,19 @@ export const X_ACTIONS: Record<string, ConnectorAction> = {
     parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "list your connected X accounts with @x:accounts:*",
     async execute(context) {
       const values = await accounts(context);
-      return { summary: values.length ? "Your connected X accounts:\n" + values.map(value => `@${value.username} (${value.id})`).join("\n")
-        : "You have no connected X accounts." };
+      const retired = await retiredAccounts(context);
+      const retiredNote = retired.length
+        ? "Retired OAuth 2.0 X accounts awaiting BYO OAuth 1.0a keys in Apps → X:\n" +
+          retired.map(value => `@${value.username} (${value.id})`).join("\n")
+        : "";
+      if (values.length) {
+        const active = "Your connected X accounts:\n" + values.map(value => `@${value.username} (${value.id})`).join("\n");
+        return { summary: retiredNote ? `${active}\n\n${retiredNote}` : active };
+      }
+      if (retiredNote) {
+        return { summary: `You have no active OAuth 1.0a X accounts.\n\n${retiredNote}` };
+      }
+      return { summary: "You have no connected X accounts." };
     },
   },
   read_post: {

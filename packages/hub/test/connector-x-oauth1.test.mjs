@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { test } from "node:test";
 
 import { oauthClient } from "../src/connectors/oauth.ts";
-import { parseXAccounts, validateXOAuth1Credentials, xAccountFields } from "../src/connectors/x-accounts.ts";
+import { parseXAccountInventory, parseXAccounts, validateXOAuth1Credentials, xAccountFields } from "../src/connectors/x-accounts.ts";
 import { verifyXCredentials, xOAuth1Header, xProviderJson } from "../src/connectors/x-oauth1.ts";
 import { withProviderResponses } from "./support/fetch-responses.mjs";
 
@@ -90,9 +90,18 @@ test("parseXAccounts reads BYO OAuth 1.0a grants, ignores retired OAuth 2.0 entr
   assert.deepEqual(parseXAccounts(xAccountFields([valid]).accounts ?? undefined), [valid]);
   assert.deepEqual(parseXAccounts(JSON.stringify([retiredOAuth2])), []);
   assert.deepEqual(parseXAccounts(JSON.stringify([retiredOAuth2, valid])), [valid]);
+  assert.deepEqual(parseXAccountInventory(JSON.stringify([retiredOAuth2, valid])), {
+    accounts: [valid],
+    retired: [{ id: "2099857942833229824", username: "xMatrix_hq", ownerUserId: "user-1" }],
+  });
+  assert.deepEqual(parseXAccountInventory(JSON.stringify([retiredOAuth2])), {
+    accounts: [],
+    retired: [{ id: "2099857942833229824", username: "xMatrix_hq", ownerUserId: "user-1" }],
+  });
   assert.throws(() => parseXAccounts("not-json"), (err) => err.status === 409);
   assert.throws(() => parseXAccounts(JSON.stringify([{ ...valid, apiSecret: "" }])), (err) => err.status === 409);
   assert.throws(() => parseXAccounts(JSON.stringify([valid, valid])), (err) => err.status === 409);
+  assert.throws(() => parseXAccountInventory(JSON.stringify([valid, { ...retiredOAuth2, id: valid.id }])), (err) => err.status === 409);
 });
 
 test("verifyXCredentials checks /2/users/me with OAuth 1.0a, enforces expectedAccountId, and scrubs secrets on errors", async () => {
