@@ -14,6 +14,7 @@ import { xmatrixApiRequest } from "@/lib/query/api-client";
 
 const WARMING_POLL_INTERVAL_MS = 1_200;
 const WARMING_POLL_MAX_TICKS = 25;
+const READY_REVALIDATE_INTERVAL_MS = 120_000;
 
 export interface SpaceStandbyCollaboratorState {
   readonly collaborator: SpaceStandbyCollaborator | null;
@@ -142,6 +143,30 @@ export function useSpaceStandbyCollaborator(input: {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+    };
+  }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
+
+  useEffect(() => {
+    if (!enabled || !spaceId || !token || collaborator?.standbyState !== "ready") return;
+    let cancelled = false;
+    const revalidate = () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void fetchStandby(preferredKeyRef.current, false, "poll");
+    };
+    const interval = setInterval(revalidate, READY_REVALIDATE_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") revalidate();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
 
