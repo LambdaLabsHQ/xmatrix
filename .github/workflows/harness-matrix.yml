@@ -201,7 +201,7 @@ jobs:
 
   run:
     needs: [plan, build]
-    if: needs.plan.outputs.has_work == 'true'
+    if: always() && needs.plan.outputs.has_work == 'true' && needs.build.result != 'skipped'
     strategy:
       fail-fast: false
       max-parallel: 6

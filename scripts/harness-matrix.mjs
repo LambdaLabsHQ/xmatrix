@@ -288,7 +288,7 @@ function planCommand(flags) {
 
   const runnerMap = {
     linux: "ubuntu-24.04",
-    macos: "macos-15",
+    macos: "macos-26",
     windows: "windows-2022",
   };
   const matrix = [];
