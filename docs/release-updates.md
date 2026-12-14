@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep pages readable when recent edits cancel out
+
+Opening a Memory page from Recent compares its current content with an earlier revision. Hiding the automatic navigation for an empty comparison now preserves that revision, so the preview and editor can finish loading without repeatedly resetting the comparison. The Recent changes button can still show a zero count. Web only. To roll back, revert the change and ship a CI-validated Web beta.
+
 ## Unreleased: lock mobile Memory scrolling and dragging strictly to vertical
 
 Fixes horizontal/diagonal touch dragging across mobile Memory views on Web (including iOS and Android WebViews): (1) locks `.app-mobile-page-article` (`pages-view.tsx`, `globals.css`), phone `PageOverviewView` (`page-overview.tsx`), `PageMigrationReview`, and `PageDetailsDrawer` (`page-details-drawer.tsx`) with `overflow-x: hidden`, `overscroll-behavior-x: none`, `overscroll-behavior-y: contain`, and `touch-action: pan-y`, and constrains `.page-document` on phones (`min-width: 0; max-width: 100%; overflow-wrap: anywhere`) while preserving self-contained horizontal scrolling on code blocks (`pre`, `.page-github-file-code`) and wide tables (`.page-table-scroll`, `.message-table-scroll`); (2) removes the redundant nested `overflow-y-auto` wrapper inside phone `PageTreePanel` (`page-tree-panel.tsx`), skips binding desktop mouse row-drag handlers on phone layout, and aligns `.app-mobile-page-list` / `.app-page-row` vertical-only scroll and touch-action rules with Flow's `.app-mobile-chat-list` / `.app-mobile-chat-row` (`globals.css`, `workspace-channel-sidebar.tsx`). Web only. Recovery is a CI-validated beta reverting this PR.

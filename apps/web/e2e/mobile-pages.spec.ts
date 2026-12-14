@@ -80,6 +80,29 @@ async function openMobilePages(page: Page) {
   return { dock, list };
 }
 
+test("Recent keeps a reverted page readable and shows zero changes on demand", async ({ page }) => {
+  const doc = { ...summary("p-reverted", null, "Reverted Notes"), readRevision: 1 };
+  const body = "# Reverted Notes\n\nBack to the original text.\n";
+  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs"), doc]);
+  await stubLiveMobilePage(page, doc, body);
+  await fixtureJson(page, "page-read-reverted", /\/pages\/p-reverted\/read$/u, { revision: 1 });
+  // Revision 2 was undone in revision 3, so the last read revision has the same text.
+  await fixtureJson(page, "page-original", /\/pages\/p-reverted\?revision=1$/u, {
+    page: { ...doc, headRevision: 1, body },
+  });
+
+  const { list } = await openMobilePages(page);
+  await list.getByRole("button", { name: "Reverted Notes" }).click();
+  await expect(page.getByTestId("page-editor")).toContainText("Back to the original text.");
+  const toggle = page.getByTestId("page-recent-changes-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("page-recent-diff-stepper")).toHaveCount(0);
+  await toggle.click();
+  await expect(page.getByTestId("page-recent-diff-count")).toHaveText("0");
+  await toggle.click();
+  await expect(page.getByTestId("page-recent-diff-stepper")).toHaveCount(0);
+});
+
 // On a phone Pages works like Channels: a list, and a page is a pushed screen
 // with a back bar in place of the dock; its controls are on the page itself.
 test("a phone lists the pages, opens one as a pushed screen, with its controls on the page", async ({ page }) => {
