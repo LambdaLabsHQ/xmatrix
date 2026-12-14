@@ -246,6 +246,12 @@ async function waitForStableFrames(page: Page, frameCount = 5) {
   }, frameCount);
 }
 
+async function stubMemoryIndex(page: Page) {
+  await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+    pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+  });
+}
+
 async function setupBundledChannel(
   page: Page,
   opts: {
@@ -304,9 +310,7 @@ async function openBundledMemoryFlow(
     includeMemoryDoc: true,
     agentMessageIds,
   });
-  await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-    pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-  });
+  await stubMemoryIndex(page);
   await fixtureJson(page, "save-memory", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`, {
     revision: 2,
     headRevision: 2,
@@ -345,9 +349,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           agentMessageIds: ["writing"],
           deferOpenBundle: true,
         });
-        await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-          pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-        });
+        await stubMemoryIndex(page);
         await fixtureRule(page, {
           id: "chip-full-read",
           pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
@@ -422,9 +424,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await fixtureJson(page, "memory-history", "**/api/xmatrix/channels/channel-general/history**", {
           messages, hasMore: false, historyHeadSequence: messages.length,
         });
-        await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-          pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-        });
+        await stubMemoryIndex(page);
         for (const [id, pattern, json] of [
           ["edit trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**",
             { spaceId: E2E_SPACE.id, entries: [sectionEdit(pageId, section, record.title)] }],
@@ -537,9 +537,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
             messages,
             hasMore: false,
           });
-          await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-            pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-          });
+          await stubMemoryIndex(page);
           await fixtureRule(page, {
             id: "memory",
             pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
