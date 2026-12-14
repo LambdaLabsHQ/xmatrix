@@ -1751,7 +1751,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       return "landed";
     }
     scrollTimelineJumpTarget({ list, index, container, target, current, resolveTarget });
-    if (list) jumpScrollTargetRef.current = jumpKey;
+    if (list) {
+      jumpScrollTargetRef.current = jumpKey;
+      // Virtuoso can replay the row seek when the newly mounted block is
+      // measured. Confirm the heading's position on the next settle pass,
+      // before scrolling again, so a synchronous write cannot end the jump.
+      if (isHeadingJump) return "settling";
+    }
     const placed = list ? resolveTarget() : current;
     if (isTimelineJumpTargetLanded(placed, container, target)) {
       holdLanded(placed.rowEl);

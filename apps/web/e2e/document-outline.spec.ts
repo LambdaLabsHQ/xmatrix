@@ -85,13 +85,20 @@ async function expectSummaryAboveContents(drawer: Locator, expectedHeadings: rea
 }
 
 async function expectHeadingAlignedNearViewportTop(container: Locator, heading: Locator) {
+  const aligned = async () => {
+    const [containerBox, headingBox] = await Promise.all([container.boundingBox(), heading.boundingBox()]);
+    if (!containerBox || !headingBox) return false;
+    const delta = headingBox.y - containerBox.y;
+    return delta >= 0 && delta <= 48;
+  };
   await expect
     .poll(async () => {
-      const containerBox = await container.boundingBox();
-      const headingBox = await heading.boundingBox();
-      if (!containerBox || !headingBox) return false;
-      const delta = headingBox.y - containerBox.y;
-      return delta >= 0 && delta <= 48;
+      if (!await aligned()) return false;
+      // A row measurement can replay the original seek after the heading first aligns.
+      await container.page().evaluate(() => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      return aligned();
     }, { timeout: 10_000 })
     .toBe(true);
 }
