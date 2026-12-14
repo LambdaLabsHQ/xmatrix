@@ -686,6 +686,37 @@ test.describe("on a phone", () => {
   });
 });
 
+for (const reference of ["chip", "linked Memory"] as const) {
+  test(`returning to a Flow after a live page commit keeps the ${reference} title as text`, async ({ page: browser }) => {
+    const pageId = "0b7c2a1e-4f3d-4c2b-9a8e-1d2c3b4a5f6e";
+    await stubPages(browser, [page(pageId, null, "Relay", "V")]);
+    await fixtureJson(browser, "general-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: reference === "chip" ? [{ messageId: "ref", channelId: E2E_CHANNEL.id, sequence: 1,
+        body: `See page:${pageId}`, from: E2E_USER_SENDER, sentAt: NOW }] : [],
+      hasMore: false,
+    });
+    await fixtureJson(browser, "conversation-links", "**/page-links?**", {
+      links: reference === "chip" ? [] : [{ linkId: "l1", conversationId: E2E_CHANNEL.id, pageId, blockId: "status",
+        source: "edit", createdAt: NOW, lastSeenAt: NOW }],
+    });
+    await fixtureJson(browser, "mark-live-read", `**/pages/${pageId}/read`, { revision: 4 }, { method: "PUT" });
+    let push: (data: Uint8Array) => void = () => {};
+    await servePageSession(browser, pageDocument("# Renamed relay\n\n## Status\n\nLive content\n"), {
+      connect: (send) => { push = send; },
+    });
+    await browser.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+    const title = browser.getByTestId(reference === "chip" ? "page-reference-chip" : "memory-live-window-breadcrumb");
+    await expect(title).toContainText("Relay");
+    await title.click();
+    await expect(browser.getByTestId("page-editor")).toContainText("Live content");
+    push(committed(4));
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "mark-live-read")).map((body) => body.revision)).toContain(4);
+    await browser.goBack();
+    await expect(title).toContainText("Renamed relay");
+    if (reference === "chip") await expect(title).toContainText("r4");
+  });
+}
+
 test("a page: reference in a message is a chip with preview that opens the page", async ({ page: browser }) => {
   const pageId = "0b7c2a1e-4f3d-4c2b-9a8e-1d2c3b4a5f6e";
   const relay = page(pageId, null, "Relay", "V");
