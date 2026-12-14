@@ -376,16 +376,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const handleConsumePrefetchedOlder = useStableCallback((): boolean => {
     if (!s.selectedChannel || s.history.length === 0 || !s.hasOlderMessages) return false;
     const channelId = s.selectedChannel.id;
-    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
-    const contentRevision = olderHistoryQueryScopeKey(
-      latestChannelContentRevision(channelId)
-        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
-          ? s.selectedChannel.contentAuthority.contentRevision
-          : undefined),
-    );
-    const stagedPage = olderCursor
-      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
-      : undefined;
+    const { olderCursor, stagedPage } = resolveOlderHistoryPrefetch(s.selectedChannel);
     if (!stagedPage) return false;
     commitStagedOlderPage(channelId, olderCursor, stagedPage);
     return true;
@@ -2782,6 +2773,21 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setOlderErrorChannelId(noProgress ? channelId : null);
   }
 
+  function resolveOlderHistoryPrefetch(channel: NonNullable<typeof s.selectedChannel>) {
+    const channelId = channel.id;
+    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof channel.contentAuthority?.contentRevision === "number"
+          ? channel.contentAuthority.contentRevision
+          : undefined),
+    );
+    const stagedPage = olderCursor
+      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
+      : undefined;
+    return { olderCursor, contentRevision, stagedPage };
+  }
+
   async function loadOlderMessages() {
     if (
       !s.token ||
@@ -2794,20 +2800,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const accessToken = s.token;
     if (olderHistoryInFlightChannelRef.current === channelId) return;
 
-    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
-    const contentRevision = olderHistoryQueryScopeKey(
-      latestChannelContentRevision(channelId)
-        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
-          ? s.selectedChannel.contentAuthority.contentRevision
-          : undefined),
-    );
-
     // Microsecond RAM fast path: when the lookahead buffer already staged the
     // exact next page for this cursor + contentRevision, commit synchronously
     // on desktop without ever flipping `olderLoading` or flashing a spinner.
-    const stagedPage = olderCursor
-      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
-      : undefined;
+    const { olderCursor, contentRevision, stagedPage } = resolveOlderHistoryPrefetch(
+      s.selectedChannel,
+    );
     if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
       commitStagedOlderPage(channelId, olderCursor, stagedPage);
       return;
