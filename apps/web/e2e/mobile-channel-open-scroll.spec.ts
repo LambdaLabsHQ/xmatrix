@@ -160,3 +160,52 @@ test("scrolling back after the channel-open landing survives late growth", async
   await page.waitForTimeout(300);
   await expect.poll(() => distanceFromNewestMessage(page)).toBeGreaterThan(AT_TAIL_PX);
 });
+
+test("a phone deep link mounts one timeline from the first render", async ({ page }) => {
+  await page.addInitScript(() => {
+    const mounted = new Set<Element>();
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches("[data-timeline-frame]")) mounted.add(node);
+          for (const root of node.querySelectorAll("[data-timeline-frame]")) mounted.add(root);
+        }
+      }
+      if (mounted.size) document.documentElement.dataset.mountedTimelines = String(mounted.size);
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await fixtureJson(page, "phone-direct", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: HISTORY, hasMore: false,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".app-message-row").last()).toContainText(NEWEST_MESSAGE);
+  await conversationOpened(page);
+  expect(await page.locator("html").getAttribute("data-mounted-timelines")).toBe("1");
+});
+
+test("a late list correction during handover keeps the newest message in view", async ({ page }) => {
+  // Model a row measured by the virtual list while the preview still owns
+  // the screen. WebKit can deliver this offset after the list first lands.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const root = document.querySelector<HTMLElement>(".app-message-timeline");
+      const list = root?.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]');
+      if (!root || !list || list.style.visibility === "hidden" || !list.childElementCount) return;
+      if (root.scrollTop < 149 || root.scrollHeight - root.clientHeight - root.scrollTop > 1) return;
+      observer.disconnect();
+      requestAnimationFrame(() => {
+        if (!root.querySelector(".app-message-timeline-opening-tail")) return;
+        root.scrollBy(0, -149);
+        root.dataset.listAdjustment = "done";
+      });
+    });
+    observer.observe(document, { attributes: true, childList: true, subtree: true });
+  });
+  await openChannelFromMobileList(page);
+  await expect(timeline(page)).toHaveAttribute("data-list-adjustment", "done");
+  await conversationOpened(page);
+  expect(await distanceFromNewestMessage(page)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".app-message-row").last()).toBeInViewport();
+});

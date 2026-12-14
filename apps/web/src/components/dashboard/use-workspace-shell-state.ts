@@ -612,7 +612,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   /* Mobile is chat-first: the messages view lands on the full-screen channel
      list, so we must NOT auto-pick channels[0]. Desktop keeps the sidebar +
      auto-selection. Read via ref inside selection resolvers (no re-render). */
-  const isMobileViewportRef = useRef(false);
   /** A conversation and its channel list trade places in the shell's own motion (use-mobile-list-transition). */
   const mobileListTransitionRef = useRef<MobileListTransitionDriver | null>(null);
 
@@ -811,6 +810,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [view]);
 
   const isMobileViewport = useIsMobileViewport();
+  const isMobileViewportRef = useRef(isMobileViewport);
+  useLayoutEffect(() => {
+    isMobileViewportRef.current = isMobileViewport;
+  }, [isMobileViewport]);
 
   const {
     workspaceSearchOpen,
@@ -1284,7 +1287,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useShellLocationSync({
     setMobileChannelDetailsOpen, setBrowserPath, pathname, setBrowserHash, setSelectedPageId, timelineActiveRef,
     timelineScrollRef, timelinePinnedToBottomRef, timelineScrollTopRef, markSelectedChannelReadNow, messagesEndRef,
-    isMobileViewportRef,
   });
 
   /* working workspace: seed instantly from the localStorage mirror, then
