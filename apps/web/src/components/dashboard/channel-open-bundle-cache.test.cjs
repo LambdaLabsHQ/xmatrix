@@ -204,3 +204,45 @@ test("applyChannelOpenBundleToCaches hydrates Memory/Diff/Summary/PrivateConnect
   const mergedEdits = readBundledPageEdits(queryClient, "user-1", "ch-1", ["m8", "m10"]);
   assert.equal(mergedEdits?.edits.length, 2);
 });
+
+test("an older region can fill revision history without refreshing or replacing the shared current Page", () => {
+  const client = new QueryClient();
+  const docKey = xmatrixQueryKeys.domain({ userId: "u" }, "page-document", ["s", "p"]);
+  const summaryKey = pageReferenceSummaryQueryKey("u", "s", "p");
+  const deliver = (channelId, headRevision, title) => {
+    const summary = { pageId: "p", headRevision, title };
+    applyChannelOpenBundleToCaches(client, "u", {
+      channelId, spaceId: "s",
+      pageSummaries: { p: summary },
+      pageDocuments: { p: { ...summary, body: title } },
+    });
+  };
+  deliver("current", 5, "new");
+  // Another visit can already have requested revalidation when the old region arrives.
+  client.invalidateQueries({ queryKey: docKey });
+  client.invalidateQueries({ queryKey: summaryKey });
+  deliver("earlier", 2, "old");
+  for (const key of [docKey, summaryKey]) {
+    assert.equal(client.getQueryData(key).title, "new");
+    assert.equal(client.getQueryState(key).isInvalidated, true);
+  }
+  assert.equal(client.getQueryData(xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision-body", ["s", "p", 2])), "old");
+  deliver("current", 5, "renamed");
+  assert.equal(client.getQueryData(summaryKey).title, "renamed");
+  assert.equal(client.getQueryData(docKey).title, "renamed");
+});
+
+test("a pending current-page read cannot rewind a newer bundle from a second Flow", async () => {
+  const { currentPageDocumentQuery } = require("../../lib/pages/page-document-query.ts");
+  const client = new QueryClient();
+  const query = currentPageDocumentQuery({ userId: "u" }, "s", "p");
+  const pending = Promise.withResolvers();
+  const fetch = client.fetchQuery({ ...query, queryFn: () => pending.promise });
+  const page = { pageId: "p", headRevision: 3, title: "Guide", body: "Updated" };
+  applyChannelOpenBundleToCaches(client, "u", {
+    channelId: "second", spaceId: "s", pageDocuments: { p: page },
+  });
+  pending.resolve({ ...page, headRevision: 2, body: "Earlier" });
+  await fetch;
+  assert.equal(client.getQueryData(query.queryKey).body, "Updated");
+});

@@ -28,6 +28,10 @@ import {
 } from "y-prosemirror";
 import { ifcLiveAnchorRebaseMode } from "@xmatrix/core-mbt";
 import {
+  FOREIGN_EDITOR_UI_ATTR,
+  isTargetOwnedByEditorDom,
+} from "@/components/document/editor-foreign-ui";
+import {
   applySemanticInsertWithLedger,
   createInitialIfcDocState,
   createInitialImeEnvelopeState,
@@ -71,6 +75,8 @@ function normalizeDomSpaces(text: string): string {
   return text.replace(/\u00a0/gu, " ");
 }
 
+export { isTargetOwnedByEditorDom };
+
 /**
  * Reads editable text content from a ProseMirror root while excluding
  * non-editable decoration widgets (`contenteditable="false"` / `.ProseMirror-widget`)
@@ -87,7 +93,17 @@ export function readEditableDomText(dom: HTMLElement): string {
     }
     if (node.nodeType === 1) {
       const el = node as HTMLElement;
-      if (el.getAttribute?.("contenteditable") === "false" || el.classList?.contains?.("ProseMirror-widget")) {
+      if (
+        el.getAttribute?.("contenteditable") === "false"
+        || el.getAttribute?.(FOREIGN_EDITOR_UI_ATTR) === "true"
+        || el.classList?.contains?.("ProseMirror-widget")
+        || el.classList?.contains?.("ProseMirror")
+        || el.hasAttribute?.("data-inline-comment-slot")
+        || el.hasAttribute?.("data-flow-embed-slot-key")
+        || el.getAttribute?.("data-memory-embed") === "true"
+        || el.getAttribute?.("data-testid") === "page-program-open-cards"
+        || el.classList?.contains?.("page-github-file")
+      ) {
         return;
       }
       for (let child: ChildNode | null = el.firstChild; child; child = child.nextSibling) {
@@ -556,10 +572,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
 
   const onBeforeInput = (event: Event) => {
     if (!event.isTrusted) return;
-    beforeInputConsumedInTurn = false;
-    const ie = event as InputEvent;
     const view = activeView;
     const liveView = view && !view.isDestroyed ? view : null;
+    if (liveView && !isTargetOwnedByEditorDom(liveView.dom, event.target)) return;
+    beforeInputConsumedInTurn = false;
+    const ie = event as InputEvent;
     const range = liveView
       ? resolveBeforeInputProseMirrorRange(liveView, ie)
       : { from: 1, to: 1, hasExplicitRange: false };
@@ -586,13 +603,23 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     schedulePendingClear(captured);
   };
 
-  const onBlurResetDictation = () => {
+  const onBlurResetDictation = (event: Event) => {
+    if (activeView && !activeView.isDestroyed && !isTargetOwnedByEditorDom(activeView.dom, event.target)) return;
     activeDictationSpan = null;
     endDictationOnTurnComplete = false;
   };
 
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    if (
+      activeView
+      && !activeView.isDestroyed
+      && !isTargetOwnedByEditorDom(activeView.dom, event.target, {
+        allowTaskCheckbox: event.type === "click",
+      })
+    ) {
+      return;
+    }
     if (event.type === "click") {
       const target = event.target;
       if (!(target instanceof HTMLInputElement && target.type === "checkbox")) return;
@@ -697,8 +724,8 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     },
     props: {
       handleDOMEvents: {
-        keydown(_view, event) {
-          if (event.isTrusted) {
+        keydown(view, event) {
+          if (event.isTrusted && isTargetOwnedByEditorDom(view.dom, event.target)) {
             trustedSyncEventDepth += 1;
             setTimeout(() => {
               trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
@@ -1330,6 +1357,7 @@ export function attachTcbDomInputEnvelope(
   }
 
   const onCompositionStart = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     if (e.isTrusted) {
       lastImeSessionTxToken = nextDomTxToken++;
     }
@@ -1347,6 +1375,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onCompositionUpdate = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_update";
@@ -1363,6 +1392,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onCompositionEnd = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_end";
@@ -1398,6 +1428,7 @@ export function attachTcbDomInputEnvelope(
   }
 
   const onBeforeInput = (e: InputEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     textInputToken = null;
     const authText = callbacks.readAuthoritativeText();
     const domText = readEditableDomText(dom);
@@ -1506,6 +1537,7 @@ export function attachTcbDomInputEnvelope(
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (!e.isTrusted) return;
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     // Any trusted shortcut (e.g. Mod-z Undo, Mod-Shift-z Redo, Backspace, Delete) invalidates any stale insert envelope.
     if (e.metaKey || e.ctrlKey || e.key === "Backspace" || e.key === "Delete" || e.key === "Escape") {
       lastTrustedEnvelope = null;
@@ -1530,7 +1562,7 @@ export function attachTcbDomInputEnvelope(
   const onDocumentPointerDown = (e: PointerEvent) => {
     if (!e.isTrusted) return;
     const target = e.target as Node | null;
-    if (target && !dom.contains(target)) {
+    if (target && !isTargetOwnedByEditorDom(dom, target)) {
       const g = reduceImeEnvelope(imeState, {
         kind: "user_focus_leave_gesture",
         isTrusted: true,
@@ -1544,6 +1576,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onBlur = (e: FocusEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const res = reduceImeEnvelope(imeState, {
       kind: "blur",

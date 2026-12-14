@@ -3,6 +3,7 @@
 import type { RefObject } from "react";
 import { readSelectionTriggerDecision } from "@xmatrix/core-mbt";
 
+import { DOCUMENT_MOUNT_SELECTOR, readProseFragment } from "../document/document-prose-dom";
 import { FloatingSelectionActionPopover } from "./floating-selection-action-popover";
 import { MESSAGE_BODY_ATTRIBUTE } from "./selection-discussion";
 
@@ -18,7 +19,7 @@ function isExcludedSelectionNode(node: Node | null): boolean {
   if (!node) return false;
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   if (!el) return false;
-  return Boolean(el.closest("textarea, input, .ProseMirror, [data-reduction-request-card]"));
+  return Boolean(el.closest(`textarea, input, .ProseMirror, ${DOCUMENT_MOUNT_SELECTOR}`));
 }
 
 function messageBodyHost(node: Node | null): HTMLElement | null {
@@ -43,17 +44,6 @@ function resolveSelectionBodyHost(range: Range, container: HTMLElement): HTMLEle
   return single;
 }
 
-function extractRawFaithfulText(root: ParentNode): string {
-  for (const embedded of root.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) {
-    embedded.remove();
-  }
-  for (const rawEl of root.querySelectorAll<HTMLElement>("[data-comment-raw-text]")) {
-    const raw = rawEl.dataset.commentRawText;
-    if (raw) rawEl.textContent = raw;
-  }
-  return root.textContent ?? "";
-}
-
 function resolveRawFaithfulSelectionQuote(range: Range, fallbackQuote: string): string {
   const startRaw = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
     ?.closest<HTMLElement>("[data-comment-raw-text]");
@@ -63,10 +53,10 @@ function resolveRawFaithfulSelectionQuote(range: Range, fallbackQuote: string): 
     return startRaw.dataset.commentRawText;
   }
   const selectedFragment = range.cloneContents();
-  if (!selectedFragment.querySelector("[data-comment-raw-text]")) {
+  if (!selectedFragment.querySelector(`[data-comment-raw-text], ${DOCUMENT_MOUNT_SELECTOR}`)) {
     return fallbackQuote;
   }
-  return extractRawFaithfulText(selectedFragment).trim() || fallbackQuote;
+  return readProseFragment(selectedFragment, "quote");
 }
 
 /**
@@ -108,11 +98,12 @@ export function ReductionRequestSelectionPopover({
         );
         const parsedStart = hasPassages ? Number(startPassage!.dataset.commentPassage?.split(":")[0]) : -1;
         const parsedEnd = hasPassages ? Number(endPassage!.dataset.commentPassage?.split(":")[1]) : -1;
+        const prose = host ? resolveRawFaithfulSelectionQuote(range, quote) : "";
         const decision = readSelectionTriggerDecision({
           enabled,
           inExcludedNode,
           sameHost: Boolean(host && targetMessageId),
-          quoteLen: quote.length,
+          quoteLen: prose.length,
           hasRect: Boolean(host && targetMessageId && rect),
           hasPassageAttrs: hasPassages,
           rawPassageStart: Number.isSafeInteger(parsedStart) ? parsedStart : -1,
@@ -127,7 +118,7 @@ export function ReductionRequestSelectionPopover({
           for (const sibling of Array.from(startPassage.parentElement.children)) {
             if (sibling === startPassage) break;
             if (sibling instanceof HTMLElement && sibling.dataset.commentSplitGroup === splitGroup) {
-              splitGroupPrefix += extractRawFaithfulText(sibling.cloneNode(true) as HTMLElement);
+              splitGroupPrefix += readProseFragment(sibling.cloneNode(true) as HTMLElement, "offset");
             }
           }
         }
@@ -136,10 +127,10 @@ export function ReductionRequestSelectionPopover({
         prefix.setEnd(range.startContainer, range.startOffset);
         return {
           targetMessageId,
-          quote: resolveRawFaithfulSelectionQuote(range, quote),
+          quote: prose,
           passageStart: decision.passageStart,
           passageEnd: decision.passageEnd,
-          textBeforeSelection: splitGroupPrefix + extractRawFaithfulText(prefix.cloneContents()),
+          textBeforeSelection: splitGroupPrefix + readProseFragment(prefix.cloneContents(), "offset"),
         };
       }}
       onActivate={onStartAnnotation}

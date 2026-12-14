@@ -1,3 +1,4 @@
+import { currentPageDocumentQuery, olderPageHead } from "@/lib/pages/page-document-query";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   messageReferenceSpans,
@@ -196,10 +197,10 @@ export function applyChannelOpenBundleToCaches(
 
   if (bundle.pageSummaries && spaceId) {
     for (const [pageId, summary] of Object.entries(bundle.pageSummaries)) {
-      if (!isPageSummaryRecord(summary)) continue;
+      if (!isPageSummaryRecord(summary) || summary.pageId !== pageId) continue;
       queryClient.setQueryData<ChannelOpenBundlePageSummary>(
         pageReferenceSummaryQueryKey(userId, spaceId, pageId),
-        summary,
+        (held) => olderPageHead(held, summary) ? undefined : summary,
         { updatedAt: now },
       );
     }
@@ -207,10 +208,11 @@ export function applyChannelOpenBundleToCaches(
 
   if (bundle.pageDocuments && spaceId) {
     for (const [pageId, rawDoc] of Object.entries(bundle.pageDocuments)) {
-      if (!isPageDocumentRecord(rawDoc)) continue;
+      if (!isPageDocumentRecord(rawDoc) || rawDoc.pageId !== pageId) continue;
+      if (rawDoc.revisionInfo?.revision !== undefined && rawDoc.revisionInfo.revision !== rawDoc.headRevision) continue;
       queryClient.setQueryData<PageDocument>(
         xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
-        rawDoc,
+        (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
         { updatedAt: now },
       );
       if (rawDoc.headRevision > 0) {
@@ -235,7 +237,7 @@ export function applyChannelOpenBundleToCaches(
       const parsedRev = sep > 0 ? Number(key.slice(sep + 1)) : NaN;
       const pageId = sep > 0 ? key.slice(0, sep) : rawDoc.pageId;
       const revision = Number.isSafeInteger(parsedRev) && parsedRev > 0 ? parsedRev : rawDoc.headRevision;
-      if (!pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
+      if (!pageId || rawDoc.pageId !== pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
       queryClient.setQueryData<PageDocument>(
         xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]),
         rawDoc,
@@ -418,11 +420,10 @@ export async function hydrateMissingWindowLayoutDeps(
   const tasks: Promise<unknown>[] = [];
   if (spaceId && missingEmbedPageIds.length > 0) {
     for (const pageId of missingEmbedPageIds) {
-      const docKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]);
       tasks.push(
         queryClient
           .fetchQuery<PageDocument>({
-            queryKey: docKey,
+            ...currentPageDocumentQuery(identity, spaceId, pageId),
             staleTime: 15_000,
             retry: false,
             queryFn: ({ signal: querySignal }) =>

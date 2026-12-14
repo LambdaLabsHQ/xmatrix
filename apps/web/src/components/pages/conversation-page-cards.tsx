@@ -1,5 +1,6 @@
 "use client";
 
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import { useMemo } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { pageBlocks, type PageLink } from "@xmatrix/protocol";
@@ -49,7 +50,7 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
   );
   const pages = useQueries({
     queries: targets.map(([pageId]) => ({
-      queryKey: xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+      ...currentPageDocumentQuery(identity, spaceId, pageId),
       enabled: Boolean(token),
       staleTime: 30_000,
       refetchInterval: () => refetchUnlessHumanPush(30_000),

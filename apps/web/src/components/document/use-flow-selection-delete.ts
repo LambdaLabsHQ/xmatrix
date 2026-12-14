@@ -11,6 +11,7 @@ import { resolveMarkdownCaretOffsetInSlice } from "@/components/dashboard/live-b
 import { editableMarkdownOf, markdownCursorOffsetsOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
 import { MESSAGE_BODY_ATTRIBUTE } from "@/components/dashboard/selection-discussion";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
+import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow } from "./document-flow-continuity";
 import {
   planFlowSelectionDelete,
@@ -19,7 +20,7 @@ import {
 } from "./flow-selection-delete-plan";
 
 const EXCLUDED_SELECTION_CONTAINER_SELECTOR =
-  "input, textarea, select, [role='dialog'], [role='alertdialog'], [data-reduction-request-card], [data-memory-embed='true']";
+  `input, textarea, select, [role='dialog'], [role='alertdialog'], ${FOREIGN_EDITOR_UI_SELECTOR}`;
 
 const CROSS_SELECT_HIGHLIGHT_NAME = "flow-cross-select";
 
@@ -415,8 +416,13 @@ export function useFlowSelectionDelete({
       dragAnchor = null;
     };
 
+    const isEventInExcludedSurface = (target: EventTarget | null): boolean =>
+      (target instanceof Node && isExcludedNode(target))
+      || isExcludedNode(ownerDoc.activeElement);
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.key === "Process") return;
+      if (isEventInExcludedSurface(event.target)) return;
       if (activeCross && event.key === "Escape") {
         event.preventDefault();
         clearCrossSelection();
@@ -446,6 +452,7 @@ export function useFlowSelectionDelete({
 
     const handleCopy = (event: ClipboardEvent) => {
       if (!activeCross || event.defaultPrevented) return;
+      if (isEventInExcludedSurface(event.target)) return;
       const plan = buildPlanFromCrossState(activeCross, "");
       if (!plan?.cutMarkdown || !event.clipboardData) return;
       event.preventDefault();
@@ -454,6 +461,7 @@ export function useFlowSelectionDelete({
 
     const handleCut = (event: ClipboardEvent) => {
       if (event.defaultPrevented) return;
+      if (isEventInExcludedSurface(event.target)) return;
       const plan = activeCross
         ? buildPlanFromCrossState(activeCross, "")
         : buildPlanFromDomSelection("");

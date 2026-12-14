@@ -1,6 +1,6 @@
 "use client";
 
-import { liveInsertScopeEditAction, timelineTopSpacerAnchorStep } from "@xmatrix/core-mbt";
+import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
 import {
   memo,
   startTransition,
@@ -199,7 +199,7 @@ TimelineOpeningTail,
 TimelineRowSlot,
 type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
-import { observeTimelineBoxes, readingRowContentElement, useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
@@ -297,6 +297,7 @@ const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVir
 
 const OPENING_SCREEN_ROWS_LIMIT = 200;
 const OPENING_SCREEN_ROWS_SPARE = 2;
+const MAX_OPENING_VIEWPORT_FILL_ROUNDS = 6;
 const TIMELINE_ARRIVAL_FRESH_MS = 1_500;
 const openingScreenRows = new Map<string, number>();
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
@@ -367,7 +368,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onScrollPositionChange,
   onScrollGesture,
   onNearTop,
-  onAutoFillOlder,
+  onLoadOlder,
   onConsumePrefetchedOlder,
   onOpenAgentTrace,
   onRunChannelCommand,
@@ -433,7 +434,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onScrollPositionChange: (pinned: boolean, scrollTop: number) => void;
   onScrollGesture: () => void;
   onNearTop: () => void;
-  onAutoFillOlder?: () => void;
+  onLoadOlder?: () => void;
   onConsumePrefetchedOlder?: () => boolean;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
   onRunChannelCommand?: (body: string) => Promise<void>;
@@ -839,9 +840,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
   const stableOnScrollGesture = useStableCallback(onScrollGesture);
   const stableOnNearTop = useStableCallback(onNearTop);
-  const stableOnAutoFillOlder = useStableCallback(() => {
-    (onAutoFillOlder ?? onNearTop)();
-  });
+  const stableOnLoadOlder = useStableCallback(() => (onLoadOlder ? onLoadOlder() : onNearTop()));
   const stableOnConsumePrefetchedOlder = useStableCallback(() => Boolean(onConsumePrefetchedOlder?.()));
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
@@ -862,21 +861,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   const lastOlderRequestAtRef = useRef(0);
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
-  const openingFoldFillDispatchedRef = useRef<{ channelId?: string; cursorKey?: string; count: number; consumedPrefetch?: boolean }>({ count: 0 });
   const stableFoldKeyRef = useRef<{ channelId?: string; byMemberId: Map<string, string> }>({ byMemberId: new Map() });
-  const [openingFoldFillExhaustedChannelId, setOpeningFoldFillExhaustedChannelId] = useState<string | null>(null);
-  const [underfilledTopSpacer, setUnderfilledTopSpacer] = useState<{ channelId?: string; px: number }>({ px: 0 });
-  // A missing measurement is distinct from a spent reserve. Once spent,
-  // the reserve stays at zero even if a later edit makes the document shorter.
-  const topSpacerTrackerRef = useRef<{
-    px: number;
-    initialPx: number;
-    anchorRowId?: string;
-    initialHeightAboveAnchor: number | null;
-  } | null>(null);
-  const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
+  const [openingMinRowCount, setOpeningMinRowCount] = useState<{ listKey: string; count: number }>({ listKey: "", count: 0 });
+  const [openingFillHold, setOpeningFillHold] = useState<{ listKey: string; holding: boolean }>({ listKey: "", holding: false });
+  const openingFillRef = useRef<{
+    listKey: string;
+    rounds: number;
+    requestedTimelineLen: number;
+    requestedFirstId: string | undefined;
+    consumedPrefetch: boolean;
+    exhausted: boolean;
+  }>({ listKey: "", rounds: 0, requestedTimelineLen: -1, requestedFirstId: undefined, consumedPrefetch: false, exhausted: false });
   const cancelAutoFillPin = useCallback(() => {
-    // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
+    // Kept as a no-op hook: older prepends preserve viewport position via readingAnchor.
   }, []);
   const cancelPrependSettle = useCallback(() => {
     cancelAnimationFrame(prependSettleFramesRef.current.f1);
@@ -1180,8 +1177,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     workingCursorColors,
     viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
+  const memoryOwnerEligibleIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (row.connectorCalls?.length || row.autoFold || row.githubSlip || row.id.startsWith("activity:")) continue;
+      ids.add(row.messageId || row.id);
+    }
+    return ids;
+  }, [rows]);
   const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
-    channelId: channel?.id ?? null, token, inPageMargin, timeline, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
+    channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
   });
 
   const remoteInsertDraftsMap = useMemo(
@@ -1308,10 +1313,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   ) {
     settledEmptyListKeyRef.current = timelineListKey;
   }
+  const openingFillHoldActive =
+    openingFillHold.listKey === timelineListKey
+    && openingFillHold.holding
+    && hasOlderMessages
+    && !olderLoadFailed
+    && !inPageMargin;
   const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
   if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {
     openingDecisionRef.current = null;
-  } else if (rows.length > 0 && openingDecisionRef.current?.listKey !== timelineListKey) {
+  } else if (
+    rows.length > 0
+    && (openingDecisionRef.current?.listKey !== timelineListKey || openingFillHoldActive)
+  ) {
     openingDecisionRef.current = { listKey: timelineListKey, anchor: openingAnchor };
   }
   const initialOpeningAnchor = openingDecisionRef.current?.listKey === timelineListKey
@@ -1341,49 +1355,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     (message: TimelineItem): string => stableRowKeyById.get(message.id) ?? message.id,
     [stableRowKeyById],
   );
-  // When an unrevealed Channel (direct open or batch-warmed switch) contains
-  // folded connector/PR activity, still has older history, and either consists
-  // solely of folded rows or measures shorter than the viewport before paint
-  // (e.g. short prose + 88/99 calls hitting the 100-row Hub scan cap), hold
-  // the opening skeleton up to the bounded fill cap so the window fills the
-  // viewport or reaches channel start (preserving top alignment) before Frame 0.
-  const MAX_OPENING_FOLD_FILL_PASSES = 6;
-  const hasFoldedActivityInWindow = rows.some(
-    (row) => isFoldOnlyTimelineRow(row) || Boolean(row.ownedConnectorGroups?.length) || Boolean(row.autoFold?.collapsed),
-  );
-  const openingFoldFillEligible =
-    !inPageMargin
-    && !draftChannelMode
-    && !hasSuppressedTailBlock
-    && !skipTailOpening
-    && listStep !== "open"
-    && hasOlderMessages
-    && !olderLoadFailed
-    && rows.length > 0
-    && hasFoldedActivityInWindow
-    && !(openingFoldFillExhaustedChannelId === channel?.id && !olderLoading);
-  const measuredUnderfilledFoldOpening = (() => {
-    if (!openingFoldFillEligible || !initialOpeningAnchor.useTailOpening) return false;
-    if (openingMeasure?.listKey !== timelineListKey || !timelineScrollRoot) return false;
-    const viewportHeightPx = timelineScrollRoot.clientHeight;
-    if (viewportHeightPx <= 0) return false;
-    let rowsSum = 0;
-    for (const row of rows) {
-      const measuredHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
-      if (measuredHeight === undefined) return false;
-      rowsSum += measuredHeight;
-    }
-    const rawOpeningHeightPx = Math.max(
-      0,
-      openingMeasure.headerHeight - underfilledTopSpacerPx + rowsSum + openingMeasure.footerHeight,
-    );
-    return rawOpeningHeightPx < viewportHeightPx - 1;
-  })();
-  const foldOnlyOpeningWindow =
-    openingFoldFillEligible && (rows.every(isFoldOnlyTimelineRow) || measuredUnderfilledFoldOpening);
-  const revealTimelineContent = hasTimelineContent && !foldOnlyOpeningWindow;
-  const showOpeningSkeleton = loading || foldOnlyOpeningWindow;
-  const opening = revealTimelineContent && rows.length > 0 && !skipTailOpening && listStep !== "open";
+  const opening = hasTimelineContent && rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -1420,15 +1392,74 @@ export const MessageTimeline = memo(function MessageTimeline({
   let openingRows = rows;
   if (tailMounted) {
     const cachedCount = focusIndex === null ? openingScreenRows.get(timelineListKey) : undefined;
-    const count = cachedCount ?? Math.max(
+    const defaultCount = Math.max(
       TIMELINE_OPENING_TAIL_ROWS,
       Math.ceil((timelineScrollRoot?.clientHeight ?? 0) / TIMELINE_OPENING_ROW_MIN_PX),
     );
+    const expandedCount = openingMinRowCount.listKey === timelineListKey ? openingMinRowCount.count : 0;
+    const count = Math.max(expandedCount, cachedCount ?? defaultCount);
     const start = focusIndex === null ? rows.length - count : focusIndex - Math.floor(count / 2);
     openingStart = Math.max(0, Math.min(start, rows.length - count));
     openingRows = rows.slice(openingStart, openingStart + count);
   }
   const openingIncludesHeader = openingStart === 0;
+  const openingViewportHeightPx = timelineScrollRoot?.clientHeight ?? 0;
+  const openingMeasureMatchesList = openingMeasure?.listKey === timelineListKey;
+  let openingMeasuredContentPx: number | null = null;
+  if (opening && openingMeasureMatchesList && openingRows.length > 0) {
+    let rowsSum = 0;
+    let allMeasured = true;
+    for (const row of openingRows) {
+      const rowHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
+      if (rowHeight === undefined) {
+        allMeasured = false;
+        break;
+      }
+      rowsSum += rowHeight;
+    }
+    if (allMeasured) {
+      openingMeasuredContentPx = openingMeasure.headerHeight + rowsSum + openingMeasure.footerHeight;
+    }
+  }
+  const openingFillExhausted =
+    openingFillRef.current.listKey === timelineListKey && openingFillRef.current.exhausted;
+  const canFillOlderDuringOpening =
+    opening
+    && !inPageMargin
+    && hasOlderMessages
+    && !olderLoadFailed
+    && !openingFillExhausted
+    && openingViewportHeightPx > 0;
+  const openingNeedsLocalExpansion =
+    opening
+    && !inPageMargin
+    && openingViewportHeightPx > 0
+    && openingStart > 0
+    && openingMeasuredContentPx !== null
+    && openingMeasuredContentPx < openingViewportHeightPx;
+  const openingNeedsOlderFetch =
+    canFillOlderDuringOpening
+    && openingStart === 0
+    && (
+      rows.every(isFoldOnlyTimelineRow)
+      || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx)
+    );
+  const awaitingOpeningViewportCheck =
+    opening
+    && !inPageMargin
+    && openingViewportHeightPx > 0
+    && (canFillOlderDuringOpening || openingStart > 0)
+    && openingMeasuredContentPx === null;
+  const holdingForViewportFill =
+    opening
+    && !inPageMargin
+    && (
+      openingNeedsOlderFetch
+      || (openingFillHoldActive && canFillOlderDuringOpening && openingMeasuredContentPx === null)
+    );
+  const openingHoldActive =
+    awaitingOpeningViewportCheck || openingNeedsLocalExpansion || holdingForViewportFill;
+  const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
   if (openingHostsRef.current.key !== timelineListKey) openingHostsRef.current = { key: timelineListKey, hosts: new Map() };
@@ -1459,13 +1490,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   const handleOpeningMeasured = useCallback((measure: TimelineOpeningMeasure) => {
-    const rootHeight = timelineScrollRef.current?.clientHeight ?? 0;
-    let measuredRowsSum = 0;
-    for (const h of measure.rowHeights.values()) measuredRowsSum += h;
-    const filledViewport =
-      rootHeight > 0 && (measure.headerHeight + measuredRowsSum + measure.footerHeight) >= rootHeight - 1;
-    if (focusIndex === null && filledViewport) {
-      setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
+    if (focusIndex === null) {
+      const viewportHeight = timelineScrollRef.current?.clientHeight ?? 0;
+      let totalMeasured = measure.headerHeight + measure.footerHeight;
+      for (const height of measure.rowHeights.values()) totalMeasured += height;
+      if (viewportHeight <= 0 || totalMeasured >= viewportHeight) {
+        setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
+      }
     }
     setOpeningMeasure((prev) => ({
       listKey: timelineListKey,
@@ -1520,16 +1551,17 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [listStep, rows.length, skipTailOpening, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
-    if (revealTimelineContent) return;
+    if (hasTimelineContent) return;
     openingDecisionRef.current = null;
     openingHostsRef.current.hosts.clear();
-    openingScreenRows.delete(timelineListKey);
+    if (listProgress !== null) setListProgress(null);
+  }, [hasTimelineContent, listProgress]);
+
+  useLayoutEffect(() => {
+    if (!holdingForViewportFill && !openingNeedsLocalExpansion) return;
     previousTimelineRef.current = { channelId: undefined, itemIds: [], itemMemberKeys: [] };
     readingAnchor.release();
-    topSpacerTrackerRef.current = null;
-    setUnderfilledTopSpacer((prev) => (prev.px === 0 && prev.channelId === channel?.id ? prev : { channelId: channel?.id, px: 0 }));
-    if (listProgress !== null) setListProgress(null);
-  }, [channel?.id, listProgress, readingAnchor, revealTimelineContent, timelineListKey]);
+  }, [holdingForViewportFill, openingNeedsLocalExpansion, readingAnchor]);
 
   const setTimelineScrollRoot = useCallback((node: HTMLDivElement | null) => {
     timelineScrollRef.current = node;
@@ -1547,12 +1579,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelPrependSettle();
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
-    openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
     stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
-    setOpeningFoldFillExhaustedChannelId(null);
-    setOpeningMeasure(null);
-    topSpacerTrackerRef.current = null;
-    setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
+    setOpeningMeasure((prev) => (prev?.listKey === timelineListKey ? prev : null));
+    openingFillRef.current = {
+      listKey: timelineListKey,
+      rounds: 0,
+      requestedTimelineLen: -1,
+      requestedFirstId: undefined,
+      consumedPrefetch: false,
+      exhausted: false,
+    };
+    setOpeningMinRowCount({ listKey: timelineListKey, count: 0 });
+    setOpeningFillHold({ listKey: timelineListKey, holding: false });
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
@@ -1565,7 +1603,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cancelPrependSettle();
       cancelAutoFillPin();
     };
-  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor]);
+  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor, timelineListKey]);
 
   useLayoutEffect(() => {
     // Position-anchor constraint applies from the very first readable frame (even near bottom),
@@ -1581,175 +1619,111 @@ export const MessageTimeline = memo(function MessageTimeline({
     return (hostRow && messageAnchorId(hostRow)) || rowId;
   });
 
-  // Reserve only the unused part of a partial history window. Once the
-  // first page is known, the document starts at its normal top inset.
-  const reconcileUnderfilledTopSpacer = useStableCallback(() => {
-    const current = topSpacerTrackerRef.current;
-    if (!timelineScrollRoot || inPageMargin || foldOnlyOpeningWindow || current?.px === 0) return;
-    const canLoadOlder = hasOlderMessages && !olderLoadFailed && rows.length > 0;
-    if (!current && !canLoadOlder) return;
-    const viewportHeightPx = timelineScrollRoot.clientHeight;
-    if (viewportHeightPx <= 0) return;
-    const spacerEl = timelineScrollRoot.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
-    const renderedSpacerPx = spacerEl?.getBoundingClientRect().height ?? 0;
-
-    if (!current) {
-      let rawContentHeightPx: number;
-      if (opening) {
-        // Only compute initial underfill from the opening preview when the preview
-        // covers every row in the window (matching `openingRows.length === rows.length`,
-        // not merely `openingIncludesHeader`) and every row has been measured.
-        const openingCoversAllRows = openingRows.length === rows.length;
-        if (!openingCoversAllRows || openingMeasure?.listKey !== timelineListKey) return;
-        let rowsSum = 0;
-        for (const row of rows) {
-          const measuredRowHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
-          if (measuredRowHeight === undefined) return;
-          rowsSum += measuredRowHeight;
-        }
-        rawContentHeightPx = Math.max(0, openingMeasure.headerHeight - renderedSpacerPx + rowsSum + openingMeasure.footerHeight);
-      } else {
-        rawContentHeightPx = Math.max(0, timelineScrollRoot.scrollHeight - renderedSpacerPx);
-      }
-      const plan = timelineTopSpacerAnchorStep({
-        viewportHeightPx,
-        contentHeightBeforePx: rawContentHeightPx,
-        topSpacerBeforePx: 0,
-        scrollTopBeforePx: timelineScrollRoot.scrollTop,
-        anchorDocTopBeforePx: 0,
-        prependedHeightPx: 0,
-        hasOlderAfter: canLoadOlder,
-        alreadyRevealed: false,
-        userDrivingScroll: timelineUserGestureRef.current,
-      });
-      const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
-      const anchorEl = !opening && anchorDomId ? timelineScrollRoot.ownerDocument.getElementById(anchorDomId) : null;
-      const documentOrigin = timelineScrollRoot.getBoundingClientRect().top - timelineScrollRoot.scrollTop + renderedSpacerPx;
-      const anchorContentEl = anchorEl && timelineScrollRoot.contains(anchorEl) && !anchorEl.closest(".app-message-timeline-opening-tail")
-        ? readingRowContentElement(anchorEl)
-        : null;
-      const initialHeightAboveAnchor = anchorContentEl
-        ? Math.max(0, anchorContentEl.getBoundingClientRect().top - documentOrigin)
-        : null;
-      topSpacerTrackerRef.current = {
-        px: plan.topSpacerAfterPx,
-        initialPx: plan.topSpacerAfterPx,
-        anchorRowId: anchorDomId,
-        initialHeightAboveAnchor,
-      };
-      if (plan.topSpacerAfterPx > 0) {
-        setUnderfilledTopSpacer((prev) => (
-          prev.channelId === channel?.id && prev.px === plan.topSpacerAfterPx
-            ? prev
-            : { channelId: channel?.id, px: plan.topSpacerAfterPx }
-        ));
-      }
-      return;
-    }
-
-    if (opening && canLoadOlder) return;
-    // The first row can disappear when an activity group folds or the
-    // virtualizer replaces it. Resolve through stable member keys first so
-    // fold-group merges keep the exact anchor; the reserve still expires if gone.
-    const resolvedAnchorRowId = current.anchorRowId ? resolveTimelineAnchorRowId(current.anchorRowId) : undefined;
-    if (resolvedAnchorRowId && resolvedAnchorRowId !== current.anchorRowId) {
-      current.anchorRowId = resolvedAnchorRowId;
-    }
-    const anchorEl = resolvedAnchorRowId ? timelineScrollRoot.ownerDocument.getElementById(resolvedAnchorRowId) : null;
-    const documentOrigin = timelineScrollRoot.getBoundingClientRect().top - timelineScrollRoot.scrollTop + renderedSpacerPx;
-    let prependedHeightPx = 0;
-    if (!opening && anchorEl && timelineScrollRoot.contains(anchorEl) && !anchorEl.closest(".app-message-timeline-opening-tail")) {
-      const anchorContentEl = readingRowContentElement(anchorEl);
-      const above = Math.max(0, anchorContentEl.getBoundingClientRect().top - documentOrigin);
-      current.initialHeightAboveAnchor ??= above;
-      prependedHeightPx = Math.max(0, above - current.initialHeightAboveAnchor);
-    }
-    // The footer is in document coordinates even when scrollHeight is floored
-    // at clientHeight. Include growth below the anchor in the available room,
-    // but only rows added above the anchor can require a scroll correction.
-    const contentHeightPx = messagesEndRef.current
-      ? messagesEndRef.current.getBoundingClientRect().bottom - documentOrigin
-      : timelineScrollRoot.scrollHeight - renderedSpacerPx;
-    // On mobile viewports with smaller overscan, a large prepend above an
-    // under-filled tail can push `anchorEl` below Virtuoso's bottom overscan
-    // cutoff before `scrollTop` advances. Fall back to the exact height growth
-    // above the initial under-filled content (`viewportHeightPx - initialPx`)
-    // so `scrollTop` still snaps synchronously before paint instead of staying 0.
-    if (!opening && !anchorEl && rows[0] && messageAnchorId(rows[0]) !== resolvedAnchorRowId) {
-      const initialContentHeightPx = Math.max(0, viewportHeightPx - current.initialPx);
-      const anchorIndex = resolvedAnchorRowId
-        ? rows.findIndex((row) => messageAnchorId(row) === resolvedAnchorRowId)
-        : -1;
-      let estimatedPrependedPx = 0;
-      for (let i = 0; i < anchorIndex; i += 1) {
-        estimatedPrependedPx += estimateTimelineRowHeight(rows[i]!);
-      }
-      prependedHeightPx = Math.max(0, contentHeightPx - initialContentHeightPx, estimatedPrependedPx);
-    }
-    // While the reserve is still active (`current.px > 0`), the scrollport has
-    // 0px of travel (`scrollHeight === clientHeight`). A wheel nudge or tap at
-    // `scrollTop === 0` requests older history rather than scrolling away, so
-    // `userDrivingScroll` stays false until the reserve is spent and handed off
-    // to `readingAnchor`.
-    const plan = timelineTopSpacerAnchorStep({
-      viewportHeightPx,
-      contentHeightBeforePx: Math.max(0, contentHeightPx - prependedHeightPx),
-      topSpacerBeforePx: current.initialPx,
-      scrollTopBeforePx: 0,
-      anchorDocTopBeforePx: current.initialHeightAboveAnchor ?? 0,
-      prependedHeightPx,
-      hasOlderAfter: canLoadOlder,
-      alreadyRevealed: true,
-      userDrivingScroll: false,
-    });
-    const nextSpacerPx = plan.topSpacerAfterPx;
-    const targetScrollTop = plan.scrollTopAfterPx;
-    const shouldSyncScrollTop = nextSpacerPx > 0 || targetScrollTop > 0;
-    const needsScrollTopSync = shouldSyncScrollTop && Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1;
-    if (
-      Math.abs(nextSpacerPx - current.px) < 0.1
-      && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.1
-      && !needsScrollTopSync
-    ) {
-      return;
-    }
-    current.px = nextSpacerPx;
-    if (spacerEl) {
-      spacerEl.style.height = `${nextSpacerPx}px`;
-    }
-    if (shouldSyncScrollTop) {
-      // Child `<Virtuoso>` `useLayoutEffect` runs before this parent effect and may
-      // have nudged `scrollTop` for prepended items before the top spacer shrank
-      // (leaving a residual +12px scrollTop when the first row flipped headed ->
-      // continuation). Snap synchronously to the Z3-proved `plan.scrollTopAfterPx`
-      // before browser paint and advance `readingAnchor`'s baseline by the exact
-      // applied delta so `readingAnchor` never double-applies the same shift.
-      if (Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1) {
-        timelineScrollRoot.scrollTop = targetScrollTop;
-      }
-      readingAnchor.syncBaselineToScrollTop(timelineScrollRoot.scrollTop);
-    }
-    setUnderfilledTopSpacer((prev) => (
-      prev.channelId === channel?.id && prev.px === nextSpacerPx
-        ? prev
-        : { channelId: channel?.id, px: nextSpacerPx }
-    ));
-  });
-
+  // Atomic full-viewport opening gate: never paint a half-blank Flow while
+  // older history or already-loaded rows above the tail can fill the screen.
+  // Expand locally in RAM first; if all loaded rows still fall short while
+  // `hasOlderMessages` is true, hold behind the skeleton and pull older pages
+  // immediately until the viewport is full (or the beginning of the Flow is reached).
   useLayoutEffect(() => {
-    reconcileUnderfilledTopSpacer();
-  }, [channel?.id, hasOlderMessages, inPageMargin, olderLoadFailed, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
+    if (!opening || inPageMargin || openingViewportHeightPx <= 0) {
+      if (openingFillHold.listKey === timelineListKey && openingFillHold.holding) {
+        setOpeningFillHold({ listKey: timelineListKey, holding: false });
+      }
+      return;
+    }
+    if (openingNeedsLocalExpansion && openingMeasuredContentPx !== null) {
+      const deficitPx = Math.max(0, openingViewportHeightPx - openingMeasuredContentPx);
+      const extraRows = Math.max(4, Math.ceil(deficitPx / TIMELINE_OPENING_ROW_MIN_PX) + 2);
+      const nextCount = Math.min(rows.length, openingRows.length + extraRows);
+      setOpeningMinRowCount((prev) => (
+        prev.listKey === timelineListKey && prev.count >= nextCount
+          ? prev
+          : { listKey: timelineListKey, count: nextCount }
+      ));
+      return;
+    }
+    if (openingNeedsOlderFetch) {
+      if (openingFillHold.listKey !== timelineListKey || !openingFillHold.holding) {
+        setOpeningFillHold({ listKey: timelineListKey, holding: true });
+      }
+      return;
+    }
+    if (openingMeasuredContentPx !== null || !canFillOlderDuringOpening) {
+      if (openingFillHold.listKey === timelineListKey && openingFillHold.holding) {
+        setOpeningFillHold({ listKey: timelineListKey, holding: false });
+      }
+    }
+  }, [
+    canFillOlderDuringOpening,
+    inPageMargin,
+    opening,
+    openingFillHold.holding,
+    openingFillHold.listKey,
+    openingMeasuredContentPx,
+    openingNeedsLocalExpansion,
+    openingNeedsOlderFetch,
+    openingRows.length,
+    openingViewportHeightPx,
+    rows.length,
+    timelineListKey,
+  ]);
 
   useEffect(() => {
-    if (!timelineScrollRoot || underfilledTopSpacerPx <= 0 || inPageMargin) return;
-    const resize = new ResizeObserver(() => {
-      reconcileUnderfilledTopSpacer();
-    });
-    observeTimelineBoxes(timelineScrollRoot, resize);
-    if (messagesEndRef.current) resize.observe(messagesEndRef.current);
-    resize.observe(timelineScrollRoot);
-    return () => resize.disconnect();
-  }, [inPageMargin, messagesEndRef, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
+    if (
+      !holdingForViewportFill
+      || !hasOlderMessages
+      || olderLoading
+      || olderLoadFailed
+      || !timelineScrollRoot
+      || !channel?.id
+    ) return;
+    if (openingFillRef.current.listKey !== timelineListKey) {
+      openingFillRef.current = {
+        listKey: timelineListKey,
+        rounds: 0,
+        requestedTimelineLen: -1,
+        requestedFirstId: undefined,
+        consumedPrefetch: false,
+        exhausted: false,
+      };
+    }
+    const current = openingFillRef.current;
+    if (current.exhausted) return;
+    const firstId = timeline[0]?.id;
+    if (
+      current.rounds > 0
+      && current.requestedTimelineLen === timeline.length
+      && current.requestedFirstId === firstId
+    ) {
+      current.exhausted = true;
+      setOpeningFillHold({ listKey: timelineListKey, holding: false });
+      return;
+    }
+    if (current.rounds >= MAX_OPENING_VIEWPORT_FILL_ROUNDS) {
+      if (!current.consumedPrefetch) {
+        current.consumedPrefetch = true;
+        if (stableOnConsumePrefetchedOlder()) return;
+      }
+      current.exhausted = true;
+      setOpeningFillHold({ listKey: timelineListKey, holding: false });
+      return;
+    }
+    current.rounds += 1;
+    current.requestedTimelineLen = timeline.length;
+    current.requestedFirstId = firstId;
+    stableOnLoadOlder();
+  }, [
+    channel?.id,
+    hasOlderMessages,
+    holdingForViewportFill,
+    olderLoadFailed,
+    olderLoading,
+    stableOnConsumePrefetchedOlder,
+    stableOnLoadOlder,
+    timeline,
+    timelineListKey,
+    timelineScrollRoot,
+  ]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1980,7 +1954,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     (timelineScrollRoot && timelineScrollRoot.scrollHeight >= timelineScrollRoot.clientHeight),
   );
   const showOlderSkeleton = Boolean(
-    underfilledTopSpacerPx <= 0 &&
     hasOlderMessages &&
     olderLoading &&
     !opening &&
@@ -1991,7 +1964,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     previousOlderSkeletonRef.current.channelId === channel?.id &&
     previousOlderSkeletonRef.current.visible !== showOlderSkeleton;
   const willPrependAnchor =
-    !opening && revealTimelineContent && (prependedCount > 0 || nonTailStructureChanged);
+    !opening && !holdingForViewportFill && !openingNeedsLocalExpansion && (prependedCount > 0 || nonTailStructureChanged);
   const unmountingOlderSkeletonHeightPx =
     olderSkeletonChanged && !showOlderSkeleton
       ? (olderSkeletonHostRef.current?.getBoundingClientRect().height ?? 0)
@@ -2045,7 +2018,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
         },
       });
-      readingAnchor.reconcile();
     }
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [
@@ -2066,43 +2038,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
 
   const hasTimelineRows = timeline.length > 0;
-  const firstTimelineItemId = timeline[0]?.id;
-  // When an unrevealed Channel contains only folded connector/PR rows and still
-  // has older history (e.g. >100 consecutive calls exceeding the server fold cap),
-  // fetch older pages immediately while holding the opening skeleton so prose and
-  // the full fold count reveal together on Frame 0 with zero blank flash.
-  useEffect(() => {
-    if (!foldOnlyOpeningWindow || olderLoading || !channel?.id) return;
-    const cursorKey = `${timeline.length}:${firstTimelineItemId ?? ""}`;
-    if (openingFoldFillDispatchedRef.current.channelId !== channel.id) {
-      openingFoldFillDispatchedRef.current = { channelId: channel.id, count: 0 };
-    }
-    if (openingFoldFillDispatchedRef.current.cursorKey === cursorKey) {
-      setOpeningFoldFillExhaustedChannelId(channel.id);
-      return;
-    }
-    if (openingFoldFillDispatchedRef.current.count >= MAX_OPENING_FOLD_FILL_PASSES) {
-      if (!openingFoldFillDispatchedRef.current.consumedPrefetch) {
-        openingFoldFillDispatchedRef.current.consumedPrefetch = true;
-        if (stableOnConsumePrefetchedOlder()) return;
-      }
-      setOpeningFoldFillExhaustedChannelId(channel.id);
-      return;
-    }
-    openingFoldFillDispatchedRef.current.cursorKey = cursorKey;
-    openingFoldFillDispatchedRef.current.count += 1;
-    stableOnAutoFillOlder();
-  }, [channel?.id, firstTimelineItemId, foldOnlyOpeningWindow, olderLoading, stableOnAutoFillOlder, stableOnConsumePrefetchedOlder, timeline.length]);
-
   // When an initial tail still folds/filters shorter than the viewport while
-  // older history exists (e.g. short prose before a trailing fold), automatically
-  // fill upward from the pre-warmed adjacent shard. Uses `onAutoFillOlder` so a
-  // pending initial scroll settle never silently drops the load, tracks
-  // `timeline.length` + `firstTimelineItemId` so folds merging into the same
-  // row still continue filling, and preserves exact 0px viewport anchor via
-  // top-spacer reduction + readingAnchor compensation.
+  // older history exists (e.g. live collapse after open), automatically fill
+  // upward unless opening viewport fill already hit its bounded round cap.
   useEffect(() => {
-    const MAX_AUTO_FILL_PASSES = 6;
     if (
       !hasOlderMessages ||
       loading ||
@@ -2110,59 +2049,53 @@ export const MessageTimeline = memo(function MessageTimeline({
       olderLoadFailed ||
       opening ||
       settling ||
+      openingFillExhausted ||
       !hasTimelineRows ||
       !timelineScrollRoot ||
       timelineUserGestureRef.current ||
-      !wasNearBottomRef.current ||
-      openingFoldFillExhaustedChannelId === channel?.id
+      !wasNearBottomRef.current
     ) return;
     if (autoFillStateRef.current.channelId !== channel?.id) {
       autoFillStateRef.current = { channelId: channel?.id, count: 0 };
-    openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
-    setOpeningFoldFillExhaustedChannelId(null);
     }
-    if (autoFillStateRef.current.count >= MAX_AUTO_FILL_PASSES) return;
+    if (autoFillStateRef.current.count >= 2) return;
     let cancelled = false;
-    let rafId = 0;
-    let remainingSettleFrames = 4;
-    const checkAndFill = () => {
-      if (
-        cancelled ||
-        timelineUserGestureRef.current ||
-        !wasNearBottomRef.current ||
-        autoFillStateRef.current.count >= MAX_AUTO_FILL_PASSES
-      ) return;
-      if (prependSettlingRef.current) {
-        if (remainingSettleFrames > 0) {
-          remainingSettleFrames -= 1;
-          rafId = requestAnimationFrame(checkAndFill);
+    let f1 = 0;
+    let f2 = 0;
+    f1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      f2 = requestAnimationFrame(() => {
+        if (
+          cancelled ||
+          prependSettlingRef.current ||
+          timelineUserGestureRef.current ||
+          !wasNearBottomRef.current ||
+          autoFillStateRef.current.count >= 2
+        ) return;
+        const effectiveContentHeight = timelineScrollRoot.scrollHeight;
+        if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
+          autoFillStateRef.current.count += 1;
+          stableOnNearTop();
         }
-        return;
-      }
-      const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - (topSpacerTrackerRef.current?.px ?? 0));
-      if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
-        autoFillStateRef.current.count += 1;
-        stableOnAutoFillOlder();
-      }
-    };
-    rafId = requestAnimationFrame(checkAndFill);
+      });
+    });
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
     };
   }, [
     channel?.id,
-    firstTimelineItemId,
     hasOlderMessages,
     hasTimelineRows,
     loading,
     olderLoadFailed,
     olderLoading,
     opening,
-    openingFoldFillExhaustedChannelId,
+    openingFillExhausted,
     rows.length,
     settling,
-    stableOnAutoFillOlder,
+    stableOnNearTop,
     timeline.length,
     timelineScrollRoot,
   ]);
@@ -2370,13 +2303,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
-      {underfilledTopSpacerPx > 0 && (
-        <div
-          data-testid="timeline-underfilled-top-spacer"
-          aria-hidden="true"
-          style={{ height: underfilledTopSpacerPx }}
-        />
-      )}
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className={cn(!leadingSuppressedTail && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && (
@@ -2422,7 +2348,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         onLayoutCommit={handleOlderSkeletonLayoutCommit}
       />
     </div>
-  ), [underfilledTopSpacerPx, mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2469,13 +2395,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
-    { excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
+    { channelId: channel?.id ?? null, excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
     channelId: channel?.id,
     opening,
     scrollRoot: timelineScrollRoot,
     rows,
+    blockAliases: filteredBlockAliases,
     currentUserIdentityId,
   });
   const resolveOffscreenActor = useCallback(
@@ -3244,6 +3171,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       return (
         <div
           key={stableTimelineItemKey(message)}
+          id={!options?.insideFold ? messageAnchorId(message) : undefined}
           {...rowTrackingProps}
           data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
           className="flow-root"
@@ -3393,8 +3321,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   // above `<Virtuoso>` even after `xmatrix-summon:<id>` or early Agent replies
   // arrive below it, preserving both document order and uninterrupted focus/IME.
   const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
-  const [parkedInEmpty, setParkedInEmpty] = useState(true);
-  const [heldOpeningForHandover, setHeldOpeningForHandover] = useState(false);
+  const [parkedInEmptyState, setParkedInEmptyState] = useState<{ listKey: string; parked: boolean }>({ listKey: "", parked: true });
+  const [heldOpeningState, setHeldOpeningState] = useState<{ listKey: string; held: boolean }>({ listKey: "", held: false });
+  const parkedInEmpty = parkedInEmptyState.listKey === timelineListKey ? parkedInEmptyState.parked : true;
+  const heldOpeningForHandover = heldOpeningState.listKey === timelineListKey ? heldOpeningState.held : false;
   const effectiveParkedInEmpty = tailInList ? false : parkedInEmpty;
   const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !effectiveParkedInEmpty && timelineScrollRoot);
 
@@ -3405,15 +3335,23 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     if (!tailInList) {
       if (emptyTailSlotRef.current) adoptTimelineRowHost(emptyTailSlotRef.current, tailDraftHost);
-      if (!parkedInEmpty) setParkedInEmpty(true);
+      if (parkedInEmptyState.listKey !== timelineListKey || !parkedInEmptyState.parked) {
+        setParkedInEmptyState({ listKey: timelineListKey, parked: true });
+      }
       return;
     }
-    if (parkedInEmpty) setParkedInEmpty(false);
-    setHeldOpeningForHandover((prev) => (prev === tailMounted ? prev : tailMounted));
+    if (parkedInEmptyState.listKey !== timelineListKey || parkedInEmptyState.parked) {
+      setParkedInEmptyState({ listKey: timelineListKey, parked: false });
+    }
+    setHeldOpeningState((prev) => (
+      prev.listKey === timelineListKey && prev.held === tailMounted
+        ? prev
+        : { listKey: timelineListKey, held: tailMounted }
+    ));
     if (!opening && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
     }
-  }, [opening, parkedInEmpty, tailDraftHost, tailInList, tailMounted, timelineListKey]);
+  }, [opening, parkedInEmptyState.listKey, parkedInEmptyState.parked, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
   const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
@@ -3861,6 +3799,36 @@ export const MessageTimeline = memo(function MessageTimeline({
       />
     ) : null
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
+  const sharedTimelineFooterTrailing = useMemo(() => (
+    <>
+      {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
+        const presented = resolveRemoteDraftPresentation(draft);
+        return (
+          <div key={`${draft.actor.id}:${draft.draftId}`} className={cn(!compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+            <RemoteLiveInsertBlock
+              draft={draft}
+              color={presented.color}
+              label={presented.label}
+              face={presented.face}
+              compactLayout={compactLayout}
+            />
+          </div>
+        );
+      })}
+      {tailAttentionElement}
+      {showUnjoinedTailNotice && (
+        <div
+          className={cn(
+            !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+            compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            "text-sm text-muted-foreground/70",
+          )}
+        >
+          Join this channel to write.
+        </div>
+      )}
+    </>
+  ), [remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, showUnjoinedTailNotice]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
@@ -3874,40 +3842,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         style={openingFooterMinHeight !== undefined ? { minHeight: openingFooterMinHeight } : undefined}
       >
         <div ref={attachVirtuosoTailSlot} />
-        {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
-          const presented = resolveRemoteDraftPresentation(draft);
-          return (
-            <div key={`${draft.actor.id}:${draft.draftId}`} className={cn(!compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
-              <RemoteLiveInsertBlock
-                draft={draft}
-                color={presented.color}
-                label={presented.label}
-                face={presented.face}
-                compactLayout={compactLayout}
-              />
-            </div>
-          );
-        })}
-        {tailAttentionElement}
+        {sharedTimelineFooterTrailing}
         {tailTriggerElement}
-        {showUnjoinedTailNotice && (
-          <div
-            className={cn(
-              !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-              compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
-              "text-sm text-muted-foreground/70",
-            )}
-          >
-            Join this channel to write.
-          </div>
-        )}
         <TimelineHeightProbe />
       </div>
     ),
   }), [
     opening, openingIncludesHeader, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    tailAttentionElement, tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
+    sharedTimelineFooterTrailing, tailTriggerElement,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
@@ -4023,7 +3966,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {!draftChannelMode && !hasSuppressedTailBlock && showOpeningSkeleton && !revealTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && loading && !hasTimelineContent && (
                   <MessageTimelineSkeleton
                     messageCount={catalogChannel?.messageCount}
                     compactLayout={compactLayout}
@@ -4036,7 +3979,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {!draftChannelMode && !loading && hasChannels && !channel && (
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
                 )}
-                {!draftChannelMode && !hasSuppressedTailBlock && !showOpeningSkeleton && hasChannels && channel && !revealTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     {(documentHeaderSlot || linkedMemoryAssignment.headerEntries.length > 0) && (
@@ -4091,11 +4034,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
                     focusIndex={focusIndex}
+                    hidden={openingHoldActive}
+                    holdSettle={openingHoldActive}
+                    measureKey={openingMeasureKey}
                     header={timelineHeader}
                     footer={
-                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer ? (
+                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer || tailAttentionElement || showUnjoinedTailNotice || Boolean(remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.length) ? (
                         <>
                           {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
+                          {sharedTimelineFooterTrailing}
                           {(showDesktopTailTrigger || showDesktopTailRefocusSpacer) ? (
                             <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} />
                           ) : null}
@@ -4119,7 +4066,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     })}
                   </TimelineOpeningTail>
                 )}
-                {(revealTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
+                {(hasTimelineContent || keepListForTailHandover) && !holdingForViewportFill && !openingNeedsLocalExpansion && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
@@ -4133,6 +4080,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                   />
                 )}
               </div>
+              {!draftChannelMode && !hasSuppressedTailBlock && (openingHoldActive || (hasTimelineContent && !timelineScrollRoot)) && (
+                <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
+                  <MessageTimelineSkeleton
+                    messageCount={catalogChannel?.messageCount}
+                    compactLayout={compactLayout}
+                    reserveDesktopTail={showDesktopTailTrigger}
+                  />
+                </div>
+              )}
               {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
                 <nav
                   aria-label="Below view"

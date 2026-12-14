@@ -162,7 +162,6 @@ function extractScrollByTop(arg0: unknown, arg1: unknown): number | null {
 function installSingleOwnerScrollByGateway(
   root: HTMLElement,
   onVirtuosoScrollBy: (topDelta: number, nativeScrollBy: (delta: number) => void) => void,
-  onVirtuosoScrollTo?: (top: number, nativeScrollTo: () => void) => void,
 ): {
   applyScrollDelta: (delta: number) => { applied: number; clamped: boolean; hitBound: boolean };
   dispose: () => void;
@@ -170,9 +169,6 @@ function installSingleOwnerScrollByGateway(
   const hasNative = typeof root.scrollBy === "function";
   const hasOwn = Object.prototype.hasOwnProperty.call(root, "scrollBy");
   const original = root.scrollBy;
-  const hasNativeScrollTo = Boolean(onVirtuosoScrollTo && typeof root.scrollTo === "function");
-  const hasOwnScrollTo = Object.prototype.hasOwnProperty.call(root, "scrollTo");
-  const originalScrollTo = root.scrollTo;
 
   const nativeScrollBy = (delta: number) => {
     if (hasNative) {
@@ -209,32 +205,12 @@ function installSingleOwnerScrollByGateway(
   };
   root.scrollBy = wrapped;
 
-  let wrappedScrollTo: typeof root.scrollTo | null = null;
-  if (hasNativeScrollTo && onVirtuosoScrollTo) {
-    wrappedScrollTo = function singleOwnerScrollTo(this: Element, ...args: unknown[]) {
-      const targetTop = extractScrollByTop(args[0], args[1]);
-      const invokeNative = () => {
-        (originalScrollTo as (...a: unknown[]) => void).apply(this, args);
-      };
-      if (targetTop === null) {
-        invokeNative();
-        return;
-      }
-      onVirtuosoScrollTo(targetTop, invokeNative);
-    };
-    root.scrollTo = wrappedScrollTo;
-  }
-
   return {
     applyScrollDelta,
     dispose: () => {
       if (root.scrollBy === wrapped) {
         if (hasOwn) root.scrollBy = original;
         else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
-      }
-      if (wrappedScrollTo && root.scrollTo === wrappedScrollTo) {
-        if (hasOwnScrollTo) root.scrollTo = originalScrollTo;
-        else delete (root as { scrollTo?: typeof root.scrollTo }).scrollTo;
       }
     },
   };
@@ -327,7 +303,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const sessionDisposeRef = useRef<(() => void) | null>(null);
   const sessionReconcileRef = useRef<(() => void) | null>(null);
   const sessionSyncBaselineRef = useRef<((appliedDelta: number, clamped: boolean) => void) | null>(null);
-  const sessionAdvanceBaselineRef = useRef<((deltaPx: number) => void) | null>(null);
   const sessionApplyScrollDeltaRef = useRef<((delta: number) => { applied: number; clamped: boolean }) | null>(null);
 
   const stopSession = useCallback(() => {
@@ -335,7 +310,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     sessionDisposeRef.current = null;
     sessionReconcileRef.current = null;
     sessionSyncBaselineRef.current = null;
-    sessionAdvanceBaselineRef.current = null;
     sessionApplyScrollDeltaRef.current = null;
     activeUncorrectedSnapshotRef.current = null;
     activeModeRef.current = "idle";
@@ -446,7 +420,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const content = resolveContent();
       if (!content) {
         if (isPrepend) {
-          if (!userInputDuringPrepend && prependConfig?.onMissingAnchor && missingAnchorAttempts < 8) {
+          if (!prependCorrected && prependConfig?.onMissingAnchor && missingAnchorAttempts < 8) {
             const currentScrollHeight = root.scrollHeight;
             if (currentScrollHeight !== lastMissingAnchorScrollHeight) {
               lastMissingAnchorScrollHeight = currentScrollHeight;
@@ -455,7 +429,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
               return null;
             }
           }
-          if (prependCorrected && userInputDuringPrepend) releasePrepend();
+          if (prependCorrected) releasePrepend();
           return null;
         }
         captureCurrent();
@@ -543,17 +517,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           captureCurrent();
         }
       },
-      isPrepend
-        ? (_targetTop, nativeScrollTo) => {
-            if (state && resolveContent()) {
-              reconcileLayout();
-              return;
-            }
-            const prevScrollTop = root.scrollTop;
-            nativeScrollTo();
-            advanceMissingAnchorScroll(prevScrollTop);
-          }
-        : undefined,
     );
 
     const applyLayoutCorrection = (correction: number) => {
@@ -821,14 +784,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       if (!isPrepend) captureCurrent();
     };
-    sessionAdvanceBaselineRef.current = (actualScrollTop: number) => {
-      if (!state) return;
-      const deltaPx = actualScrollTop - state.heldScrollTop;
-      if (Math.abs(deltaPx) < 0.05) return;
-      state.heldScrollTop = actualScrollTop;
-      state.heldViewportDocTop += deltaPx;
-      if (state.backup) state.backup.heldViewportDocTop += deltaPx;
-    };
     sessionDisposeRef.current = () => {
       clearIdleRecapture();
       if (settleTimer !== null) clearTimeout(settleTimer);
@@ -861,39 +816,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
   const reconcile = useCallback(() => {
     sessionReconcileRef.current?.();
-  }, []);
-
-  /**
-   * Aligns held scroll/document baselines to `actualScrollTop` after an external
-   * synchronous anchor compensation (such as under-filled top-spacer overflow)
-   * already positioned `root.scrollTop` so the anchored row is at its exact
-   * pre-prepend viewport Y, preventing double-application even if Virtuoso
-   * nudged `scrollTop` between `snapshot()` and this write.
-   */
-  const syncBaselineToScrollTop = useCallback((actualScrollTop: number) => {
-    const alignSnapshot = (snap: ReadingAnchorSnapshot): ReadingAnchorSnapshot => {
-      const deltaPx = actualScrollTop - snap.heldScrollTop;
-      if (Math.abs(deltaPx) < 0.05) return snap;
-      return {
-        ...snap,
-        heldScrollTop: actualScrollTop,
-        heldViewportDocTop: snap.heldViewportDocTop + deltaPx,
-        backup: snap.backup
-          ? {
-              rowId: snap.backup.rowId,
-              heldViewportDocTop: snap.backup.heldViewportDocTop + deltaPx,
-            }
-          : null,
-      };
-    };
-    activeUncorrectedSnapshotRef.current = null;
-    if (pendingRef.current) {
-      pendingRef.current = {
-        key: pendingRef.current.key,
-        snapshot: alignSnapshot(pendingRef.current.snapshot),
-      };
-    }
-    sessionAdvanceBaselineRef.current?.(actualScrollTop);
   }, []);
 
   const snapshot = useCallback((key: unknown) => {
@@ -1029,7 +951,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   }, [root, stopSession]);
 
   return useMemo(
-    () => ({ snapshot, snapshotHeaderShift, applyHeaderShift, apply, hold, release, setReadingMode, reconcile, syncBaselineToScrollTop }),
-    [apply, applyHeaderShift, hold, reconcile, release, setReadingMode, snapshot, snapshotHeaderShift, syncBaselineToScrollTop],
+    () => ({ snapshot, snapshotHeaderShift, applyHeaderShift, apply, hold, release, setReadingMode, reconcile }),
+    [apply, applyHeaderShift, hold, reconcile, release, setReadingMode, snapshot, snapshotHeaderShift],
   );
 }

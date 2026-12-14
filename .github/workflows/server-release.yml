@@ -879,6 +879,14 @@ jobs:
             --delay-ms 1500 \
             --web-version "$(node -p "require('./version.json').version")"
 
+      # Retrying failed jobs can reuse a preflight that ran before another
+      # Web shipped. Check the target again under the Web deploy lock, before
+      # either staged activation or the direct deploy. A fresh train can
+      # still restore an unavailable site through the normal preflight.
+      - name: Check live Web order before retrying activation
+        if: github.run_attempt > 1
+        run: node scripts/web-release-retry.mjs "$XMATRIX_APP_ORIGIN" "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
+
       - name: Deploy tagged Web to production
         working-directory: apps/web
         env:

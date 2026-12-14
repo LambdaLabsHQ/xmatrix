@@ -502,7 +502,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }
     }
 
-    test("slow history never blocks the tail and a completed short Flow starts at the top even as a reply grows", async ({ page }) => {
+    test("underfilled hasMore tail stays hidden behind skeleton until older history arrives, then reveals the completed Flow atomically at the top", async ({ page }) => {
       const socket = await routeHumanSocket(page);
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
@@ -550,29 +550,35 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
 
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-      // Even while the older off-screen shard is held indefinitely, current viewport reveals immediately.
-      const block = page.locator('[id="message:sample"]');
-      await expect(block).toContainText("Linked Spec");
-      await conversationOpened(page);
+      // While the older history shard is still in flight and the tail is shorter
+      // than a viewport, the Flow must immediately request older history and hold
+      // behind the skeleton rather than painting a half-blank viewport.
       await expect.poll(async () => (await fixtureRequests(page, "older-shard")).length).toBeGreaterThan(0);
       await waitForStableFrames(page);
 
-      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toBeVisible();
+      const block = page.locator('[id="message:sample"]');
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
+      await expect(block).toBeHidden();
 
-      // Even while history is outstanding, a smaller window must not make
-      // the pending space scrollable.
+      // Resizing while waiting must still never paint a partial half-screen or blank top spacer.
       const timeline = page.locator(".app-message-timeline");
       await page.setViewportSize({ ...context.viewport, height: context.viewport.height - 120 });
       await waitForStableFrames(page);
-      expect(await timeline.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(4);
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
+      await expect(block).toBeHidden();
 
-      // Now release the final older shard (hasMore flips true -> false while still under-filled).
+      // Now release the final older shard (hasMore flips true -> false): the full
+      // Flow appears atomically at the normal 24px top inset.
       await releaseFixture(page, "older-shard");
       const first = page.locator('[id="message:older-1"]');
       await expect(first.locator("img").first()).toBeVisible();
+      await expect(block).toContainText("Linked Spec");
+      await expect(block).toBeVisible();
+      await conversationOpened(page);
       await waitForStableFrames(page);
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
       // Both layouts use a 24px document inset. Measure the actual row so a
-      // stale virtual offset also fails, even when the spacer is gone.
+      // stale virtual offset also fails.
       const firstOffset = () => first.evaluate((row) =>
         row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
       expect(await firstOffset()).toBeCloseTo(24, 0);
@@ -681,11 +687,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - initialProseTop)))).toBeLessThanOrEqual(1);
     });
 
-    test("short folded channels across the 100-row Hub scan cap (87, 88, 99, and 100 calls) reveal whole-block at channel start with 0px shift", async ({ page }) => {
+    test("short folded channels across the 100-row Hub scan cap (87, 88, 91, 99, and 100 calls) reveal whole-block at channel start with 0px shift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
         { id: "short-cap-87", firstPageProse: 13, callCount: 87 },
-        { id: "short-cap-88", firstPageProse: 9, callCount: 88 },
+        { id: "short-cap-88", firstPageProse: 12, callCount: 88 },
+        { id: "short-cap-91", firstPageProse: 9, callCount: 91 },
         { id: "short-cap-99", firstPageProse: 1, callCount: 99 },
         { id: "short-cap-100", firstPageProse: 0, callCount: 100 },
       ]) {
@@ -774,9 +781,16 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       );
       expect(capFrames.length).toBeGreaterThan(2);
       expect(capFrames.every((f) => !f.missing)).toBe(true);
-      const capInitialTop = capFrames[0]!.top;
-      const capMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - capInitialTop)));
-      expect(capMaxDrift, `cap initial=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
+      expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
+      // Every frame before and after the manual cross-page merge must keep the
+      // fold toggle inside the viewport (never pushed off-screen) and settle with
+      // <= 1px drift once the prepended prose + merged calls commit.
+      expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
+      const afterProse = capFrames.filter((f) => f.hasProse);
+      expect(afterProse.length).toBeGreaterThan(1);
+      const settledTop = afterProse[0]!.top;
+      const settledMaxDrift = Math.max(...afterProse.map((f) => Math.abs(f.top - settledTop)));
+      expect(settledMaxDrift, `cap settled=${JSON.stringify(afterProse[0])} last=${JSON.stringify(afterProse.at(-1))}`).toBeLessThanOrEqual(1);
     });
 
     test("editing a middle call inside a folded stretch into prose splits into two distinct fold groups without dropping either side", async ({ page }) => {

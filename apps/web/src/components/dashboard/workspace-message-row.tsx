@@ -1,5 +1,6 @@
 "use client";
 
+import { FOREIGN_EDITOR_UI_SELECTOR } from "@/components/document/editor-foreign-ui";
 import {
   channelDocClampCharSpan,
   channelEditMediaSurfaceState,
@@ -1707,7 +1708,7 @@ export const MessageRow = memo(function MessageRow({
   const ownsTaskBox = (box: Element) => {
     const root = readCommentBodyRef.current;
     return root && box.closest(`[${MESSAGE_BODY_ATTRIBUTE}]`) === root
-      && !root.contains(box.closest("[data-memory-embed], [data-inline-comment-slot]"));
+      && !root.contains(box.closest(FOREIGN_EDITOR_UI_SELECTOR));
   };
 
   const handleProsePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1717,7 +1718,7 @@ export const MessageRow = memo(function MessageRow({
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     if (
       isInlineEditBypassTarget(event.target)
-      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
+      || (event.target instanceof Element && Boolean(event.target.closest(FOREIGN_EDITOR_UI_SELECTOR)))
     ) {
       return;
     }
@@ -1761,9 +1762,9 @@ export const MessageRow = memo(function MessageRow({
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
+      if (!ownsTaskBox(taskBox)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!ownsTaskBox(taskBox)) return;
       const edit = readTaskEdit(taskBox, committedDisplayBody, richMessageBody);
       if (edit) commitTaskEdit(edit);
       return;
@@ -1772,7 +1773,7 @@ export const MessageRow = memo(function MessageRow({
       isInlineEditBypassTarget(event.target)
       || hasNonEmptyDocumentSelection()
       || Boolean(openReductionAnchors?.some((anchor) => anchor.commentMessageId === "__draft__"))
-      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
+      || (event.target instanceof Element && Boolean(event.target.closest(FOREIGN_EDITOR_UI_SELECTOR)))
     ) return;
     const resolution = resolveClickEditCaretTarget(
       flowEditIntentKey,
@@ -2308,7 +2309,7 @@ export const MessageRow = memo(function MessageRow({
             {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}
           >
             <RowLiveBlockEditorWithCursors
-              key={isAlwaysLiveSurface ? message.messageId : `${message.messageId}:${liveEditSeed}`}
+              key={message.messageId}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
               persistent={isAlwaysLiveSurface}
@@ -2319,7 +2320,7 @@ export const MessageRow = memo(function MessageRow({
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               focusRequest={
-                isAlwaysLiveSurface && liveEditActive && liveEditSeed > 0
+                liveEditActive && liveEditSeed > 0
                   ? {
                       seed: liveEditSeed,
                       caret: liveEditCaret,

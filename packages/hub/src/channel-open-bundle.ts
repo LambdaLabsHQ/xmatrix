@@ -6,6 +6,7 @@ import {
   pageBlocks,
   parseAgentStopInvocation,
   parseAutoLaunchMentions,
+  parseConnectorInvocation,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
   type ChannelMessage,
@@ -232,7 +233,7 @@ type BundleMessageLike = Pick<ChannelMessage, "messageId" | "from" | "metadata">
   readonly recalledAt?: string | null;
 };
 
-function extractBundleWindowTargets(
+export function extractBundleWindowTargets(
   messages: readonly BundleMessageLike[],
   actorUserId: string,
 ): {
@@ -257,9 +258,13 @@ function extractBundleWindowTargets(
 
   for (const message of messages) {
     const id = typeof message.messageId === "string" ? message.messageId.trim() : "";
-    const body = typeof message.body === "string" ? message.body : "";
+    const rawBody = typeof message.body === "string" ? message.body : "";
+    const connectorInvocation = rawBody ? parseConnectorInvocation(rawBody) : null;
+    const isPureConnectorInvocation = Boolean(
+      connectorInvocation && rawBody.slice(connectorInvocation.end).trim().length === 0,
+    );
     if (id) {
-      if (launchIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenLaunch.has(id)) {
+      if (!isPureConnectorInvocation && launchIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenLaunch.has(id)) {
         seenLaunch.add(id);
         launchIds.push(id);
         // Mirror client `isInvocationSource`: only human messages or messages carrying
@@ -267,14 +272,19 @@ function extractBundleWindowTargets(
         // All window IDs stay in `launchSourceMessageIds` so client cache coverage hits 100%.
         const isInvocationCandidate =
           message.from?.kind === "user"
-          || hasOperationalAgentInvocation(body)
-          || parseAutoLaunchMentions(body).length > 0
-          || parseAgentStopInvocation(body) !== undefined;
+          || hasOperationalAgentInvocation(rawBody)
+          || parseAutoLaunchMentions(rawBody).length > 0
+          || parseAgentStopInvocation(rawBody) !== undefined;
         if (isInvocationCandidate) {
           launchQueryIds.push(id);
         }
       }
-      if (message.from?.kind === "agent" && agentIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenAgent.has(id)) {
+      if (
+        !isPureConnectorInvocation
+        && message.from?.kind === "agent"
+        && agentIds.length < MAX_BUNDLE_MESSAGE_IDS
+        && !seenAgent.has(id)
+      ) {
         seenAgent.add(id);
         agentIds.push(id);
       }
@@ -289,8 +299,8 @@ function extractBundleWindowTargets(
         privateIds.push(id);
       }
     }
-    if (!message.recalledAt && body.includes("page:")) {
-      for (const span of messageReferenceSpans(body)) {
+    if (!message.recalledAt && rawBody.includes("page:")) {
+      for (const span of messageReferenceSpans(rawBody)) {
         if (span.kind !== "page") continue;
         if (span.blockId?.trim()) {
           if (!seenEmbed.has(span.pageId)) {
@@ -449,9 +459,17 @@ export async function finishChannelOpenBundle(
       }
     });
   }
-  for (const pageId of inlineChipOnlyPageIds.slice(0, MAX_BUNDLE_PAGE_SUMMARIES)) {
-    void requestPageDoc(pageId);
-  }
+  // Batch-read lightweight chip-only page summaries in one DB session instead
+  // of N full-body `pageRepo.read()` roundtrips.
+  const chipSummaryIds = inlineChipOnlyPageIds.slice(0, MAX_BUNDLE_PAGE_SUMMARIES);
+  const chipSummariesPromise = chipSummaryIds.length > 0
+    ? pageRepo.readSummaries({
+      requestId: crypto.randomUUID(),
+      spaceId: placement.spaceId,
+      pageIds: chipSummaryIds,
+      principal,
+    }).then((res) => res.summaries).catch(() => [])
+    : Promise.resolve([]);
 
   const [
     evaluationTraces,
@@ -463,6 +481,7 @@ export async function finishChannelOpenBundle(
     pageEditsResult,
     privateConnectorResults,
     outline,
+    chipSummaries,
   ] = await Promise.all([
     input.parallelReads.evaluationTraces,
     input.parallelReads.pendingCrossSpaceReads,
@@ -473,6 +492,7 @@ export async function finishChannelOpenBundle(
     pageEditsPromise,
     privateConnectorResultsPromise,
     input.parallelReads.outline ?? Promise.resolve(undefined),
+    chipSummariesPromise,
   ]);
 
   // Collect full PageDocument targets strictly needed for layout in this window.
@@ -502,27 +522,19 @@ export async function finishChannelOpenBundle(
     }
   }
 
-  // Chip-only pages need only title/section/revision metadata (never full body in payload).
-  const summaryOnlyIds = new Set<string>();
-  for (const pageId of inlineChipOnlyPageIds) {
-    if (!fullDocIds.has(pageId) && summaryOnlyIds.size < MAX_BUNDLE_PAGE_SUMMARIES) {
-      summaryOnlyIds.add(pageId);
-    }
-  }
-
-  const allDocIdsToAwait = [...fullDocIds, ...summaryOnlyIds];
   const resolvedDocs = await Promise.all(
-    allDocIdsToAwait.map(async (pageId) => [pageId, await requestPageDoc(pageId)] as const),
+    [...fullDocIds].map(async (pageId) => [pageId, await requestPageDoc(pageId)] as const),
   );
 
   const pageDocuments: Record<string, PageDocument> = {};
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
+  for (const summary of chipSummaries) {
+    pageSummaries[summary.pageId] = summary;
+  }
   for (const [pageId, doc] of resolvedDocs) {
     if (!doc) continue;
     pageSummaries[pageId] = pageSummaryOf(doc);
-    if (fullDocIds.has(pageId)) {
-      pageDocuments[pageId] = doc;
-    }
+    pageDocuments[pageId] = doc;
   }
 
   // Collect exact historical revisions needed for PageEditCard diffs and MemoryLiveBlockWindow auto-diffs.

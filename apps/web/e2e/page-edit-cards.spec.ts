@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
   headRevision: 4, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW };
@@ -124,6 +124,26 @@ test("page edit cards render section diffs cleanly without top bookmark cards, w
   await back.click();
   await expect(page).toHaveURL(/channel-general/u);
   await expect(page.locator(".app-message-row", { hasText: "Wrote the outline" })).toBeVisible();
+});
+
+test("opening an old edit while the current Page is loading never presents the old revision as live", async ({ page }) => {
+  await setupPageEditCardFixtures(page);
+  await fixtureRule(page, {
+    id: "held-current", pattern: /\/pages\/p-plan$/u, method: "GET",
+    responder: { kind: "deferred", json: { page: {
+      ...PAGE, body: "# Bali plan\n\n## Itinerary\n\nConfirmed for December.",
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    } } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const card = page.getByTestId("page-edit-card");
+  await expect(card).toContainText("GA 859");
+  await card.getByRole("button", { name: "Open page" }).click();
+  await expect(page.getByTestId("page-back-to-message")).toBeVisible();
+  const preview = page.getByTestId("page-preview");
+  await expect(preview.filter({ hasText: "GA 859" })).toHaveCount(0);
+  await releaseFixture(page, "held-current");
+  await expect(preview).toContainText("Confirmed for December.");
 });
 
 test("PageEditCard opens focused multi-slice Memory windows inside Flow without inner scroll traps", async ({ page }) => {
@@ -266,7 +286,9 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
     },
   }, { method: "GET" });
   await fixtureJson(page, "edit-page-inline", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
-    page: { ...refPage, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nUpdated via double-click in Flow.\n" },
+    // The save acknowledges r5. A following GET still answers r4, and must
+    // not erase this edit or bring back a stale diff in the other window.
+    revision: 5, headRevision: 5,
   }, { method: "PUT" });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
@@ -282,6 +304,8 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(stayWindow).toHaveCount(1);
   await expect(stayWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(stayWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("› Stay");
+  await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
 
   const latestRow = page.locator(".app-message-row", { hasText: "Decision aligned with" });
   const liveWindow = latestRow.getByTestId("memory-live-window");
@@ -342,10 +366,10 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
 
   // Intentional "View full page" action opens the full Memory document (now showing all sections including Notes).
-  await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await stayWindow.getByTestId("memory-live-window-open-full").click();
   await expect(page.getByTestId("page-preview")).toContainText("Secret untouched notes.");
+  await expect(page.getByTestId("page-preview")).toContainText("Updated via direct WYSIWYG click in Flow.");
 });
 
 test("Long edited Memory section renders only the focused changed range and preserves untouched blocks on live save", async ({ page }) => {
@@ -871,4 +895,163 @@ test("Flow hides all read cursor-trail receipts, Jev auto-links, and unedited se
   await expect(updatedWin).toBeVisible();
   const mobileOverflow = await updatedWin.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(mobileOverflow).toBe(false);
+});
+
+test("paginated Flow keeps older Memory trail edits off the tail window and keeps untouched section cards out of unrelated latest-page diffs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const multiSectionBefore = [
+    "# Service Health Playbook",
+    "",
+    "## Status",
+    "Previous status summary.",
+    "",
+    "## Decisions",
+    "Pending decisions.",
+    "",
+    "## Health",
+    "All production health checks green.",
+  ].join("\n");
+  const multiSectionAfter = [
+    "# Service Health Playbook",
+    "",
+    "## Status",
+    "Shipped cost-aware route filtering for media requests.",
+    "",
+    "## Decisions",
+    "Pending decisions.",
+    "",
+    "## Health",
+    "All production health checks green.",
+  ].join("\n");
+  const productPage = {
+    ...PAGE,
+    pageId: "77777777-7777-4777-8777-777777777777",
+    title: "Service Health Playbook",
+    headRevision: 494,
+  };
+  const TAIL_AGENT = {
+    ...AGENT,
+    identityId: "agent:channel-general:12",
+    agentId: "channel-general:12",
+    instanceId: "channel-general:12",
+    channelInstanceId: "12",
+    instanceLabel: "antigravity:12",
+    agentName: "antigravity",
+    label: "antigravity:12",
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 25, historyHeadSequence: 25 }],
+  });
+  await fixtureJson(page, "paginated-tail-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: "m-tail-1",
+        channelId: E2E_CHANNEL.id,
+        sequence: 24,
+        body: "### Root cause and rollout\n\nVerifying price sync recovery.",
+        sentAt: "2026-12-14T16:58:28.000Z",
+        from: TAIL_AGENT,
+      },
+      {
+        messageId: "m-tail-2",
+        channelId: E2E_CHANNEL.id,
+        sequence: 25,
+        body: `### Closed loop\n\nUpdated page:${productPage.pageId}#health (r491).`,
+        sentAt: "2026-12-14T17:05:06.000Z",
+        editedAt: "2026-12-14T17:07:15.000Z",
+        from: TAIL_AGENT,
+      },
+    ],
+    hasMore: true,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [productPage],
+  });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      {
+        linkId: "l-product-edit",
+        conversationId: E2E_CHANNEL.id,
+        pageId: productPage.pageId,
+        blockId: "status",
+        source: "edit",
+        createdAt: "2026-12-14T16:07:57.000Z",
+        lastSeenAt: "2026-12-14T16:08:26.000Z",
+      },
+    ],
+  });
+  await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
+    spaceId: E2E_SPACE.id,
+    entries: [
+      makeTrailEntry("ev-old-status", productPage, {
+        blockId: "status",
+        verb: "editing",
+        actorId: "channel-general:8",
+        actorName: "antigravity:8",
+        scope: "section",
+        createdAt: "2026-12-14T16:07:57.000Z",
+      }),
+      makeTrailEntry("ev-old-decision", productPage, {
+        blockId: "decisions",
+        verb: "editing",
+        actorId: "channel-general:8",
+        actorName: "antigravity:8",
+        scope: "section",
+        createdAt: "2026-12-14T16:08:26.000Z",
+      }),
+      makeTrailEntry("ev-tail-health", productPage, {
+        blockId: "health",
+        verb: "editing",
+        actorId: "channel-general:12",
+        actorName: "antigravity:12",
+        scope: "section",
+        createdAt: "2026-12-14T17:06:57.000Z",
+      }),
+    ],
+  });
+  await fixtureJson(page, "product-page-head", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${productPage.pageId}$`, "u"), {
+    page: {
+      ...productPage,
+      body: multiSectionAfter,
+      revisionInfo: {
+        revision: 494,
+        kind: "edit",
+        authors: [],
+        conversationIds: ["other-channel"],
+        createdAt: "2026-12-14T17:16:02.000Z",
+        result: { kind: "shipped", text: "Shipped cost-aware route filtering for media requests." },
+      },
+    },
+  });
+  await fixtureJson(page, "product-page-prev", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${productPage.pageId}\\?revision=493$`, "u"), {
+    page: {
+      ...productPage,
+      headRevision: 493,
+      body: multiSectionBefore,
+      revisionInfo: { revision: 493, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: "2026-12-14T17:13:57.000Z" },
+    },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline).toContainText("Closed loop");
+
+  // 1. Historical edits from unloaded older turns (Status, Decisions) MUST NOT dump onto m-tail-1 or m-tail-2.
+  const allMemoryWindows = timeline.locator(`[data-testid="memory-live-window"][data-page-id="${productPage.pageId}"]`);
+  await expect(allMemoryWindows).toHaveCount(1);
+  await expect(allMemoryWindows.first()).toContainText("Health");
+  await expect(timeline.getByTestId("flow-linked-memory")).toHaveCount(0);
+
+  // 2. Because r493 -> r494 only modified Status (not Health), the Health card stays on live section prose
+  //    instead of auto-opening an unrelated "latest page changes" diff or unrelated revision banner.
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toHaveCount(0);
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-body")).toContainText("All production health checks green.");
+  await expect(allMemoryWindows.first()).not.toContainText("Shipped cost-aware route filtering for media requests.");
+
+  // 3. Manual Diff click still lets the reader inspect r493 -> r494 on demand.
+  await allMemoryWindows.first().getByTestId("memory-live-window-diff-toggle").click();
+  await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toContainText("r493 → r494 · latest page changes");
 });

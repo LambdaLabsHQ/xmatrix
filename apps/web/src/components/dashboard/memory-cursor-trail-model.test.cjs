@@ -301,3 +301,151 @@ test("projectMemoryCursorTrail deduplicates editing trail entries already embedd
   assert.equal(projected.activeCursorsByTargetKey.get(`${pageUuid}#发布`)?.length, 1);
   assert.equal(projected.activeLiveItems.length, 0);
 });
+
+test("projectMemoryCursorTrail keeps older unloaded editing trail entries off the paginated tail and attaches them once their turn loads", () => {
+  const pageId = "44444444-4444-4444-8444-444444444444";
+  const trailEntries = [
+    makeEntry({
+      pageId,
+      pageTitle: "Service Health",
+      blockId: "status",
+      actorId: "ch:8",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T16:07:57.000Z",
+    }),
+    makeEntry({
+      pageId,
+      pageTitle: "Service Health",
+      blockId: "decisions",
+      actorId: "ch:8",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T16:08:26.000Z",
+    }),
+    makeEntry({
+      pageId,
+      pageTitle: "Service Health",
+      blockId: "health",
+      actorId: "ch:12",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T17:06:57.000Z",
+    }),
+  ];
+
+  const tailWindow = [
+    {
+      id: "activity:pr-414",
+      sentAt: "2026-12-14T17:12:14.000Z",
+      body: "",
+      isAgent: true,
+      senderInstanceId: "ch:13",
+      canOwnMemory: false,
+    },
+    {
+      id: "m-588",
+      sentAt: "2026-12-14T16:58:28.000Z",
+      body: "Root cause",
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+    {
+      id: "m-623",
+      sentAt: "2026-12-14T17:05:06.000Z",
+      editedAt: "2026-12-14T17:07:15.000Z",
+      body: `Resolved and updated page:${pageId}#health`,
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+  ];
+
+  const tailProjection = projectMemoryCursorTrail({
+    trailEntries,
+    liveMemoryCursors: [],
+    messages: tailWindow,
+    hasOlderMessages: true,
+    embeddedSectionKeys: new Set([`${pageId}#health`]),
+  });
+
+  // Historical edits from 16:07–16:08 must NOT attach to activity:pr-414 or m-588 while older history is unloaded,
+  // and must still mark trailCoveredPageIds so legacy page_links fallback does not resurrect them onto the tail.
+  assert.equal(tailProjection.slicesByMessageId.size, 0);
+  assert.equal(tailProjection.trailCoveredPageIds.has(pageId), true);
+  assert.equal(tailProjection.updatedTargetKeys.has(`${pageId}#health`), true);
+
+  // Once the older page containing ch:8's turn loads, status and decisions attach directly to m-450 (zero teleport from m-588).
+  const expandedProjection = projectMemoryCursorTrail({
+    trailEntries,
+    liveMemoryCursors: [],
+    messages: [
+      {
+        id: "m-450",
+        sentAt: "2026-12-14T16:07:10.000Z",
+        editedAt: "2026-12-14T16:09:00.000Z",
+        body: "Updated status and decisions.",
+        isAgent: true,
+        senderInstanceId: "ch:8",
+        canOwnMemory: true,
+      },
+      ...tailWindow,
+    ],
+    hasOlderMessages: true,
+    embeddedSectionKeys: new Set([`${pageId}#health`]),
+  });
+
+  assert.deepEqual(
+    (expandedProjection.slicesByMessageId.get("m-450") ?? []).map((item) => item.blockId),
+    ["status", "decisions"],
+  );
+  assert.equal(expandedProjection.slicesByMessageId.has("activity:pr-414"), false);
+  assert.equal(expandedProjection.slicesByMessageId.has("m-588"), false);
+});
+
+test("projectMemoryCursorTrail suppresses duplicate activeLiveItems when PageEditCard already covers the edited page or section", () => {
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const descriptor = {
+    actorKind: "agent",
+    actorId: "inst-1",
+    color: "#2f6f5e",
+    label: "claude:1",
+    verbText: "正在改",
+    showCaret: true,
+  };
+  const projected = projectMemoryCursorTrail({
+    trailEntries: [],
+    liveMemoryCursors: [
+      {
+        instanceId: "inst-1",
+        pageId,
+        blockId: "",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-1" }, targetPageId: pageId, blockId: "", verb: "editing", since: 1000 },
+      },
+      {
+        instanceId: "inst-2",
+        pageId,
+        blockId: "covered-section",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-2" }, targetPageId: pageId, blockId: "covered-section", verb: "editing", since: 1000 },
+      },
+      {
+        instanceId: "inst-3",
+        pageId,
+        blockId: "fresh-section",
+        descriptor,
+        record: { actor: { kind: "agent", id: "inst-3" }, targetPageId: pageId, blockId: "fresh-section", verb: "editing", since: 1000 },
+      },
+    ],
+    messages: [{ id: "m-1", sentAt: "2026-12-14T10:00:00.000Z", body: "Working", isAgent: true, senderInstanceId: "inst-1" }],
+    editedWholePageIds: new Set([pageId]),
+    editedSectionKeys: new Set([`${pageId}#covered-section`]),
+  });
+
+  assert.deepEqual(
+    projected.activeLiveItems.map((item) => [item.pageId, item.blockId]),
+    [[pageId, "fresh-section"]],
+  );
+});

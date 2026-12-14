@@ -39,15 +39,19 @@ export const CHANNEL_ROW_INTENT_DWELL_MS = 35;
 export const HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS = 900;
 export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 
-// Authority's product history contract caps explicit limits at 50 while
-// fold-aware backward `order=position` reads scan up to 100 raw rows in a
-// single B-tree pass so dense connector-call stretches never underfill Frame 0.
-// Keep the first authority read small enough to render inside one 100 ms
-// interaction budget for normal prose Channels, and load older adjacent shards
-// in larger windows so long folded histories never crawl 20 rows at a time.
-export const INITIAL_HISTORY_LIMIT = 10;
+// Authority's product history contract caps a page at 50 while fold-aware
+// backward `order=position` reads scan up to 100 raw rows in a single pass.
+// Fetch enough newest messages on the first read so agent-heavy Flows (where
+// consecutive tool calls and PR events fold into compact cards) fill a full
+// viewport in one round trip instead of opening half-blank.
+export const INITIAL_HISTORY_LIMIT = 40;
 
-export const OLDER_HISTORY_LIMIT = 40;
+export const OLDER_HISTORY_LIMIT = 50;
+
+// Background batch warmup (`POST /api/channels/tails`) stays within the legacy
+// Hub 25-row cap during rolling deploys while still filling ordinary Flows on
+// frame 0 without an extra round trip.
+export const WARMUP_TAIL_HISTORY_LIMIT = 25;
 
 // How long opening a channel keeps owning the scroll position. A cold open
 // paints in stages (tail cache, then the authority window, then late row
@@ -67,8 +71,8 @@ export const TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS = 2;
 // and they render before its first frame. It takes at least a history page of
 // them, and enough to fill the screen if every one were as short as a row gets;
 // a conversation opened before takes what filled its screen then.
-export const TIMELINE_OPENING_TAIL_ROWS = 12;
-export const TIMELINE_OPENING_ROW_MIN_PX = 44;
+export const TIMELINE_OPENING_TAIL_ROWS = 16;
+export const TIMELINE_OPENING_ROW_MIN_PX = 36;
 
 // How many frames a message jump may spend placing its row before the intent
 // is released. A jump issued on the commit that merged a history page is

@@ -3,6 +3,7 @@ import test from "node:test";
 import { Hono } from "hono";
 import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
+import { extractBundleWindowTargets } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
@@ -494,4 +495,33 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(concurrent.messages.length, 47);
   assert.equal(concurrent.messages.at(-1).messageId, "call-38");
   assert.equal(concurrent.historyHeadSequence, 63);
+});
+
+test("extractBundleWindowTargets skips pure connector invocations from agent page-edit and launch queries", () => {
+  const targets = extractBundleWindowTargets(
+    [
+      {
+        messageId: "msg-call-1",
+        from: { kind: "agent", identityId: "agent:a1", label: "antigravity" },
+        body: "@cloudflare:query_database:acct/db SELECT 1",
+      },
+      {
+        messageId: "msg-prose-1",
+        from: { kind: "agent", identityId: "agent:a1", label: "antigravity" },
+        body: "See page:11111111-1111-1111-1111-111111111111 and page:22222222-2222-2222-2222-222222222222#sec",
+      },
+      {
+        messageId: "msg-private-1",
+        from: { kind: "app", identityId: "app:cloudflare", label: "Cloudflare" },
+        body: "masked",
+        metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+      },
+    ],
+    "u1",
+  );
+  assert.deepEqual(targets.launchSourceMessageIds, ["msg-prose-1", "msg-private-1"]);
+  assert.deepEqual(targets.agentMessageIds, ["msg-prose-1"]);
+  assert.deepEqual(targets.ownedPrivateResultMessageIds, ["msg-private-1"]);
+  assert.deepEqual(targets.inlineEmbedPageIds, ["22222222-2222-2222-2222-222222222222"]);
+  assert.deepEqual(targets.inlineChipOnlyPageIds, ["11111111-1111-1111-1111-111111111111"]);
 });

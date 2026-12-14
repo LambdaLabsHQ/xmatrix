@@ -323,6 +323,24 @@ test("Law 12: resolveNextFirstItemIndex preserves exact prepend shift across bou
     [...olderPrefix.slice(0, 20), row(53), ...olderPrefix.slice(20), row(50), row(51), row(52)],
     49,
   );
+
+  // 5. Simultaneous prepend (+2 rows) + tail connector-call fold (-2 rows) keeps total length unchanged,
+  //    yet `firstItemIndex` must still shift down by +2 so Virtuoso preserves the reader's scroll anchor.
+  assertShift(
+    [row(50), row(51), row(52), row(53), row(54)],
+    [
+      row(48),
+      row(49),
+      row(50),
+      row(51),
+      { id: "connector-calls:m-52", messageId: "m-52", connectorCalls: [row(52), row(53), row(54)] },
+    ],
+    2,
+  );
+
+  // 6. Pure shrinks/deletions without a prepend still leave `firstItemIndex` unchanged.
+  assertShift([row(50), row(51), row(52)], [row(51), row(52)], 0);
+  assertShift([row(50), row(51), row(52)], [row(50), row(52)], 0);
 });
 
 test("assignStableTimelineRowKeys preserves fold keys across prepends/appends and never duplicates keys on mid-fold splits", () => {

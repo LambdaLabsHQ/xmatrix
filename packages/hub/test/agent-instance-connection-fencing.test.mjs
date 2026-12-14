@@ -13,6 +13,7 @@ import {
 } from "../src/runtime-transport/agent-instance-port.ts";
 import {
   parseAgentInstanceHibernationAttachment,
+  serializeAgentInstanceHibernationAttachment,
 } from "../src/runtime-transport/agent-instance-hibernation.ts";
 
 function deferred() {
@@ -476,4 +477,120 @@ test("inline joinChannel fails closed on foreign channels, malformed payloads, a
     joinChannel: { requestId: "join-refused", channelId: "channel", historyLimit: 0 },
   }));
   assert.equal(joinCalled, false);
+});
+
+test("live edit delivery and join_channel edit catch-up deduplicate same (messageId, entityVersion) in both orders", async () => {
+  const editedMsg = {
+    messageId: "m-1",
+    channelId: "channel",
+    sequence: 1,
+    entityVersion: 2,
+    from: { kind: "user", label: "Daniel", userId: "owner", email: "owner@example.test" },
+    editedBy: { kind: "user", label: "Daniel", userId: "owner", email: "owner@example.test" },
+    body: "OpenNext 是什么？",
+    sentAt: "2026-12-14T15:00:33.007Z",
+    editedAt: "2026-12-14T15:00:36.112Z",
+  };
+  const makeHarness = () => {
+    const f = fixture();
+    const origExecute = f.port.execute.bind(f.port);
+    f.port.execute = async (session, message) => {
+      if (message.type === "join_channel") {
+        return [
+          { type: "channel_joined", requestId: message.requestId, channelId: message.channelId, agent: { id: "instance", name: "Agent" } },
+          { type: "channel_message_updated", channelId: message.channelId, message: editedMsg },
+          { type: "channel_message_received", message: editedMsg, ackRequired: true, interruptRequested: true, steerAllowed: true },
+        ];
+      }
+      return origExecute(session, message);
+    };
+    const transport = new AgentInstanceRuntimeTransport(f.port);
+    const socket = new Socket();
+    transport.accept(socket);
+    return { f, transport, socket };
+  };
+
+  // Order A: live edit lands after connect, BEFORE join_channel finishes -> join catch-up drops duplicate wake.
+  const a = makeHarness();
+  await a.transport.handleFrame(a.socket, JSON.stringify(a.f.message));
+  a.transport.deliverChannelMessage({ ...editedMsg, deliveryKind: "update", wakeAllLiveAgents: true });
+  await a.transport.handleFrame(a.socket, JSON.stringify({
+    type: "join_channel", requestId: "join-a", channelId: "channel", historyLimit: 0, afterSequence: 2,
+  }));
+  assert.equal(a.socket.sent.filter((m) => m.type === "channel_message_received").length, 1);
+
+  // Order B: join_channel catch-up delivers v2 first, then a late live update for v2 arrives -> live drops duplicate wake.
+  const b = makeHarness();
+  await b.transport.handleFrame(b.socket, JSON.stringify({
+    ...b.f.message,
+    joinChannel: { requestId: "join-b", channelId: "channel", historyLimit: 0, afterSequence: 2 },
+  }));
+  b.transport.deliverChannelMessage({ ...editedMsg, deliveryKind: "update", wakeAllLiveAgents: true });
+  assert.equal(b.socket.sent.filter((m) => m.type === "channel_message_received").length, 1);
+
+  // A subsequent newer edit (v3) MUST still wake.
+  b.transport.deliverChannelMessage({
+    ...editedMsg,
+    entityVersion: 3,
+    body: "OpenNext 和 Vite 对比？",
+    editedAt: "2026-12-14T15:00:42.000Z",
+    deliveryKind: "update",
+    wakeAllLiveAgents: true,
+  });
+  // Silent v4 following already-woken v3 carries wakeEntityVersion=3 -> deduplicated without a duplicate turn.
+  const silentV4 = { ...editedMsg, entityVersion: 4, body: "OpenNext 和 Vite 对比？（静默保存）", editedAt: "2026-12-14T15:00:43.000Z" };
+  b.f.port.execute = async (_session, message) => {
+    if (message.type === "join_channel") {
+      return [
+        { type: "channel_joined", requestId: message.requestId, channelId: message.channelId, agent: { id: "instance", name: "Agent" }, pendingEditCatchupCount: 2 },
+        { type: "channel_message_updated", channelId: message.channelId, message: silentV4 },
+        { type: "channel_message_received", message: silentV4, wakeEntityVersion: 3, ackRequired: true, interruptRequested: true, steerAllowed: true },
+      ];
+    }
+    return undefined;
+  };
+  await b.transport.handleFrame(b.socket, JSON.stringify({
+    type: "join_channel", requestId: "join-v4-silent", channelId: "channel", historyLimit: 0, afterSequence: 2,
+  }));
+  assert.equal(b.socket.sent.filter((m) => m.type === "channel_message_received").length, 2);
+  assert.ok(b.socket.sent.some((m) => m.type === "channel_message_updated" && m.message.entityVersion === 4));
+  const joinedV4 = b.socket.sent.find((m) => m.type === "channel_joined" && m.requestId === "join-v4-silent");
+  assert.equal(joinedV4?.pendingEditCatchupCount, 1);
+});
+
+test("hibernation attachment accepts, preserves, and validates run.initialJoinSince", () => {
+  const f = fixture();
+  const baseSession = {
+    principal: {
+      ownerUserId: "owner", agentId: "agent", agentName: "Agent", spaceId: "space",
+      runId: "run", executionKey: "exec", channelId: "channel", machineId: "machine", hostId: "host",
+    },
+    run: {
+      runId: "run", agentId: "agent", instanceId: "instance", executionKey: "exec",
+      channelId: "channel", machineId: "machine", hostId: "host",
+      status: "running", instanceStatus: "online", connectionVersion: 1,
+      initialJoinSince: "2026-12-14T15:00:35.146Z",
+      initialJoinWatermark: {
+        snapshotAt: "2026-12-14T15:00:35.358Z",
+        contentRevision: 2,
+        snapshotFromSequence: 1,
+        editedVersions: { "m-1": 2 },
+      },
+    },
+    connectedAt: "2026-12-14T15:00:39.541Z",
+    lastSeenAt: "2026-12-14T15:00:40.000Z",
+    clientVersion: "5.1.14-beta.2",
+    clientProtocolVersion: 1,
+    clientCapabilities: [],
+  };
+  const serialized = serializeAgentInstanceHibernationAttachment(baseSession);
+  const restored = parseAgentInstanceHibernationAttachment(serialized);
+  assert.equal(restored?.session.run.initialJoinSince, "2026-12-14T15:00:35.146Z");
+  assert.deepEqual(restored?.session.run.initialJoinWatermark, baseSession.run.initialJoinWatermark);
+  const invalid = parseAgentInstanceHibernationAttachment({
+    ...serialized,
+    session: { ...serialized.session, run: { ...serialized.session.run, initialJoinSince: "not-a-date" } },
+  });
+  assert.equal(invalid, undefined);
+  assert.ok(f.message);
 });

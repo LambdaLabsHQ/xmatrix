@@ -115,6 +115,27 @@ test("Law 6: parked offline session with hasSyncedOnce stays in live editor mode
   assert.equal(parkedOffline.connected, false);
   assert.equal(parkedOffline.headRevision, 12);
 
+  // When server metadata proves a newer revision exists and the disconnected parked session has not re-synced yet,
+  // hold the live editor behind the fresher static preview until SyncStep2 catches up.
+  const staleBehindServer = initialPageSession(false, {
+    synced: false,
+    hasSyncedOnce: true,
+    connected: false,
+    canEdit: true,
+    headRevision: 12,
+  }, 15);
+  assert.equal(staleBehindServer.synced, false);
+
+  // Once the session is synced (or at/ahead of expectedHeadRevision), live mode stays immediate.
+  const caughtUp = initialPageSession(false, {
+    synced: false,
+    hasSyncedOnce: true,
+    connected: false,
+    canEdit: true,
+    headRevision: 15,
+  }, 15);
+  assert.equal(caughtUp.synced, true);
+
   const edited = stepPageSession(parkedOffline, { type: "local-edit" }, false);
   assert.equal(edited.offline, true);
   const reset = stepPageSession(edited, { type: "session-reset", reason: "crdt_lineage_mismatch" });

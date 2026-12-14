@@ -2,7 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
+import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow, serializeFlowBlocksForCopy } from "./document-flow-continuity";
+
+const FLOW_ALL_BYPASS_SELECTOR =
+  `input, textarea, select, [role='dialog'], [role='alertdialog'], ${FOREIGN_EDITOR_UI_SELECTOR}`;
+
+function isBypassedTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false;
+  const el = target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement;
+  return Boolean(el?.closest(FLOW_ALL_BYPASS_SELECTOR));
+}
 
 /**
  * Coordinates escalating `Mod-a` whole-Flow selection across prose blocks:
@@ -31,6 +41,7 @@ export function useFlowAllSelection(
   useEffect(() => {
     if (!flowAllSelected) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isBypassedTarget(event.target) || isBypassedTarget(document.activeElement)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setFlowAllSelected(false);
@@ -38,6 +49,7 @@ export function useFlowAllSelection(
     };
     const onPointerDown = () => setFlowAllSelected(false);
     const onCopy = (event: ClipboardEvent) => {
+      if (isBypassedTarget(event.target) || isBypassedTarget(document.activeElement)) return;
       const text = serializeFlowBlocksForCopy(rows.filter((row) => isCoEditableFlowRow(row)));
       if (!text || !event.clipboardData) return;
       event.preventDefault();

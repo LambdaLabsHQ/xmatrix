@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration, type EditorView } from "prosemirror-view";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-selection";
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
@@ -15,6 +16,7 @@ import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block
 import {
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
+  preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
   type ProseMirrorCommentMeasurementTarget,
 } from "./prosemirror-inline-comment-layout";
@@ -136,8 +138,14 @@ export function useLiveBlockComments(
     const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
     if (!measured) return;
 
-    if (!mapsEqualNumbers(visualLinePosRef.current, measured.linePos)) {
-      visualLinePosRef.current = measured.linePos;
+    const nextLinePos = preserveFocusedCommentLinePositions(
+      activeView,
+      targets,
+      visualLinePosRef.current,
+      measured.linePos,
+    );
+    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
+      visualLinePosRef.current = nextLinePos;
       cache.current = null;
       activeView.setProps({});
     }
@@ -173,6 +181,7 @@ export function useLiveBlockComments(
       const mountKey = anchor.stableKey ?? anchor.commentMessageId;
       const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
+      markForeignEditorUiRoot(element);
       element.className = INLINE_COMMENT_SLOT_CLASS_NAME;
       return { anchor, element };
     });

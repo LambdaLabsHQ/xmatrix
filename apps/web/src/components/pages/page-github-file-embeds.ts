@@ -1,6 +1,7 @@
 import { GITHUB_FILE_REFERENCE_SCHEME, gitHubFileUrl, parseGitHubFileReference, type GitHubFileReference,
   type PageGitHubFile } from "@xmatrix/protocol";
 import { Plugin, PluginKey } from "prosemirror-state";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as DocNode } from "prosemirror-model";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -212,8 +213,7 @@ export function createGitHubFileEmbedCard(
   recent: RecentGitHubFileMap = new Map(),
   options?: { readonly startUnfolded?: boolean; readonly onUnfold?: () => void },
 ): { readonly card: HTMLElement; readonly abort: () => void } {
-  const card = element("div", "page-github-file");
-  card.contentEditable = "false";
+  const card = markForeignEditorUiRoot(element("div", "page-github-file"));
   card.dataset.githubFile = href;
   card.dataset.testid = "page-github-file";
   const body = element("div", "page-github-file-body");

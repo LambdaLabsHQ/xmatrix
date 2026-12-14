@@ -14,7 +14,7 @@ import { checkedStoredIso } from "./stored-values.js";
 
 const MAX_BATCH_TAIL_CHANNELS = 32;
 const MAX_BATCH_TAIL_LIMIT = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
-const DEFAULT_BATCH_TAIL_LIMIT = 10;
+const DEFAULT_BATCH_TAIL_LIMIT = 25;
 
 export interface BatchChannelHistoryTailsInput {
   requestId: string;

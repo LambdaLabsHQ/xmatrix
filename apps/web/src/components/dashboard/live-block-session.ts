@@ -5,6 +5,7 @@ import { liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInser
 import { channelPresenceInstances, isAutoSummonCandidateBody, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
 import { Selection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
+import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
@@ -195,16 +196,22 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return Boolean(el?.closest('[data-live-block-attach-trigger="true"]'));
   };
 
-  const isInsideEditorSurface = (node: Node | null): boolean => Boolean(
-    node && (
-      host.contains(node)
-      || wrapRef.current?.contains(node)
+  const isInsideEditorSurface = (node: Node | null): boolean => {
+    if (!node) return false;
+    // Interactive widgets and nested editors mounted inside `host` (inline comments,
+    // embedded Memory windows, Norn open cards, GitHub file embeds) belong to their
+    // own surface — never treat moving focus into them as staying inside this editor.
+    if (host.contains(node)) {
+      return !isNodeInsideForeignEditorUi(host, node);
+    }
+    return Boolean(
+      wrapRef.current?.contains(node)
       || menuRef.current?.contains(node)
       || isInsideCompletionSurface(node)
       || isAttachTriggerNode(node)
-      || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox, .app-invocation-popup, .app-invocation-inspector"))
-    ),
-  );
+      || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox, .app-invocation-popup, .app-invocation-inspector")),
+    );
+  };
 
   const scheduleBlurCommit = () => {
     if (blurCommitTimer !== null) {
@@ -267,7 +274,12 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (!restoreFocusOnWindowReturn || dismissed || view.isDestroyed) return;
     restoreFocusOnWindowReturn = false;
     const active = document.activeElement;
-    if (!active || active === document.body || active === document.documentElement || host.contains(active)) {
+    if (
+      !active
+      || active === document.body
+      || active === document.documentElement
+      || (host.contains(active) && !isNodeInsideForeignEditorUi(host, active))
+    ) {
       view.dom.focus({ preventScroll: true });
       view.focus();
     }
