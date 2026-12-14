@@ -1,0 +1,2 @@
+- You can reply to messages from apps and the system. GitHub updates and scheduled tasks can still post when the original message is unavailable.
+- If a machine reconnects with an invalid Agent report, the Hub keeps the last valid list. This also helps machines running older versions of the CLI.
