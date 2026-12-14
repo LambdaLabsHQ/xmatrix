@@ -1,3 +1,4 @@
+import { MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
 import {
@@ -12,7 +13,7 @@ import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { checkedStoredIso } from "./stored-values.js";
 
 const MAX_BATCH_TAIL_CHANNELS = 32;
-const MAX_BATCH_TAIL_LIMIT = 25;
+const MAX_BATCH_TAIL_LIMIT = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
 const DEFAULT_BATCH_TAIL_LIMIT = 10;
 
 export interface BatchChannelHistoryTailsInput {

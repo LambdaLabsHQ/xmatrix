@@ -39,14 +39,15 @@ export const CHANNEL_ROW_INTENT_DWELL_MS = 35;
 export const HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS = 900;
 export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 
-// Authority's product history contract caps a page at 50. Asking for 100 only
-// inflated client expectations and follow-up work; it never returned more.
+// Authority's product history contract caps explicit limits at 50 while
+// fold-aware backward `order=position` reads scan up to 100 raw rows in a
+// single B-tree pass so dense connector-call stretches never underfill Frame 0.
 // Keep the first authority read small enough to render inside one 100 ms
-// interaction budget. Older spatial regions load asynchronously as lean
-// adjacent shards carrying their own final-state dependencies.
+// interaction budget for normal prose Channels, and load older adjacent shards
+// in larger windows so long folded histories never crawl 20 rows at a time.
 export const INITIAL_HISTORY_LIMIT = 10;
 
-export const OLDER_HISTORY_LIMIT = 20;
+export const OLDER_HISTORY_LIMIT = 40;
 
 // How long opening a channel keeps owning the scroll position. A cold open
 // paints in stages (tail cache, then the authority window, then late row
