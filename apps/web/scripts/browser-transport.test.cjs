@@ -3,16 +3,46 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const { HUB_TRANSPORT_ROUTES } = require("@xmatrix/protocol/hub-transport");
+const { HUB_TRANSPORT_ROUTES, hubTransport } = require("@xmatrix/protocol/hub-transport");
 const { browserRules, intersection } = require("./browser-route-contract.cjs");
 const { analyzeCalls } = require("./browser-call-sites.cjs");
 require("../src/components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const { ROUTES } = require("../src/lib/xmatrix-proxy-routes.ts");
 
+const { planHubTransportAttempt } = require("../src/lib/query/hub-transport-policy.ts");
 const registry = browserRules(ROUTES, HUB_TRANSPORT_ROUTES);
 
 test("each Web method has one owner, and each browser operation has a compatible handler", () => {
   assert.deepEqual(registry.failures, []);
+});
+
+// Cross the actual matcher with every Boolean input to the production planner.
+// Include combinations that the current adapter cannot produce, so changes
+// to its input correlations do not leave a gap in the policy check.
+test("every operation preserves its transport restrictions across all admission inputs", () => {
+  const flags = [
+    "hasWindow", "isStringInput", "hasNonStringBody", "hasApiPath", "hasToken",
+    "admitted", "isExtension", "edgeAvailable", "tokenExpired",
+  ];
+  const contexts = Array.from({ length: 2 ** flags.length }, (_, mask) =>
+    Object.fromEntries(flags.map((flag, bit) => [flag, Boolean(mask & (1 << bit))])));
+  for (const [method, policy, template] of registry.operations) {
+    const path = "/api/" + template.split("/").map(s => s.startsWith(":") ? "1" : s).join("/");
+    const transport = hubTransport(method, path);
+    assert.equal(transport ?? "web", policy, method + " " + template);
+    const bearer = policy === "read" || policy === "command" || (policy === "direct" && method === "GET");
+    for (const input of contexts) {
+      const plan = planHubTransportAttempt({ method, transport, ...input });
+      const eligible = bearer && input.hasWindow && input.isStringInput && !input.hasNonStringBody &&
+        input.hasApiPath && input.hasToken && input.admitted;
+      assert.equal(plan.mode === "hub", eligible, method + " " + template);
+      if (!eligible) continue;
+      const edge = policy !== "direct" && input.edgeAvailable && !input.isExtension;
+      assert.equal(plan.transport, policy);
+      assert.deepEqual(plan.hops, edge ? ["edge", "direct"] : ["direct"]);
+      assert.equal(plan.preRenew, input.tokenExpired && !input.isExtension);
+    }
+  }
 });
 
 test("overlaps give a concrete witness even when neither template's usual example hits the other", () => {
