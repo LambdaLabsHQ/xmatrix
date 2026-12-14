@@ -2904,7 +2904,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder={
                 isDraftTarget && standby.collaborator
-                  ? (!canDockDesktopDetails
+                  ? (!isDesktopDetailsRailViewport
                     ? (welcomeLocale === "zh" ? "直接写下要做的事…" : "Write what you need…")
                     : (welcomeLocale === "zh"
                       ? `直接写下任务，@${standby.collaborator.agentName} 会自动接手…`
@@ -3155,6 +3155,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlineEngaged,
     inlineMentionCandidates,
     inlinePopover,
+    isDesktopDetailsRailViewport,
     isMobileViewport,
     liveBlockCompletionContext,
     mainSurfaceTarget,
