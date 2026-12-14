@@ -303,7 +303,10 @@ export function agentHarnessSpec(
 export function withMachineSpawnHarness<T>(command: T): T {
   if (!command || typeof command !== "object" || Array.isArray(command)) return command;
   const payload = command as Record<string, unknown>;
-  if (payload.type !== "machine_spawn_agent" || payload.harness !== undefined) return command;
+  if (
+    (payload.type !== "machine_spawn_agent" && payload.type !== "machine_warm_standby")
+    || payload.harness !== undefined
+  ) return command;
   const harness = agentHarnessSpec(
     typeof payload.agentPresetId === "string" ? payload.agentPresetId : undefined,
     typeof payload.runtime === "string" ? payload.runtime : undefined,
