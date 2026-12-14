@@ -1,3 +1,4 @@
+import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
 import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, isPlainRecord, listPageNornRunNames, normalizeCursorAnchorExcerpt, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
@@ -364,10 +365,6 @@ function blockId(value: unknown): string {
     throw new PageControlError("invalid_block_id", 400, "A block id is a heading slug");
   }
   return value;
-}
-
-function iso(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 /** Between two sibling positions (either may be absent), a key that sorts strictly between them. */
