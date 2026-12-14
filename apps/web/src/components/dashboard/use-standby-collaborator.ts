@@ -20,8 +20,11 @@ export interface SpaceStandbyCollaboratorState {
   readonly candidates: readonly SpaceStandbyCollaborator[];
   readonly loading: boolean;
   readonly switching: boolean;
+  readonly error: boolean;
+  readonly loaded: boolean;
   readonly collaboratorHint: ChannelStandbyCollaboratorHint | undefined;
   readonly selectCollaborator: (candidate: SpaceStandbyCollaborator) => void;
+  readonly retry: () => void;
   readonly resetSelection: () => void;
 }
 
@@ -41,18 +44,17 @@ export function useSpaceStandbyCollaborator(input: {
   const [candidates, setCandidates] = useState<SpaceStandbyCollaborator[]>([]);
   const [loading, setLoading] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [preferredKey, setPreferredKey] = useState<StandbyCollaboratorKey | null>(null);
   const requestSeqRef = useRef(0);
   const preferredKeyRef = useRef<StandbyCollaboratorKey | null>(null);
   preferredKeyRef.current = preferredKey;
 
   const resetSelection = useCallback(() => {
+    preferredKeyRef.current = null;
     setPreferredKey(null);
   }, []);
-
-  useEffect(() => {
-    setPreferredKey(null);
-  }, [spaceId, sessionKey]);
 
   const fetchStandby = useCallback(async (
     preferred: StandbyCollaboratorKey | null,
@@ -61,7 +63,10 @@ export function useSpaceStandbyCollaborator(input: {
   ) => {
     if (!spaceId || !token) return;
     const seq = ++requestSeqRef.current;
-    if (mode === "initial") setLoading(true);
+    if (mode === "initial") {
+      setLoading(true);
+      setError(false);
+    }
     if (mode === "switch") setSwitching(true);
     try {
       const body: SpaceStandbyCollaboratorRequest = {
@@ -77,11 +82,15 @@ export function useSpaceStandbyCollaborator(input: {
       if (requestSeqRef.current !== seq) return;
       setCollaborator(response.collaborator ?? null);
       setCandidates(Array.isArray(response.candidates) ? response.candidates : []);
+      setError(false);
+      setLoaded(true);
     } catch {
       if (requestSeqRef.current !== seq) return;
       if (mode === "initial") {
         setCollaborator(null);
         setCandidates([]);
+        setError(true);
+        setLoaded(false);
       }
     } finally {
       if (requestSeqRef.current === seq) {
@@ -92,13 +101,28 @@ export function useSpaceStandbyCollaborator(input: {
   }, [spaceId, token]);
 
   useEffect(() => {
+    // Synchronously invalidate prior requests and clear Space/draft-scoped
+    // state so switching Spaces or opening a fresh draft never leaks stale
+    // collaborator badges, preferred overrides, or first-reply hints.
+    requestSeqRef.current += 1;
+    preferredKeyRef.current = null;
+    setPreferredKey(null);
+    setCollaborator(null);
+    setCandidates([]);
+    setError(false);
+    setLoaded(false);
+    setSwitching(false);
     if (!enabled || !spaceId || !token) {
       setLoading(false);
-      setSwitching(false);
       return;
     }
-    void fetchStandby(preferredKeyRef.current, true, "initial");
+    void fetchStandby(null, true, "initial");
   }, [enabled, spaceId, token, sessionKey, fetchStandby]);
+
+  const retry = useCallback(() => {
+    if (!enabled || !spaceId || !token) return;
+    void fetchStandby(preferredKeyRef.current, true, "initial");
+  }, [enabled, spaceId, token, fetchStandby]);
 
   useEffect(() => {
     if (!enabled || !spaceId || !token || collaborator?.standbyState !== "warming") return;
@@ -128,6 +152,7 @@ export function useSpaceStandbyCollaborator(input: {
       harness: candidate.harness,
     };
     setPreferredKey(nextKey);
+    preferredKeyRef.current = nextKey;
     const optimisticState =
       candidate.standbyState === "ready"
         ? "ready"
@@ -162,8 +187,11 @@ export function useSpaceStandbyCollaborator(input: {
     candidates,
     loading,
     switching,
+    error,
+    loaded,
     collaboratorHint,
     selectCollaborator,
+    retry,
     resetSelection,
   };
 }

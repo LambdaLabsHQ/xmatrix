@@ -1,3 +1,61 @@
+/// Apply harness defaults and access-grant arguments identically for both
+/// `machine_spawn_agent` and `machine_warm_standby` so warmed standby slots
+/// produce the exact `StandbyShape` a fresh launch claims.
+fn resolve_harness_args_and_access(
+    harness: &xmatrix_cli_core::machine_daemon_connection::AgentHarnessSpec,
+    runtime_args: &mut Vec<String>,
+    agent_backend: &mut Option<String>,
+    agent_preset_id: &mut Option<String>,
+    agent_acp_args: &mut Vec<String>,
+    access: &mut Option<xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant>,
+) {
+    let declared_args = if harness.backend == "acp" && runtime_args.is_empty() {
+        agent_acp_args.clone()
+    } else {
+        runtime_args.clone()
+    };
+    if runtime_args.is_empty() {
+        *runtime_args = harness.default_args.clone();
+    }
+    *agent_backend = agent_backend
+        .clone()
+        .or_else(|| Some(harness.backend.clone()));
+    *agent_preset_id = Some(harness.id.clone());
+    if agent_acp_args.is_empty() {
+        *agent_acp_args = harness.acp_args.clone().unwrap_or_default();
+    }
+    // The Hub's grant is the launch's access. A Hub that predates it sends
+    // none, and the launch is what it always was: the preset's full access,
+    // except that an argv the registration declared started as declared
+    // (Grok's aside, whose flag the bridge added).
+    let resolved_access = access.take().unwrap_or_else(|| {
+        let mut grant = xmatrix_cli_agent::agent_preset_by_id(&harness.id)
+            .map(xmatrix_cli_agent::AgentPreset::full_access_grant)
+            .unwrap_or_else(|| xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
+                mode: "full".into(),
+                ..Default::default()
+            });
+        if !declared_args.is_empty() && harness.backend != "grok-acp" {
+            grant.args.retain(|arg| declared_args.contains(arg));
+        }
+        grant
+    });
+    // Its args join the argv the harness starts with: the ACP argv for the
+    // generic ACP backend unless the launch declares its own.
+    if agent_backend.as_deref() == Some("acp") && runtime_args.is_empty() {
+        if !resolved_access.args.is_empty()
+            && agent_acp_args.is_empty()
+            && harness.acp_args.is_none()
+        {
+            *agent_acp_args = vec!["acp".to_string()];
+        }
+        *agent_acp_args = resolved_access.with_args(agent_acp_args);
+    } else {
+        *runtime_args = resolved_access.with_args(runtime_args);
+    }
+    *access = Some(resolved_access);
+}
+
 /// Check a launch against its registration binding before workspace
 /// preparation or process effects. Every Run is a Run of a registration; the
 /// Hub maintains it and its harness preset, and the machine keeps no
@@ -96,19 +154,6 @@ fn resolve_registration_spawn(
             CliError::Launch("Registered launch is missing the Hub's preset for its harness".into())
         })?;
     let mut resolved = intent.clone();
-    let declared_args = if harness.backend == "acp" && intent.runtime_args.is_empty() {
-        intent.agent_acp_args.clone()
-    } else {
-        intent.runtime_args.clone()
-    };
-    if resolved.runtime_args.is_empty() {
-        resolved.runtime_args = harness.default_args.clone();
-    }
-    resolved.agent_backend = resolved
-        .agent_backend
-        .clone()
-        .or_else(|| Some(harness.backend.clone()));
-    resolved.agent_preset_id = Some(harness.id.clone());
     // Absence is an intentional runtime-default selection. A supplied
     // override still resolves only to the admitted model binding.
     resolved.requested_model = intent
@@ -128,36 +173,14 @@ fn resolve_registration_spawn(
             })
             .map(str::to_owned);
     }
-    if resolved.agent_acp_args.is_empty() {
-        resolved.agent_acp_args = harness.acp_args.clone().unwrap_or_default();
-    }
-    // The Hub's grant is the launch's access. A Hub that predates it sends
-    // none, and the launch is what it always was: the preset's full access,
-    // except that an argv the registration declared started as declared
-    // (Grok's aside, whose flag the bridge added).
-    let access = resolved.access.take().unwrap_or_else(|| {
-        let mut access = xmatrix_cli_agent::agent_preset_by_id(&harness.id)
-            .map(xmatrix_cli_agent::AgentPreset::full_access_grant)
-            .unwrap_or_else(|| xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
-                mode: "full".into(),
-                ..Default::default()
-            });
-        if !declared_args.is_empty() && harness.backend != "grok-acp" {
-            access.args.retain(|arg| declared_args.contains(arg));
-        }
-        access
-    });
-    // Its args join the argv the harness starts with: the ACP argv for the
-    // generic ACP backend unless the launch declares its own.
-    if resolved.agent_backend.as_deref() == Some("acp") && resolved.runtime_args.is_empty() {
-        if !access.args.is_empty() && resolved.agent_acp_args.is_empty() && harness.acp_args.is_none() {
-            resolved.agent_acp_args = vec!["acp".to_string()];
-        }
-        resolved.agent_acp_args = access.with_args(&resolved.agent_acp_args);
-    } else {
-        resolved.runtime_args = access.with_args(&resolved.runtime_args);
-    }
-    resolved.access = Some(access);
+    resolve_harness_args_and_access(
+        harness,
+        &mut resolved.runtime_args,
+        &mut resolved.agent_backend,
+        &mut resolved.agent_preset_id,
+        &mut resolved.agent_acp_args,
+        &mut resolved.access,
+    );
     Ok(resolved)
 }
 

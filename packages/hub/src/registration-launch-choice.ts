@@ -782,16 +782,22 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     if (!workspaceOptions.length) throw new Error("No registered workspace matches the explicit constraints");
     // Automatic first-reply preview with no location decision or user tags
     // (shared across regular new channels, discussions, and Chrome selections).
-    // The normal claim and subsequent declarative launch still revalidate the
-    // selected registration.
-    if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
-        workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
-      const preferredPool = preferredCollaborator
-        ? eligible.filter(candidate =>
-            candidate.key.ownerUserId === preferredCollaborator.ownerUserId
-            && candidate.key.machineId === preferredCollaborator.machineId
-            && candidate.key.harness === preferredCollaborator.harness)
-        : [];
+    // Check an explicit pre-selected standby collaborator first so another
+    // machine's older daemon (without `run_repo_checkout_v1`) cannot hijack a
+    // hand-picked collaborator that can run directly in a managed directory.
+    const preferredPool = preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length && preferredCollaborator
+      ? eligible.filter(candidate =>
+          candidate.key.ownerUserId === preferredCollaborator.ownerUserId
+          && candidate.key.machineId === preferredCollaborator.machineId
+          && candidate.key.harness === preferredCollaborator.harness)
+      : [];
+    const preferredUsesManaged = preferredPool.length > 0 && managedWorkspace && (
+      managedOnly
+      || preferredPool.every(candidate => candidate.supportsRepoCheckout === true)
+      || preferredPool.every(candidate => located(candidate).length === 0)
+    );
+    if (preferredUsesManaged || (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
+        workspaceOptions.length === 1 && !workspaceOptions[0]!.reference)) {
       const pool = preferredPool.length > 0 ? preferredPool : eligible;
       const best = firstResponder(pool, candidate =>
         [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)], now);

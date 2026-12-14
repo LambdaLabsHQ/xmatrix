@@ -14,9 +14,13 @@ export const MACHINE_WARM_STANDBY_CAPABILITY = "machine_warm_standby_v1";
 /** Upper bound on standby slots accepted on one daemon socket or hibernation attachment. */
 export const MACHINE_STANDBY_SLOTS_MAX = 8;
 
+/** Idle lifetime of a daemon standby slot (`STANDBY_SLOT_IDLE_LIMIT` = 30 min). */
+export const MACHINE_STANDBY_SLOT_TTL_MS = 30 * 60 * 1000;
+
 export type MachineStandbySlotPhase = "warming" | "ready";
 
 export interface MachineStandbySlotSummary {
+  spaceId?: string;
   harness: string;
   agentName: string;
   agentPresetId?: string;
@@ -87,6 +91,7 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 export function parseMachineStandbySlot(value: unknown): MachineStandbySlotSummary | undefined {
   const row = recordOf(value);
   if (!row) return undefined;
+  const spaceId = boundedString(row.spaceId, 128);
   const harness = boundedString(row.harness, 64);
   const agentName = boundedString(row.agentName, 128);
   const phase = row.phase === "ready" || row.phase === "warming" ? row.phase : undefined;
@@ -96,6 +101,7 @@ export function parseMachineStandbySlot(value: unknown): MachineStandbySlotSumma
   const effort = boundedString(row.effort, 64);
   const startedAt = boundedString(row.startedAt, 64);
   return {
+    ...(spaceId ? { spaceId } : {}),
     harness,
     agentName,
     ...(agentPresetId ? { agentPresetId } : {}),
@@ -154,15 +160,29 @@ export function standbyCollaboratorKeyEquals(
   );
 }
 
+function parseSlotStartedAtMs(startedAt: string | undefined): number | undefined {
+  if (!startedAt) return undefined;
+  if (/^\d{10,16}$/u.test(startedAt)) {
+    const parsed = Number(startedAt);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  const parsed = Date.parse(startedAt);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /**
  * Whether a live daemon standby slot can serve a candidate's fresh managed
- * launch. Matches harness and agent name; for Claude slots where model/effort
- * are baked into the process args, checks those too when declared.
+ * launch. Enforces exact Space scope, freshness within the 30-minute idle TTL,
+ * harness and agent name, plus model/effort for Claude slots.
  */
 export function standbySlotMatchesCandidate(
   slot: MachineStandbySlotSummary,
-  candidate: { harness: string; agentName: string; model?: string; effort?: string },
+  candidate: { spaceId?: string; harness: string; agentName: string; model?: string; effort?: string },
+  now = Date.now(),
 ): boolean {
+  if (candidate.spaceId && slot.spaceId !== candidate.spaceId) return false;
+  const startedAtMs = parseSlotStartedAtMs(slot.startedAt);
+  if (startedAtMs !== undefined && now - startedAtMs >= MACHINE_STANDBY_SLOT_TTL_MS) return false;
   const slotHarness = (slot.agentPresetId || slot.harness).toLowerCase();
   const candidateHarness = candidate.harness.toLowerCase();
   if (slotHarness !== candidateHarness && slot.harness.toLowerCase() !== candidateHarness) return false;
@@ -176,12 +196,13 @@ export function standbySlotMatchesCandidate(
 
 export function resolveStandbyCollaboratorState(
   slots: readonly MachineStandbySlotSummary[] | undefined,
-  candidate: { harness: string; agentName: string; model?: string; effort?: string },
+  candidate: { spaceId?: string; harness: string; agentName: string; model?: string; effort?: string },
+  now = Date.now(),
 ): StandbyCollaboratorState {
   if (!slots || slots.length === 0) return "online";
   let warming = false;
   for (const slot of slots) {
-    if (!standbySlotMatchesCandidate(slot, candidate)) continue;
+    if (!standbySlotMatchesCandidate(slot, candidate, now)) continue;
     if (slot.phase === "ready") return "ready";
     warming = true;
   }

@@ -103,6 +103,41 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     },
   });
   assert.equal(fallback.key.harness, "antigravity");
+
+  // Mixed new/old daemon Space: another machine has an older daemon without
+  // `run_repo_checkout_v1` and a registered directory, yet a hand-picked
+  // collaborator supporting self-checkout must still win without calling Jev.
+  const olderDaemonClaude = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-old", harness: "claude" },
+    displayName: "claude",
+    supportsRepoCheckout: false,
+    workspaceReferences: ["dir:/srv/legacy"],
+    workspaces: [{ reference: "dir:/srv/legacy", canonicalCwd: "/srv/legacy", description: "Legacy dir" }],
+    firstReplyLatencies: [{ model: "", effort: "", ms: 500 }],
+  });
+  const modernCodex = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-modern", harness: "codex" },
+    displayName: "codex",
+    supportsRepoCheckout: true,
+    firstReplyLatencies: [{ model: "", effort: "", ms: 2000 }],
+  });
+  const mixedLocked = await chooser({
+    message: "Help me review this architecture.",
+    tags: {},
+    candidates: [olderDaemonClaude, modernCodex],
+    managedWorkspace: true,
+    automaticHarness: true,
+    askToStart: true,
+    preferFastReply: true,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-modern",
+      harness: "codex",
+      agentName: "codex",
+    },
+  });
+  assert.equal(mixedLocked.key.harness, "codex");
+  assert.equal(mixedLocked.key.machineId, "m-modern");
 });
 
 test("machine daemon hibernation attachment round-trips standbySlots cleanly", () => {
@@ -122,6 +157,7 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
     lastSeenAt: now,
     standbySlots: [
       {
+        spaceId: "space-1",
         harness: "antigravity",
         agentName: "antigravity",
         agentPresetId: "antigravity",
@@ -133,6 +169,7 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
   const restored = parseMachineDaemonHibernationAttachment(attachment);
   assert.ok(restored);
   assert.equal(restored.session.standbySlots?.length, 1);
+  assert.equal(restored.session.standbySlots?.[0]?.spaceId, "space-1");
   assert.equal(restored.session.standbySlots?.[0]?.phase, "ready");
 });
 

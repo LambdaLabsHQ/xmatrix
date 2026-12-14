@@ -496,6 +496,7 @@ fn machine_parser_reads_warm_standby_and_serializes_standby_status() {
     }
     let report = MachineDaemonReport::MachineStandbyStatus {
         slots: vec![MachineStandbySlotSummary {
+            space_id: Some("space-1".into()),
             harness: "antigravity".into(),
             agent_name: "antigravity".into(),
             agent_preset_id: Some("antigravity".into()),

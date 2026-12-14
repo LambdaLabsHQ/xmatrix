@@ -146,6 +146,7 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
       const agentName = entry.candidate.displayName || harness;
       const machineSnap = ownerSnapshots.get(ownerUserId)?.[machineId];
       const descriptor = {
+        spaceId: placement.spaceId,
         harness,
         agentName,
         ...(entry.model ? { model: entry.model } : {}),
@@ -180,6 +181,7 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
         requestId: `warm-standby:${crypto.randomUUID()}`,
         key: selectedChoice.candidate.key,
         ...(selectedChoice.model ? { model: selectedChoice.model } : {}),
+        ...(selectedChoice.preferredModel ? { preferredModel: selectedChoice.preferredModel } : {}),
         ...(selectedChoice.effort ? { effort: selectedChoice.effort } : {}),
         ...(selectedChoice.useRuntimeDefaultModel ? { useRuntimeDefaultModel: true } : {}),
       });
