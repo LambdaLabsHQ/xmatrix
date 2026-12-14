@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — load bundled Android styles and scripts for public pages
+
+Android now loads Astro assets whose generated filenames contain consecutive
+dots. The home, docs and download pages can use their bundled stylesheet and
+script offline. Both Android asset loaders check individual path segments.
+To roll back, revert the loader change and ship a verified Android beta.
+
 ## Unreleased — remove the blank space above short Flows
 
 Web now releases the space reserved for earlier messages as soon as history
