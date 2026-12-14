@@ -370,6 +370,20 @@ function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
   };
 }
 
+const EMPTY_FIX_COMMANDS = new Set<string>();
+
+/** Whether a visible timeline row is purely folded/foldable machine activity
+ *  (a connector-call fold group, a standalone foldable connector call, or a bare
+ *  PR slip) rather than prose, attachments, threaded discussion, or a fix card. */
+export function isFoldOnlyTimelineRow(row: TimelineItem): boolean {
+  if (row.connectorCalls?.length) return true;
+  if (timelineItemPullRequest(row)) return true;
+  if (row.connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0)) {
+    return false;
+  }
+  return isFoldableConnectorCall(row, EMPTY_FIX_COMMANDS);
+}
+
 /** Whether a connector call is a runtime-recorded read-only call (Proof Term, not prose). */
 function isReadOnlyConnectorTrace(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
   return item.metadata?.xmatrixConnectorResultVisibility !== undefined
