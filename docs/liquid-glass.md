@@ -255,11 +255,10 @@ Checklist when verifying:
    repeating a selector list or recipe, factor it (shared token, extracted
    loop) rather than copy-pasting. Run it before pushing.
 
-8. **Never run `next build` / `PNPM build` / dev against the running dev
-   server.** It corrupts the live `.next` (ENOENT build-manifest, blank app).
-   Recovery: kill `:3001`, `rm -rf apps/web/.next`, restart the dev server.
-   For verification, typecheck (`pnpm --filter @xmatrix/web typecheck`) +
-   `pnpm check:duplicates` + Chrome MCP — no build.
+8. **Keep preview builds separate from the dev server.** Use `pnpm dev` in
+   `apps/web` for Astro and Vite development. For a production preview, run
+   `pnpm build:cloudflare` and then `pnpm start -p 4733`. Restart the preview
+   after rebuilding because it indexes the files in `dist/worker` on startup.
 
 9. **Do not bind compositor exceptions to the primitive class.**
    Card and pill are one fill (`liquid-glass.css`) and two radii. Sidebar
