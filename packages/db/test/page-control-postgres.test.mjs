@@ -1351,13 +1351,14 @@ integration("an Agent message shows the page revisions its Instance committed th
     const { page } = await pages.create({ requestId: r(), spaceId: ids.space, principal: owner, title: "Plan",
       body: "# Plan\n\nDraft.\n" });
     const at = (seconds) => new Date(Date.now() + seconds * 1000);
-    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance, editedAt = null) => client.query(`INSERT INTO data.messages
+    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance, editedAt = null, legacyBody = "hello") => client.query(`INSERT INTO data.messages
       (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
        message_kind,content_hash,payload_kind,payload_ref,sent_at,edited_at,updated_at,search_rank_sequence,legacy_body,created_at)
-      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7::timestamptz,$8::timestamptz,COALESCE($8::timestamptz,$7::timestamptz),$3,'hello',$7::timestamptz)`,
-    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt, editedAt]);
-    const edit = (baseRevision, body) => pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId,
-      principal: agent, baseRevision, conversationIds: [ids.open], body });
+      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7::timestamptz,$8::timestamptz,COALESCE($8::timestamptz,$7::timestamptz),$3,$9,$7::timestamptz)`,
+    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt, editedAt, legacyBody]);
+    const edit = (baseRevision, body, cursorAnchor) => pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId,
+      principal: agent, baseRevision, conversationIds: [ids.open], body,
+      ...(cursorAnchor !== undefined ? { cursorAnchor } : {}) });
     await message("asked", 1, at(-120), "user", ids.member);
     await edit(1, "# Plan\n\nBudget.\n");
     await edit(2, "# Plan\n\nBudget 2.\n");
@@ -1409,6 +1410,49 @@ integration("an Agent message shows the page revisions its Instance committed th
         },
       ],
       "in-place live block edits capture revisions through edited_at and stay disjoint from later Agent messages",
+    );
+    // Commit-time cursor anchor:
+    // 1) When an Agent edits a page while its cursor rests on an earlier Agent block (`anchored-reply`),
+    //    `page_revisions` captures `paragraphExcerpt` from that block and attributes the revision
+    //    strictly to `anchored-reply` (Exact-1, never leaking onto a newer `later-reply`).
+    const anchoredBody = "First summary line.\n\nSecond paragraph where cursor rested.\n\nTrailing CI line.";
+    await message("anchored-reply", 6, at(300), "agent", ids.instance, at(360), anchoredBody);
+    await message("later-reply", 7, at(330), "agent", ids.instance, at(420), "Later follow-up block.");
+    const cursorPos = anchoredBody.indexOf("Second paragraph") + 5;
+    await edit(6, "# Plan\n\nBudget 6.\n", { blockId: "anchored-reply", charOffset: cursorPos });
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 7, at(390)],
+    );
+    // 2) A cursor anchor pointing to a human message (`asked`) is ignored (never stored),
+    //    so the revision falls back cleanly to the Agent's time-window message (`later-reply`) without a foreign anchor.
+    await edit(7, "# Plan\n\nBudget 7.\n", { blockId: "asked", charOffset: 3 });
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 8, at(400)],
+    );
+    assert.deepEqual(
+      (await edits(owner, ["anchored-reply", "later-reply"])).edits,
+      [
+        {
+          messageId: "anchored-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 7, basedOnRevision: 6 }],
+          cursorAnchor: {
+            blockId: "anchored-reply",
+            charOffset: cursorPos,
+            paragraphExcerpt: "Second paragraph where cursor rested.",
+          },
+        },
+        {
+          messageId: "later-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 8, basedOnRevision: 7 }],
+        },
+      ],
+      "own-message cursor anchors bind revisions strictly to the anchored Agent block with paragraph excerpt, while human-block anchors fall back cleanly to time windows",
     );
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits.map((item) => item.pageId), [page.pageId]);
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, accessMode: "restricted" });

@@ -637,6 +637,14 @@ export class RelayRuntimeProductCallbackAdapter {
     ) !== undefined;
   }
 
+  /** Returns an Agent Instance's last attended Channel block & char offset in this cell, if any. */
+  agentChannelAnchor(
+    instanceId: string,
+    channelId?: string,
+  ): ReturnType<ChannelLiveOutput["agentChannelAnchor"]> {
+    return this.liveOutput?.agentChannelAnchor(instanceId, channelId);
+  }
+
   deliverHumanChannelMessage(
     input: HumanChannelLiveDeliveryInput,
   ): HumanChannelLiveDeliveryResult {

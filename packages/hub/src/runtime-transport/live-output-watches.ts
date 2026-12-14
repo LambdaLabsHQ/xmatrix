@@ -332,6 +332,14 @@ function resolveWorkingSince(
 }
 
 /** One cell's live output: watches, per-Instance attention streams, Human presence, and forwarded frames. */
+/** Channel block & character offset where an Agent Instance last focused in a Flow. */
+export interface AgentChannelAnchor {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
+}
+
 export class ChannelLiveOutput {
   private readonly watches: ChannelLiveWatches;
   private readonly humanWorkingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
@@ -346,10 +354,7 @@ export class ChannelLiveOutput {
   /** Host Flow channel each live Agent Instance belongs to, so live Page cursors project into Flow Memory windows. */
   private readonly agentHostChannels = new Map<string, string>();
   /** Last attended Channel block & char offset per Agent so Page visits return cleanly to the host Channel on rest/resume. */
-  private readonly agentLastChannelAnchor = new Map<
-    string,
-    { readonly channelId: string; readonly blockId: string; readonly charOffset?: number; readonly charEnd?: number }
-  >();
+  private readonly agentLastChannelAnchor = new Map<string, AgentChannelAnchor>();
   private hydrating = false;
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
@@ -994,6 +999,12 @@ export class ChannelLiveOutput {
   /** Returns the current attention verb for an Agent Instance, if any. */
   agentAttentionVerb(instanceId: string): WorkingPresenceRecord["verb"] | undefined {
     return this.agentStreams.get(instanceId)?.current()?.verb;
+  }
+
+  /** Returns the last attended Channel block & char offset for an Agent Instance, optionally scoped to `channelId`. */
+  agentChannelAnchor(instanceId: string, channelId?: string): AgentChannelAnchor | undefined {
+    const anchor = this.agentLastChannelAnchor.get(instanceId);
+    return anchor && (!channelId || anchor.channelId === channelId) ? anchor : undefined;
   }
 
   /**

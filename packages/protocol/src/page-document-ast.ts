@@ -331,3 +331,73 @@ export function markdownToPageJson(
     ...nodeSourceSpan(root, ctx.includeSpans),
   };
 }
+
+const MAX_CURSOR_ANCHOR_EXCERPT_CHARS = 160;
+
+/** Normalizes paragraph text into a bounded whitespace-collapsed excerpt for cursor-anchor matching. */
+export function normalizeCursorAnchorExcerpt(text: string | null | undefined): string | undefined {
+  if (typeof text !== "string") return undefined;
+  const normalized = text.replace(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  return normalized.length > MAX_CURSOR_ANCHOR_EXCERPT_CHARS
+    ? normalized.slice(0, MAX_CURSOR_ANCHOR_EXCERPT_CHARS).trimEnd()
+    : normalized;
+}
+
+function collectParagraphPlainText(node: PageDocumentJsonNode): string {
+  const parts: string[] = [];
+  const walk = (item: PageDocumentJsonNode) => {
+    if (item.type === "text" && typeof item.text === "string") {
+      parts.push(item.text);
+      return;
+    }
+    if (item.type === "hard_break") {
+      parts.push(" ");
+      return;
+    }
+    for (const child of item.content ?? []) walk(child);
+  };
+  walk(node);
+  return parts.join("");
+}
+
+/**
+ * Extracts a bounded normalized excerpt of the `<p>` paragraph containing (or immediately preceding)
+ * `charOffset` in Markdown `body`, using the canonical `markdownToPageJson` AST so commit-time
+ * Hub anchor capture and Flow Read/Edit rendering agree on paragraph boundaries.
+ */
+export function extractParagraphExcerptAtOffset(
+  markdown: string,
+  charOffset?: number,
+): string | undefined {
+  if (!markdown || !markdown.trim()) return undefined;
+  const doc = markdownToPageJson(markdown, { includeSourceSpans: true });
+  const paragraphs: Array<{ start: number; end: number; excerpt: string }> = [];
+  const visit = (node: PageDocumentJsonNode) => {
+    if (node.type === "paragraph") {
+      const start = node.sourceSpan?.start;
+      const end = node.sourceSpan?.end;
+      const excerpt = normalizeCursorAnchorExcerpt(collectParagraphPlainText(node));
+      if (typeof start === "number" && typeof end === "number" && excerpt) {
+        paragraphs.push({ start, end, excerpt });
+      }
+      return;
+    }
+    for (const child of node.content ?? []) visit(child);
+  };
+  visit(doc);
+  if (paragraphs.length === 0) return undefined;
+  if (typeof charOffset !== "number" || !Number.isFinite(charOffset)) {
+    return paragraphs.at(-1)!.excerpt;
+  }
+  const offset = Math.max(0, charOffset);
+  for (const para of paragraphs) {
+    if (offset >= para.start && offset <= para.end) return para.excerpt;
+  }
+  let preceding: { start: number; end: number; excerpt: string } | undefined;
+  for (const para of paragraphs) {
+    if (para.start <= offset) preceding = para;
+    else break;
+  }
+  return (preceding ?? paragraphs[0]!).excerpt;
+}

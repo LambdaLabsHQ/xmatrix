@@ -66,7 +66,9 @@ import {
 } from "./runtime-transport/channel-agent-presence-delivery";
 import {
   parseAgentAttentionDelivery,
+  parseAgentChannelAnchorQuery,
   RELAY_RUNTIME_AGENT_ATTENTION_PATH,
+  RELAY_RUNTIME_AGENT_CHANNEL_ANCHOR_PATH,
 } from "./runtime-transport/agent-attention";
 import { parseChannelLiveWatch } from "./runtime-transport/live-output-watches";
 import {
@@ -547,6 +549,15 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       return Response.json({ ok: true, updated: this.productAdapter.recordAgentAttention(delivery) }, {
         headers: { "cache-control": "no-store" },
       });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_CHANNEL_ANCHOR_PATH) {
+      if (!this.productAdapter) return runtimeTransportUnavailable("product");
+      const query = parseAgentChannelAnchorQuery(await request.json().catch(() => undefined));
+      if (!query) return Response.json({ error: "Invalid Agent channel anchor query" }, { status: 400 });
+      return Response.json(
+        { anchor: this.productAdapter.agentChannelAnchor(query.instanceId, query.channelId) ?? null },
+        { headers: { "cache-control": "no-store" } },
+      );
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH) {
       if (!this.productAdapter) return runtimeTransportUnavailable("product");

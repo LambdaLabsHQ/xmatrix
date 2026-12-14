@@ -429,6 +429,17 @@ export interface PageAwareness {
 }
 
 /**
+ * Commit-time Channel cursor anchor for an Agent's page edit, used as a paragraph-level
+ * placement fallback in Flow when the message prose does not explicitly cite `page:<id>`.
+ */
+export interface PageEditCursorAnchor {
+  readonly blockId: string;
+  readonly charOffset?: number;
+  /** Short normalized excerpt of the paragraph containing `charOffset` at commit time, for drift-resistant matching. */
+  readonly paragraphExcerpt?: string;
+}
+
+/**
  * What an Agent's message changed on a page: the revisions its Instance committed from the message's conversation
  * since its previous message there, oldest first. Shown with the message, as a tool call shows what it did.
  */
@@ -439,6 +450,8 @@ export interface PageMessageEdit {
   revisions: Array<{ revision: number; basedOnRevision: number | null }>;
   /** Latest Hub-recorded one-sentence outcome among the revisions in this edit span, when available. */
   result?: PageRevisionResult | null;
+  /** Latest commit-time Agent Channel cursor anchor targeting `messageId`, when captured. */
+  cursorAnchor?: PageEditCursorAnchor | null;
 }
 
 export interface PageDocument extends PageSummary {

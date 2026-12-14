@@ -760,4 +760,13 @@ test("Agent cursor permanence: seedAgentResting on connect, charOffset preserved
   assert.equal(returnedAfterFrame[0]?.verb, "idle");
   assert.equal(returnedAfterFrame[0]?.blockId, "msg-2");
   assert.equal(returnedAfterFrame[0]?.charOffset, 18);
+
+  // 5. Channel cursor anchor remains readable for page edit commits even while Agent is inspecting a Page.
+  assert.deepEqual(live.agentChannelAnchor("inst-perm", "ch-1"), {
+    channelId: "ch-1",
+    blockId: "msg-2",
+    charOffset: 18,
+    charEnd: 24,
+  });
+  assert.equal(live.agentChannelAnchor("inst-perm", "ch-other"), undefined);
 });
