@@ -4726,6 +4726,7 @@ export interface TopSpacerAnchorPlan {
   readonly spacerRetained: boolean;
 }
 
+/** @testonly */
 export function timelineTopSpacerAnchorStep(i: {
   readonly viewportHeightPx: number;
   readonly contentHeightBeforePx: number;

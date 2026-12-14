@@ -105,7 +105,7 @@ test("exact Channel links start history before resolve and defer secondary reque
   await expect(page.getByText("Startup history ready", { exact: true })).toBeVisible();
   expect(await fixtureRequests(page, "client-compatibility")).toHaveLength(1);
   expect((await fixtureRequests(page, "startup-history")).filter(url =>
-    new URL(url).searchParams.get("limit") === "10")).toHaveLength(1);
+    new URL(url).searchParams.get("limit") === "40")).toHaveLength(1);
 });
 
 test("a build the Hub admitted before opens on the next load while the Hub is asked again", async ({ page }) => {

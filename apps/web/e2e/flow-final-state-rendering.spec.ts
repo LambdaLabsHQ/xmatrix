@@ -405,7 +405,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }
     }
 
-    test("slow history never blocks the tail and a completed short Flow starts at the top even as a reply grows", async ({ page }) => {
+    test("underfilled hasMore tail stays hidden behind skeleton until older history arrives, then reveals the completed Flow atomically at the top", async ({ page }) => {
       const socket = await routeHumanSocket(page);
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
@@ -453,29 +453,35 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
 
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-      // Even while the older off-screen shard is held indefinitely, current viewport reveals immediately.
-      const block = page.locator('[id="message:sample"]');
-      await expect(block).toContainText("Linked Spec");
-      await conversationOpened(page);
+      // While the older history shard is still in flight and the tail is shorter
+      // than a viewport, the Flow must immediately request older history and hold
+      // behind the skeleton rather than painting a half-blank viewport.
       await expect.poll(async () => (await fixtureRequests(page, "older-shard")).length).toBeGreaterThan(0);
       await waitForStableFrames(page);
 
-      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toBeVisible();
+      const block = page.locator('[id="message:sample"]');
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
+      await expect(block).toBeHidden();
 
-      // Even while history is outstanding, a smaller window must not make
-      // the pending space scrollable.
+      // Resizing while waiting must still never paint a partial half-screen or blank top spacer.
       const timeline = page.locator(".app-message-timeline");
       await page.setViewportSize({ ...context.viewport, height: context.viewport.height - 120 });
       await waitForStableFrames(page);
-      expect(await timeline.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(4);
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
+      await expect(block).toBeHidden();
 
-      // Now release the final older shard (hasMore flips true -> false while still under-filled).
+      // Now release the final older shard (hasMore flips true -> false): the full
+      // Flow appears atomically at the normal 24px top inset.
       await releaseFixture(page, "older-shard");
       const first = page.locator('[id="message:older-1"]');
       await expect(first.locator("img").first()).toBeVisible();
+      await expect(block).toContainText("Linked Spec");
+      await expect(block).toBeVisible();
+      await conversationOpened(page);
       await waitForStableFrames(page);
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
       // Both layouts use a 24px document inset. Measure the actual row so a
-      // stale virtual offset also fails, even when the spacer is gone.
+      // stale virtual offset also fails.
       const firstOffset = () => first.evaluate((row) =>
         row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
       expect(await firstOffset()).toBeCloseTo(24, 0);
