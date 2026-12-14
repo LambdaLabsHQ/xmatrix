@@ -31,6 +31,25 @@ public final class PackagedWebAssetsTest {
   }
 
   @Test
+  public void servesAstroCatchAllPageResourcesOfflineAndFromTheStaticIndex() {
+    for (String name : new String[] {
+      "_astro/_...path_.astro_astro_type_script_index_0_lang.CA4tWpuH.js",
+      "_astro/_..V7rbXP77.css"
+    }) {
+      assertEquals(name, PackagedWebAssets.assetPathFor(name));
+      assertEquals(name, PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/" + name, "GET"));
+    }
+  }
+
+  @Test
+  public void rejectsInvalidSegmentsBeforeSelectingAnOfflineDocumentOrStaticFile() {
+    for (String path : new String[] {"/_astro/./site.js", "/_astro/../site.js", "/_astro//site.js", "/_astro/a\\b.js", "/app/.."}) {
+      assertNull(PackagedWebAssets.assetPathFor(path));
+      assertNull(PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, path, "GET"));
+    }
+  }
+
+  @Test
   public void routesOfflinePagesToRootHtmlDocuments() {
     assertEquals("app.html", PackagedWebAssets.assetPathFor("/app"));
     assertEquals("app.html", PackagedWebAssets.assetPathFor("/app/channels/123"));

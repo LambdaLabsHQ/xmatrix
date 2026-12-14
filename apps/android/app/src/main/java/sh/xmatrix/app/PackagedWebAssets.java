@@ -110,7 +110,7 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     if (!"https".equalsIgnoreCase(scheme) || host == null || !AppConfiguration.WEB_HOST.equalsIgnoreCase(host)) {
       return null;
     }
-    if (path == null || !path.startsWith("/") || path.contains("..") || path.contains("\\") || path.contains("//")) {
+    if (!isAssetPath(path)) {
       return null;
     }
     String relative = path.substring(1);
@@ -193,13 +193,27 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     }
   }
 
+  // Astro derives filenames from catch-all routes. Dots inside a name
+  // (e.g. _...path_.js) are part of the filename, not directory segments.
+  private static boolean isAssetPath(String path) {
+    if (path == null || !path.startsWith("/") || path.contains("\\") || path.contains("//")) {
+      return false;
+    }
+    for (String segment : path.split("/")) {
+      if (segment.equals(".") || segment.equals("..")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static String assetPathFor(String rawPath) {
     String path = rawPath == null || rawPath.isEmpty() ? "/" : rawPath;
     if (!path.startsWith("/")) {
       path = "/" + path;
     }
 
-    if (path.startsWith("/api/") || path.startsWith("/auth/callback")) {
+    if (!isAssetPath(path) || path.startsWith("/api/") || path.startsWith("/auth/callback")) {
       return null;
     }
     if (path.equals("/") || path.equals("/index.html")) {
@@ -220,11 +234,7 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     if (path.equals("/console") || path.equals("/console/")) {
       return "console.html";
     }
-    String normalized = path.substring(1);
-    if (normalized.contains("..")) {
-      return null;
-    }
-    return normalized;
+    return path.substring(1);
   }
 
   private static String mimeType(String assetPath) {
