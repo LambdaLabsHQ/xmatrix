@@ -365,6 +365,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   const handleTimelineLoadOlder = useStableCallback(() => {
+    // Older-history prepends are anchored by `reconcileUnderfilledTopSpacer` and
+    // `readingAnchor` — cancel any cold-landing bottom-stick timer/observer so it
+    // never slams `scrollTop = scrollHeight` mid-prepend and shifts visible lines.
+    s.timelineBottomStickUntilRef.current = 0;
+    s.timelineBottomStickCleanupRef.current?.();
     void loadOlderMessages();
   });
 
@@ -658,13 +663,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const latestTimelineItemId = timeline[timeline.length - 1]?.id || "";
 
   const settleTimelineBottom = useCallback((channelId: string, hash: string, opening = true) => {
-    const stillHoldingBottom = () =>
-      s.selectedChannelIdRef.current === channelId &&
-      !hash &&
-      !s.pendingMessageJumpRef.current &&
-      !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
-      Boolean(s.timelineScrollRef.current) &&
-      s.timelinePinnedToBottomRef.current;
+    const stillHoldingBottom = () => {
+      const root = s.timelineScrollRef.current;
+      if (!root) return false;
+      const underfilledSpacer = root.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
+      if (underfilledSpacer && underfilledSpacer.getBoundingClientRect().height > 0.5) return false;
+      return (
+        s.selectedChannelIdRef.current === channelId &&
+        !hash &&
+        !s.pendingMessageJumpRef.current &&
+        !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
+        s.timelinePinnedToBottomRef.current
+      );
+    };
 
     const scrollIfStillSticky = () => {
       if (!stillHoldingBottom() || Date.now() > s.timelineBottomStickUntilRef.current) return;
@@ -4028,6 +4039,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineScrollPositionChange,
     handleTimelineScrollGesture,
     handleTimelineNearTop,
+    handleTimelineLoadOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
