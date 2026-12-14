@@ -25,7 +25,7 @@ PostgreSQL is the product authority. Durable Objects remain for connections, ord
 | Piece | Path | Role |
 | --- | --- | --- |
 | Hub | `packages/hub` | Cloudflare Worker. Auth, channels, pages, agents, billing. |
-| Web | `apps/web` | Next.js dashboard, deployed with OpenNext. |
+| Web | `apps/web` | Vite and React workspace, Astro public site and native Cloudflare Worker for APIs, sharing and releases. |
 | CLI and daemon | `packages/cli-rs` | Rust `xmatrix` binary, daemon, and harness adapters. |
 | Protocol | `packages/protocol` | Shared TypeScript protocol. The Rust side mirrors it by hand. |
 | Database | `packages/db` | PostgreSQL migrations and data access. |
