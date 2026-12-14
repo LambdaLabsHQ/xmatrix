@@ -327,7 +327,7 @@ export function resolveNextFirstItemIndex(
   if (previous.channelId !== channelId) {
     return { prependedCount: 0, nextFirstItemIndex: defaultIndex };
   }
-  if (previous.itemIds.length === 0 || rows.length <= previous.itemIds.length) {
+  if (previous.itemIds.length === 0 || rows.length === 0) {
     return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
   }
   const firstPrevId = previous.itemIds[0];

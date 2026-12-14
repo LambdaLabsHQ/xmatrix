@@ -1198,6 +1198,22 @@ test("clicking image attachments and inline attachment:<n> pictures inside comme
 test("selecting prose across a mounted comment anchors only the host paragraphs", async ({ page }) => {
   const body = "First point.\n\nSecond point.";
   const base = { channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER };
+  // Start the selection while the opening row still owns the mounted card.
+  // Waiting for Playwright actionability here can miss the entire handover.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const el = document.querySelector<HTMLElement>("[data-timeline-opening-row] [data-message-body='m-prose']");
+      if (!el?.querySelector("[data-comment-card-id='c-aside']")) return;
+      observer.disconnect();
+      const range = document.createRange();
+      const lines = [...el.querySelectorAll("p")].filter((p) => !p.closest("[data-inline-comment-slot]"));
+      range.setStart(lines[0]!, 0);
+      range.setEnd(lines.at(-1)!, lines.at(-1)!.childNodes.length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
     { ...base, messageId: "m-prose", sequence: 1, sentAt: E2E_NOW, body },
     { ...base, messageId: "c-aside", sequence: 2, parentMessageId: "m-prose",
@@ -1206,14 +1222,11 @@ test("selecting prose across a mounted comment anchors only the host paragraphs"
   ]);
   const host = page.locator("[data-message-body='m-prose']");
   await expect(host.locator("[data-comment-card-id='c-aside']")).toBeVisible();
-  await host.evaluate((el) => {
-    const range = document.createRange();
-    const lines = [...el.querySelectorAll("p")].filter((p) => !p.closest("[data-inline-comment-slot]"));
-    range.setStart(lines[0]!, 0);
-    range.setEnd(lines.at(-1)!, lines.at(-1)!.childNodes.length);
-    document.getSelection()!.removeAllRanges();
-    document.getSelection()!.addRange(range);
-  });
+  await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+  await expect.poll(() => host.evaluate((el) => {
+    const selection = document.getSelection();
+    return selection && !selection.isCollapsed && el.contains(selection.anchorNode) && el.contains(selection.focusNode);
+  })).toBe(true);
   await host.dispatchEvent("mouseup");
   await page.getByTestId("reduction-selection-popover").locator("[data-action='start-reduction-request']").click();
   const composer = host.getByTestId("reduction-request-composer");
