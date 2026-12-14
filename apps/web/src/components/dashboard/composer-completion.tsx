@@ -644,12 +644,10 @@ export function useComposerCompletion({
     ? pageReferenceCandidates(referencePages.data ?? [], activeReference.query)[0] ?? null : null;
   const sectionPageId = sectionPage?.kind === "page" ? sectionPage.pageId : null;
   const sectionDocument = useQuery({
-    ...currentPageDocumentQuery(referenceIdentity, referenceSpaceId ?? "", sectionPageId ?? ""),
+    ...currentPageDocumentQuery(referenceIdentity, referenceSpaceId ?? "", sectionPageId ?? "", token!),
     enabled: Boolean(enabled && sectionPageId && referenceSpaceId && token && user?.id),
     staleTime: 15_000,
     retry: false,
-    queryFn: ({ signal }) =>
-      pageApi.read(referenceSpaceId!, sectionPageId!, token!, undefined, signal).then((result) => result.page),
   });
   const referenceItems = useMemo<ReferenceCandidate[]>(() => {
     if (!activeReference) return [];

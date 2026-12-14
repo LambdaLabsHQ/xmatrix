@@ -1,6 +1,6 @@
 "use client";
 
-import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
+import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
@@ -109,22 +109,24 @@ export function pageDocumentQuery(
   token: string,
   knownHeadRevision?: number,
 ) {
+  const current = currentPageDocumentQuery({ userId: userId ?? "anonymous" }, spaceId, pageId, token);
   return {
-    ...currentPageDocumentQuery({ userId: userId ?? "anonymous" }, spaceId, pageId),
+    ...current,
     staleTime: 60_000,
-    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    queryFn: async (context: Parameters<typeof current.queryFn>[0]) => {
       // Zero-RTT IDB short-circuit: when the authoritative Page tree already proves
       // `knownHeadRevision` and IndexedDB holds that exact revision (or newer), return
       // immediately in <2ms with 0 Hub HTTP requests.
       if (typeof knownHeadRevision === "number" && Number.isSafeInteger(knownHeadRevision) && knownHeadRevision > 0) {
         const cached = await readCachedPageDocument(userId, spaceId, pageId, knownHeadRevision);
-        if (cached && (cached.headRevision ?? 0) >= knownHeadRevision) {
+        const summary = context.client.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
+        if (cached && cached.headRevision >= knownHeadRevision && !olderPageHead(summary, cached)) {
           return cached;
         }
       }
-      const response = await pageApi.read(spaceId, pageId, token, undefined, signal);
-      void writeCachedPageDocument(userId, spaceId, response.page);
-      return response.page;
+      const page = await current.queryFn(context);
+      void writeCachedPageDocument(userId, spaceId, page);
+      return page;
     },
   };
 }

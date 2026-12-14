@@ -31,7 +31,7 @@ import {
   channelWithLiveHumanPresence,
   committedChannelWithLiveHumanPresence,
 } from "./channel-response-human-presence";
-import { openChannelBootstrap } from "./channel-open-bundle";
+import { openChannelBootstrap, readBatchTailPageSummaries } from "./channel-open-bundle";
 import { postgresBatchChannelHistoryTails } from "./postgres-message-authority";
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
@@ -551,7 +551,16 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       ...(limit !== undefined ? { limit } : {}),
       principal: { kind: "user", id: authUser.id },
     });
-    return c.json(result, 200, { "cache-control": "private, no-store" });
+    const pageSummaries = await readBatchTailPageSummaries(c.env, {
+      spaceId,
+      tails: result.tails,
+      actorUserId: authUser.id,
+    });
+    return c.json(
+      pageSummaries ? { ...result, pageSummaries } : result,
+      200,
+      { "cache-control": "private, no-store" },
+    );
   }));
   app.patch("/api/channels/:channelId", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);

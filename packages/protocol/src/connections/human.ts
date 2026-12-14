@@ -149,6 +149,8 @@ export interface ChannelOpenBundle {
 
 export type HumanChannelOpenBundleMessage = {
   type: "channel_open_bundle";
+  /** Authority of the history window that requested this delayed bundle. */
+  contentAuthority?: { protocolVersion: number; contentRevision: number };
   requestId?: string;
 } & ChannelOpenBundle;
 
