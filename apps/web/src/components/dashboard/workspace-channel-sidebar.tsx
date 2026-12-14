@@ -34,6 +34,7 @@ import {
   CHANNEL_ROW_TITLE_LINE_CLASS_NAME,
   PAGE_COLUMN_CLASS_NAME,
   UNIFIED_FLOW_ROW_CLASS_NAME,
+  UNIFIED_FLOW_ROW_HEIGHT_PX,
 } from "./row-frames";
 import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
 
@@ -79,7 +80,11 @@ function usePaintedChannelRows(
   return decision;
 }
 /** Rows mounted beyond the visible part of a conversation list, in pixels, so a quick scroll does not show blank space. */
-const CONVERSATION_LIST_PRELOAD_PX = 600;
+const CONVERSATION_LIST_WINDOW = {
+  increaseViewportBy: 600,
+  // Advance the mounted window a few rows at a time during a continuous swipe.
+  overscan: 160,
+};
 
 import {
   channelHasUnreadMention,
@@ -592,7 +597,8 @@ export const ChannelSidebar = memo(function ChannelSidebar({
             customScrollParent={listScrollRoot}
             data={orderedUnifiedFlows}
             computeItemKey={(_index, channel) => channel.id}
-            increaseViewportBy={CONVERSATION_LIST_PRELOAD_PX}
+            fixedItemHeight={UNIFIED_FLOW_ROW_HEIGHT_PX}
+            {...CONVERSATION_LIST_WINDOW}
             itemContent={(_index, channel) => renderChannelRow(channel)}
           />
         ) : (
@@ -677,6 +683,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               "app-unified-flow-pane flex min-h-0 shrink-0 flex-col",
               flowPaneBounded && "max-h-[45%] shrink",
             )}
+            style={{ "--app-row-min-h": `${UNIFIED_FLOW_ROW_HEIGHT_PX}px` } as CSSProperties}
             data-testid="flow-sidebar-pane"
           >
             <div
@@ -1151,7 +1158,8 @@ function ChannelSectionRows({ channels, row }: {
  * row's place. Scrolling back up over it, Virtuoso corrected the difference
  * mid-flick, which on iPhone blanks the list above a line cut through a row
  * (user 2026-10-17). Rows are one height, so a section's positions all hold
- * the same size whichever conversations fill them.
+ * the same size whichever conversations fill them. Keep measurement enabled
+ * here because the phone can insert inline actions below a pressed row.
  */
 function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinnedChannelIds, row, onMarkDone }: {
   scrollRoot: HTMLElement | null;
@@ -1208,7 +1216,7 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
           customScrollParent={scrollRoot!}
           data={section.channels}
           computeItemKey={(_index, channel) => channel.id}
-          increaseViewportBy={CONVERSATION_LIST_PRELOAD_PX}
+          {...CONVERSATION_LIST_WINDOW}
           itemContent={(_index, channel) => row(channel)}
         />
       )}
