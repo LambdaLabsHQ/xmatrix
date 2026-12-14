@@ -87,7 +87,8 @@ test("mobile Summary stays on paper below the bar and ellipsizes at two lines", 
   // a rendered artifact behind the way the composer glass pass does. Wait for
   // the timeline first: the card is judged against the slab it sits on, and an
   // empty chat pane is not that.
-  await expect(page.locator(".app-message-timeline").getByText("Pushed the branch")).toBeVisible();
+  const message = page.locator(".app-message-timeline").getByText("Pushed the branch");
+  await expect(message).toBeVisible();
   const shot = testInfo.outputPath("mobile-summary-card.png");
   await page.screenshot({ path: shot, fullPage: false });
   await testInfo.attach("mobile-summary-card", { path: shot, contentType: "image/png" });
@@ -99,8 +100,9 @@ test("mobile Summary stays on paper below the bar and ellipsizes at two lines", 
   await card.getByRole("button", { name: "Open channel Summary" }).tap();
   await expect(page.getByRole("heading", { name: "Summary" })).toBeVisible();
 
-  // A conversation without either kind of head content keeps its plain bar.
+  // Wait for the conversation to replace the loading shell before checking the empty Summary.
   await openGeneralChannelWithHistory(page, { ...channel, summary: "  " }, history);
+  await expect(message).toBeVisible();
   await expect(card).toHaveCount(0);
-  await expect(page.locator(".app-topbar").first()).not.toHaveCSS("background-color", bandFill);
+  await expect(page.locator(".app-mobile-channel-detail-bar")).toHaveCSS("background-color", panelPaper);
 });
