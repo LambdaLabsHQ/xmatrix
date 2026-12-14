@@ -401,7 +401,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     ...(downloadOrigin ? { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin.origin } : {}),
     ...(downloadPullOrigin ? { XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: downloadPullOrigin.origin } : {}),
     ...(legacy.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacy.map((entry) => entry.origin).join(",") } : {}),
-    XMATRIX_HUB_ORIGIN: resolved.hub.clientOrigin.origin,
+    XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
     ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
@@ -487,6 +487,10 @@ export function profileEnvironment(resolved, web = "web") {
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
     NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.auth?.origin ?? resolved.hub.origin,
     NEXT_PUBLIC_XMATRIX_HUB_URL: clientHubOrigin,
+    // Next API routes must not loop through the external client accelerator.
+    ...(clientHubOrigin !== resolved.hub.origin
+      ? { NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL: resolved.hub.origin }
+      : {}),
     ...(legacyHubOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_HUB_ORIGINS: legacyHubOrigins.join(",") } : {}),
   };
 }

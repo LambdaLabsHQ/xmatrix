@@ -44,8 +44,16 @@ test("only update, authentication, and public history proxy routes bypass app ad
   }
 });
 
-test("the Web proxy uses the browser-visible Hub origin, never a private worker override", async () => {
+test("the Web proxy uses the profile upstream even when clients use an accelerated alias", async () => {
   const xmatrix = await loadHubUrlModule();
+  assert.equal(
+    xmatrix.getXMatrixHubUrl({
+      NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL: "https://primary.example/",
+      NEXT_PUBLIC_XMATRIX_HUB_URL: "https://accelerated.example/",
+      XMATRIX_HUB_URL: "https://stale-hub.example/",
+    }),
+    "https://primary.example",
+  );
   assert.equal(
     xmatrix.getXMatrixHubUrl({
       NEXT_PUBLIC_XMATRIX_HUB_URL: "https://current-hub.example/",

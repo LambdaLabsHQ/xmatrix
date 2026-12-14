@@ -67,8 +67,9 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
   });
   const stableEnv = profileEnvironment(production, "web");
   assert.equal(stableEnv.XMATRIX_HUB_ORIGIN, "https://xmatrix-hub.xmatrix.sh");
-  assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://xmatrix-hub.xmatrix.sh");
-  assert.equal(stableEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://hub.xmatrix.page");
+  assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.xmatrix.page");
+  assert.equal(stableEnv.NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(stableEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
 });
 
 test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatrix.sh mounted", async () => {
@@ -83,8 +84,9 @@ test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatr
     XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
   });
   const betaEnv = profileEnvironment(production, "web-beta");
-  assert.equal(betaEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://xmatrix-hub.xmatrix.sh");
-  assert.equal(betaEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://hub.xmatrix.page");
+  assert.equal(betaEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.xmatrix.page");
+  assert.equal(betaEnv.NEXT_PUBLIC_XMATRIX_SERVER_HUB_URL, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(betaEnv.NEXT_PUBLIC_LEGACY_HUB_ORIGINS, "https://xmatrix-hub.xmatrix.sh");
   assert.equal(beta.workers_dev, false);
   assert.equal(beta.preview_urls, false);
 });
