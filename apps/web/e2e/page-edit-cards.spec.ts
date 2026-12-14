@@ -1204,3 +1204,120 @@ test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bul
   expect(overflow).toBe(false);
   await win.screenshot({ path: test.info().outputPath("rich-memory-diff-mobile-390.png") });
 });
+
+test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing directly while keeping replaced-old preview and read-only cards safe", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const onboardingPage = { ...PAGE, pageId: "p-onboarding", title: "Onboarding", headRevision: 197 };
+  const readonlyPage = { ...PAGE, pageId: "p-readonly-diff", title: "Frozen Spec", headRevision: 12, canEdit: false };
+  const earlyBullets = Array.from({ length: 7 }, (_, i) => `- **早期流失点 ${i + 1}**：第 ${i + 1} 条背景观察保持不变。`);
+  const lateBullets = Array.from({ length: 3 }, (_, i) => `- **后续观察 ${i + 1}**：第 ${i + 1} 条后续跟踪保持不变。`);
+  const oldTarget = "- **CLI 授权后仍未连机**。旧版说明文字只记录了历史会话数，尚未补充 12 月 Windows 与 10 月 macOS 两组排查细节以及 CLI 5.1.14-beta.53 修复与排查命令。".repeat(2);
+  const newTarget = "- **CLI 授权后仍未连机**。CLI 5.1.14-beta.53 已修复取消首次登记后旧任务又连机的问题，排查请运行 `xmatrix daemon profile-status`。";
+  const onboardingBefore = ["# Onboarding", "", "## 已知流失点", "", ...earlyBullets, oldTarget, ...lateBullets, ""].join("\n");
+  const onboardingAfter = ["# Onboarding", "", "## 已知流失点", "", ...earlyBullets, newTarget, ...lateBullets, ""].join("\n");
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "direct-diff-edit-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-onboard", channelId: E2E_CHANNEL.id, sequence: 1, body: "已更新 Onboarding 与 Frozen Spec。", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [onboardingPage, readonlyPage] });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      { linkId: "l-onboard", conversationId: E2E_CHANNEL.id, pageId: onboardingPage.pageId, blockId: "已知流失点", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-readonly", conversationId: E2E_CHANNEL.id, pageId: readonlyPage.pageId, blockId: "itinerary", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+    ],
+  });
+  await fixtureJson(page, "onboarding-r197", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u, {
+    page: {
+      ...onboardingPage,
+      body: onboardingAfter,
+      revisionInfo: { revision: 197, basedOnRevision: 196, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "onboarding-r196", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding\?revision=196$/u, {
+    page: {
+      ...onboardingPage,
+      headRevision: 196,
+      body: onboardingBefore,
+      revisionInfo: { revision: 196, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "onboarding-save", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u, {
+    revision: 198,
+    headRevision: 198,
+  }, { method: "PUT" });
+  await fixtureJson(page, "readonly-r12", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-readonly-diff$/u, {
+    page: {
+      ...readonlyPage,
+      body: AFTER,
+      revisionInfo: { revision: 12, basedOnRevision: 11, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "readonly-r11", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-readonly-diff\?revision=11$/u, {
+    page: {
+      ...readonlyPage,
+      headRevision: 11,
+      body: BEFORE,
+      revisionInfo: { revision: 11, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // 1. Read-only Memory diff card stays read-only when clicked.
+  const readonlyWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-readonly-diff"]');
+  await expect(readonlyWin.getByTestId("memory-live-window-readonly")).toBeVisible();
+  await expect(readonlyWin.getByTestId("memory-live-window-diff")).toBeVisible();
+  await readonlyWin.getByTestId("memory-live-window-diff").locator("ins").first().click();
+  await expect(readonlyWin.getByTestId("memory-live-window-editor")).toHaveCount(0);
+  await expect(readonlyWin.getByTestId("memory-live-window-diff")).toBeVisible();
+
+  // 2. Editable Memory diff card (default Diff ON, heavy rewrite inside a long section):
+  const win = page.locator('[data-testid="memory-live-window"][data-page-id="p-onboarding"]');
+  const diff = win.getByTestId("memory-live-window-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText("r196 → r197");
+
+  // Expanding and clicking the folded old text (替换原段) must NOT hijack into edit mode.
+  const rewrite = diff.getByTestId("memory-diff-rewrite");
+  await rewrite.getByTestId("memory-diff-replaced-toggle").click();
+  const replacedBody = rewrite.getByTestId("memory-diff-replaced-body");
+  await expect(replacedBody).toBeVisible();
+  await replacedBody.click();
+  await expect(win.getByTestId("memory-live-window-editor")).toHaveCount(0);
+
+  // Clicking directly on the live updated bullet in Diff immediately enters focused WYSIWYG edit centered on that bullet.
+  const liveDiffBlock = rewrite.locator('[data-memory-diff-editable="true"]');
+  await expect(liveDiffBlock).toHaveCSS("cursor", "text");
+  await liveDiffBlock.locator("strong").click();
+
+  const wysiwyg = win.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await expect(wysiwyg).toBeFocused();
+  await expect(win.getByTestId("memory-live-window-diff")).toHaveCount(0);
+  // Focused slice centers around bullet #8 rather than dumping bullet #1.
+  await expect(win.getByTestId("memory-live-window-omitted-before")).toBeVisible();
+  await expect(wysiwyg).toContainText("CLI 授权后仍未连机");
+  await expect(wysiwyg).not.toContainText("早期流失点 1");
+
+  // User can type immediately without a second click and save losslessly back to Memory.
+  await page.keyboard.type("（人工补充）");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(win.getByTestId("memory-live-window-saved")).toBeVisible();
+
+  await expect.poll(async () => fixtureRequestBodies(page, "onboarding-save")).toEqual([
+    expect.objectContaining({
+      baseRevision: 197,
+      sectionId: "已知流失点",
+      conversationIds: [E2E_CHANNEL.id],
+      notifyAgents: true,
+      body: expect.stringMatching(/^## 已知流失点[\s\S]*早期流失点 1[\s\S]*（人工补充）[\s\S]*后续观察 3/u),
+    }),
+  ]);
+
+  // After saving, stays in live editable mode instead of snapping back into read-only Diff.
+  await expect(win.getByTestId("memory-live-window-body")).toBeVisible();
+  await expect(win.getByTestId("memory-live-window-diff")).toHaveCount(0);
+  await expect(win.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
+});
