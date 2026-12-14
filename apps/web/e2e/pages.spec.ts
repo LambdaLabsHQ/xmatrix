@@ -2570,3 +2570,36 @@ test("switching Memory documents resets Find and scroll but honors an explicit s
   await expect(editor).toContainText("Bravo paragraph 99");
   await expect(editor.getByRole("heading", { name: "Status" })).toBeInViewport();
 });
+
+test("opening an explicitly linked Memory page missing from a stale page tree renders it instead of empty state", async ({ page: browser }) => {
+  const existing = page("p-existing", null, "Existing", "A");
+  const newlyCreated = page("p-fresh", null, "Fresh Page", "B");
+  const freshBody = "# Fresh Page\n\nCreated moments ago by an agent.\n";
+  await stubPages(browser, [existing]);
+  await fixtureJson(browser, "fresh-doc", "**/pages/p-fresh", {
+    page: { ...newlyCreated, body: freshBody, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(browser, "fresh-live", "**/pages/p-fresh/live", {
+    protocol: "xmatrix-page-v2.ticket", socketPath: "/ws/pages/space-personal/p-fresh", canEdit: true, headRevision: 3,
+  });
+  await browser.routeWebSocket("**/ws/pages/space-personal/p-fresh**", (socket) => sendInitialLivePageSync(socket, freshBody, 3));
+
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-fresh`, { waitUntil: "domcontentloaded" });
+  await expect(browser.getByTestId("pages-empty-state")).toHaveCount(0);
+  await expect(browser.getByTestId("page-editor")).toContainText("Created moments ago by an agent.");
+});
+
+test("a failed Memory page HTTP read shows a retry error instead of a permanent blank canvas", async ({ page: browser }) => {
+  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+  await fixtureJson(browser, "relay-fail", "**/pages/p-relay", { error: "temporary outage" }, { status: 503 });
+  await fixtureRule(browser, {
+    id: "relay-live-held",
+    pattern: "**/pages/p-relay/live",
+    responder: { kind: "deferred", json: { protocol: "xmatrix-page-v2.ticket", socketPath: "/ws/pages/space-personal/p-relay", canEdit: true, headRevision: 3 } },
+  });
+
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-relay`, { waitUntil: "domcontentloaded" });
+  const errorBox = browser.getByTestId("page-load-error");
+  await expect(errorBox).toBeVisible();
+  await expect(errorBox.getByRole("button", { name: "Try again" })).toBeVisible();
+});
