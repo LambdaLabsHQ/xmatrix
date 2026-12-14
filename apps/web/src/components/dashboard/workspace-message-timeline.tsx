@@ -2343,8 +2343,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     },
   );
+  // Presence may arrive while the opening rows still own the viewport.
+  // Measure once the virtual list takes over, even if no new frame or scroll follows.
   const cursorPartition = useWorkingCursorViewportPartition(
-    timelineScrollRoot,
+    opening ? null : timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
     { channelId: channel?.id ?? null, excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
