@@ -16,9 +16,9 @@ import {
   getWorkerRequestHeaders as getWorkerRequestHeadersImpl,
   parseCookieHeader as parseCookieHeaderImpl,
   queueWorkerSetCookie as queueWorkerSetCookieImpl,
-  runWithWorkerRequestContext as runWithWorkerRequestContextImpl,
+  runInRegisteredWorkerRequestContext as runWithWorkerRequestContextImpl,
   serializeCookie as serializeCookieImpl,
-} from "../../worker/request-context.mjs";
+} from "../../worker/request-context-store.mjs";
 
 export interface WorkerExecutionContext {
   waitUntil(promise: Promise<unknown>): void;

@@ -85,34 +85,12 @@ async function proxyMessageAttachmentUpload({ request, intentId, visibilityScope
   }
 }
 
-/**
- * Matches and handles PUT requests under `/api/xmatrix/relay-v2/private-r2/uploads/...`.
- * Returns `null` if the path belongs to multipart JSON control endpoints (which go to `xmatrix-routes.mjs`).
- */
-export async function tryHandlePrivateR2UploadRoute(request, segments, env, options = {}) {
-  // segments are relative to `/api/xmatrix/relay-v2/private-r2/uploads/`
+function parsePrivateR2UploadTarget(segments) {
   if (segments.length === 1) {
-    if (request.method.toUpperCase() !== "PUT") {
-      return Response.json({ error: "Method not allowed" }, { status: 405 });
-    }
-    return proxyMessageAttachmentUpload({
-      request,
-      intentId: segments[0],
-      env,
-      fetchImpl: options.fetch,
-    });
+    return { intentId: segments[0] };
   }
   if (segments.length === 3 && segments[1] === "scope") {
-    if (request.method.toUpperCase() !== "PUT") {
-      return Response.json({ error: "Method not allowed" }, { status: 405 });
-    }
-    return proxyMessageAttachmentUpload({
-      request,
-      intentId: segments[0],
-      visibilityScopeId: segments[2],
-      env,
-      fetchImpl: options.fetch,
-    });
+    return { intentId: segments[0], visibilityScopeId: segments[2] };
   }
   if (
     segments.length === 6 &&
@@ -120,21 +98,38 @@ export async function tryHandlePrivateR2UploadRoute(request, segments, env, opti
     segments[2] === "parts" &&
     segments[4] === "scope"
   ) {
-    if (request.method.toUpperCase() !== "PUT") {
-      return Response.json({ error: "Method not allowed" }, { status: 405 });
-    }
-    const partNumber = segments[3];
-    if (!/^[1-9][0-9]{0,4}$/u.test(partNumber)) {
-      return Response.json({ error: "part number is invalid", code: "invalid_request" }, { status: 400 });
-    }
-    return proxyMessageAttachmentUpload({
-      request,
+    return {
       intentId: segments[0],
       visibilityScopeId: segments[5],
-      partNumber: Number(partNumber),
-      env,
-      fetchImpl: options.fetch,
-    });
+      rawPartNumber: segments[3],
+    };
   }
   return null;
+}
+
+/**
+ * Matches and handles PUT requests under `/api/xmatrix/relay-v2/private-r2/uploads/...`.
+ * Returns `null` if the path belongs to multipart JSON control endpoints (which go to `xmatrix-routes.mjs`).
+ */
+export async function tryHandlePrivateR2UploadRoute(request, segments, env, options = {}) {
+  const target = parsePrivateR2UploadTarget(segments);
+  if (!target) return null;
+  if (request.method.toUpperCase() !== "PUT") {
+    return Response.json({ error: "Method not allowed" }, { status: 405 });
+  }
+  let partNumber;
+  if (target.rawPartNumber !== undefined) {
+    if (!/^[1-9][0-9]{0,4}$/u.test(target.rawPartNumber)) {
+      return Response.json({ error: "part number is invalid", code: "invalid_request" }, { status: 400 });
+    }
+    partNumber = Number(target.rawPartNumber);
+  }
+  return proxyMessageAttachmentUpload({
+    request,
+    intentId: target.intentId,
+    visibilityScopeId: target.visibilityScopeId,
+    partNumber,
+    env,
+    fetchImpl: options.fetch,
+  });
 }

@@ -9,9 +9,8 @@ import { RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH } from "@xmatrix/
 import {
   APP_COMPATIBILITY_COOKIE,
   HUB_TRANSPORT_HEADER,
-  appendServerTiming,
+  appendHubHopServerTiming,
   fetchEdgeHub,
-  formatHubServerTiming,
 } from "../../edge-hub-proxy.mjs";
 import {
   createContextCookieWriter,
@@ -366,16 +365,7 @@ export async function proxyXMatrixRequest(input, options = {}) {
       if (value) headers.set(name, value);
     }
     headers.set(HUB_TRANSPORT_HEADER, hop.transport);
-    appendServerTiming(
-      headers,
-      formatHubServerTiming({
-        phase: "web-proxy",
-        totalMs: Date.now() - startedAt,
-        hubDurationMs: hop.hubDurationMs,
-        transport: hop.transport,
-        placement: hop.placement,
-      }),
-    );
+    appendHubHopServerTiming(headers, "web-proxy", startedAt, hop);
     return new Response(body, { status: response.status, headers });
   } catch (cause) {
     if (input.signal?.aborted && !controller.signal.aborted) {

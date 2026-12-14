@@ -8,9 +8,8 @@ import {
 import {
   APP_COMPATIBILITY_COOKIE,
   HUB_TRANSPORT_HEADER,
-  appendServerTiming,
+  appendHubHopServerTiming,
   fetchEdgeHub,
-  formatHubServerTiming,
 } from "../../edge-hub-proxy.mjs";
 import { createHeadersCookieWriter, getRuntimeEnvVar } from "../request-context.mjs";
 import { FIRST_PARTY_COOKIE_OPTIONS, resolveWorkerHubOrigin } from "./native-session-core.mjs";
@@ -70,16 +69,7 @@ export async function handleClientCompatibilityRoute(request, env, options = {})
       vary: Object.values(CLIENT_COMPATIBILITY_HEADERS).join(", "),
       [HUB_TRANSPORT_HEADER]: hop.transport,
     });
-    appendServerTiming(
-      headers,
-      formatHubServerTiming({
-        phase: "web-compat",
-        totalMs: Date.now() - startedAt,
-        hubDurationMs: hop.hubDurationMs,
-        transport: hop.transport,
-        placement: hop.placement,
-      }),
-    );
+    appendHubHopServerTiming(headers, "web-compat", startedAt, hop);
     const cookieWriter = createHeadersCookieWriter(headers);
     if (upstream.ok) {
       cookieWriter.set(
