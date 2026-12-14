@@ -5,13 +5,14 @@ const test = require("node:test");
 require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { SITE_LOCALE_IDS, NON_DEFAULT_SITE_LOCALES, localizedAlternates, localizedPath } = require("../site-locales.ts");
+const { LEGACY_ALTERNATIVE_REDIRECTS } = require("../../../worker/site-manifest.mjs");
+const findAlternativeRedirect = slug => LEGACY_ALTERNATIVE_REDIRECTS[slug];
 const { landingCopy } = require("../landing-copy.ts");
 const { sitePagesCopy } = require("../site-pages-copy.ts");
 const {
   alternativePages,
   footerAlternativePages,
   findAlternativePageByRouteSlug,
-  findAlternativeRedirect,
   relatedAlternatives,
 } = require("./index.ts");
 

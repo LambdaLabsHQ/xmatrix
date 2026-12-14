@@ -258,8 +258,8 @@ test.describe("Native startup", () => {
         getContext: async () => ({ client: "ios", platform: "ios", version: "5.0.2" }),
       };
     });
-    // Block Next.js client JS chunks (keeping CSS intact) so React never hydrates the SSR StartupShell HTML.
-    await page.route("**/_next/static/**/*.js*", (route) => route.abort());
+    // Block the client JS chunks (keeping CSS intact) so React never hydrates the SSR StartupShell HTML.
+    await page.route("**/assets/*.js*", (route) => route.abort());
     await page.goto("/app", { waitUntil: "domcontentloaded" });
 
     const preHydration = await page.evaluate(() => {

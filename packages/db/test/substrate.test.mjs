@@ -11,9 +11,10 @@ import {
   assertRuntimeAccessSnapshot,
   capacityLevel,
   operationalOptions,
+  readOperationalSnapshot,
 } from "../scripts/substrate.mjs";
 import { checkedInMigrationRelations } from "../scripts/migration-relations.mjs";
-import { connectionString, integration } from "./postgres-database.fixture.mjs";
+import { connectionString, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 const options = {
   shardId: "shard-0",
@@ -36,6 +37,44 @@ integration("the replayed migrations name exactly the relations a migrated datab
     assert.deepEqual(await read("views"), [...expected.views].sort());
   } finally {
     await client.end();
+  }
+});
+
+integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tuples without count(*) scans", async () => {
+  // A whole-fleet snapshot cannot share a database with fixtures that add
+  // shards of different capacity classes during the observation.
+  const isolated = await isolatedPostgres("snapshot");
+  const { client } = isolated;
+  const executedSql = [];
+  const spy = {
+    query(sql, values) {
+      executedSql.push(typeof sql === "string" ? sql : sql.text);
+      return client.query(sql, values);
+    },
+  };
+  try {
+    await client.query(
+      `INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at)
+       VALUES ($1, 'active', $2, clock_timestamp(), clock_timestamp())`,
+      [options.shardId, options.capacityClass],
+    );
+    await client.query(
+      `INSERT INTO control.postgres_local_identity (singleton, shard_id, created_at)
+       VALUES (true, $1, clock_timestamp())`, [options.shardId],
+    );
+    const snap = await readOperationalSnapshot(spy, options, { expectedRelations: expected });
+    assert.equal(snap.localShardId, options.shardId);
+    assert.equal(Object.keys(snap.factCounts).length, OPERATIONAL_FACT_TABLES.length);
+    assert.equal(Object.keys(snap.authCounts).length, AUTH_OBSERVATION_TABLES.length);
+    for (const sql of executedSql) {
+      assert.doesNotMatch(sql, /\bcount\s*\(\s*\*\s*\)/iu, "readOperationalSnapshot must not full-scan tables with count(*)");
+    }
+    assert.ok(
+      executedSql.some((sql) => /pg_stat_get_live_tuples/u.test(sql)),
+      "readOperationalSnapshot should use pg_stat_get_live_tuples",
+    );
+  } finally {
+    await isolated.close();
   }
 });
 

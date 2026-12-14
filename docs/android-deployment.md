@@ -3,7 +3,7 @@
 This repository includes a native Android WebView shell under `apps/android` and can run release builds from either a Linux or Windows self-hosted GitHub Actions runner. The public stable APK URL is:
 
 ```text
-https://xmatrix.sh/api/android/releases/stable/latest.apk
+https://xmatrix.page/api/android/releases/stable/latest.apk
 ```
 
 ## Runner Requirements
@@ -58,9 +58,19 @@ For every manually promoted production tag, the Production Release train:
 2. Build `:app:assembleRelease` and `:app:bundleRelease`.
 3. Stage `xMatrix-Android-<version>.apk`, `xMatrix-Android-<version>.aab`, and `checksums.txt`.
 4. Publish or update the `android-v<version>` GitHub Release, replacing same-name release assets for that version.
-5. Make the APK available through `https://xmatrix.sh/api/android/releases/stable/latest.apk`.
+5. Make the APK available through `https://xmatrix.page/api/android/releases/stable/latest.apk`.
 
-The Android WebView loads the live Web of the build's own channel, matching iOS behavior so web feature changes can reach users after the Web is deployed. The app's version names the channel: a beta `X.Y.Z-beta.N` loads `https://beta.xmatrix.sh/app` and a stable `X.Y.Z` loads `https://xmatrix.sh/app`. Only that exact https origin is trusted with in-place navigation and the bridge; the stable Web is also trusted under `www.xmatrix.sh`. Release APKs still include a packaged web bundle generated from `apps/web` before the Gradle release build runs, but it is only used as a fallback if the main xMatrix page fails to load, and it is served under the build's own Web origin. Live API requests continue to use the production xMatrix services. Next.js static files are stored under `assets/xmatrix-web/next/static` in the APK because Android packaging filters asset directories that start with `_`; the WebView asset handler maps `/_next/static/...` requests back to that stored path when fallback mode is active.
+The Android WebView opens `https://beta.xmatrix.page/app` for beta builds and
+`https://xmatrix.page/app` for stable builds. `AppConfiguration` also recognizes
+the corresponding legacy `.sh` hosts and stable `www` aliases.
+
+If the main page fails to load, the WebView serves a packaged fallback at the
+same origin. API calls still need the live service. Before Gradle builds the
+release, `scripts/android-bundle-web.mjs` uses the Web Worker build to collect
+six HTML entries and the immutable files under `assets/`, `_astro/` and
+`static/mermaid/`. Android's resource filter must retain the leading underscore
+in `_astro`. Publication checks the Web manifest against both
+`assets/xmatrix-web/` in the APK and `base/assets/xmatrix-web/` in the Play bundle.
 
 The Android native bridge is registered before application JavaScript runs. AndroidX WebKit exposes it only to the trusted xMatrix origins, and native calls are accepted only from the main frame. Devices with an Android System WebView too old for the document-start message bridge show an update-required screen instead of falling back to a broader JavaScript interface.
 
@@ -72,7 +82,7 @@ release.
 
 Android release binaries are retained only as GitHub Release assets. The workflow does not upload Actions artifacts.
 
-The website exposes a release manifest at `https://xmatrix.sh/api/android/releases/latest`.
+The website exposes a release manifest at `https://xmatrix.page/api/android/releases/latest`.
 
 ## Gradle Contract
 

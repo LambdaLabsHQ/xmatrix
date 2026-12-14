@@ -139,6 +139,7 @@ findTimelineJumpRowIndex,
 isTimelineJumpTargetLanded,
 resolveTimelineJumpTarget,
 scrollTimelineJumpTarget,
+shouldAutoExpandFoldForJump,
 timelineJumpKey,
 type TimelineJumpTarget,
 } from "./use-message-jump";
@@ -177,7 +178,13 @@ import { ReductionRequestSelectionPopover } from "./reduction-request-selection"
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import {
+  DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS,
+  DOCUMENT_TAIL_TRIGGER_TEXT_CLASS,
+  DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS,
+} from "@/components/document/document-layout-contract";
+import {
 DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
+DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
 DOCUMENT_COLUMN_CLASS_NAME,MESSAGE_COLUMN_CLASS_NAME,MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,MESSAGE_ROW_CLASS_NAME,TIMELINE_TOP_PADDING_CLASS_NAME
 } from "./row-frames";
 import {
@@ -237,6 +244,7 @@ export type TimelineJumpOutcome = "landed" | "settling" | "opening" | "unavailab
 export type TimelineJumpOptions = {
   readonly target?: TimelineJumpTarget;
   readonly requestId?: number;
+  readonly source?: "explicit" | "preview";
 };
 export type TimelineJumpHandle = {
   scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
@@ -853,19 +861,17 @@ export const MessageTimeline = memo(function MessageTimeline({
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
   const openingFoldFillDispatchedRef = useRef<{ channelId?: string; cursorKey?: string; count: number; consumedPrefetch?: boolean }>({ count: 0 });
+  const stableFoldKeyRef = useRef<{ channelId?: string; byMemberId: Map<string, string> }>({ byMemberId: new Map() });
   const [openingFoldFillExhaustedChannelId, setOpeningFoldFillExhaustedChannelId] = useState<string | null>(null);
   const [underfilledTopSpacer, setUnderfilledTopSpacer] = useState<{ channelId?: string; px: number }>({ px: 0 });
+  // A missing measurement is distinct from a spent reserve. Once spent,
+  // the reserve stays at zero even if a later edit makes the document shorter.
   const topSpacerTrackerRef = useRef<{
-    channelId?: string;
     px: number;
     initialPx: number;
-    revealed: boolean;
-    initialContentHeight: number;
     anchorRowId?: string;
     initialHeightAboveAnchor: number | null;
-    appliedOverflowScrollTop: number;
-    pendingSpacerShrinkForEcho: number;
-  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null, appliedOverflowScrollTop: 0, pendingSpacerShrinkForEcho: 0 });
+  } | null>(null);
   const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
   const cancelAutoFillPin = useCallback(() => {
     // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
@@ -1381,6 +1387,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingStart = Math.max(0, Math.min(start, rows.length - count));
     openingRows = rows.slice(openingStart, openingStart + count);
   }
+  const stableTimelineItemKey = useCallback((message: TimelineItem): string => {
+    const calls = message.connectorCalls;
+    if (!calls || calls.length === 0) return message.id;
+    const state = stableFoldKeyRef.current;
+    if (state.channelId !== channel?.id) {
+      state.channelId = channel?.id;
+      state.byMemberId.clear();
+    }
+    const firstId = calls[0]!.id;
+    const lastId = calls[calls.length - 1]!.id;
+    const key = state.byMemberId.get(firstId) ?? state.byMemberId.get(lastId) ?? message.id;
+    state.byMemberId.set(firstId, key);
+    state.byMemberId.set(lastId, key);
+    return key;
+  }, [channel?.id]);
   const openingIncludesHeader = openingStart === 0;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
@@ -1388,7 +1409,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingHosts = openingHostsRef.current.hosts;
   if (opening && typeof document !== "undefined") {
     for (const row of openingRows) {
-      if (!openingHosts.has(row.id)) openingHosts.set(row.id, document.createElement("div"));
+      const rowKey = stableTimelineItemKey(row);
+      if (!openingHosts.has(rowKey)) openingHosts.set(rowKey, document.createElement("div"));
     }
   }
   const openingHostsFlushTimerRef = useRef<number | null>(null);
@@ -1490,18 +1512,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
+    stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
     setOpeningFoldFillExhaustedChannelId(null);
-    topSpacerTrackerRef.current = {
-      channelId: channel?.id,
-      px: 0,
-      initialPx: 0,
-      revealed: false,
-      initialContentHeight: 0,
-      anchorRowId: undefined,
-      initialHeightAboveAnchor: null,
-      appliedOverflowScrollTop: 0,
-      pendingSpacerShrinkForEcho: 0,
-    };
+    topSpacerTrackerRef.current = null;
     setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
@@ -1523,35 +1536,27 @@ export const MessageTimeline = memo(function MessageTimeline({
     readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
   }, [opening, readingAnchor, rows.length, settling]);
 
-  // Z3-proved Frame-0 under-filled top-spacer conservation (`timelineTopSpacerAnchorStep`):
-  // When `hasOlderMessages` is true and the initial batch folds shorter than the viewport,
-  // place the tail at its final bottom position via top reserve space; subsequent older
-  // shards shrink the spacer from above without pushing already-read lines down — retaining
-  // any remaining spacer even if `hasOlderMessages` flips `true -> false` during this reading session.
+  const resolveTimelineAnchorRowId = useStableCallback((rowId: string): string => {
+    if (!rowId.startsWith("message:")) return rowId;
+    if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
+    const rawId = rowId.slice("message:".length);
+    const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
+    return (hostRow && messageAnchorId(hostRow)) || rowId;
+  });
+
+  // Reserve only the unused part of a partial history window. Once the
+  // first page is known, the document starts at its normal top inset.
   const reconcileUnderfilledTopSpacer = useStableCallback(() => {
-    if (!timelineScrollRoot || rows.length === 0 || inPageMargin || foldOnlyOpeningWindow) return;
+    const current = topSpacerTrackerRef.current;
+    if (!timelineScrollRoot || inPageMargin || foldOnlyOpeningWindow || current?.px === 0) return;
+    const canLoadOlder = hasOlderMessages && !olderLoadFailed && rows.length > 0;
+    if (!current && !canLoadOlder) return;
     const viewportHeightPx = timelineScrollRoot.clientHeight;
     if (viewportHeightPx <= 0) return;
-    const tracker = topSpacerTrackerRef.current;
-    if (tracker.channelId !== channel?.id) {
-      topSpacerTrackerRef.current = {
-        channelId: channel?.id,
-        px: 0,
-        initialPx: 0,
-        revealed: false,
-        initialContentHeight: 0,
-        anchorRowId: undefined,
-        initialHeightAboveAnchor: null,
-        appliedOverflowScrollTop: 0,
-        pendingSpacerShrinkForEcho: 0,
-      };
-    }
-    const current = topSpacerTrackerRef.current;
-    const rootRect = timelineScrollRoot.getBoundingClientRect();
     const spacerEl = timelineScrollRoot.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
     const renderedSpacerPx = spacerEl?.getBoundingClientRect().height ?? 0;
 
-    if (!current.revealed) {
+    if (!current) {
       let rawContentHeightPx: number;
       if (opening) {
         // Only compute initial underfill from the opening preview when the preview
@@ -1561,7 +1566,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         if (!openingCoversAllRows || openingMeasure?.listKey !== timelineListKey) return;
         let rowsSum = 0;
         for (const row of rows) {
-          const measuredRowHeight = openingMeasure.rowHeights.get(row.id);
+          const measuredRowHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
           if (measuredRowHeight === undefined) return;
           rowsSum += measuredRowHeight;
         }
@@ -1576,27 +1581,24 @@ export const MessageTimeline = memo(function MessageTimeline({
         scrollTopBeforePx: timelineScrollRoot.scrollTop,
         anchorDocTopBeforePx: 0,
         prependedHeightPx: 0,
-        hasOlderAfter: hasOlderMessages,
+        hasOlderAfter: canLoadOlder,
         alreadyRevealed: false,
         userDrivingScroll: timelineUserGestureRef.current,
       });
       const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
-      const anchorEl = !opening && anchorDomId ? document.getElementById(anchorDomId) : null;
-      const anchorInOpeningOverlay = Boolean(anchorEl?.closest(".app-message-timeline-opening-tail"));
-      const anchorContentEl = anchorEl && !anchorInOpeningOverlay ? readingRowContentElement(anchorEl) : null;
+      const anchorEl = !opening && anchorDomId ? timelineScrollRoot.ownerDocument.getElementById(anchorDomId) : null;
+      const documentOrigin = timelineScrollRoot.getBoundingClientRect().top - timelineScrollRoot.scrollTop + renderedSpacerPx;
+      const anchorContentEl = anchorEl && timelineScrollRoot.contains(anchorEl) && !anchorEl.closest(".app-message-timeline-opening-tail")
+        ? readingRowContentElement(anchorEl)
+        : null;
       const initialHeightAboveAnchor = anchorContentEl
-        ? Math.max(0, (anchorContentEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
+        ? Math.max(0, anchorContentEl.getBoundingClientRect().top - documentOrigin)
         : null;
       topSpacerTrackerRef.current = {
-        channelId: channel?.id,
         px: plan.topSpacerAfterPx,
         initialPx: plan.topSpacerAfterPx,
-        revealed: true,
-        initialContentHeight: rawContentHeightPx,
         anchorRowId: anchorDomId,
         initialHeightAboveAnchor,
-        appliedOverflowScrollTop: 0,
-        pendingSpacerShrinkForEcho: 0,
       };
       if (plan.topSpacerAfterPx > 0) {
         setUnderfilledTopSpacer((prev) => (
@@ -1608,55 +1610,55 @@ export const MessageTimeline = memo(function MessageTimeline({
       return;
     }
 
-    if (opening || current.initialPx <= 0 || !current.anchorRowId) return;
-    const anchorEl = document.getElementById(current.anchorRowId);
-    if (!anchorEl || !timelineScrollRoot.contains(anchorEl) || anchorEl.closest(".app-message-timeline-opening-tail")) return;
-    const anchorContentEl = readingRowContentElement(anchorEl);
-    const heightAboveAnchorNow = Math.max(
-      0,
-      (anchorContentEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
-    );
-    if (current.initialHeightAboveAnchor === null) {
-      current.initialHeightAboveAnchor = heightAboveAnchorNow;
-      return;
+    if (opening && canLoadOlder) return;
+    // The first row can disappear when an activity group folds or the
+    // virtualizer replaces it. Resolve through stable member keys first so
+    // fold-group merges keep the exact anchor; the reserve still expires if gone.
+    const resolvedAnchorRowId = current.anchorRowId ? resolveTimelineAnchorRowId(current.anchorRowId) : undefined;
+    if (resolvedAnchorRowId && resolvedAnchorRowId !== current.anchorRowId) {
+      current.anchorRowId = resolvedAnchorRowId;
     }
-    const totalPrependedSinceReveal = Math.max(0, heightAboveAnchorNow - current.initialHeightAboveAnchor);
-    // When `scrollTop === 0` while an under-filled top spacer is active, the
-    // scrollport has 0px of travel (`scrollHeight === clientHeight`). A wheel
-    // nudge or tap at `scrollTop === 0` is requesting older history rather than
-    // mid-momentum scrolling and MUST still conserve the 0px visual anchor
-    // (shrink top spacer and apply overflow `scrollTop`) instead of pushing the
-    // anchored row out of the viewport.
-    const userActivelyScrolling =
-      timelineUserGestureRef.current
-      && Math.abs(timelineScrollRoot.scrollTop - current.appliedOverflowScrollTop) > 1;
+    const anchorEl = resolvedAnchorRowId ? timelineScrollRoot.ownerDocument.getElementById(resolvedAnchorRowId) : null;
+    const documentOrigin = timelineScrollRoot.getBoundingClientRect().top - timelineScrollRoot.scrollTop + renderedSpacerPx;
+    let prependedHeightPx = 0;
+    if (!opening && anchorEl && timelineScrollRoot.contains(anchorEl) && !anchorEl.closest(".app-message-timeline-opening-tail")) {
+      const anchorContentEl = readingRowContentElement(anchorEl);
+      const above = Math.max(0, anchorContentEl.getBoundingClientRect().top - documentOrigin);
+      current.initialHeightAboveAnchor ??= above;
+      prependedHeightPx = Math.max(0, above - current.initialHeightAboveAnchor);
+    }
+    // The footer is in document coordinates even when scrollHeight is floored
+    // at clientHeight. Include growth below the anchor in the available room,
+    // but only rows added above the anchor can require a scroll correction.
+    const contentHeightPx = messagesEndRef.current
+      ? messagesEndRef.current.getBoundingClientRect().bottom - documentOrigin
+      : timelineScrollRoot.scrollHeight - renderedSpacerPx;
+    // While the reserve is still active (`current.px > 0`), the scrollport has
+    // 0px of travel (`scrollHeight === clientHeight`). A wheel nudge or tap at
+    // `scrollTop === 0` requests older history rather than scrolling away, so
+    // `userDrivingScroll` stays false until the reserve is spent and handed off
+    // to `readingAnchor`.
     const plan = timelineTopSpacerAnchorStep({
       viewportHeightPx,
-      contentHeightBeforePx: current.initialContentHeight,
+      contentHeightBeforePx: Math.max(0, contentHeightPx - prependedHeightPx),
       topSpacerBeforePx: current.initialPx,
       scrollTopBeforePx: 0,
-      anchorDocTopBeforePx: current.initialHeightAboveAnchor + current.initialPx,
-      prependedHeightPx: totalPrependedSinceReveal,
-      hasOlderAfter: hasOlderMessages,
+      anchorDocTopBeforePx: current.initialHeightAboveAnchor ?? 0,
+      prependedHeightPx,
+      hasOlderAfter: canLoadOlder,
       alreadyRevealed: true,
-      userDrivingScroll: userActivelyScrolling,
+      userDrivingScroll: false,
     });
     const nextSpacerPx = plan.topSpacerAfterPx;
     const targetScrollTop = plan.scrollTopAfterPx;
-    const overflowScrollTopDelta = targetScrollTop - current.appliedOverflowScrollTop;
-    const shouldSyncScrollTop = !userActivelyScrolling && (nextSpacerPx > 0 || Math.abs(overflowScrollTopDelta) >= 0.1);
+    const shouldSyncScrollTop = nextSpacerPx > 0 || targetScrollTop > 0;
     const needsScrollTopSync = shouldSyncScrollTop && Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1;
     if (
       Math.abs(nextSpacerPx - current.px) < 0.1
       && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.1
-      && Math.abs(overflowScrollTopDelta) < 0.1
       && !needsScrollTopSync
     ) {
       return;
-    }
-    const absorbedSpacerShrinkPx = Math.max(0, renderedSpacerPx - nextSpacerPx);
-    if (absorbedSpacerShrinkPx >= 0.5) {
-      current.pendingSpacerShrinkForEcho += absorbedSpacerShrinkPx;
     }
     current.px = nextSpacerPx;
     if (spacerEl) {
@@ -1667,11 +1669,12 @@ export const MessageTimeline = memo(function MessageTimeline({
       // have nudged `scrollTop` for prepended items before the top spacer shrank
       // (leaving a residual +12px scrollTop when the first row flipped headed ->
       // continuation). Snap synchronously to the Z3-proved `plan.scrollTopAfterPx`
-      // before browser paint so visible pixels stay at 0px drift on every frame.
+      // before browser paint and advance `readingAnchor`'s baseline by the exact
+      // applied delta so `readingAnchor` never double-applies the same shift.
       if (Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1) {
         timelineScrollRoot.scrollTop = targetScrollTop;
       }
-      current.appliedOverflowScrollTop = timelineScrollRoot.scrollTop;
+      readingAnchor.syncBaselineToScrollTop(timelineScrollRoot.scrollTop);
     }
     setUnderfilledTopSpacer((prev) => (
       prev.channelId === channel?.id && prev.px === nextSpacerPx
@@ -1682,19 +1685,18 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   useLayoutEffect(() => {
     reconcileUnderfilledTopSpacer();
-  }, [channel?.id, hasOlderMessages, inPageMargin, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
+  }, [channel?.id, hasOlderMessages, inPageMargin, olderLoadFailed, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
 
   useEffect(() => {
-    if (!timelineScrollRoot || inPageMargin) return;
-    const tracker = topSpacerTrackerRef.current;
-    if (underfilledTopSpacerPx <= 0 && (tracker.channelId !== channel?.id || tracker.initialPx <= 0)) return;
+    if (!timelineScrollRoot || underfilledTopSpacerPx <= 0 || inPageMargin) return;
     const resize = new ResizeObserver(() => {
       reconcileUnderfilledTopSpacer();
     });
     observeTimelineBoxes(timelineScrollRoot, resize);
+    if (messagesEndRef.current) resize.observe(messagesEndRef.current);
     resize.observe(timelineScrollRoot);
     return () => resize.disconnect();
-  }, [channel?.id, inPageMargin, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
+  }, [inPageMargin, messagesEndRef, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1730,25 +1732,27 @@ export const MessageTimeline = memo(function MessageTimeline({
     const commentThreadId = commentTargetsByBlockId.get(messageId)?.threadId;
     const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target, commentThreadId);
     let expandingGroup = false;
-    if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
-      expandAutoFoldGroup(matchedRow.autoFold.id);
-      expandingGroup = true;
-    }
-    if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
-      expandAutoFoldGroup(matchedRow.id);
-      expandingGroup = true;
-    }
-    if (matchedRow.ownedConnectorGroups?.length) {
-      for (const group of matchedRow.ownedConnectorGroups) {
-        const calls = group.connectorCalls ?? [group];
-        if (
-          !expandedAutoFoldIds.has(group.id)
-          && calls.some((call) =>
-            call.messageId === messageId
-            || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
-        ) {
-          expandAutoFoldGroup(group.id);
-          expandingGroup = true;
+    if (shouldAutoExpandFoldForJump(options)) {
+      if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
+        expandAutoFoldGroup(matchedRow.autoFold.id);
+        expandingGroup = true;
+      }
+      if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
+        expandAutoFoldGroup(matchedRow.id);
+        expandingGroup = true;
+      }
+      if (matchedRow.ownedConnectorGroups?.length) {
+        for (const group of matchedRow.ownedConnectorGroups) {
+          const calls = group.connectorCalls ?? [group];
+          if (
+            !expandedAutoFoldIds.has(group.id)
+            && calls.some((call) =>
+              call.messageId === messageId
+              || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
+          ) {
+            expandAutoFoldGroup(group.id);
+            expandingGroup = true;
+          }
         }
       }
     }
@@ -1823,8 +1827,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index !== rows.length - 1) return false;
     if (commentTargetsByBlockId.has(messageId)) return false;
-    const tail = rows[index]!;
-    if (tail.autoFold?.collapsed || tail.connectorCalls?.length) return false;
     return true;
   });
 
@@ -1970,17 +1972,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       armPrependSettle();
     }
     if (willPrependAnchor) {
-      const spacerShrinkForEcho = topSpacerTrackerRef.current.pendingSpacerShrinkForEcho;
-      topSpacerTrackerRef.current.pendingSpacerShrinkForEcho = 0;
       readingAnchor.apply(rows, {
-        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx + spacerShrinkForEcho,
-        resolveRowId: (rowId) => {
-          if (!rowId.startsWith("message:")) return rowId;
-          if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
-          const rawId = rowId.slice("message:".length);
-          const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
-          return (hostRow && messageAnchorId(hostRow)) || rowId;
-        },
+        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx,
+        resolveRowId: resolveTimelineAnchorRowId,
         onMissingAnchor: (rowId, offset) => {
           const list = timelineVirtuosoRef.current;
           if (!list || !rowId.startsWith("message:")) return;
@@ -2002,6 +1996,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     opening,
     prependedCount,
     readingAnchor,
+    resolveTimelineAnchorRowId,
     rows,
     showOlderSkeleton,
     timelineFirstItemIndex,
@@ -2083,7 +2078,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         }
         return;
       }
-      const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - topSpacerTrackerRef.current.px);
+      const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - (topSpacerTrackerRef.current?.px ?? 0));
       if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
         autoFillStateRef.current.count += 1;
         stableOnAutoFillOlder();
@@ -2880,7 +2875,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-live-insert-slot={message.messageId}
             data-document-placement={activeLiveInsert.placement}
             className={cn(
-              compactLayout ? "px-4 py-1.5" : cn(MESSAGE_ROW_CLASS_NAME, "py-1.5"),
+              compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
             )}
           >
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
@@ -3739,13 +3734,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div
           className={cn(
             !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            compactLayout ? "px-5 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            compactLayout
+              ? cn("px-5", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS)
+              : cn("px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS),
             "flex items-center justify-between gap-2",
           )}
         >
           <span
             className={cn(
-              "block min-w-0 flex-1 text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
+              DOCUMENT_TAIL_TRIGGER_TEXT_CLASS,
               !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:block",
             )}
           >
@@ -3777,7 +3774,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   openTailMediaPicker();
                 }}
                 className={cn(
-                  "-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
+                  DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS,
                   !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >
@@ -3843,24 +3840,25 @@ export const MessageTimeline = memo(function MessageTimeline({
     tailAttentionElement, tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
   ]);
 
-  const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
+  const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
   const timelineHeightEstimates = useMemo(
-    () => rows.map((row) => openingMeasure?.rowHeights.get(row.id) ?? estimateTimelineRowHeight(row)),
-    [openingMeasure?.rowHeights, rows],
+    () => rows.map((row) => openingMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)),
+    [openingMeasure?.rowHeights, rows, stableTimelineItemKey],
   );
   const rowEntryById = useMemo(
     () => (openingHosts.size > 0
-      ? new Map(rows.map((item, idx) => [item.id, { item, index: idx }] as const))
+      ? new Map(rows.map((item, idx) => [stableTimelineItemKey(item), { item, index: idx }] as const))
       : null),
-    [openingHosts.size, rows],
+    [openingHosts.size, rows, stableTimelineItemKey],
   );
   const renderVirtuosoItem = useCallback((index: number, message: TimelineItem) => {
-    const host = openingHosts.get(message.id);
-    if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(message.id) ?? openingFallbackRowHeight }} />;
+    const rowKey = stableTimelineItemKey(message);
+    const host = openingHosts.get(rowKey);
+    if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(rowKey) ?? openingFallbackRowHeight }} />;
     return host
-      ? <TimelineRowSlot host={host} onRelease={() => releaseOpeningHost(message.id)} />
+      ? <TimelineRowSlot host={host} onRelease={() => releaseOpeningHost(rowKey)} />
       : renderTimelineRow(index, message);
-  }, [opening, openingFallbackRowHeight, openingHosts, openingRowHeights, releaseOpeningHost, renderTimelineRow, settling]);
+  }, [opening, openingFallbackRowHeight, openingHosts, openingRowHeights, releaseOpeningHost, renderTimelineRow, settling, stableTimelineItemKey]);
 
   const bottomDockReserveStyle: CSSProperties | undefined = !inPageMargin
     ? {
@@ -4038,13 +4036,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >
                     {openingRows.map((message, index) => {
-                      const host = openingHosts.get(message.id);
+                      const rowKey = stableTimelineItemKey(message);
+                      const host = openingHosts.get(rowKey);
                       return host && (
                         <TimelineRowSlot
-                          key={message.id}
+                          key={rowKey}
                           host={host}
                           data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
-                          {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }}
+                          {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: rowKey }}
                         />
                       );
                     })}

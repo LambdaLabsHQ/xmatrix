@@ -5,13 +5,13 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Check, KeyRound, Loader2, Settings2 } from "lucide-react";
 import {
-  parseSecretAccessRequestCard, parseSecretRequestCard, WEB_PROXY_ROUTES,
+  HUB_ROUTES, parseSecretAccessRequestCard, parseSecretRequestCard, WEB_PROXY_ROUTES,
   type SecretAccessRequestCard, type SecretRequestCard,
 } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
-import { errorFromResponse } from "@/lib/query/api-client";
-import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, AskError, HandleInSidePanelButton } from "./ask-card";
 
@@ -55,8 +55,20 @@ function requestStatus(payload: Record<string, unknown>): SecretRequestStatus {
     ...(typeof secret?.envName === "string" ? { envName: secret.envName } : {}) };
 }
 
-function statusQueryKey(userId: string, request: SecretRequestCard) {
-  return ["secret-request-status", userId, request.runId, request.secretRef];
+// Reuse a settled result across brief remounts. A change in the Space can reopen the card.
+const SETTLED_STATUS_MS = 30_000;
+
+function readCardStatus(request: SecretRequestCard | SecretAccessRequestCard, token: string, signal: AbortSignal) {
+  const refs = "secretRefs" in request ? { secretRefs: request.secretRefs } : { secretRef: request.secretRef };
+  return xmatrixHubRead<Record<string, unknown>>({
+    hubPath: HUB_ROUTES.secret_request_status, webUrl: WEB_PROXY_ROUTES.secret_request_status,
+    token, signal, method: "POST", body: { runId: request.runId, channelId: request.channelId, ...refs },
+  });
+}
+
+// A submission can contain a new value. Never replay it through the read transport's fallbacks.
+function fulfillCard(token: string, body: Record<string, unknown>) {
+  return xmatrixApiRequest<Record<string, unknown>>({ url: WEB_PROXY_ROUTES.secret_request_fulfill, token, method: "POST", body });
 }
 
 export function SecretRequestCardView({ request, messageId, token, userId, onHandleInSidePanel }: {
@@ -67,23 +79,15 @@ export function SecretRequestCardView({ request, messageId, token, userId, onHan
   userId: string;
   onHandleInSidePanel?: () => void;
 }) {
-  const fetch = useXMatrixQueryFetch(userId);
   const queryClient = useQueryClient();
   const [value, setValue] = useState("");
-  const queryKey = statusQueryKey(userId, request);
+  const queryKey = ["secret-request-status", userId, request.channelId, request.runId, request.secretRef];
   const statusQuery = useQuery<SecretRequestStatus>({
     queryKey,
     enabled: Boolean(token),
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await fetch(WEB_PROXY_ROUTES.secret_request_status, {
-        method: "POST", signal, cache: "no-store",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ runId: request.runId, channelId: request.channelId, secretRef: request.secretRef }),
-      });
-      if (!response.ok) throw await errorFromResponse(response);
-      return requestStatus(await response.json());
-    },
+    staleTime: query => query.state.data?.readable ? SETTLED_STATUS_MS : 0,
+    queryFn: ({ signal }) => readCardStatus(request, token!, signal).then(requestStatus),
   });
   const status = statusQuery.data;
   const done = Boolean(status?.readable);
@@ -91,15 +95,9 @@ export function SecretRequestCardView({ request, messageId, token, userId, onHan
 
   // Saving is one request: whether it is on its way and how it failed are read from it.
   const saving = useMutation({
-    mutationFn: async () => {
-      const response = await fetch(WEB_PROXY_ROUTES.secret_request_fulfill, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...request, ...(messageId ? { messageId } : {}), ...(value.trim() ? { value } : {}) }),
-      });
-      if (!response.ok) throw await errorFromResponse(response);
-      return requestStatus(await response.json());
-    },
+    mutationFn: () => fulfillCard(token!, {
+      ...request, ...(messageId ? { messageId } : {}), ...(value.trim() ? { value } : {}),
+    }).then(requestStatus),
     onSuccess: (saved) => {
       setValue("");
       queryClient.setQueryData(queryKey, saved);
@@ -118,8 +116,9 @@ export function SecretRequestCardView({ request, messageId, token, userId, onHan
       who={request.agentName}
       kind="Secret"
       question={<>
-        {needsValue ? "Give" : "Let"} {request.agentName || "this Agent"} {needsValue ? "the secret" : "use the secret"}{" "}
-        <span className="font-mono text-[0.92em]">{request.secretRef}</span>?
+        {status ? <>{needsValue ? "Give" : "Let"} {request.agentName || "this Agent"} {needsValue ? "the secret" : "use the secret"}</>
+          : "Secret request for"}{" "}
+        <span className="font-mono text-[0.92em]">{request.secretRef}</span>{status && "?"}
       </>}
       detail={<>
         {envName && <>Set as <span className="font-mono">{envName}</span></>}
@@ -247,25 +246,15 @@ export function SecretAccessRequestCardView({ request, messageId, token, userId,
   userId: string;
   onHandleInSidePanel?: () => void;
 }) {
-  const fetch = useXMatrixQueryFetch(userId);
   const queryClient = useQueryClient();
   const [declined, setDeclined] = useState<ReadonlySet<string>>(new Set());
-  const queryKey = ["secret-access-request-status", userId, request.runId, request.secretRefs.join("\n")];
-  const call = async (route: string, body: Record<string, unknown>, signal?: AbortSignal) => {
-    const response = await fetch(route, {
-      method: "POST", cache: "no-store", ...(signal ? { signal } : {}),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw await errorFromResponse(response);
-    return accessStatus(await response.json());
-  };
+  const queryKey = ["secret-access-request-status", userId, request.channelId, request.runId, request.secretRefs];
   const statusQuery = useQuery<SecretAccessStatus>({
     queryKey,
     enabled: Boolean(token),
     retry: false,
-    queryFn: ({ signal }) => call(WEB_PROXY_ROUTES.secret_request_status,
-      { runId: request.runId, channelId: request.channelId, secretRefs: request.secretRefs }, signal),
+    staleTime: query => request.secretRefs.every(ref => query.state.data?.access.get(ref)?.automatic) ? SETTLED_STATUS_MS : 0,
+    queryFn: ({ signal }) => readCardStatus(request, token!, signal).then(accessStatus),
   });
   const status = statusQuery.data;
   const canApprove = status?.canApprove === true;
@@ -275,8 +264,9 @@ export function SecretAccessRequestCardView({ request, messageId, token, userId,
 
   // Approving is one request: whether it is on its way and how it failed are read from it.
   const approval = useMutation({
-    mutationFn: () => call(WEB_PROXY_ROUTES.secret_request_fulfill,
-      { runId: request.runId, channelId: request.channelId, secretRefs: chosen, ...(messageId ? { messageId } : {}) }),
+    mutationFn: () => fulfillCard(token!, {
+      runId: request.runId, channelId: request.channelId, secretRefs: chosen, ...(messageId ? { messageId } : {}),
+    }).then(accessStatus),
     onSuccess: (approved) => queryClient.setQueryData(queryKey, approved),
   });
   const busy = approval.isPending;

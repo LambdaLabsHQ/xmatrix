@@ -9,10 +9,9 @@ import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { Face } from "./face";
 import {
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
-  MESSAGE_ROW_CONTINUATION_CLASS_NAME,
-  MESSAGE_ROW_HEADED_CLASS_NAME,
 } from "./row-frames";
 import { messageAnchorId } from "./timeline-view-model";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -20,10 +19,11 @@ import type { TimelineItem } from "./workspace-shell-message-model";
 const MAX_SHOWN_ICONS = 3;
 
 /**
- * Single collapsible row merging two or more consecutive connector calls from
- * the same sender in one turn. Collapsed, it shows provider icons, call count,
- * provider/action summary and aggregate outcome (always surfacing failures).
- * Expanded, it renders each call's full row with its inline chip and receipt popover.
+ * Single collapsible row folding one or more read-only connector traces (or
+ * two or more consecutive write connector calls) from the same sender in one
+ * turn. Collapsed, it shows provider icons, call count, provider/action summary
+ * and aggregate outcome (always surfacing failures). Expanded, it renders each
+ * call's full row with its inline chip and receipt popover.
  */
 export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   message,
@@ -58,7 +58,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       className={cn(
         !compactLayout && !inPageMargin && !insideFold && DOCUMENT_COLUMN_CLASS_NAME,
         "group/row relative",
-        message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
+        DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
         !expanded && isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
       )}
     >
@@ -80,7 +80,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
           <BlockAuthorGutter
             authors={authors}
             timestamp={message.sentAt}
-            meta={`${calls.length} connector calls`}
+            meta={`${calls.length} ${calls.length === 1 ? "connector call" : "connector calls"}`}
             className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[3px]")}
           />
         )}
@@ -116,7 +116,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
             </span>
 
             <span className="shrink-0 font-medium text-foreground/85 tabular-nums">
-              {summary.total} calls
+              {summary.total} {summary.total === 1 ? "call" : "calls"}
             </span>
 
             <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">·</span>

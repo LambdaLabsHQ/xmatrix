@@ -146,16 +146,16 @@ test("hot-path operations retain bounded stage, transaction phase, and SQLSTATE"
 
 test("operations outside the hot paths are grouped by their code-defined family", () => {
   const { env, written } = sink();
-  for (const operation of ["space.create", "registration.launch.channel", "not-a-family.read"]) {
+  for (const operation of ["space.create", "registration.launch.channel", "space-secret.request-status", "not-a-family.read"]) {
     recordPostgresQueryObservation(env, {
       requestId: "private", operation, queryName: "space_create_v3", shardId: "shard-0",
       durationMs: 3, rowCount: 1, outcome: "error", slow: false, errorCode: "CONNECTION_TERMINATED",
     });
   }
   assert.deepEqual(written.map((point) => point.blobs.slice(1, 3)), [
-    ["postgres.space", "sql"], ["postgres.registration", "sql"], ["other", "other"],
+    ["postgres.space", "sql"], ["postgres.registration", "sql"], ["postgres.space-secret", "sql"], ["other", "other"],
   ]);
-  assert.deepEqual(written.map((point) => point.blobs[5]), Array(3).fill("CONNECTION_TERMINATED"));
+  assert.deepEqual(written.map((point) => point.blobs[5]), Array(4).fill("CONNECTION_TERMINATED"));
 });
 
 test("ordinary successful queries are thinned with a compensating weight", () => {

@@ -1,5 +1,5 @@
 /**
- * Zero-OpenNext Cloudflare Edge fast-paths for `apps/web/worker.mjs`:
+ * Native Cloudflare Edge fast-paths for `apps/web/worker.mjs`:
  *
  * 1. Same-origin Hub API passthrough (`/_hub/api/*`):
  *    Eliminates 100% of cross-origin CORS `OPTIONS` preflight round trips (especially
@@ -14,8 +14,9 @@
  *    synchronous cross-ocean `GET Hub/api/auth/me` round trip.
  */
 
-export const EDGE_HUB_PROXY_PREFIX = "/_hub";
-export const EDGE_HUB_PROXY_HEADER = "x-xmatrix-edge-hub-proxy";
+// Bundle the transport rules at build time. Deployment only restores dist/worker.
+import { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed } from "../../packages/protocol/src/hub-transport.ts";
+export { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed };
 export const HUB_SERVICE_BINDING_NAME = "XMATRIX_HUB";
 export const HUB_TRANSPORT_HEADER = "x-xmatrix-hub-transport";
 
@@ -41,70 +42,6 @@ export const NATIVE_PROFILE_COOKIE = "xmatrix_native_session_profile";
 
 const AUTH_SESSION_REFRESH_MARGIN_SECONDS = 5 * 60;
 
-/**
- * Exact allowlist mirrored from `packages/hub/src/direct-read-cors.ts`, excluding
- * `/api/me/diagnostics` (which requires the client's direct connection to the Hub edge)
- * and large binary R2 upload PUTs (which stream straight to Hub).
- */
-const EDGE_HUB_ROUTES = [
-  { method: "GET", path: /^\/api\/auth\/me$/u },
-  { method: "GET", path: /^\/api\/spaces$/u },
-  { method: "GET", path: /^\/api\/channels\/page$/u },
-  { method: "POST", path: /^\/api\/channels\/resolve$/u },
-  { method: "POST", path: /^\/api\/channels\/open$/u },
-  { method: "POST", path: /^\/api\/channels\/tails$/u },
-  { method: "POST", path: /^\/api\/channels$/u },
-  { method: "GET", path: /^\/api\/shared-memory$/u },
-  { method: "GET", path: /^\/api\/machine-daemons$/u },
-  { method: "GET", path: /^\/api\/workspaces$/u },
-  { method: "GET", path: /^\/api\/observable\/events$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-view-preference$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/locale-preference$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/agent-registrations$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/launch-targets$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/billing$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/app-connections$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-requests(?:\/[^/]+)?$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-programs\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-transfers$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/cross-space-read-grants\/pending$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/connector-action-requests$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/evaluation-traces$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/memory-cursor-trail$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/agent-launches\/query$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/read$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/overview\/dream$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs|recent-changes)$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/revisions\/[0-9]+\/moment$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/page-links(?:\/agents)?$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/faces$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/history$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/outline$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/revisions$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/settled-ops$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/connector-result$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/messages$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream-ticket$/u },
-  { method: "GET", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
-  { method: "HEAD", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
-  { method: "POST", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/live$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
-  { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/me\/codex-voice$/u },
-  { method: "PUT", path: /^\/api\/me\/codex-voice$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/status$/u },
-  { method: "POST", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/upload-intents$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/blob-refs$/u },
-];
-
 /** Explicit allowlist of request headers forwarded to the Hub (Cookie is NEVER forwarded). */
 export const FORWARDED_REQUEST_HEADERS = Object.freeze([
   "authorization",
@@ -121,10 +58,6 @@ export const FORWARDED_REQUEST_HEADERS = Object.freeze([
   "x-xmatrix-content-sha256",
   "x-xmatrix-part-sha256-state",
 ]);
-
-export function isEdgeHubRouteAllowed(method, hubPathname) {
-  return EDGE_HUB_ROUTES.some((route) => route.method === method && route.path.test(hubPathname));
-}
 
 function normalizeHubOrigin(raw) {
   if (typeof raw !== "string") return null;
@@ -162,6 +95,19 @@ export function appendServerTiming(headers, value) {
   if (!value) return;
   const existing = headers.get("server-timing")?.trim();
   headers.set("server-timing", existing ? `${existing}, ${value}` : value);
+}
+
+export function appendHubHopServerTiming(headers, phase, startedAt, hop) {
+  appendServerTiming(
+    headers,
+    formatHubServerTiming({
+      phase,
+      totalMs: Date.now() - startedAt,
+      hubDurationMs: hop.hubDurationMs,
+      transport: hop.transport,
+      placement: hop.placement,
+    }),
+  );
 }
 
 /**
@@ -232,10 +178,10 @@ function serializeEdgeCompatibilityCookie(identity, clear) {
 }
 
 /**
- * Zero-OpenNext edge fast path for `POST /api/client-compatibility` and
+ * Native edge fast path for `POST /api/client-compatibility` and
  * `POST /api/xmatrix/client-compatibility`. Always calls Hub's authoritative
  * compatibility endpoint (never bypasses checks); malformed/non-app payloads
- * fall through untouched to OpenNext for canonical `@xmatrix/protocol` 426 output.
+ * fall through untouched to the page handler for canonical `@xmatrix/protocol` 426 output.
  */
 export async function tryServeEdgeClientCompatibility(request, url, env, fetchImpl = fetch) {
   if (request.method.toUpperCase() !== "POST" || !CLIENT_COMPATIBILITY_PATHS.has(url.pathname)) {
@@ -281,16 +227,7 @@ export async function tryServeEdgeClientCompatibility(request, url, env, fetchIm
       "set-cookie": serializeEdgeCompatibilityCookie(identity, !hop.response.ok),
       [HUB_TRANSPORT_HEADER]: hop.transport,
     });
-    appendServerTiming(
-      responseHeaders,
-      formatHubServerTiming({
-        phase: "edge-compat",
-        totalMs: Date.now() - startedAt,
-        hubDurationMs: hop.hubDurationMs,
-        transport: hop.transport,
-        placement: hop.placement,
-      }),
-    );
+    appendHubHopServerTiming(responseHeaders, "edge-compat", startedAt, hop);
     return new Response(body, {
       status: hop.response.status,
       headers: responseHeaders,
@@ -322,7 +259,7 @@ export async function tryServeEdgeClientCompatibility(request, url, env, fetchIm
 
 /**
  * Streams an allowlisted Bearer-authenticated `/_hub/api/*` request straight to the
- * Hub without entering OpenNext or sending Cookies.
+ * Hub without entering the page handler or sending Cookies.
  */
 export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetch) {
   if (!url.pathname.startsWith(`${EDGE_HUB_PROXY_PREFIX}/api/`)) return null;
@@ -381,16 +318,7 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
   if (!responseHeaders.has("cache-control")) {
     responseHeaders.set("cache-control", "no-store");
   }
-  appendServerTiming(
-    responseHeaders,
-    formatHubServerTiming({
-      phase: "edge-hub",
-      totalMs: Date.now() - startedAt,
-      hubDurationMs: hop.hubDurationMs,
-      transport: hop.transport,
-      placement: hop.placement,
-    }),
-  );
+  appendHubHopServerTiming(responseHeaders, "edge-hub", startedAt, hop);
   return new Response(hop.response.body, {
     status: hop.response.status,
     statusText: hop.response.statusText,
@@ -398,7 +326,7 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
   });
 }
 
-function parseCookieHeader(header) {
+export function parseCookieHeader(header) {
   const cookies = new Map();
   for (const part of (header || "").split(";")) {
     const eq = part.indexOf("=");
@@ -415,7 +343,7 @@ function parseCookieHeader(header) {
   return cookies;
 }
 
-function decodeBase64UrlJson(segment) {
+export function decodeBase64UrlJson(segment) {
   if (typeof segment !== "string" || !segment) return null;
   const normalized = segment.replace(/-/gu, "+").replace(/_/gu, "/");
   const padding = (4 - (normalized.length % 4)) % 4;
@@ -429,10 +357,26 @@ function decodeBase64UrlJson(segment) {
   }
 }
 
-function decodeJwtClaims(token) {
+export function decodeJwtClaims(token) {
   const parts = typeof token === "string" ? token.split(".") : [];
   if (parts.length !== 3) return null;
   return decodeBase64UrlJson(parts[1]);
+}
+
+export function decodeNativeSessionProfileForSubject(rawProfile, expectedSub) {
+  if (!rawProfile || !expectedSub) return null;
+  const profile = decodeBase64UrlJson(rawProfile);
+  const user = profile?.user;
+  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
+  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
+  if (
+    !user || typeof user !== "object" || Array.isArray(user)
+    || typeof user.id !== "string" || user.id.trim() !== expectedSub
+    || !hubUrl || !relayUrl
+  ) {
+    return null;
+  }
+  return { user, hubUrl, relayUrl };
 }
 
 function normalizeAuthProvider(value) {
@@ -442,7 +386,7 @@ function normalizeAuthProvider(value) {
 /**
  * Answers `GET /api/xmatrix/native-session` directly at the Cloudflare Edge PoP
  * when the client holds an unexpired access JWT and matching HttpOnly profile cookie.
- * Returns `null` to fall through to OpenNext when refresh or verification is needed.
+ * Returns `null` to fall through to the page handler when refresh or verification is needed.
  */
 export function tryServeFastNativeSession(request, url, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (request.method !== "GET" || url.pathname !== "/api/xmatrix/native-session") return null;
@@ -471,17 +415,11 @@ export function tryServeFastNativeSession(request, url, nowSeconds = Math.floor(
     return null;
   }
 
-  const profile = decodeBase64UrlJson(rawProfile);
-  const user = profile?.user;
-  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
-  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
-  if (
-    !user || typeof user !== "object" || Array.isArray(user)
-    || typeof user.id !== "string" || user.id.trim() !== sub
-    || !hubUrl || !relayUrl
-  ) {
+  const verifiedProfile = decodeNativeSessionProfileForSubject(rawProfile, sub);
+  if (!verifiedProfile) {
     return null;
   }
+  const { user, hubUrl, relayUrl } = verifiedProfile;
 
   const authProvider = normalizeAuthProvider(cookies.get(NATIVE_PROVIDER_COOKIE));
   return new Response(JSON.stringify({

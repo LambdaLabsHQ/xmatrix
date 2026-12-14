@@ -1,22 +1,16 @@
 // Builds the Web's workspace app into files the extension ships and opens in
 // its side panel: apps/web/src/extension-app/main.tsx and everything it
-// imports, the Web's styles, and the public files they name. It is the same
-// source the Web builds, with the same React Compiler pass; what differs is
-// what stands in for Next (see the resolver below) and that the Web's proxy
-// routes are bundled to run in the page.
-import { randomUUID } from "node:crypto";
+// imports, the Web's styles, and the public files they name.
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { transformAsync } from "@babel/core";
 import tailwind from "@tailwindcss/postcss";
-import reactCompiler from "babel-plugin-react-compiler";
 import * as esbuild from "esbuild";
 import postcss from "postcss";
 
-import { reactCompilerCacheKey, resolveBuildAppCacheDir } from "./build-app-cache.mjs";
+import { compileReact } from "../../web/scripts/compile-react.mjs";
+import { resolveBuildAppCacheDir } from "./build-app-cache.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(root, "../..");
@@ -33,7 +27,8 @@ const TARGET = "chrome116";
 /** What a proxy route may import and still run in a page: the protocol, and the hop this build supplies. */
 const PAGE_SAFE_IMPORTS = [
   /^@xmatrix\/protocol(?:\/.*)?$/u,
-  /^@\/lib\/xmatrix-proxy$/u,
+  /^@\/extension-app\/hub-proxy$/u,
+  /^@\/lib\/xmatrix-proxy-routes$/u,
   /^@\/lib\/xmatrix$/u,
   /^@\/lib\/relay-v2\/message-attachment-upload-proxy$/u,
 ];
@@ -69,15 +64,6 @@ function routesModule(routes) {
   return lines.join("\n");
 }
 
-/** The modules that stand in for Next and for the Web's server hop. */
-const REPLACED = new Map([
-  ["next/navigation", path.join(appSource, "next-navigation.ts")],
-  ["next/link", path.join(appSource, "next-link.tsx")],
-  ["next/image", path.join(appSource, "next-image.tsx")],
-  ["next/dynamic", path.join(appSource, "next-dynamic.tsx")],
-  ["@/lib/xmatrix-proxy", path.join(appSource, "hub-proxy.ts")],
-]);
-
 const GOOGLE_DOC_FILE_SELECTION = path.join(webSource, "components", "dashboard", "google-doc-file-selection.tsx");
 const EXTENSION_GOOGLE_DOC_FILE_SELECTION = path.join(appSource, "google-doc-file-selection.tsx");
 const GOOGLE_DOC_PICKER = path.join(webSource, "lib", "google-doc-picker.ts");
@@ -101,62 +87,10 @@ function workerEntries() {
   return entries;
 }
 
-const require = createRequire(import.meta.url);
-const REACT_COMPILER_FINGERPRINT = [
-  `@babel/core@${require("@babel/core/package.json").version}`,
-  `babel-plugin-react-compiler@${require("babel-plugin-react-compiler/package.json").version}`,
-  "target=19",
-].join("|");
-
-/** The Web's React Compiler pass (next.config.ts `reactCompiler`), for a file that can hold a component or a hook. */
-async function compileReact(file, source) {
-  if (!/\buse[A-Z]|<[A-Za-z]|<>/u.test(source)) return source;
-  const cacheDirectory = resolveBuildAppCacheDir({ extensionRoot: root });
-  const key = reactCompilerCacheKey({
-    repoRoot: repo,
-    file,
-    source,
-    compilerFingerprint: REACT_COMPILER_FINGERPRINT,
-  });
-  const cached = path.join(cacheDirectory, `${key}.tsx`);
-  try {
-    const code = fs.readFileSync(cached, "utf8");
-    try {
-      const now = new Date();
-      fs.utimesSync(cached, now, now);
-    } catch {
-      // Best-effort LRU touch; a read-only cache mount still serves hits.
-    }
-    return code;
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  const result = await transformAsync(source, {
-    filename: file,
-    babelrc: false,
-    configFile: false,
-    compact: false,
-    plugins: [[reactCompiler, { target: "19" }]],
-    parserOpts: { plugins: ["typescript", "jsx"] },
-  });
-  const code = result?.code ?? source;
-  // Builds can run side by side: write a private file and rename it into
-  // place, so a reader sees a whole entry or none, never a half-written one.
-  fs.mkdirSync(cacheDirectory, { recursive: true });
-  const partial = `${cached}.${process.pid}.${randomUUID()}.partial`;
-  fs.writeFileSync(partial, code);
-  fs.renameSync(partial, cached);
-  return code;
-}
-
 function appPlugin(routes, release) {
   return {
     name: "xmatrix-extension-app",
     setup(build) {
-      // esbuild's filters are Go regular expressions: no `u` flag.
-      build.onResolve({ filter: /^(?:next\/(?:navigation|link|image|dynamic)|@\/lib\/xmatrix-proxy)$/ }, (args) => ({
-        path: REPLACED.get(args.path),
-      }));
       // Chrome Manifest V3 forbids remotely hosted scripts (Blue Argon). Replace Google Picker's
       // component with a Web-tab link and fail the build if anything pulls in google-doc-picker.ts.
       build.onResolve({ filter: /(?:^|\/)google-doc-file-selection(?:\.tsx)?$/ }, (args) => {
@@ -177,10 +111,6 @@ function appPlugin(routes, release) {
         }
         return undefined;
       });
-      // Anything else of Next would bring its router and server runtime into the page.
-      build.onResolve({ filter: /^next(?:\/|$)/ }, (args) => ({
-        errors: [{ text: `The extension's app cannot bundle ${args.path}: give it a module in apps/web/src/extension-app.` }],
-      }));
       build.onResolve({ filter: new RegExp(`^${ROUTES_MODULE}$`) }, () => ({ path: ROUTES_MODULE, namespace: "routes" }));
       build.onLoad({ filter: /.*/, namespace: "routes" }, () => ({ contents: routesModule(routes), resolveDir: appSource, loader: "ts" }));
       // The app names itself to the Hub by the repository's version; a build made for a release is that release.
@@ -190,7 +120,7 @@ function appPlugin(routes, release) {
       build.onLoad({ filter: /\.tsx?$/ }, async (args) => {
         if (!args.path.startsWith(webSource + path.sep)) return undefined;
         const source = fs.readFileSync(args.path, "utf8").replace(WORKER_URL, 'new URL("./$2.js", import.meta.url)');
-        return { contents: await compileReact(args.path, source), loader: args.path.endsWith(".tsx") ? "tsx" : "ts" };
+        return { contents: await compileReact(args.path, source, resolveBuildAppCacheDir({ extensionRoot: root })), loader: args.path.endsWith(".tsx") ? "tsx" : "ts" };
       });
     },
   };

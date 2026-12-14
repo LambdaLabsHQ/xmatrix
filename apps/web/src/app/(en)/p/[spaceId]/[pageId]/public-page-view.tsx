@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/web/link";
 import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
@@ -86,7 +86,6 @@ function ago(iso: string, locale: string): string {
 const publicPageComponents: Components = {
   img: ({ src, alt, title }) => typeof src === "string" && pageMediaFile(src.slice(src.lastIndexOf("/") + 1))?.video
     ? <video src={src} title={alt} controls preload="metadata" playsInline className="max-w-full rounded-md" />
-    // eslint-disable-next-line @next/next/no-img-element -- markdown images are arbitrary, not next/image assets.
     : <img src={src} alt={alt ?? ""} title={title} />,
   a: ({ href, children, ...props }) => <a href={href} {...withoutNode(props)}>{children}</a>,
   pre: ({ children, ...props }) => <MermaidMarkdownPre {...withoutNode(props)}>{children}</MermaidMarkdownPre>,
@@ -127,7 +126,7 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page", jsonLd, publicEtag, canonicalSegment, openInAppHref }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page", jsonLd, openInAppHref }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
@@ -135,10 +134,6 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
   kind?: PublicShareKind;
   /** Pre-escaped `schema.org/Article` JSON-LD for public pages. */
   jsonLd?: string;
-  /** Authoritative Hub ETag read and stripped by `worker.mjs` for strict-consistency edge caching. */
-  publicEtag?: string;
-  /** Canonical share URL segment paired with `publicEtag`. */
-  canonicalSegment?: string;
   /** App workspace URL for Space members viewing a public page on a split site origin. */
   openInAppHref?: string;
 }) {
@@ -159,8 +154,6 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
   const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
-      {!signedIn && publicEtag && <meta name="xmatrix-public-etag" content={publicEtag} />}
-      {!signedIn && publicEtag && canonicalSegment && <meta name="xmatrix-public-segment" content={canonicalSegment} />}
       {!signedIn && jsonLd && (
         <script
           type="application/ld+json"

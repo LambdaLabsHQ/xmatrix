@@ -11,17 +11,21 @@ const loadTs = (filePath, mocks) => loadTypeScriptModule(filePath, {
   fallbackRequire: null,
 });
 
+const { standaloneApiPaths } = require("../../../../worker/api-router.mjs");
 const handlersMod = loadTs(path.resolve(__dirname, "../../../lib/xmatrix-proxy-handlers.ts"), {});
+
+const registry = loadTs(path.join(__dirname, "../../../lib/xmatrix-proxy-routes.ts"), {
+  "@xmatrix/protocol": protocol,
+  "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
+  "./xmatrix-proxy-handlers.ts": handlersMod,
+});
 
 function loadRoute(proxy) {
   const handlers = handlersMod.createHubRouteHandlers(proxy);
   return loadTs(path.join(__dirname, "[...path]", "route.ts"), {
-    "@xmatrix/protocol": protocol,
-    "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
-    "@/lib/xmatrix-proxy": {
+    "@/lib/xmatrix-proxy-routes": registry,
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: proxy,
-      pickSearchParams: handlersMod.pickSearchParams,
-      withSearchParams: handlersMod.withSearchParams,
       ...handlers,
     },
   });
@@ -190,7 +194,7 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
   const calls = [];
   const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
     "@xmatrix/protocol": protocol,
-    "@/lib/xmatrix-proxy": {
+    "@/extension-app/hub-proxy": {
       proxyXMatrixRequest: (input) => {
         calls.push(input);
         return new Response("{}", { status: 200 });
@@ -236,4 +240,170 @@ test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE"
   }));
   assert.equal(badType.status, 415);
   assert.equal(calls.length, 2);
+});
+
+// Classify against the actual independent Next registry, not a second
+// positive list that can miss the same new route as the Worker.
+const { hubTransport, webProxyHubPath, HUB_TRANSPORT_ROUTES, directHubMethods } = require("@xmatrix/protocol/hub-transport");
+function example(pattern) {
+  return pattern.replace(/:(\w+)/gu, (_, key) => {
+    if (key === "kind") return "page";
+    if (["revision", "number", "positive"].includes(key)) return "2";
+    return key;
+  }).replace(/\/\*$/u, "");
+}
+
+test("every registered Web read has a transport or a reviewed Web dependency", async () => {
+  let forwarded;
+  const route = loadRoute((input) => { forwarded = input.route; return Response.json({}); });
+  for (const [pattern, methods, , webOnly] of registry.ROUTES) {
+    for (const method of Object.keys(methods)) {
+      if (method !== "GET" && method !== "HEAD" && !pattern.endsWith("/query")) continue;
+      const web = `/api/xmatrix/${example(pattern)}`;
+      const mapped = webProxyHubPath(web);
+      const policy = hubTransport(method, mapped);
+      if (webOnly?.[method]) {
+        assert.equal(policy, undefined, `${method} ${pattern} must retain its Web handler`);
+        continue;
+      }
+      assert.ok(policy, `Classify ${method} ${pattern} for bearer transport or document its Web dependency`);
+      forwarded = undefined;
+      await call(route, method, web + "?source=folder&channelId=c");
+      assert.equal(forwarded?.split("?")[0], mapped, `Hub target mismatch for ${method} ${pattern}`);
+    }
+  }
+});
+
+test("both store catalogs and their submissions have working, distinct fallback handlers", async () => {
+  const calls = [];
+  const route = loadRoute(input => {
+    calls.push([input.method, input.route]);
+    return Response.json({});
+  });
+  for (const store of ["apple", "google-play"]) {
+    const path = "/spaces/store-test/billing/" + store;
+    for (const [method, suffix] of [["GET", ""], ["POST", "/prepare"], ["POST", "/reconcile"]]) {
+      const result = await call(route, method, "/api/xmatrix" + path + suffix);
+      assert.equal(result.status, 200);
+      assert.deepEqual(calls.pop(), [method, "/api" + path + suffix]);
+    }
+  }
+});
+
+test("every transport has one matching rule and a working Web fallback, including nested paths", async () => {
+  const failures = [];
+  let forwarded;
+  const route = loadRoute((input) => { forwarded = input.route; return Response.json({}); });
+  for (const [method, , template] of HUB_TRANSPORT_ROUTES) {
+    const hub = `/api/${example(template)}`;
+    assert.equal(directHubMethods(hub).filter((m) => m === method).length, 1, `${method} ${hub}`);
+    // Standalone handlers outside the catch-all have their own registration checks below.
+    if (hub === "/api/secret-requests/status" || method === "PUT" && hub.startsWith("/api/relay-v2/private-r2/uploads/")) continue;
+    const web = hub === "/api/auth/me" ? "/api/xmatrix/me" : hub.replace("/api/", "/api/xmatrix/");
+    forwarded = undefined;
+    await call(route, method, web + "?source=folder&channelId=c");
+    if (forwarded?.split("?")[0] !== hub) failures.push([method, web, forwarded]);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("the public Web route builders cannot name unregistered proxy paths", async () => {
+  const route = loadRoute(() => Response.json({}));
+  const missing = [];
+  for (const [name, build] of Object.entries(protocol.WEB_PROXY_ROUTES)) {
+    const url = typeof build === "function" ? build(...Array.from({ length: build.length }, (_, i) => `arg${i}`)) : build;
+    if (["me_avatar", "native_auth", "native_session", "secret_request_status", "secret_request_fulfill"].includes(name)) continue;
+    // A registered non-GET endpoint answers 405. Only an unmatched path answers 404.
+    if ((await call(route, "GET", url)).status === 404) missing.push([name, url]);
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("block placements and reply recovery reach their real Hub handlers through the fallback too", async () => {
+  const calls = [];
+  const route = loadRoute((input) => { calls.push([input.method, input.route, input.body]); return Response.json({}); });
+  const blocks = protocol.WEB_PROXY_ROUTES.container_blocks("s", "c");
+  const recovery = protocol.WEB_PROXY_ROUTES.channel_reply_recovery("c", "b");
+  await call(route, "GET", blocks);
+  await call(route, "PATCH", blocks + "/a", { body: "{}" });
+  await call(route, "DELETE", blocks + "/a");
+  await call(route, "POST", recovery, { body: "{}" });
+  await call(route, "GET", recovery + "?requestId=r&messageId=m&drop=1");
+  assert.deepEqual(calls, [
+    ["GET", "/api/spaces/s/containers/c/blocks", undefined],
+    ["PATCH", "/api/spaces/s/containers/c/blocks/a", "{}"],
+    ["DELETE", "/api/spaces/s/containers/c/blocks/a", undefined],
+    ["POST", "/api/channels/c/executions/b/recover-reply", "{}"],
+    ["GET", "/api/channels/c/executions/b/recover-reply?requestId=r&messageId=m", undefined],
+  ]);
+});
+
+// Independent Next handlers used to be invisible to both transport lists.
+// Require an explicit disposition for a new handler outside the catch-all.
+test("standalone API handlers have a transport or a Web-owned responsibility", () => {
+  const { readdirSync } = require("node:fs");
+  const handlers = readdirSync(path.join(__dirname, ".."), { recursive: true })
+    .map((file) => file.split(path.sep).join("/"))
+    .filter((file) => file.endsWith("/route.ts")).map((file) => file.slice(0, -"/route.ts".length));
+  handlers.push(...standaloneApiPaths.map(path => path.slice("/api/".length)));
+  const webOwned = {
+    distribution: ["web-build", "cli/install", "releases/latest"],
+    session: ["xmatrix/native-session", "xmatrix/native-auth/[...path]", "client-compatibility", "xmatrix/client-compatibility"],
+    avatar: ["xmatrix/avatar", "xmatrix/me/avatar"],
+    integration: ["apps/github/setup", "client-defects"],
+    submission: ["secret-requests/fulfill"],
+    upload: ["xmatrix/relay-v2/private-r2/uploads/[intentId]"],
+  };
+  for (const handler of handlers) {
+    if (handler === "xmatrix/[...path]" || /^(android|cli|desktop)\/releases\//u.test(handler)) continue;
+    if (Object.values(webOwned).flat().includes(handler)) continue;
+    const hubPath = webProxyHubPath(`/api/${handler}`.replace(/\[\w+\]/gu, "1"));
+    assert.ok(hubPath && directHubMethods(hubPath).length, `Classify standalone /api/${handler}`);
+  }
+});
+
+// Literal client paths used to bypass the protocol builders altogether. Check
+// their static segments against registered routes, treating each interpolation
+// as unknown. A base for a URL constructed in stages may be a route prefix.
+test("literal browser API paths point into the Web registry", () => {
+  const fs = require("node:fs");
+  const ts = require("typescript");
+  const src = path.resolve(__dirname, "../../..");
+  const patterns = registry.ROUTES.map(([pattern]) => `/api/xmatrix/${pattern}`.split("/"));
+  patterns.push(...standaloneApiPaths.map(path => path.split("/")));
+  const apiDir = path.join(src, "app/api");
+  for (const file of fs.readdirSync(apiDir, { recursive: true })) {
+    const relative = file.split(path.sep).join("/");
+    if (relative.endsWith("/route.ts") && relative !== "xmatrix/[...path]/route.ts") {
+      patterns.push(("/api/" + relative.slice(0, -"/route.ts".length)).split("/"));
+    }
+  }
+  const missing = [];
+  for (const file of fs.readdirSync(src, { recursive: true })) {
+    if (!/\.tsx?$/u.test(file) || file.startsWith(path.join("app", "api") + path.sep)) continue;
+    const source = fs.readFileSync(path.join(src, file), "utf8");
+    const isApi = (text) => text.includes("/api/xmatrix/") || text.includes("/api/secret-requests/");
+    if (!isApi(source)) continue;
+    const visit = (node) => {
+      const text = ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node)
+        ? node.head.text + node.templateSpans.map((span) => `*${span.literal.text}`).join("") : "";
+      if (text.startsWith("/api/") && isApi(text)) {
+        const parts = text.split("?", 1)[0].replace(/\/$/u, "").split("/");
+        const registered = patterns.some((pattern) => {
+          for (const [i, part] of parts.entries()) {
+            const expected = pattern[i];
+            if (expected === undefined) return false;
+            if (expected === "*" || expected.startsWith("[...")) return true;
+            if (expected.startsWith(":") || expected.startsWith("[") || part.includes("*")) continue;
+            if (expected !== part) return false;
+          }
+          return true;
+        });
+        if (!registered) missing.push([file, text]);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest));
+  }
+  assert.deepEqual(missing, []);
 });

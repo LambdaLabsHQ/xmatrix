@@ -1,7 +1,7 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import Image from "next/image";
+import dynamic from "@/web/dynamic";
+import Image from "@/web/image";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNear } from "@/components/landing/use-media";
 import { SegmentedTabs, type SegmentedTabItem } from "@/components/ui/segmented-tabs";

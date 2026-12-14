@@ -1,3 +1,4 @@
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 
 export interface PlacedMemoryBlock {
@@ -30,11 +31,6 @@ export interface EditPlacedBlockResponse {
   readonly updatedAt: string;
 }
 
-function containerBlocksUrl(spaceId: string, containerId: string, blockId?: string): string {
-  const base = `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks`;
-  return blockId ? `${base}/${encodeURIComponent(blockId)}` : base;
-}
-
 function isDisabledPlacementError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const candidate = error as { status?: number; code?: string; message?: string };
@@ -57,7 +53,7 @@ export const blockPlacementsApi = {
   ): Promise<ListContainerBlocksResponse> {
     try {
       const result = await xmatrixApiRequest<{ containerId: string; blocks?: PlacedMemoryBlock[] }>({
-        url: containerBlocksUrl(spaceId, containerId),
+        url: WEB_PROXY_ROUTES.container_blocks(spaceId, containerId),
         token,
         signal,
       });
@@ -82,7 +78,7 @@ export const blockPlacementsApi = {
     input: { readonly body: string; readonly expectedVersion?: number; readonly notifyAgents?: boolean },
   ): Promise<EditPlacedBlockResponse> {
     return xmatrixApiRequest<EditPlacedBlockResponse>({
-      url: containerBlocksUrl(spaceId, containerId, blockId),
+      url: WEB_PROXY_ROUTES.container_block(spaceId, containerId, blockId),
       token,
       method: "PATCH",
       body: input,
@@ -96,7 +92,7 @@ export const blockPlacementsApi = {
     token: string,
   ): Promise<{ removed?: boolean }> {
     return xmatrixApiRequest<{ removed?: boolean }>({
-      url: containerBlocksUrl(spaceId, containerId, blockId),
+      url: WEB_PROXY_ROUTES.container_block(spaceId, containerId, blockId),
       token,
       method: "DELETE",
     });

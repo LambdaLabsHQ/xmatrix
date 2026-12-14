@@ -121,8 +121,8 @@ type LiveBlockCaretTarget,type LiveBlockCrdtSessionConfig
 import {
 captureTableScrollOffsets,
 restoreTableScrollOffsets,
-toggleMarkdownTaskCheckbox,
 } from "./live-block-node-views";
+import { readTaskEdit, rememberTaskPress, type TaskCheckboxEdit } from "./task-checkbox-edit";
 import {
 parseGoalCommandStatement
 } from "./repl-command-blocks";
@@ -226,14 +226,13 @@ type ReductionAnchorReference
 } from "./reduction-request";
 import { parsePresentedRoutingDecision,RoutingDecisionBoard } from "./routing-decision-board";
 import {
+DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
 MESSAGE_AUTHOR_NAME_CLASS_NAME,
 MESSAGE_COLUMN_CLASS_NAME,
 MESSAGE_HEAD_CLASS_NAME,
 MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
 MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,MESSAGE_META_CLASS_NAME,
-MESSAGE_ROW_CLASS_NAME,
-MESSAGE_ROW_CONTINUATION_CLASS_NAME,
-MESSAGE_ROW_HEADED_CLASS_NAME
+MESSAGE_ROW_CLASS_NAME
 } from "./row-frames";
 import {
 SecretAccessRequestCardView,
@@ -1195,17 +1194,13 @@ export const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
-    if (!message.messageId) return;
+  const resolveEditSeed = () => {
     // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
     // refuses active streams unconditionally and preserves persisted DO overlays
     // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
-    const authoritativeSeedRaw =
-      persistedStreamOverlayBody
-      ?? (remoteEditDraft ? remoteEditDraft.draft.body : undefined)
-      ?? optimisticCrdtBody
-      ?? message.body;
-    const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
+    const editSeedBody = persistedStreamOverlayBody === undefined && remoteEditDraft
+      ? normalizeMessageBodyForDisplay(remoteEditDraft.draft.body, message.senderKind)
+      : committedDisplayBody;
     const seedPlan = channelEditSeedPlan({
       isWritingNew: writing,
       isStreamActive: blockStreamProjection.streaming,
@@ -1214,16 +1209,23 @@ export const MessageRow = memo(function MessageRow({
       hasRemoteDraft: Boolean(remoteEditDraft),
       seedDiffersFromHistory: editSeedBody !== message.body,
     });
-    if (seedPlan === "block_entry_streaming") return;
-    if (seedPlan === "seed_from_persisted_overlay") {
-      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, editSeedBody);
-      return;
+    if (seedPlan === "block_entry_streaming") return null;
+    return {
+      seedPlan,
+      body: editSeedBody,
+      baseBody: seedPlan === "seed_from_remote_draft" ? message.body : editSeedBody,
+    };
+  };
+
+  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
+    if (!message.messageId) return;
+    const seed = resolveEditSeed();
+    if (!seed) return;
+    if (seed.seedPlan === "seed_from_committed") {
+      onRequestLiveEdit?.(message.messageId, caret);
+    } else {
+      onRequestLiveEdit?.(message.messageId, caret, seed.body, seed.baseBody);
     }
-    if (seedPlan === "seed_from_remote_draft") {
-      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, message.body);
-      return;
-    }
-    onRequestLiveEdit?.(message.messageId, caret);
   };
 
   const requestEdit = () => {
@@ -1702,7 +1704,16 @@ export const MessageRow = memo(function MessageRow({
 
   const flowEditIntentKey = message.messageId ? `flow:${message.messageId}` : "";
 
+  const ownsTaskBox = (box: Element) => {
+    const root = readCommentBodyRef.current;
+    return root && box.closest(`[${MESSAGE_BODY_ATTRIBUTE}]`) === root
+      && !root.contains(box.closest("[data-memory-embed], [data-inline-comment-slot]"));
+  };
+
   const handleProsePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.matches("[data-task-checkbox]") && ownsTaskBox(event.target)) {
+      rememberTaskPress(event.target, committedDisplayBody);
+    }
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     if (
       isInlineEditBypassTarget(event.target)
@@ -1719,22 +1730,42 @@ export const MessageRow = memo(function MessageRow({
     }, event.currentTarget.ownerDocument);
   };
 
+  // Keep one optimistic commit and rollback path for both inline commands
+  // and editor saves. The action reports failures in the Channel itself.
+  const submitHttpEdit = (body: string, options: Parameters<typeof onEdit>[2]) => {
+    const channelId = channel?.id ?? message.channelId;
+    const blockId = message.messageId;
+    const token = body.trim() && channelId && blockId
+      ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+      : undefined;
+    if (token && channelId && blockId) {
+      blockStreamStore?.recordLocalCommit({ channelId, blockId, body, token });
+    }
+    return onEdit(message, body, options)?.catch((error) => {
+      if (token && blockId) blockStreamStore?.clearLocalCommit(blockId, token);
+      throw error;
+    });
+  };
+
+  // Cached React chunks and the resting serializer both return an edit against
+  // the exact source they drew. Validate it again at the Channel write boundary.
+  const commitTaskEdit = (edit: TaskCheckboxEdit) => {
+    if (!canCoEditBlock || !message.messageId) return;
+    const seed = resolveEditSeed();
+    if (!seed || seed.seedPlan === "seed_from_remote_draft" || seed.baseBody !== edit.baseBody) return;
+    if (blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
+    void submitHttpEdit(edit.body, { notifyAgents: true, baseBody: edit.baseBody })?.catch(() => undefined);
+  };
+
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
-      const container = event.currentTarget.querySelector(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? event.currentTarget;
-      const boxes = Array.from(container.querySelectorAll("[data-task-checkbox]"));
-      const checkboxIndex = boxes.indexOf(taskBox);
-      if (checkboxIndex >= 0) {
-        const nextBody = toggleMarkdownTaskCheckbox(message.body, checkboxIndex);
-        if (nextBody && nextBody !== message.body) {
-          event.preventDefault();
-          event.stopPropagation();
-          void onEdit(message, nextBody, { notifyAgents: true, baseBody: message.body });
-          return;
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (!ownsTaskBox(taskBox)) return;
+      const edit = readTaskEdit(taskBox, committedDisplayBody, richMessageBody);
+      if (edit) commitTaskEdit(edit);
       return;
     }
     if (
@@ -2232,7 +2263,7 @@ export const MessageRow = memo(function MessageRow({
         compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
-          : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
+          : DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
         isJumpHighlighted && hasCardBody && MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
         !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
@@ -2283,7 +2314,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody)}
+              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2334,6 +2365,7 @@ export const MessageRow = memo(function MessageRow({
               blockFoldStore={blockFoldStore}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
+              onTaskEdit={commitTaskEdit}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
@@ -2359,34 +2391,13 @@ export const MessageRow = memo(function MessageRow({
                     || hasRecoveryOpIds
                   )
                 ) {
-                  const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
-                    ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
-                    : undefined;
-                  if (commitToken && targetChannelId && message.messageId) {
-                    blockStreamStore?.recordLocalCommit({
-                      channelId: targetChannelId,
-                      blockId: message.messageId,
-                      body: effectiveBody,
-                      token: commitToken,
-                    });
-                  }
-                  const editResult = onEdit(message, effectiveBody, {
+                  pending = submitHttpEdit(effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
-                  if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {
-                    pending = (editResult as Promise<LiveBlockOpeningReceipt | void>).catch((err) => {
-                      if (commitToken && message.messageId) {
-                        blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
-                      }
-                      throw err;
-                    });
-                  } else {
-                    pending = editResult;
-                  }
                 }
                 if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);

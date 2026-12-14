@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,8 +49,22 @@ export function verifyAndroidReleaseChecksums(directory) {
   return [...seen];
 }
 
-function stageAndroidReleaseAssets() {
-  const stageDir = path.resolve(process.env.ANDROID_RELEASE_STAGE_DIR || path.join(rootDir, "android-release-assets"));
+// Android packaging can drop whole directories even when the generated
+// manifest and the files on disk agree. Inspect both final ZIP layouts.
+export function verifyAndroidWebEntries(entries, manifest, bundle) {
+  const prefix = bundle ? "base/assets/xmatrix-web/" : "assets/xmatrix-web/";
+  const names = new Set(entries);
+  const required = [
+    "xmatrix-android-web-manifest.json", "index.html", "docs.html", "download.html",
+    "app.html", "login.html", "console.html", ...manifest.immutableStaticAssets,
+  ];
+  const missing = required.filter(name => !names.has(prefix + name));
+  if (missing.length) {
+    throw new Error(`${bundle ? "AAB" : "APK"} missing Web assets (${missing.length}) including ${prefix}${missing[0]}`);
+  }
+}
+
+export function verifiedAndroidReleaseFiles() {
   const outputsDir = path.join(androidDir, "app", "build", "outputs");
   const apk = newest(
     walk(outputsDir, (filePath) => {
@@ -72,6 +87,19 @@ function stageAndroidReleaseAssets() {
     throw new Error("Release AAB not found under apps/android/app/build/outputs/bundle/release.");
   }
 
+  const root = path.join(androidDir, "app/src/main/assets/xmatrix-web");
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "xmatrix-android-web-manifest.json"), "utf8"));
+  if (manifest.version !== androidVersion) throw new Error("Packaged Web version does not match Android");
+  for (const archive of [apk, aab]) {
+    const entries = execFileSync("jar", ["tf", archive], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    verifyAndroidWebEntries(entries.split(/\r?\n/u), manifest, archive === aab);
+  }
+  return { apk, aab };
+}
+
+function stageAndroidReleaseAssets() {
+  const stageDir = path.resolve(process.env.ANDROID_RELEASE_STAGE_DIR || path.join(rootDir, "android-release-assets"));
+  const { apk, aab } = verifiedAndroidReleaseFiles();
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
 

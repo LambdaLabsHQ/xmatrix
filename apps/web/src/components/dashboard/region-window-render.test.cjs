@@ -14,7 +14,7 @@ const {
 } = require("./live-block-dom-helpers.ts");
 const { expandPageEditsScope } = require("./timeline-view-model.ts");
 
-test("timelineTopSpacerAnchorStep preserves 0px anchor drift across under-filled, hasOlder:true->false, overflow, and full-scroll prepends", () => {
+test("timelineTopSpacerAnchorStep releases unused space on the last page and compensates only actual overflow", () => {
   // Initial under-filled screen (300px in 800px viewport) with older history reserves 500px above tail.
   const initial = timelineTopSpacerAnchorStep({
     viewportHeightPx: 800,
@@ -31,24 +31,22 @@ test("timelineTopSpacerAnchorStep preserves 0px anchor drift across under-filled
   assert.equal(initial.scrollTopAfterPx, 0);
   assert.equal(initial.spacerRetained, true);
 
-  // Counterexample (`hasOlder: true -> false`): last page adds 420px (total 720px < 800px).
-  // Remaining 80px spacer MUST be retained so already-read text stays at exact 600px (0px drift).
-  const lastPageStillUnder = timelineTopSpacerAnchorStep({
-    viewportHeightPx: 800,
-    contentHeightBeforePx: 300,
-    topSpacerBeforePx: 500,
-    scrollTopBeforePx: 0,
-    anchorDocTopBeforePx: 100,
-    prependedHeightPx: 420,
-    hasOlderAfter: false,
-    alreadyRevealed: true,
-    userDrivingScroll: false,
-  });
-  assert.equal(lastPageStillUnder.topSpacerAfterPx, 80);
-  assert.equal(lastPageStillUnder.scrollTopAfterPx, 0);
-  assert.equal(lastPageStillUnder.anchorViewportYBeforePx, 600);
-  assert.equal(lastPageStillUnder.anchorViewportYAfterPx, 600);
-  assert.equal(lastPageStillUnder.spacerRetained, true);
+  // A final page can also be empty (e.g. a cached tail was already complete).
+  for (const prependedHeightPx of [0, 420, 500, 700]) {
+    const lastPage = timelineTopSpacerAnchorStep({
+      viewportHeightPx: 800,
+      contentHeightBeforePx: 300,
+      topSpacerBeforePx: initial.topSpacerAfterPx,
+      scrollTopBeforePx: 0,
+      anchorDocTopBeforePx: 100,
+      prependedHeightPx,
+      hasOlderAfter: false,
+      alreadyRevealed: true,
+      userDrivingScroll: false,
+    });
+    assert.equal(lastPage.topSpacerAfterPx, 0);
+    assert.equal(lastPage.scrollTopAfterPx, prependedHeightPx === 700 ? 200 : 0);
+  }
 
   // Cross-threshold prepend (700px added to 300px with 500px spacer): spacer -> 0, scrollTop -> 200px, 0px drift.
   const crossThreshold = timelineTopSpacerAnchorStep({

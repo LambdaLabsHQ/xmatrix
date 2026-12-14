@@ -123,6 +123,17 @@ export async function secretAdmission(secrets: PostgresSpaceSecretRepository, ru
   }
 }
 
+/** The grant has committed. Clearing the card's wait and notifying devices are best effort. */
+async function finishSecretCard(c: Context<{ Bindings: Env }>, channelId: string, messageId: string, userId: string) {
+  const answered = markCardAnswered(c.env, channelId, messageId, userId);
+  try {
+    c.executionCtx.waitUntil(answered);
+  } catch {
+    // Outside Workers there may be no execution context to keep this work alive.
+    await answered;
+  }
+}
+
 export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
   const spaceSecrets = "/api/spaces/:spaceId/secrets";
   app.get(spaceSecrets, route("human", (c, user) =>
@@ -228,7 +239,7 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     if (access) {
       const changed = await spaceSecretRepository(c.env).makeAutomatic({ userId: user.id, ...access });
       if (typeof input.messageId === "string" && input.messageId.startsWith("secret-access-request:")) {
-        await markCardAnswered(c.env, access.channelId, input.messageId, user.id);
+        await finishSecretCard(c, access.channelId, input.messageId, user.id);
       }
       return changed;
     }
@@ -238,7 +249,7 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
       secretRef: card.secretRef, ...change({ ...input, envName: input.envName ?? card.envName }) });
     // The card names its own message; an approval from elsewhere leaves the wait to Done.
     if (typeof input.messageId === "string" && input.messageId.startsWith("secret-request:")) {
-      await markCardAnswered(c.env, card.channelId, input.messageId, user.id);
+      await finishSecretCard(c, card.channelId, input.messageId, user.id);
     }
     return approved;
   }));

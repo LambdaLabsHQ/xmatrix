@@ -1,34 +1,20 @@
-import { FlatCompat } from "@eslint/eslintrc";
-import js from "@eslint/js";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import typescript from "typescript-eslint";
+import react from "eslint-plugin-react";
+import hooks from "eslint-plugin-react-hooks";
 import noPageIdDisplay from "./eslint-rules/no-page-id-display.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-const compat = new FlatCompat({
-  baseDirectory: __dirname,
-  recommendedConfig: js.configs.recommended,
-});
-
 const config = [
-  {
-    ignores: [
-      ".next/**",
-      ".open-next/**",
-      "next-env.d.ts",
-      "node_modules/**",
-      "out/**",
-      // Tests write gitignored OPFS fixtures under src/; Next lint must not
-      // treat those leftovers as app source when e2e:build races unit tests.
-      "src/lib/relay-v2/.xmatrix-*/**",
-    ],
-  },
-  ...compat.extends("next/core-web-vitals", "next/typescript"),
+  { ignores: ["dist/**", ".astro/**", ".cache/**", "src/lib/relay-v2/.xmatrix-*/**"] },
+  ...typescript.configs.recommended,
   {
     files: ["src/**/*.{ts,tsx}"],
-    plugins: { xmatrix: { rules: { "no-page-id-display": noPageIdDisplay } } },
+    settings: { react: { version: "detect" } },
+    plugins: { react, "react-hooks": hooks, xmatrix: { rules: { "no-page-id-display": noPageIdDisplay } } },
     rules: {
+      ...react.configs.recommended.rules,
+      ...react.configs["jsx-runtime"].rules,
+      "react/prop-types": "off",
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
       "xmatrix/no-page-id-display": "error",
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "warn",
@@ -51,11 +37,9 @@ const config = [
     ignores: [
       // The transport itself.
       "src/lib/query/api-client.ts",
-      // Server code: Next route handlers and the Worker's Hub proxy hop.
+      // Server code: Worker route handlers and the Worker's Hub proxy hop.
       "src/app/api/**",
-      "src/lib/xmatrix-proxy.ts",
-      "src/lib/native-session.ts",
-      "src/lib/pages/public-page.ts",
+      "src/lib/pages/public-page-load.ts",
       "src/lib/github-release.ts",
       "src/lib/relay-v2/message-attachment-upload-proxy.ts",
       // The app packaged in the Chrome extension: its page answers `/api` and sends on to the Hub, in the Worker's place.
@@ -84,7 +68,7 @@ const config = [
     // gateway's HTML, a code like "membership version conflict" — never reaches
     // the screen, and a failed response is read with errorFromResponse so its
     // status, code and retry policy survive.
-    files: ["src/components/**/*.{ts,tsx}", "src/app/**/*.{ts,tsx}"],
+    files: ["src/components/**/*.{ts,tsx}", "src/app/**/*.{ts,tsx}", "src/web/**/*.{ts,tsx}"],
     ignores: ["src/app/api/**"],
     rules: {
       "no-restricted-syntax": [

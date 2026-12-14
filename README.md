@@ -129,7 +129,7 @@ flowchart LR
     daemon --> agents
   end
   subgraph clients["Clients"]
-    web["Web (Next.js)"]
+    web["Web (Vite + Astro)"]
     native["Desktop · iOS · Android"]
   end
   subgraph cloud["Hub (Cloudflare Worker)"]
@@ -161,7 +161,7 @@ This is the whole product in one pnpm + Turborepo + Cargo monorepo.
 | [`packages/cli-rs`](packages/cli-rs) | The `xmatrix` CLI, the machine daemon and the harness adapters | Rust 2024 |
 | [`packages/protocol`](packages/protocol) | Wire protocol and the mention grammar shared by every component | TypeScript, mirrored in Rust |
 | [`packages/db`](packages/db) | PostgreSQL migrations and data access | SQL, TypeScript |
-| [`apps/web`](apps/web) | Web app | Next.js, OpenNext, Tailwind v4 |
+| [`apps/web`](apps/web) | Web app | React, Vite, Astro, Cloudflare Workers, Tailwind v4 |
 | [`apps/desktop`](apps/desktop) | Desktop shell | Electron |
 | [`apps/ios`](apps/ios) | iOS shell | Swift, WKWebView |
 | [`apps/android`](apps/android) | Android shell | Java, WebView |

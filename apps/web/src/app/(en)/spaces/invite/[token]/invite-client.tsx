@@ -3,8 +3,8 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import Link from "@/web/link";
+import { useRouter } from "@/web/navigation";
 import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
 import { ArrowRight, Loader2, Terminal, Users } from "lucide-react";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";

@@ -24,7 +24,7 @@ import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import { loadPageLiveAgents } from "./channel-agent-presence.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
-import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "./placement.js";
+import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import {
   PostgresPublicShareRouteDirectory,
   buildPublicPageEtag,
@@ -535,14 +535,19 @@ async function activeSpaceContext(database: AuthorityDatabase,
   ErrorType: new (code: string, status: number) => Error) {
   const { requestId, operation, spaceId } = input;
   const placement = await new PostgresSpacePlacementDirectory(database).find({ requestId, operation }, spaceId);
+  return { requestId, operation, placement: activeSpaceFence(placement, ErrorType) };
+}
+
+/** A directory lookup may already include placement. The shard still checks this fence. */
+export function activeSpaceFence(placement: SpacePlacement | null,
+  ErrorType: new (code: string, status: number) => Error) {
   if (!placement) throw new ErrorType("space_not_found", 404);
   if (placement.state !== "active" || placement.targetShardId !== null) {
     // A Space that is moving shards is back in moments: say so, whichever
     // domain asked, so every client retries it like the other controls do.
     throw new ControlError("space_placement_unavailable", 503, "Space placement is unavailable", true);
   }
-  return { requestId, operation,
-    placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } };
+  return { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
 }
 
 /** Runs a transaction on the Space's shard, which must not be moving. */
@@ -905,12 +910,12 @@ export class PostgresPageRepository {
       const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
         based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
         cursor_anchor_json: unknown }>({
-        name: "page_message_edits_v4",
+        name: "page_message_edits_v5",
         text: `WITH sent AS (
             SELECT message_id, author_id, sent_at, edited_at FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
               AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
-          ), spans AS (
+          ), spans AS MATERIALIZED (
             SELECT sent.message_id, sent.author_id,
               (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
                 FROM data.messages before
@@ -928,12 +933,17 @@ export class PostgresPageRepository {
                 GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
               ) AS until
             FROM sent
+          ), revs AS MATERIALIZED (
+            SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
+              r.authors_json, r.cursor_anchor_json
+            FROM data.page_revisions r
+            WHERE r.space_id=$1 AND r.page_id = ANY($4::text[])
+              AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
           )
           SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
             pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
-          FROM spans JOIN data.page_revisions r ON r.space_id=$1 AND r.page_id = ANY($4::text[])
-            AND $2 = ANY(r.conversation_ids) AND r.kind IN ('edit', 'accepted', 'restore')
-            AND r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
+          FROM spans JOIN revs r
+            ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
             AND (
               (
                 r.cursor_anchor_json IS NOT NULL

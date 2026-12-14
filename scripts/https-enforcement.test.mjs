@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { readFile, mkdtemp, mkdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { verifyHttpsRedirect } from "./https-postdeploy-smoke.mjs";
 import { loadProfile, renderComponent, resolveProfile } from "./deploy-config.mjs";
@@ -25,14 +27,48 @@ test("Hub rejects insecure processing before auth, including spoofed forwarding 
   }
 });
 
-/** The Web's worker.mjs, with the modules it imports, over a stub OpenNext handler in a temporary directory. */
-async function webWorkerFixture(prefix, openNextSource) {
-  const dir = await mkdtemp(`${tmpdir()}/${prefix}`);
-  await mkdir(`${dir}/.open-next`);
-  await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
+/** The Web's worker.mjs, with the modules it imports, with a stub HTML handler. The isolated deployment check runs on the real build in check-web-handoff.mjs. */
+async function webWorkerFixture(prefix, fallbackSource) {
+  const root = await mkdtemp(`${tmpdir()}/${prefix}`);
+  const dir = `${root}/apps/web`;
+  await mkdir(dir, { recursive: true });
+  await writeFile(`${dir}/pages.mjs`, fallbackSource);
+  await writeFile(`${dir}/worker.mjs`, `import { createNativeWebWorker } from "./worker/api-router.mjs";
+    import fallbackHandler from "./pages.mjs";
+    export default createNativeWebWorker({ fallbackHandler });`);
+  await writeFile(`${root}/package.json`, '{"type":"module"}');
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
+  await writeFile(`${root}/version.json`, await readFile(new URL("../version.json", import.meta.url)));
+  // Static Node contract checks can run before `@xmatrix/protocol` has been built;
+  // build it once on demand so every `@xmatrix/protocol/*` subpath resolves cleanly.
+  if (!existsSync(new URL("../packages/protocol/dist/hub-transport.js", import.meta.url))) {
+    execFileSync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["--filter", "@xmatrix/protocol", "build"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      stdio: "pipe",
+    });
+  }
+  await symlink(
+    fileURLToPath(new URL("../node_modules", import.meta.url)),
+    `${root}/node_modules`,
+    "junction",
+  );
+  await symlink(
+    fileURLToPath(new URL("../packages", import.meta.url)),
+    `${root}/packages`,
+    "junction",
+  );
+  await symlink(
+    fileURLToPath(new URL("../apps/web/node_modules", import.meta.url)),
+    `${dir}/node_modules`,
+    "junction",
+  );
+  await mkdir(`${dir}/src/lib`, { recursive: true });
+  for (const file of ["app-shell-route.ts", "xmatrix-proxy-routes.ts", "xmatrix-proxy-handlers.ts"]) {
+    await cp(fileURLToPath(new URL(`../apps/web/src/lib/${file}`, import.meta.url)), `${dir}/src/lib/${file}`);
+  }
   const workerModules = [
-    "worker.mjs",
+    "worker-runtime.mjs",
+    "web-environment.mjs",
     "site-host.mjs",
     "release-download.mjs",
     "public-share-cache.mjs",
@@ -41,16 +77,17 @@ async function webWorkerFixture(prefix, openNextSource) {
   for (const file of workerModules) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
-  return dir;
+  await cp(fileURLToPath(new URL("../apps/web/worker", import.meta.url)), `${dir}/worker`, { recursive: true });
+  return root;
 }
 
-test("Web redirects before assets or OpenNext and preserves secure routing", async () => {
+test("Web redirects before assets or the page handler and preserves secure routing", async () => {
   const dir = await webWorkerFixture("xmatrix-https-",
-    'export const sentinel = 1; export default { fetch: () => new Response("app") };');
+    'export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker, sentinel } = await import(pathToFileURL(`${dir}/worker.mjs`));
-    assert.equal(sentinel, 1);
-    for (const path of ["/", "/favicon.ico", "/_next/static/a.js", "/api/auth?q=a%2Fb"]) {
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
+    assert.equal(typeof worker.fetch, "function");
+    for (const path of ["/", "/favicon.ico", "/assets/a.js", "/api/auth?q=a%2Fb"]) {
       for (const method of ["GET", "HEAD", "POST", "OPTIONS"]) {
         const response = await worker.fetch(new Request(`http://xmatrix.sh${path}`, { method, headers: { "x-forwarded-proto": "https" } }), {}, {});
         assert.equal(response.status, 308);
@@ -59,16 +96,17 @@ test("Web redirects before assets or OpenNext and preserves secure routing", asy
     }
     for (const method of ["GET", "HEAD"]) {
       for (const [path, status, immutable] of [
-        ["/_next/static/chunks/main-app-0123456789abcdef.js", 200, true],
-        ["/_next/static/chunks/app/workspace/page-0123456789abcdef.js", 304, true],
-        ["/_next/static/css/0123456789abcdef.css", 200, true],
-        ["/_next/static/chunks/main-app-0123456789abcdef.js", 500, false],
-        ["/_next/static/chunks/main-app-0123456789abcdef.js", 302, false],
-        ["/_next/static/chunks/main-app.js", 200, false],
-        ["/_next/static/development/_buildManifest.js", 200, false],
+        ["/assets/main-app-0123456789abcdef.js", 200, true],
+        ["/_astro/page.0123456789abcdef.js", 304, true],
+        ["/assets/style-0123456789abcdef.css", 200, true],
+        ["/assets/main-app-0123456789abcdef.js", 500, false],
+        ["/assets/main-app-0123456789abcdef.js", 302, false],
+        ["/assets/main.js", 200, false],
+        ["/assets/development/_buildManifest.js", 200, false],
+        ["/assets/app-AbCdEf12.js", 200, true],
+        ["/_astro/page.AbCdEf12.css", 200, true],
+        ["/static/mermaid/12.4.1/mermaid.esm.min.mjs", 200, true],
         ["/app", 200, false],
-        ["/api/auth/token", 200, false],
-        ["/api/version", 200, false],
         ["/public-0123456789abcdef.js", 200, false],
       ]) {
         const original = new Response(status === 304 ? null : "asset", {
@@ -95,7 +133,7 @@ test("Web redirects before assets or OpenNext and preserves secure routing", asy
 test("Web sends anything but the site at the site origin to the app origin, after the TLS guard and before assets", async () => {
   const dir = await webWorkerFixture("xmatrix-site-", 'export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const assets = { fetch: async () => new Response("asset") };
     const env = { ASSETS: assets, XMATRIX_SITE_ORIGIN: "https://xmatrix.page", XMATRIX_APP_ORIGIN: "https://xmatrix.sh" };
     const insecure = await worker.fetch(new Request("http://xmatrix.page/app"), env, {});
@@ -122,14 +160,14 @@ test("Web serves /api/web-build and injects runtime release meta tags from Worke
             "content-type": "text/html; charset=utf-8",
             "cache-control": "s-maxage=31536000",
             etag: '"shell-v1"',
-            "x-nextjs-prerender": "1",
+            "x-xmatrix-shell": "1",
           },
         });
       },
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const sha = "0123456789abcdef0123456789abcdef01234567";
     const env = {
       ASSETS: { fetch: async () => new Response("missing", { status: 404 }) },
@@ -167,21 +205,21 @@ test("Web caches settled prerendered /app shell HTML in isolate memory and answe
             "content-type": "text/html; charset=utf-8",
             "cache-control": "s-maxage=31536000, stale-while-revalidate=2592000",
             etag: '"shell-v1"',
-            "x-nextjs-prerender": "1",
+            "x-xmatrix-shell": "1",
           },
         });
       },
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const first = await worker.fetch(new Request("https://xmatrix.sh/app"), env, {});
     assert.equal(first.status, 200);
     assert.equal(first.headers.get("cache-control"), "public, max-age=0, must-revalidate");
     assert.equal(await first.text(), "<!doctype html><html><body>shell-1</body></html>");
 
-    // Second canonical /app* route reuses the settled shell without re-entering OpenNext.
+    // Second canonical /app* route reuses the settled shell without re-entering the page handler.
     const second = await worker.fetch(new Request("https://xmatrix.sh/app/acme/channels/general--1"), env, {});
     assert.equal(second.status, 200);
     assert.equal(await second.text(), "<!doctype html><html><body>shell-1</body></html>");
@@ -193,7 +231,7 @@ test("Web caches settled prerendered /app shell HTML in isolate memory and answe
     assert.equal(notModified.status, 304);
     assert.equal(await notModified.text(), "");
 
-    // RSC flight requests bypass the HTML fast-path and still reach OpenNext.
+    // RSC flight requests bypass the HTML fast-path and still reach the page handler.
     const rsc = await worker.fetch(new Request("https://xmatrix.sh/app", {
       headers: { rsc: "1" },
     }), env, {});
@@ -209,10 +247,10 @@ test("Web makes every cache revalidate prerendered pages", async () => {
       const path = new URL(request.url).pathname;
       const cacheControl = path === "/app" ? "s-maxage=31536000, stale-while-revalidate=2592000"
         : path === "/" ? "s-maxage=31536000" : "private, no-cache, no-store, max-age=0, must-revalidate";
-      return new Response("page:" + path, { headers: { "cache-control": cacheControl, etag: "page-hash", "x-opennext-cache": "HIT" } });
+      return new Response("page:" + path, { headers: { "cache-control": cacheControl, etag: "page-hash", "x-pages-cache": "HIT" } });
     } };`);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     for (const [path, cacheControl] of [
       ["/app", "public, max-age=0, must-revalidate"],
       ["/", "public, max-age=0, must-revalidate"],
@@ -291,7 +329,7 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   }
   globalThis.FixedLengthStream = StubFixedLengthStream;
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
@@ -340,8 +378,8 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   }
 });
 
-async function withFakeReleaseEdgeCache(prefix, openNextCode, run) {
-  const dir = await webWorkerFixture(prefix, openNextCode);
+async function withFakeReleaseEdgeCache(prefix, fallbackCode, run) {
+  const dir = await webWorkerFixture(prefix, fallbackCode);
   const previousCaches = globalThis.caches;
   const stored = new Map();
   globalThis.caches = {
@@ -373,7 +411,7 @@ async function withFakeReleaseEdgeCache(prefix, openNextCode, run) {
     },
   };
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
     await run({ worker, stored, pending, ctx });
@@ -396,12 +434,12 @@ function r2ObjectReply(bytes, contentType, httpEtag, range) {
   };
 }
 
-test("Web serves R2 release downloads directly from worker with SHA-256 edge caching and falls back to OpenNext for manifests", async () => {
+test("Web serves R2 release downloads directly from worker with SHA-256 edge caching and falls back to the page handler for manifests", async () => {
   await withFakeReleaseEdgeCache(
     "xmatrix-r2-edge-cache-",
     `export default { fetch: (request) => {
       const path = new URL(request.url).pathname;
-      return new Response("opennext:" + path, { status: 200 });
+      return new Response("pages:" + path, { status: 200 });
     } };`,
     async ({ worker, stored, pending, ctx }) => {
       const payload = new TextEncoder().encode("0123456789");
@@ -480,9 +518,12 @@ test("Web serves R2 release downloads directly from worker with SHA-256 edge cac
       assert.equal(badRange.status, 416);
       assert.equal(badRange.headers.get("content-range"), "bytes */10");
 
-      // 5. Manifest routes still fall through to OpenNext.
+      // 5. Manifest routes are now answered natively by the Worker directly from R2 (no the page handler fallback).
       const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
-      assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
+      assert.equal(manifest.status, 200);
+      const manifestBody = await manifest.json();
+      assert.equal(manifestBody.version, "4.9.1");
+      assert.equal(manifestBody.assets[0]?.name, "xMatrix-4.9.1-arm64.dmg");
     },
   );
 });
@@ -490,7 +531,7 @@ test("Web serves R2 release downloads directly from worker with SHA-256 edge cac
 test("Web accelerates release downloads with pointer caching, multi-range multipart/byteranges, historical blockmaps, and gzip negotiation", async () => {
   await withFakeReleaseEdgeCache(
     "xmatrix-r2-download-perf-",
-    `export default { fetch: () => new Response("opennext", { status: 200 }) };`,
+    `export default { fetch: () => new Response("pages", { status: 200 }) };`,
     async ({ worker, pending, ctx }) => {
       const desktopPayload = new TextEncoder().encode("0123456789abcdefghijklmnopqrstuvwxyz");
       const oldBlockmapPayload = new TextEncoder().encode("old-blockmap-bytes");
@@ -771,7 +812,7 @@ test("Web accelerates release downloads with pointer caching, multi-range multip
 test("Web supports immutable versioned CLI routes, CDN origin redirects, and strict download-host isolation", async () => {
   await withFakeReleaseEdgeCache(
     "xmatrix-r2-cdn-origin-",
-    `export default { fetch: () => new Response("opennext-app", { status: 200 }) };`,
+    `export default { fetch: () => new Response("pages-app", { status: 200 }) };`,
     async ({ worker, ctx }) => {
       const cliBytes = new TextEncoder().encode("cli-v517-raw-binary");
       const cliGzBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x11, 0x22, 0x33]);
@@ -909,7 +950,8 @@ test("Web supports immutable versioned CLI routes, CDN origin redirects, and str
 
 test("the rendered Web config runs the TLS guard before static assets", async () => {
   const config = JSON.parse(await renderComponent("web", resolveProfile(await loadProfile("ci"))));
-  assert.equal(config.main, "worker.mjs");
+  assert.equal(config.main, "dist/worker/worker.mjs");
+  assert.equal(config.assets.directory, "dist/worker/assets");
   assert.equal(config.assets.run_worker_first, true);
 });
 

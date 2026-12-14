@@ -63,16 +63,15 @@ test("mobile list refreshes on foreground without waiting for a socket reconnect
 });
 
 test("cold mobile list does not download the document editor", async ({ page }) => {
-  const manifest = JSON.parse(fs.readFileSync(".next/react-loadable-manifest.json", "utf8")) as
-    Record<string, { files: string[] }>;
-  const editor = Object.entries(manifest).find(([key]) => key.includes("page-editor"));
-  expect(editor, "the document editor has an explicit lazy boundary").toBeDefined();
+  const manifest = JSON.parse(fs.readFileSync("dist/app/.vite/manifest.json", "utf8")) as
+    Record<string, { file: string; isDynamicEntry?: boolean }>;
+  const editor = Object.entries(manifest).find(([key]) => key.endsWith("/page-editor.tsx"));
+  expect(editor?.[1].isDynamicEntry, "the document editor has an explicit lazy boundary").toBe(true);
   const requested = new Set<string>();
   page.on("request", request => requested.add(new URL(request.url()).pathname));
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await page.goto("/app/personal-sspaceperso/channels");
   await expect(page.locator(`[data-mobile-channel-row-id="${E2E_CHANNEL.id}"]`)).toBeVisible();
-  for (const file of editor![1].files) {
-    expect(requested.has(`/_next/${file}`), `list requested editor asset ${file}`).toBe(false);
-  }
+  const file = editor![1].file;
+  expect(requested.has(`/${file}`), `list requested editor asset ${file}`).toBe(false);
 });

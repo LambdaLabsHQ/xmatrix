@@ -1,5 +1,60 @@
 # Release Updates
 
+## Unreleased — load bundled Android styles and scripts for public pages
+
+Android now loads Astro assets whose generated filenames contain consecutive
+dots. The home, docs and download pages can use their bundled stylesheet and
+script offline. Both Android asset loaders check individual path segments.
+To roll back, revert the loader change and ship a verified Android beta.
+
+## Unreleased — remove the blank space above short Flows
+
+Web now releases the space reserved for earlier messages as soon as history
+reaches the beginning. While a page is pending, a growing reply, a loaded
+image or a smaller viewport can use that space without adding empty scroll
+range. Longer histories still compensate for rows inserted above the reader.
+To roll back, revert the change and ship a verified Web beta.
+
+## Unreleased — include Astro resources in Android offline pages
+
+Android now includes the scripts and styles used by the packaged home, docs and download pages. Both the APK and Play bundle are checked against the offline manifest before publication. If needed, restore the last verified complete Android package.
+
+## Unreleased — Web startup checks and idle caret rendering
+
+Both Web deployment paths now check the live workspace and all published Vite and Astro scripts and styles before recording success. Live carets keep their breathing cadence with fewer style updates while idle. To roll back, revert the change and ship a verified Web beta.
+
+## Unreleased — native Web deployment
+
+The workspace now loads as a Vite React application. The public site and guides are generated in six languages with Astro. A single Cloudflare Worker serves API requests, checks sharing access with the Hub and renders public previews and release notes. Existing links and desktop and mobile launch paths remain supported. Android packages offline assets from the same build.
+
+## Unreleased: single document layout contract, shared static DOM decorators, and 4-way Z3 typography parity
+
+Consolidates Flow block spacing, tail trigger, and editor placeholder styling into one author- and focus-agnostic contract (`document-layout-contract.ts`), removing the retired `MESSAGE_ROW_HEADED_CLASS_NAME` / `MESSAGE_ROW_CONTINUATION_CLASS_NAME` split and `message.continuation` padding branches; extracts shared static DOM decorators (`static-document-decorators.ts`) used verbatim by both Memory Pages (`page-document-render.ts`) and Flow Resting blocks (`resting-live-block-surface.tsx`); fixes `.page-document` vs `.app-document-prose` drift on `blockquote`, `h3`–`h6`, and `a` with zero added CSS rules; and extends `channel-edit-layout-parity.test.cjs` with real-source Z3 proofs covering inter-block 8px pitch conservation, trigger-to-editor zero-jump, 4-way Memory/Flow typography parity, and zero production layout bypasses. Web only. To roll back, revert the change and ship a CI-validated Web beta.
+
+## Unreleased: submit question card freeform answers on Enter while keeping Shift+Enter for newlines
+
+Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the reply directly (previously it only submitted on `Cmd/Ctrl + Enter`), while `Shift + Enter` inserts a newline and active IME composition (`isComposing` / `keyCode === 229`) is ignored so CJK candidate confirmation never submits prematurely. Extends the same `isEnterSubmitKeyDown` Enter-to-submit and IME guard to `NornRequestCard` "Other", revision, and multi-question inputs, `QuestionnaireMessage` freeform/other inputs, and Overview's inline `Write` input. Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: uniform 8px document block spacing across Channel flows
+
+Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so consecutive blocks (same-author, cross-author Human/Agent turns, inline/remote insert slots, and the tail `Write, or @agent…` editor and trigger) all use the uniform `8px` `.page-document` paragraph rhythm (`pt-1 pb-0.5` + `.rich-message` `mt-0.5`, with `pt-1.5` and `leading-[1.65]` on the tail trigger and editor placeholder). Web only (desktop, mobile WebViews, and extension). To roll back, revert the change and ship a CI-validated Web beta.
+
+## Unreleased — check browser routes before deployment
+
+The browser and native Web Worker share a proxy registry. CI now checks all registered methods, overlapping route templates and browser request expressions. Google Play catalog, preparation and reconciliation calls reach their existing Hub handlers. Billing redirects, store catalogs and routing decision details pass the current session on reads. Purchase submissions keep the Web proxy. No data migration is required. To recover, revert the change and release a CI-validated Hub and Web beta.
+
+## Unreleased — faster workspace requests
+
+Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Flow only requests placed blocks when the Channel’s Space advertises support. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. The Web Worker bundles that definition directly from source when deploying a prebuilt Web app. Roll back by reverting and releasing a CI-validated Hub and Web beta.
+
+## Unreleased — keep task clicks on the displayed item
+
+Web now applies a task checkbox click to the saved text that supplied the displayed list, even when Channel history is still catching up or an earlier list is folded. A click that can no longer be matched to its original item leaves the text unchanged. This also preserves Markdown around tasks in embedded Memory sections. No data migration is needed. To roll back, revert the Web and core changes together and redeploy Web through the beta release train.
+
+## Unreleased — faster secret request cards
+
+Web reads secret card status through the same-origin edge route and reuses a settled result for up to 30 seconds on remount. Only status reads use the edge route. The Hub checks the card’s status in one fenced read after finding its Space. Approvals return once the grant commits while the Hub clears the card’s wait and notifies devices in the background. Access rules and client responses stay the same. PostgreSQL timing metrics now distinguish Space secret operations by their fixed operation names. To roll back, revert this change and release a validated Hub and Web beta.
+
 ## Unreleased: remove public GitHub Actions UI screenshot and beta walkthrough workflows
 
 Removes `.github/workflows/ui-visual-review.yml`, `.github/workflows/beta-ui-walkthrough.yml`, `.github/actions/setup-playwright-cjk/action.yml`, and the public PR comment script (`scripts/ui-visual-review-comment.mjs`) so UI screenshot captures and walkthrough artifacts no longer run on every public PR push or publish screenshots to public GitHub Actions. Keeps the local Playwright visual review suite (`apps/web/e2e/visual-review.spec.ts` / `pnpm --filter @xmatrix/web run test:e2e:visual-review`) and standalone `scripts/beta-ui-walkthrough.mjs` for on-demand and internal-system verification. CI/scripts/docs only. Recovery is reverting this change.

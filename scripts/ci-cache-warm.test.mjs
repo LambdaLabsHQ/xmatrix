@@ -177,7 +177,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-save"));
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-save"));
 
-  // Web cache key parity: same-lockfile Next.js cache and Turbo scopes that
+  // Web cache key parity: same-lockfile React Compiler cache and Turbo scopes that
   // match fast-tier `ci.yml` (`product`, `web-check`, `web-unit`).
   const ciWebSteps = ci.jobs.web.steps;
   const warmWeb = warm.jobs["warm-web"];
@@ -187,32 +187,32 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     warmWebMatrix.map((entry) => ({
       scope: entry.scope,
       partition: entry.partition,
-      next: entry.next,
+      compile: entry.compile,
     })),
     [
-      { scope: "product", partition: "web-build", next: "true" },
-      { scope: "web-check", partition: "web-check", next: "false" },
-      { scope: "web-unit", partition: "web-unit", next: "false" },
+      { scope: "product", partition: "web-build", compile: "true" },
+      { scope: "web-check", partition: "web-check", compile: "false" },
+      { scope: "web-unit", partition: "web-unit", compile: "false" },
     ],
   );
-  const ciNext = stepById(ciWebSteps, "next-cache");
-  const warmNext = stepById(warmWebSteps, "next-cache");
-  assert.equal(warmNext.if, "matrix.next == 'true'");
-  assert.equal(warmNext.with.path, ciNext.with.path);
-  assert.equal(warmNext.with.key, ciNext.with.key);
-  assert.equal(warmNext.with["restore-keys"].trim(), ciNext.with["restore-keys"].trim());
-  const ciNextSave = stepByName(ciWebSteps, "Save the Next.js build cache");
-  const warmNextSave = stepByName(warmWebSteps, "Save the Next.js build cache");
-  assert.equal(ciNextSave.uses, "./.github/actions/next-build-cache-save");
-  assert.equal(warmNextSave.uses, ciNextSave.uses);
-  assert.match(warmNextSave.if, /matrix\.next == 'true'/u);
+  const ciCompiler = stepById(ciWebSteps, "web-compiler-cache");
+  const warmCompiler = stepById(warmWebSteps, "web-compiler-cache");
+  assert.equal(warmCompiler.if, "matrix.compile == 'true'");
+  assert.equal(warmCompiler.with.path, ciCompiler.with.path);
+  assert.equal(warmCompiler.with.key, ciCompiler.with.key);
+  assert.equal(warmCompiler.with["restore-keys"].trim(), ciCompiler.with["restore-keys"].trim());
+  const ciCompilerSave = stepByName(ciWebSteps, "Save the React Compiler cache");
+  const warmCompilerSave = stepByName(warmWebSteps, "Save the React Compiler cache");
+  assert.equal(ciCompilerSave.uses, "./.github/actions/web-build-cache-save");
+  assert.equal(warmCompilerSave.uses, ciCompilerSave.uses);
+  assert.match(warmCompilerSave.if, /matrix\.compile == 'true'/u);
   assert.match(
-    stepByName(warmWebSteps, "Require a seeded Next.js build cache after warm").if,
-    /matrix\.next == 'true'/u,
+    stepByName(warmWebSteps, "Require a seeded React Compiler cache after warm").if,
+    /matrix\.compile == 'true'/u,
   );
   assert.match(
-    stepByName(warmWebSteps, "Require a seeded Next.js build cache after warm").run,
-    /next-cache\/hosted/u,
+    stepByName(warmWebSteps, "Require a seeded React Compiler cache after warm").run,
+    /web-compiler-cache\/hosted/u,
   );
 
   const ciWebTurbo = stepById(ciWebSteps, "turbo-cache");

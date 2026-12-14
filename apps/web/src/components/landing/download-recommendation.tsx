@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
-import Image from "next/image";
+import Image from "@/web/image";
 import { WoodPanel } from "@/components/ui/material-surfaces";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import { detectIntelMac } from "@/lib/desktop/updater-recovery";

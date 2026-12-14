@@ -1,5 +1,5 @@
-import type { Metadata } from "next";
-import Link from "next/link";
+import type { Metadata } from "@/web/metadata";
+import Link from "@/web/link";
 
 import { Footer } from "@/components/landing/footer";
 import { Navbar } from "@/components/shared/navbar";

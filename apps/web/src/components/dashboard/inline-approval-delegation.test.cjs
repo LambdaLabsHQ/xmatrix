@@ -224,6 +224,17 @@ test("QuestionnaireMessage renders read-only options and Handle in side panel in
   assert.doesNotMatch(inCard, /<input/u);
 });
 
+test("a secret card names the request without suggesting a missing value before status arrives", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(undefined) });
+  const { SecretRequestCardView } = load("secret-request-card.tsx");
+  const markup = renderToStaticMarkup(React.createElement(SecretRequestCardView, {
+    request: { runId: "r1", channelId: "ch-1", secretRef: "inventory", agentName: "agent" },
+    token: "tok", userId: "u1",
+  }));
+  assert.match(markup, /inventory/u);
+  assert.doesNotMatch(markup, /Give agent|<input|Let it use this secret/u);
+});
+
 test("SecretRequestCardView and SecretAccessRequestCardView hide secret inputs/checkboxes in inline card mode", () => {
   const { load: loadSecret } = createLoader({
     ...commonStubs,

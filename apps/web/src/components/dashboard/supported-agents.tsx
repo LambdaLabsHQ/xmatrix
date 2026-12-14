@@ -10,7 +10,6 @@ import type { InstallPlatform } from "./connect-machine";
 import { SUPPORTED_AGENTS, agentInstallCommand } from "./supported-agents-catalog";
 
 function AgentMark({ preset }: { preset: AgentPreset }) {
-  // eslint-disable-next-line @next/next/no-img-element -- a 20px harness preset icon, as on summon chips.
   return <img src={agentFaceUrl(preset.id)} alt="" aria-hidden="true" className="size-full object-contain" />;
 }
 

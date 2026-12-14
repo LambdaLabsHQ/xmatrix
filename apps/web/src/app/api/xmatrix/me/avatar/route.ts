@@ -1,4 +1,4 @@
-import { proxyXMatrixRequest } from "@/lib/xmatrix-proxy";
+import { proxyXMatrixRequest } from "@/extension-app/hub-proxy";
 import { HUB_ROUTES, HUMAN_AVATAR_MAX_BYTES, humanAvatarMimeType } from "@xmatrix/protocol";
 
 /* The image bytes are forwarded untouched. Type and size are re-checked here

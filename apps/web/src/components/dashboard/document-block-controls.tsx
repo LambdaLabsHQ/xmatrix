@@ -22,6 +22,7 @@ import type {
   SpaceStandbyCollaborator,
 } from "@xmatrix/protocol";
 import { DraftStandbyCollaboratorSection } from "./draft-standby-collaborator";
+import type { SpaceAgentCatalogSnapshot } from "./draft-standby-state";
 import { DetailBlock } from "./workspace-admin-views";
 import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
@@ -219,7 +220,12 @@ export function DraftFlowDetailsDrawer({
   candidates = [],
   loading = false,
   switching = false,
+  error = false,
+  switchError = false,
+  loaded = true,
+  catalog,
   onSelectCollaborator,
+  onRetry,
   onConnectAgent,
 }: {
   readonly author: { readonly id: string; readonly name: string } | null;
@@ -228,7 +234,12 @@ export function DraftFlowDetailsDrawer({
   readonly candidates?: readonly SpaceStandbyCollaborator[];
   readonly loading?: boolean;
   readonly switching?: boolean;
+  readonly error?: boolean;
+  readonly switchError?: boolean;
+  readonly loaded?: boolean;
+  readonly catalog?: SpaceAgentCatalogSnapshot;
   readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onRetry?: () => void;
   readonly onConnectAgent?: () => void;
 }) {
   return (
@@ -243,9 +254,9 @@ export function DraftFlowDetailsDrawer({
             title={locale === "zh" ? "协作者" : "Collaborators"}
             icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
           >
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {author && (
-                <div className="flex items-center gap-2 px-1.5 py-1 text-[12px]">
+                <div className="flex h-9 items-center gap-2 rounded-lg px-1.5 text-[12px]">
                   <Face
                     of={{ kind: "user", id: author.id, name: author.name }}
                     size="xs"
@@ -262,7 +273,12 @@ export function DraftFlowDetailsDrawer({
                 candidates={candidates}
                 loading={loading}
                 switching={switching}
+                error={error}
+                switchError={switchError}
+                loaded={loaded}
+                catalog={catalog}
                 onSelectCollaborator={onSelectCollaborator}
+                onRetry={onRetry}
                 onConnectAgent={onConnectAgent}
               />
             </div>

@@ -1008,18 +1008,40 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   );
 
   // 4b. Attributed quotes (> passage\n\n— [label](href)) MUST share attributed-quote-model.ts
-  //     across streaming chunking, Flow Read, Edit, and Static Pages for 0px Read <-> Edit parity.
+  //     and static-document-decorators.ts across streaming chunking, Flow Read, Flow Resting,
+  //     Flow Edit, and Static Pages for 0px Read <-> Resting <-> Edit <-> Page parity.
   const attributedDomSrc = readFile("apps/web/src/components/document/attributed-quote-dom.ts");
+  const staticDecoratorsSrc = readFile("apps/web/src/components/document/static-document-decorators.ts");
   const staticPageRenderSrc = readFile("apps/web/src/components/pages/page-document-render.ts");
+  const restingSurfaceSrc = readFile("apps/web/src/components/dashboard/resting-live-block-surface.tsx");
   const streamingSplitSrc = readFile("apps/web/src/components/dashboard/streaming-markdown-blocks.ts");
   assert.ok(
     attributedDomSrc.includes("ATTRIBUTED_QUOTE_BODY_CLASS")
       && attributedDomSrc.includes("ATTRIBUTED_QUOTE_SOURCE_CLASS")
       && docPluginsSrc.includes("attributedQuotePlugin()")
       && pageDocRendererSrc.includes("extractAttributedQuoteFromHastPair(")
-      && staticPageRenderSrc.includes("decorateStaticAttributedQuotes(")
+      && staticDecoratorsSrc.includes("export function decorateDocumentAttributedQuotes(")
+      && staticPageRenderSrc.includes("decorateDocumentAttributedQuotes(")
+      && restingSurfaceSrc.includes("decorateDocumentAttributedQuotes(")
       && streamingSplitSrc.includes("isAttributionMarkdownLine("),
-    "Attributed quotes must share attributed-quote-model.ts across streaming chunking, Flow Read, Edit, and Static Pages",
+    "Attributed quotes must share attributed-quote-model.ts and static-document-decorators.ts across streaming chunking, Flow Read, Resting, Edit, and Static Pages",
+  );
+  // Zero duplicate static DOM decorator copies between Memory Pages and Flow Resting blocks.
+  for (const fn of ["decorateDocumentTaskLists", "decorateDocumentCallouts", "decorateDocumentAttributedQuotes"]) {
+    assert.ok(
+      staticPageRenderSrc.includes(`${fn}(`) && restingSurfaceSrc.includes(`${fn}(`),
+      `Both page-document-render.ts and resting-live-block-surface.tsx must call shared ${fn}() from static-document-decorators.ts`,
+    );
+  }
+  assert.doesNotMatch(
+    staticPageRenderSrc,
+    /function decorateStatic(?:TaskLists|Callouts|AttributedQuotes)\b/u,
+    "page-document-render.ts must not duplicate static DOM decorators outside static-document-decorators.ts",
+  );
+  assert.doesNotMatch(
+    restingSurfaceSrc,
+    /function decorateResting(?:TaskLists|Callouts|AttributedQuotes)\b/u,
+    "resting-live-block-surface.tsx must not duplicate resting DOM decorators outside static-document-decorators.ts",
   );
 
   // 5. Per-block fold state (code blocks & TaskPlanCard) MUST be preserved across Read <-> Edit
@@ -1061,4 +1083,258 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
       && richMsgSrc.includes("resolveLiveTaskCursorSignal("),
     "Read-mode TaskPlanCard must ignore default tail cursors and only prefer explicit mid-block live agent cursors",
   );
+
+  // 7. Zero-bypass single layout contract across all Channel blocks, folds, skeletons,
+  //    inline/remote insert slots, tail editor slot, and tail trigger (no author/continuation/focus branching).
+  const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
+  const connectorFoldSrc = readFile("apps/web/src/components/dashboard/connector-calls-fold-row.tsx");
+  const rowChromeSrc = readFile("apps/web/src/components/dashboard/message-row-chrome.tsx");
+  const liveSlotsSrc = readFile("apps/web/src/components/dashboard/live-block-slots.tsx");
+  const layoutContractSrc = readFile("apps/web/src/components/document/document-layout-contract.ts");
+  assert.ok(
+    layoutContractSrc.includes('export const DOCUMENT_BLOCK_ROW_PADDING_CLASS = "pt-1 pb-0.5";'),
+    "document-layout-contract.ts must define DOCUMENT_BLOCK_ROW_PADDING_CLASS as single 8px pitch source",
+  );
+  assert.ok(
+    rowFramesSrc.includes("export const DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME = DOCUMENT_BLOCK_ROW_PADDING_CLASS;"),
+    "row-frames.ts must re-export DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME from document-layout-contract.ts",
+  );
+  assert.doesNotMatch(
+    rowFramesSrc,
+    /MESSAGE_ROW_HEADED_CLASS_NAME|MESSAGE_ROW_CONTINUATION_CLASS_NAME/u,
+    "row-frames.ts must not split row spacing into headed vs continuation classes",
+  );
+  assert.doesNotMatch(
+    messageRowSrc,
+    /message\.continuation\s*\?\s*[^:]*pt-/u,
+    "workspace-message-row.tsx must not branch vertical row padding on message.continuation",
+  );
+  assert.doesNotMatch(
+    connectorFoldSrc,
+    /message\.continuation\s*\?/u,
+    "connector-calls-fold-row.tsx must not branch vertical row padding on message.continuation",
+  );
+  for (const [label, src] of [
+    ["workspace-message-row.tsx", messageRowSrc],
+    ["connector-calls-fold-row.tsx", connectorFoldSrc],
+    ["message-row-chrome.tsx", rowChromeSrc],
+    ["workspace-shell-view.tsx", shellSrc],
+    ["workspace-message-timeline.tsx", timelineSrc],
+    ["live-block-slots.tsx", liveSlotsSrc],
+  ]) {
+    assert.ok(
+      src.includes("DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME"),
+      `${label} must consume DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME with zero local row-spacing bypasses`,
+    );
+  }
+  assert.ok(
+    editorSrc.includes("DOCUMENT_EDITOR_PLACEHOLDER_CLASS")
+      && timelineSrc.includes("DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS")
+      && timelineSrc.includes("DOCUMENT_TAIL_TRIGGER_TEXT_CLASS")
+      && timelineSrc.includes("DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS"),
+    "LiveBlockEditor placeholder and document-tail-trigger must consume shared constants from document-layout-contract.ts",
+  );
+  assert.ok(
+    editorSrc.includes('className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}'),
+    "RestingLiveBlockSurface must share ProseMirror + LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS + RICH_MESSAGE_CLASS_NAME verbatim with LiveBlockEditorActive",
+  );
+});
+
+function extractTwPx(classStr, prefix) {
+  const twScale = { "0": 0, "0.5": 2, "1": 4, "1.5": 6, "2": 8, "2.5": 10, "3": 12, "3.5": 14, "4": 16 };
+  const m = new RegExp(`(?:^|\\s)${prefix}-([0-9.]+)(?:\\s|$)`).exec(classStr);
+  assert.ok(m && Object.prototype.hasOwnProperty.call(twScale, m[1]), `Expected Tailwind ${prefix}-* token in "${classStr}"`);
+  return twScale[m[1]];
+}
+
+function extractTwFontAndLeading(classStr) {
+  const fontMatch = /text-\[(\d+(?:\.\d+)?)px\]/.exec(classStr);
+  const leadingMatch = /leading-\[(\d+(?:\.\d+)?)\]/.exec(classStr);
+  assert.ok(fontMatch && leadingMatch, `Expected text-[Npx] and leading-[M] in "${classStr}"`);
+  return { fontPx: Number(fontMatch[1]), leadingHundredths: Math.round(Number(leadingMatch[1]) * 100) };
+}
+
+test("Z3 formal proof: real-source inter-block 8px pitch conservation, trigger-to-editor zero-jump, and 4-way Memory/Flow typography parity", () => {
+  const pageCss = readFile("apps/web/src/app/page-document.css");
+  const layoutContractSrc = readFile("apps/web/src/components/document/document-layout-contract.ts");
+  const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
+  const proseTypographySrc = readFile("apps/web/src/components/dashboard/document-prose-typography.ts");
+
+  // 1. Extract real CSS values from `.page-document` in page-document.css
+  const pageRootBlock = /\.page-document\s*\{([^}]*)\}/.exec(pageCss)?.[1];
+  assert.ok(pageRootBlock, "Expected .page-document root block in page-document.css");
+  const pageFontPx = Number(/font-size:\s*(\d+(?:\.\d+)?)px/.exec(pageRootBlock)?.[1]);
+  const pageLeadingHundredths = Math.round(Number(/line-height:\s*(\d+(?:\.\d+)?)/.exec(pageRootBlock)?.[1]) * 100);
+  const pageGapPx = Number(/\.page-document\s*>\s*:where\(:not\(:first-child\)\)\s*\{\s*margin-top:\s*(\d+)px/.exec(pageCss)?.[1]);
+  assert.equal(pageGapPx, 8, ".page-document paragraph gap must be 8px");
+
+  // 2. Extract real Tailwind tokens from document-layout-contract.ts & row-frames.ts
+  const rowPadStr = /export const DOCUMENT_BLOCK_ROW_PADDING_CLASS = "([^"]+)"/.exec(layoutContractSrc)?.[1];
+  const triggerTopStr = /export const DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS = "([^"]+)"/.exec(layoutContractSrc)?.[1];
+  const triggerTextStr = /export const DOCUMENT_TAIL_TRIGGER_TEXT_CLASS =\s*"([^"]+)"/.exec(layoutContractSrc)?.[1];
+  const triggerAttachStr = /export const DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS =\s*"([^"]+)"/.exec(layoutContractSrc)?.[1];
+  const placeholderStr = /export const DOCUMENT_EDITOR_PLACEHOLDER_CLASS =\s*"([^"]+)"/.exec(layoutContractSrc)?.[1];
+  const richMsgStr = /export const RICH_MESSAGE_CLASS_NAME =\s*`([^`]+)`/.exec(rowFramesSrc)?.[1];
+  assert.ok(rowPadStr && triggerTopStr && triggerTextStr && triggerAttachStr && placeholderStr && richMsgStr);
+
+  const rowPt = extractTwPx(rowPadStr, "pt");
+  const rowPb = extractTwPx(rowPadStr, "pb");
+  const richMt = extractTwPx(richMsgStr, "mt");
+  const triggerPt = extractTwPx(triggerTopStr, "pt");
+  const placeholderMt = extractTwPx(placeholderStr, "mt");
+  const attachSizeMatch = /size-(\d+)/.exec(triggerAttachStr);
+  const attachNegMyMatch = /-my-(\d+(?:\.\d+)?)/.exec(triggerAttachStr);
+  assert.ok(attachSizeMatch && attachNegMyMatch, "Expected size-* and -my-* on DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS");
+  const attachSizePx = Number(attachSizeMatch[1]) * 4;
+  const attachNegMyPx = Number(attachNegMyMatch[1]) * 4;
+  const lineBoxPx = Math.floor((pageFontPx * pageLeadingHundredths) / 100);
+
+  // Every document block surface shares exact geometry extracted from real source:
+  //   kind 0..6: prose_row, continuation_row, connector_fold_row, skeleton_row,
+  //              inline_insert_slot, remote_insert_slot, tail_editor_slot
+  //   kind 7:    tail_trigger (renders text directly without .rich-message inner mt-0.5)
+  const blockSurfaces = [
+    { name: "prose_row", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "continuation_row", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "connector_fold_row", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "skeleton_row", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "inline_insert_slot", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "remote_insert_slot", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "tail_editor_slot", pt: rowPt, pb: rowPb, innerMt: richMt },
+    { name: "tail_trigger", pt: triggerPt, pb: 0, innerMt: 0 },
+  ];
+
+  // Exhaustive inter-block pitch conservation across all prev (0..6) x next (0..7)
+  for (let i = 0; i < 7; i++) {
+    for (let j = 0; j < blockSurfaces.length; j++) {
+      const gap = blockSurfaces[i].pb + blockSurfaces[j].pt + blockSurfaces[j].innerMt;
+      assert.equal(
+        gap,
+        pageGapPx,
+        `Inter-block gap (${blockSurfaces[i].name} -> ${blockSurfaces[j].name}) must equal .page-document ${pageGapPx}px, got ${gap}px`,
+      );
+    }
+  }
+  assert.equal(placeholderMt, richMt, "LiveBlockEditor placeholder mt must match .rich-message mt");
+  assert.ok(
+    attachSizePx - 2 * attachNegMyPx <= lineBoxPx,
+    `Tail attach button effective height (${attachSizePx - 2 * attachNegMyPx}px) must not exceed line box (${lineBoxPx}px)`,
+  );
+
+  // Typography parity across all 4 text surfaces: page-document, RICH_MESSAGE_CLASS_NAME, tail trigger, editor placeholder
+  const richTypo = extractTwFontAndLeading(richMsgStr);
+  const triggerTypo = extractTwFontAndLeading(triggerTextStr);
+  const placeholderTypo = extractTwFontAndLeading(placeholderStr);
+  const typoSurfaces = [
+    { name: "page-document", fontPx: pageFontPx, leadingHundredths: pageLeadingHundredths },
+    { name: "rich-message (Read/Resting/Edit)", ...richTypo },
+    { name: "document-tail-trigger", ...triggerTypo },
+    { name: "live-block-placeholder", ...placeholderTypo },
+  ];
+  for (const s of typoSurfaces) {
+    assert.equal(s.fontPx, pageFontPx, `${s.name} font-size must match .page-document (${pageFontPx}px)`);
+    assert.equal(s.leadingHundredths, pageLeadingHundredths, `${s.name} line-height must match .page-document (${pageLeadingHundredths / 100})`);
+  }
+
+  // 3. 4-Way Memory Page (.page-document) vs Flow (Read/Resting/Edit) prose element parity
+  const pageRulesByTag = {};
+  const extractPageCssRule = (selectorRe) => {
+    const m = selectorRe.exec(pageCss);
+    assert.ok(m, `Expected rule ${selectorRe} in page-document.css`);
+    const body = m[1];
+    return {
+      mt: /margin-top:\s*([^;]+)/.exec(body)?.[1]?.trim() ?? `${pageGapPx}px`,
+      fontSize: /font-size:\s*([^;]+)/.exec(body)?.[1]?.trim() ?? null,
+      fontWeight: /font-weight:\s*([^;]+)/.exec(body)?.[1]?.trim() ?? null,
+      lineHeight: /line-height:\s*([^;]+)/.exec(body)?.[1]?.trim() ?? null,
+    };
+  };
+  pageRulesByTag.h1 = extractPageCssRule(/\.page-document h1\s*\{([^}]*)\}/);
+  pageRulesByTag.h2 = extractPageCssRule(/\.page-document h2\s*\{([^}]*)\}/);
+  pageRulesByTag.h3 = extractPageCssRule(/\.page-document h3\s*\{([^}]*)\}/);
+  const h456 = extractPageCssRule(/\.page-document h4,\s*\.page-document h5,\s*\.page-document h6\s*\{([^}]*)\}/);
+  pageRulesByTag.h4 = h456;
+  pageRulesByTag.h5 = h456;
+  pageRulesByTag.h6 = h456;
+  pageRulesByTag.blockquote = extractPageCssRule(/\.page-document blockquote\s*\{([^}]*)\}/);
+  pageRulesByTag.a = extractPageCssRule(/\.page-document a\s*\{([^}]*)\}/);
+
+  const proseElementBlock = /export const DOCUMENT_PROSE_ELEMENT_CLASS = \{([\s\S]*?)\} as const;/.exec(proseTypographySrc)?.[1];
+  assert.ok(proseElementBlock, "Expected DOCUMENT_PROSE_ELEMENT_CLASS");
+  const flowRulesByTag = {};
+  for (const m of proseElementBlock.matchAll(/^\s*([a-zA-Z0-9_]+):\s*(?:\n\s*)?"([^"]+)"/gmu)) {
+    const key = m[1];
+    const val = m[2];
+    const mtRaw = /:mt-(?:\[([^\]]+)\]|([0-9.]+))/.exec(val);
+    const mt = mtRaw ? (mtRaw[1] ?? `${Number(mtRaw[2]) * 4}px`) : null;
+    const fontSize = /:text-\[(\d+(?:\.\d+)?(?:em|rem|px))\]/.exec(val)?.[1] ?? null;
+    const fwMap = { "font-extrabold": "800", "font-bold": "700", "font-semibold": "600", "font-medium": "500" };
+    const fwMatch = /:(font-\[(\d+)\]|font-(?:extrabold|bold|semibold|medium))/.exec(val);
+    const fontWeight = fwMatch ? (fwMatch[2] ?? fwMap[fwMatch[1]]) : null;
+    const lineHeight = /:leading-\[([^\]]+)\]/.exec(val)?.[1] ?? null;
+    flowRulesByTag[key] = { mt, fontSize, fontWeight, lineHeight };
+  }
+
+  for (const tag of ["h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]) {
+    assert.equal(flowRulesByTag[tag].mt, pageRulesByTag[tag].mt, `Memory vs Flow margin-top mismatch on <${tag}>`);
+    assert.equal(flowRulesByTag[tag].fontSize, pageRulesByTag[tag].fontSize, `Memory vs Flow font-size mismatch on <${tag}>`);
+    assert.equal(flowRulesByTag[tag].fontWeight, pageRulesByTag[tag].fontWeight, `Memory vs Flow font-weight mismatch on <${tag}>`);
+    assert.equal(flowRulesByTag[tag].lineHeight, pageRulesByTag[tag].lineHeight, `Memory vs Flow line-height mismatch on <${tag}>`);
+  }
+  assert.equal(flowRulesByTag.a.fontWeight, pageRulesByTag.a.fontWeight, "Memory vs Flow font-weight mismatch on <a>");
+
+  // 4. Independent Z3 SMT-LIB2 cross-verification for inter-block pitch, trigger zero-jump, control bleed, and 4-way typography
+  const z3Bin = resolveZ3Bin();
+  if (process.env.REQUIRE_Z3 === "1") {
+    assert.ok(z3Bin, "REQUIRE_Z3=1 set, but z3 binary was not found");
+  }
+  if (!z3Bin) return;
+
+  const prevPbExpr = blockSurfaces.slice(0, 7).reduceRight(
+    (acc, s, i) => `(ite (= prev ${i}) ${s.pb} ${acc})`,
+    "0",
+  );
+  const nextPtExpr = blockSurfaces.reduceRight(
+    (acc, s, i) => `(ite (= next ${i}) ${s.pt} ${acc})`,
+    "0",
+  );
+  const nextMtExpr = blockSurfaces.reduceRight(
+    (acc, s, i) => `(ite (= next ${i}) ${s.innerMt} ${acc})`,
+    "0",
+  );
+  const fontExpr = typoSurfaces.reduceRight(
+    (acc, s, i) => `(ite (= surf ${i}) ${s.fontPx} ${acc})`,
+    "0",
+  );
+  const leadExpr = typoSurfaces.reduceRight(
+    (acc, s, i) => `(ite (= surf ${i}) ${s.leadingHundredths} ${acc})`,
+    "0",
+  );
+  const smt = `
+(set-logic QF_LIA)
+(declare-const prev Int)
+(declare-const next Int)
+(declare-const surf Int)
+(assert (and (>= prev 0) (<= prev 6)))
+(assert (and (>= next 0) (<= next 7)))
+(assert (and (>= surf 0) (<= surf 3)))
+(define-fun prev_pb () Int ${prevPbExpr})
+(define-fun next_pt () Int ${nextPtExpr})
+(define-fun next_mt () Int ${nextMtExpr})
+(define-fun surf_font () Int ${fontExpr})
+(define-fun surf_lead () Int ${leadExpr})
+(define-fun trigger_bleed () Int (- (- ${attachSizePx} (* 2 ${attachNegMyPx})) ${lineBoxPx}))
+(assert (or
+  (not (= (+ prev_pb (+ next_pt next_mt)) ${pageGapPx}))
+  (not (= ${placeholderMt} ${richMt}))
+  (> trigger_bleed 0)
+  (not (= surf_font ${pageFontPx}))
+  (not (= surf_lead ${pageLeadingHundredths}))
+))
+(check-sat)
+(get-value (prev next surf prev_pb next_pt next_mt surf_font surf_lead trigger_bleed))
+`;
+  const res = spawnSync(z3Bin, ["-in"], { input: smt, encoding: "utf8" });
+  const out = (res.stdout || "").trim();
+  assert.ok(out.startsWith("unsat"), `Z3 discovered inter-block pitch or 4-way typography counterexample:\n${out}`);
 });

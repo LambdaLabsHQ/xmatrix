@@ -9,7 +9,11 @@ process.env.NEXT_PUBLIC_SITE_URL = "https://xmatrix.page";
 
 const { appAddressOrigin, siteAddressOrigin } = require("./app-address.ts");
 const { nonPublicReaderAppRedirect, publicReaderMetadata } = require("./pages/public-page.ts");
-const { getLatestReleaseManifest } = require("./github-release.ts");
+
+const { buildReleaseManifest } = require("../../worker/api/releases.mjs");
+function getLatestReleaseManifest(release, origin, path, downloadOrigin) {
+  return buildReleaseManifest(release, origin, path, { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin });
+}
 
 test("siteAddressOrigin maps the deployed app origin to its paired site origin and preserves local dev origins", (t) => {
   const previousWindow = globalThis.window;

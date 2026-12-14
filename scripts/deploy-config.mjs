@@ -429,7 +429,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     ...(web.previewUrls === undefined ? {} : { preview_urls: web.previewUrls }),
     routes: web.routes,
     // worker.mjs sends anything but the site's own pages at the site origin to the app origin,
-    // and injects runtime build/release identity without invalidating Next.js Webpack caches.
+    // and injects runtime build/release identity without invalidating the compiler cache.
     ...(vars ? { vars } : {}),
   };
 }

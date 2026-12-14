@@ -1,6 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import dynamic from "@/web/dynamic";
 import { useNear } from "@/components/landing/use-media";
 
 // The matrix is the app's own table, which measures its scroller and reads

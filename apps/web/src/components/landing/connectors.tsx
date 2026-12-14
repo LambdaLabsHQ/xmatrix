@@ -1,4 +1,4 @@
-import Image from "next/image";
+import Image from "@/web/image";
 import { SectionIntro } from "@/components/landing/section-intro";
 import { LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -56,7 +56,7 @@ export function ConnectorList({ className, label = "Connectors" }: { className?:
               alt=""
               width={18}
               height={18}
-              unoptimized
+
               className="size-[18px] shrink-0 object-contain"
             />
             <span className="sr-only sm:not-sr-only">{connector.name}</span>

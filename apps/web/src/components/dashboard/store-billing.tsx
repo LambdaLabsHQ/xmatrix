@@ -1,11 +1,12 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/web/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { actionClass } from "@/components/ui/action-tone";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useSpaceBilling } from "./space-billing";
@@ -33,16 +34,16 @@ export function useStoreAction() {
 }
 
 /** What a store's Billing section reads: the app bridge, the Space's plan and its store routes. */
-export function useStoreSection(userId: string, space: { id: string } | null, store: "apple" | "google-play") {
+export function useStoreSection(userId: string, space: { id: string } | null) {
+  const { session } = useAuth();
   const bridge = getDesktopBridge();
   const billing = useSpaceBilling(userId, space?.id ?? null).data;
   const queries = useQueryClient();
   const spaceId = space?.id;
-  const base = spaceId ? `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/billing/${store}` : "";
   const refreshBilling = useCallback(async () => {
     if (spaceId) await queries.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "billing", [spaceId]) });
   }, [queries, spaceId, userId]);
-  return { bridge, billing, base, spaceId, refreshBilling, ...useStoreAction() };
+  return { bridge, billing, token: session?.access_token, spaceId, refreshBilling, ...useStoreAction() };
 }
 
 /** The store's products for this Space, reloaded when the Space or bridge changes. */

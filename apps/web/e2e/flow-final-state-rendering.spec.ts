@@ -223,17 +223,6 @@ async function waitForStableFrames(page: Page, frameCount = 5) {
   }, frameCount);
 }
 
-async function readSampleTopAndSpacer(page: Page) {
-  return page.evaluate(() => {
-    const root = document.getElementById("message:sample");
-    if (!root) return null;
-    return {
-      y: root.getBoundingClientRect().top,
-      spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
-    };
-  });
-}
-
 async function setupBundledChannel(
   page: Page,
   opts: {
@@ -513,9 +502,8 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }
     }
 
-    test("off-screen slow older region never blocks current viewport; under-filled hasOlder true -> false retains spacer with <=1px drift", async ({ page }) => {
-      await observe(page);
-      await routeHumanSocket(page);
+    test("slow history never blocks the tail and a completed short Flow starts at the top even as a reply grows", async ({ page }) => {
+      const socket = await routeHumanSocket(page);
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
         channels: [
@@ -528,10 +516,16 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
       const tailMessages = [
         withPos("sample", 14, `Upper mark. \`page:${chipPageId}\`\n\nLower mark.`),
-        withPos("tail-end", 15, "Final short message."),
+        { ...withPos("tail-end", 15, "Short reply."), from: messages[1]!.from },
       ];
       const olderMessages = [
-        withPos("older-1", 11, "Earlier context line one."),
+        {
+          ...withPos("older-1", 11, "First post with an image."),
+          attachments: [{
+            id: "photo", kind: "image", name: "photo.svg", mimeType: "image/svg+xml", size: 128,
+            dataUrl: `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="teal"/></svg>').toString("base64")}`,
+          }],
+        },
         withPos("older-2", 12, "Earlier context line two."),
         withPos("older-3", 13, "Earlier context line three."),
       ];
@@ -557,28 +551,43 @@ for (const { device, context } of VIEWPORT_TARGETS) {
 
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       // Even while the older off-screen shard is held indefinitely, current viewport reveals immediately.
-      await conversationOpened(page);
       const block = page.locator('[id="message:sample"]');
       await expect(block).toContainText("Linked Spec");
+      await conversationOpened(page);
       await expect.poll(async () => (await fixtureRequests(page, "older-shard")).length).toBeGreaterThan(0);
       await waitForStableFrames(page);
 
-      const beforePos = await readSampleTopAndSpacer(page);
-      expect(beforePos).not.toBeNull();
-      expect(beforePos!.spacer).toBeGreaterThan(0);
+      await expect(page.getByTestId("timeline-underfilled-top-spacer")).toBeVisible();
+
+      // Even while history is outstanding, a smaller window must not make
+      // the pending space scrollable.
+      const timeline = page.locator(".app-message-timeline");
+      await page.setViewportSize({ ...context.viewport, height: context.viewport.height - 120 });
+      await waitForStableFrames(page);
+      expect(await timeline.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(4);
 
       // Now release the final older shard (hasMore flips true -> false while still under-filled).
       await releaseFixture(page, "older-shard");
-      await expect(page.locator('[id="message:older-1"]')).toBeVisible();
+      const first = page.locator('[id="message:older-1"]');
+      await expect(first.locator("img").first()).toBeVisible();
       await waitForStableFrames(page);
+      // Both layouts use a 24px document inset. Measure the actual row so a
+      // stale virtual offset also fails, even when the spacer is gone.
+      const firstOffset = () => first.evaluate((row) =>
+        row.getBoundingClientRect().top - row.closest(".app-message-timeline")!.getBoundingClientRect().top);
+      expect(await firstOffset()).toBeCloseTo(24, 0);
 
-      const afterPos = await readSampleTopAndSpacer(page);
-      expect(afterPos).not.toBeNull();
-      // Already-read text must stay within <= 1px across prepend + hasOlder true -> false!
-      expect(
-        Math.abs(afterPos!.y - beforePos!.y),
-        `before=${JSON.stringify(beforePos)} after=${JSON.stringify(afterPos)}`,
-      ).toBeLessThanOrEqual(1);
+      await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+      socket.send({
+        type: "channel_block_state", channelId: E2E_CHANNEL.id, blockId: "tail-end",
+        entityVersion: 1, liveRev: 1, status: "streaming", body: "A longer reply. ".repeat(400),
+      });
+      await expect(page.locator('[id="message:tail-end"]')).toContainText("A longer reply.");
+      await waitForStableFrames(page);
+      expect(await timeline.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+      await timeline.evaluate((el) => { el.scrollTop = 0; });
+      await waitForStableFrames(page);
+      expect(await firstOffset()).toBeCloseTo(24, 0);
     });
 
     test("fold-only opening past >100 consecutive calls (single and multi-author) holds skeleton until prose arrives on Frame 0", async ({ page }) => {
@@ -646,20 +655,24 @@ for (const { device, context } of VIEWPORT_TARGETS) {
     });
 
     test("under-filled short prose before trailing connector fold absorbs same-author continuation flip with <=1px per-frame drift", async ({ page }) => {
-      await observeFoldToggle(page, "prose-5");
+      await observeFoldToggle(page, "prose-25");
       const initialPage = [
-        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(`prose-${idx + 5}`, idx + 5, `Short prose ${idx + 5}.`)),
+        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(`prose-${idx + 25}`, idx + 25, `Short prose ${idx + 25}.`)),
         ...Array.from({ length: 37 }, (_, idx) => foldHistoryMessage(
-          `call-${idx + 1}`, 14 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`,
+          `call-${idx + 1}`, 34 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`,
         )),
       ];
-      const olderPage = Array.from({ length: 4 }, (_, idx) => foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`));
-      await setupFoldOpenSequence(page, "short-prose-open", 50, [
+      const olderPage1 = Array.from({ length: 4 }, (_, idx) => foldHistoryMessage(`prose-${idx + 21}`, idx + 21, `Short prose ${idx + 21}.`));
+      const olderPage2 = Array.from({ length: 20 }, (_, idx) => foldHistoryMessage(
+        `prose-${idx + 1}`, idx + 1, `### Earlier section ${idx + 1}\n\nAdditional context paragraph ${idx + 1} filling above the viewport.`,
+      ));
+      await setupFoldOpenSequence(page, "short-prose-open", 70, [
         foldHistoryPage(initialPage, true),
-        foldHistoryPage(olderPage, false),
+        foldHistoryPage(olderPage1, true),
+        foldHistoryPage(olderPage2, false),
       ], 120);
 
-      const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-1", callsLabel: "37 calls" });
+      const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-21", callsLabel: "37 calls" });
       expect(frames.length).toBeGreaterThan(2);
       const initialTop = frames[0]!.top;
       const initialProseTop = frames[0]!.proseTop!;
@@ -680,25 +693,33 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await conversationOpened(page);
       await expect(page.getByText("100 calls")).toBeVisible();
 
-      // Case B: 6 consecutive fold-only older passes still have hasMore:true -> releases at cap cleanly,
-      // and a gentle wheel nudge / tap to load the older prose preserves <= 1px fold-toggle anchor drift.
+      // Case B: past cap exhaustion (8 fold-only pages before prose + 5 merged calls),
+      // releasing at cap shows the fold row first (`proseBefore === 0`), and a gentle
+      // wheel nudge / tap to load the 13 long prose rows + 5 merged calls preserves
+      // <= 1px fold-toggle anchor drift and 0 disappearing frames across the merge.
       const olderCapProse = Array.from({ length: 13 }, (_, idx) =>
-        foldHistoryMessage(`cap-prose-${idx + 1}`, idx + 1, `### Report ${idx + 1}\n\nEarlier report paragraph ${idx + 1}.`));
+        foldHistoryMessage(
+          `cap-prose-${idx + 1}`,
+          idx + 1,
+          `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
+        ));
       await observeFoldToggle(page, "cap-prose-13");
-      await setupFoldOpenSequence(page, "fold-only-cap-open", 350, [
-        foldHistoryPage(makeCallBatch(301, 50), true),
-        foldHistoryPage(makeCallBatch(261, 40), true),
-        foldHistoryPage(makeCallBatch(221, 40), true),
-        foldHistoryPage(makeCallBatch(181, 40), true),
-        foldHistoryPage(makeCallBatch(141, 40), true),
-        foldHistoryPage(makeCallBatch(101, 40), true),
-        foldHistoryPage(makeCallBatch(61, 40), true),
-        foldHistoryPage(olderCapProse, false),
-      ], 20);
+      await setupFoldOpenSequence(page, "fold-only-cap-open", 360, [
+        foldHistoryPage(makeCallBatch(310, 50), true),
+        foldHistoryPage(makeCallBatch(270, 40), true),
+        foldHistoryPage(makeCallBatch(230, 40), true),
+        foldHistoryPage(makeCallBatch(190, 40), true),
+        foldHistoryPage(makeCallBatch(150, 40), true),
+        foldHistoryPage(makeCallBatch(110, 40), true),
+        foldHistoryPage(makeCallBatch(70, 40), true),
+        foldHistoryPage(makeCallBatch(30, 40), true),
+        foldHistoryPage([...olderCapProse, ...makeCallBatch(25, 5)], false),
+      ], 30);
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       await conversationOpened(page);
-      await expect(page.getByText("290 calls")).toBeVisible();
+      await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
       await waitForStableFrames(page);
+      expect(await page.locator('[id="message:cap-prose-13"]').count()).toBe(0);
       // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or mobile touch tap.
       const scroller = page.locator(".app-message-timeline");
       if (device === "desktop") {
@@ -708,6 +729,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await scroller.dispatchEvent("touchend", { bubbles: true });
       }
       await expect(page.locator('[id="message:cap-prose-13"]')).toBeAttached();
+      await expect(page.getByText("335 calls")).toBeVisible();
       await waitForStableFrames(page);
       const capFrames = await page.evaluate(
         () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,

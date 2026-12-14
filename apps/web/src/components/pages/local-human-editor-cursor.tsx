@@ -30,6 +30,8 @@ export interface LocalHumanEditorCursorProps {
   readonly label: string;
   /** Solid collaborator ink color (matches `resolveWorkingCursorColor` / `pageAuthorColor`). */
   readonly color: string;
+  /** Optional override for the vertical caret bar & selection highlight (e.g., calm paper ink on solo drafts). */
+  readonly barColor?: string;
   /** Collaborator face rendered inside the leftmost `20px` concentric avatar circle. */
   readonly face: FaceOf;
   /** True when an empty-editor placeholder sits at the start of the first line. */
@@ -105,6 +107,7 @@ export function useLocalHumanCursorController(params: {
   readonly syncRef?: MutableRefObject<(() => void) | null>;
   readonly label: string;
   readonly color: string;
+  readonly barColor?: string;
   readonly face: FaceOf;
   readonly hasPlaceholder: boolean;
   readonly editable: boolean;
@@ -120,6 +123,7 @@ export function useLocalHumanCursorController(params: {
     syncRef,
     label,
     color,
+    barColor,
     face,
     hasPlaceholder,
     editable,
@@ -149,15 +153,16 @@ export function useLocalHumanCursorController(params: {
     [barVisibilityRef],
   );
 
-  const configRef = useRef({ color, hasPlaceholder, editable });
+  const effectiveBarColor = barColor ?? color;
+  const configRef = useRef({ color: effectiveBarColor, hasPlaceholder, editable });
 
   useEffect(() => {
-    configRef.current = { color, hasPlaceholder, editable };
+    configRef.current = { color: effectiveBarColor, hasPlaceholder, editable };
     const surfaceEl = surfaceElRef.current;
     if (!surfaceEl) return;
     if (editable) {
       surfaceEl.dataset.localHumanSelection = "true";
-      surfaceEl.style.setProperty("--local-human-selection-bg", collaborativeSelectionBackground(color));
+      surfaceEl.style.setProperty("--local-human-selection-bg", collaborativeSelectionBackground(effectiveBarColor));
     } else {
       delete surfaceEl.dataset.localHumanSelection;
       delete surfaceEl.dataset.localHumanCaret;
@@ -165,7 +170,7 @@ export function useLocalHumanCursorController(params: {
       surfaceEl.style.removeProperty("--local-human-selection-bg");
     }
     internalSyncRef.current?.();
-  }, [color, hasPlaceholder, editable, label, hideFlag, typingStatusText, idleStatusText]);
+  }, [effectiveBarColor, hasPlaceholder, editable, label, hideFlag, typingStatusText, idleStatusText]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -485,7 +490,7 @@ export function useLocalHumanCursorController(params: {
 
   useEffect(() => {
     internalSyncRef.current?.();
-  }, [visible, hasPlaceholder, editable, label, color, hideFlag]);
+  }, [visible, hasPlaceholder, editable, label, color, effectiveBarColor, hideFlag]);
 
   const statusText = typing ? typingStatusText : idleStatusText;
 
@@ -496,7 +501,7 @@ export function useLocalHumanCursorController(params: {
       data-local-human-cursor={visible ? "true" : "hidden"}
       data-local-human-cursor-placement={initialPlacement}
       data-local-human-cursor-typing={typing ? "true" : undefined}
-      data-local-human-cursor-color={color}
+      data-local-human-cursor-color={effectiveBarColor}
       className={cn(
         "app-local-human-cursor pointer-events-none absolute inset-0 z-20 overflow-visible select-none",
         !visible && "hidden",
@@ -510,9 +515,9 @@ export function useLocalHumanCursorController(params: {
           (!visible || !showBar) && "hidden",
           typing
             ? "animate-none!"
-            : "animate-[app-caret-breathe_1.05s_ease-in-out_infinite]! motion-reduce:animate-none!",
+            : "animate-app-caret-breathe! motion-reduce:animate-none!",
         )}
-        style={{ backgroundColor: color }}
+        style={{ backgroundColor: effectiveBarColor }}
       />
       <span
         ref={pillRef}
@@ -613,6 +618,7 @@ export function LocalHumanEditorCursor({
   syncRef,
   label,
   color,
+  barColor,
   face,
   hasPlaceholder = false,
   editable = true,
@@ -625,6 +631,7 @@ export function LocalHumanEditorCursor({
     syncRef,
     label,
     color,
+    barColor,
     face,
     hasPlaceholder,
     editable,

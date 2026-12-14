@@ -225,6 +225,16 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const postBody = (await fixtureRequestBodies(page, "track-b2-post-gap-insert"))[0] as Record<string, unknown>;
     expect(postBody.underMessageId).toBe("b2-agent-block");
     expect(String(postBody.body)).toContain("在块下直插新段 @");
+    // Once the first insert lands, further typing must address the saved block;
+    // broadcasting it as an insert would render a second copy for collaborators.
+    const boundInsert = page.locator('[data-live-block-editor="edit"][data-live-block-id="b2-inserted-1"]');
+    await expect(boundInsert).toBeVisible();
+    await page.keyboard.type(" continued");
+    await expect.poll(() => sent.some((frame) => frame.type === "user_live_block_draft"
+      && frame.draft?.mode === "edit"
+      && frame.draft.blockId === "b2-inserted-1"
+      && frame.draft.active === true
+      && frame.draft.body?.includes(" continued"))).toBe(true);
   });
 
   test("click-in/blur with non-canonical Markdown sends zero PATCH, boundary ArrowUp/ArrowDown/Backspace never zombies editor, and own-block Backspace merges without duplicate or stale overwrite", async ({ page }) => {

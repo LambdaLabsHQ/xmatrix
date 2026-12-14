@@ -70,7 +70,7 @@ import {
 } from "react";
 import { NO_BUSY_INSTANCES } from "./agent-work-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter } from "@/web/navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
   announceEmbedChannelDisplayed,

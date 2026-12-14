@@ -40,18 +40,12 @@ function makeProfileCookie(profile) {
   return Buffer.from(JSON.stringify(profile), "utf8").toString("base64url");
 }
 
-test("edge-hub-proxy allowlist stays in parity with Hub direct-read-cors DIRECT_ROUTES", () => {
-  const corsSrc = fs.readFileSync(directCorsFile, "utf8");
-  const edgeSrc = fs.readFileSync(path.join(webDir, "edge-hub-proxy.mjs"), "utf8");
-  const extract = (src) => [...src.matchAll(/\{\s*method:\s*"([A-Z]+)",\s*path:\s*(\/[^/].*?\/u)\s*\}/gu)]
-    .map((m) => `${m[1]} ${m[2]}`);
-  const corsRoutes = extract(corsSrc).filter((entry) =>
-    !entry.includes("me\\/diagnostics") && !entry.includes("private-r2\\/uploads\\/")
-  );
-  const edgeRoutes = new Set(extract(edgeSrc));
-  for (const route of corsRoutes) {
-    assert.ok(edgeRoutes.has(route), `edge-hub-proxy.mjs is missing direct-read-cors route: ${route}`);
-  }
+test("only explicit methods and complete route patterns can travel through the Worker", () => {
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/revisions/2/moment"), true);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/revisions/x/moment"), false);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/private"), false);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces//pages"), false);
+  assert.equal(isEdgeHubRouteAllowed("PUT", "/api/relay-v2/private-r2/uploads/u/scope/s"), false);
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/overview/dream"), true);
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/me/diagnostics"), false);
   assert.equal(isEdgeHubRouteAllowed("DELETE", "/api/channels/c1"), false);
@@ -93,6 +87,13 @@ test("edge-hub-proxy forwarded request headers stay in parity with @xmatrix/prot
       `edge-hub-proxy.mjs FORWARDED_REQUEST_HEADERS is missing direct-read-cors ALLOWED_HEADERS literal: ${literalHeader}`,
     );
   }
+});
+
+test("only secret card status may use the edge read path", () => {
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests/status"), true);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/secret-requests/status"), false);
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests"), false);
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests/fulfill"), false);
 });
 
 test("tryProxyEdgeHubRequest forwards CHANNEL_CREATE_KEY_HEADER on POST /_hub/api/channels", async () => {
@@ -244,7 +245,7 @@ test("tryServeFastNativeSession answers valid unexpired native cookies at the ed
   const forceUrl = new URL("https://xmatrix.sh/api/xmatrix/native-session?forceRefresh=1");
   assert.equal(tryServeFastNativeSession(new Request(forceUrl, { headers: { cookie: cookieHeader } }), forceUrl, now), null);
 
-  // 3. Expiring JWT (<5m remaining) falls through to OpenNext refresh.
+  // 3. Expiring JWT (<5m remaining) falls through to the native session handler for refresh.
   const expiringCookies = [
     `${NATIVE_ACCESS_COOKIE}=${expiringJwt}`,
     `${NATIVE_REFRESH_COOKIE}=refresh-1`,

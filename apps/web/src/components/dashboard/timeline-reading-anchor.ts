@@ -302,6 +302,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const sessionDisposeRef = useRef<(() => void) | null>(null);
   const sessionReconcileRef = useRef<(() => void) | null>(null);
   const sessionSyncBaselineRef = useRef<((appliedDelta: number, clamped: boolean) => void) | null>(null);
+  const sessionAdvanceBaselineRef = useRef<((deltaPx: number) => void) | null>(null);
   const sessionApplyScrollDeltaRef = useRef<((delta: number) => { applied: number; clamped: boolean }) | null>(null);
 
   const stopSession = useCallback(() => {
@@ -309,6 +310,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     sessionDisposeRef.current = null;
     sessionReconcileRef.current = null;
     sessionSyncBaselineRef.current = null;
+    sessionAdvanceBaselineRef.current = null;
     sessionApplyScrollDeltaRef.current = null;
     activeUncorrectedSnapshotRef.current = null;
     activeModeRef.current = "idle";
@@ -533,6 +535,27 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (!sample || !state) return;
       if (isPrepend) lastActivityAt = now;
 
+      // When layout shrinks above a bottom-pinned reader (e.g. Virtuoso refining
+      // prepended row estimates downward), the browser clamps `scrollTop` down to
+      // the new `maxScrollTop` before firing ResizeObserver. Credit that involuntary
+      // browser clamp against `heldScrollTop`/`heldViewportDocTop` so `reconcileLayout`
+      // only applies the remaining uncompensated delta instead of double-subtracting.
+      const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+      if (
+        isPrepend
+        && sample.scrollDelta <= -0.5
+        && sample.layoutDelta <= -0.5
+        && root.scrollTop >= maxScrollTop - 1
+        && state.heldScrollTop > maxScrollTop + 0.5
+      ) {
+        const clampedDelta = root.scrollTop - state.heldScrollTop;
+        state.heldScrollTop = root.scrollTop;
+        state.heldViewportDocTop += clampedDelta;
+        if (state.backup) state.backup.heldViewportDocTop += clampedDelta;
+        sample.scrollDelta = 0;
+        sample.layoutDelta -= clampedDelta;
+      }
+
       const blockWriteDuringScroll = isIosUserScrolling(now);
       const plan = scrollPlanReadingCompensate({
         layoutDelta: sample.layoutDelta,
@@ -728,6 +751,21 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       if (!isPrepend) captureCurrent();
     };
+    sessionAdvanceBaselineRef.current = (actualScrollTop: number) => {
+      if (!state) return;
+      const content = resolveContent();
+      if (content) {
+        state.heldScrollTop = actualScrollTop;
+        state.heldViewportDocTop = actualScrollTop + content.getBoundingClientRect().top;
+        syncBackupBaseline();
+        return;
+      }
+      const deltaPx = actualScrollTop - state.heldScrollTop;
+      if (Math.abs(deltaPx) < 0.05) return;
+      state.heldScrollTop = actualScrollTop;
+      state.heldViewportDocTop += deltaPx;
+      if (state.backup) state.backup.heldViewportDocTop += deltaPx;
+    };
     sessionDisposeRef.current = () => {
       clearIdleRecapture();
       if (settleTimer !== null) clearTimeout(settleTimer);
@@ -761,6 +799,55 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const reconcile = useCallback(() => {
     sessionReconcileRef.current?.();
   }, []);
+
+  /**
+   * Aligns held scroll/document baselines to `actualScrollTop` after an external
+   * synchronous anchor compensation (such as under-filled top-spacer overflow)
+   * already positioned `root.scrollTop` so the anchored row is at its exact
+   * pre-prepend viewport Y, preventing double-application even if Virtuoso
+   * nudged `scrollTop` between `snapshot()` and this write.
+   */
+  const syncBaselineToScrollTop = useCallback((actualScrollTop: number) => {
+    const alignSnapshot = (snap: ReadingAnchorSnapshot): ReadingAnchorSnapshot => {
+      const content = root ? readingAnchorContent(root, snap.rowId) : null;
+      if (content) {
+        return {
+          ...snap,
+          heldScrollTop: actualScrollTop,
+          heldViewportDocTop: actualScrollTop + content.getBoundingClientRect().top,
+          backup: snap.backup
+            ? (() => {
+                const backupEl = root ? readingAnchorContent(root, snap.backup.rowId) : null;
+                return backupEl
+                  ? { rowId: snap.backup.rowId, heldViewportDocTop: actualScrollTop + backupEl.getBoundingClientRect().top }
+                  : null;
+              })()
+            : null,
+        };
+      }
+      const deltaPx = actualScrollTop - snap.heldScrollTop;
+      if (Math.abs(deltaPx) < 0.05) return snap;
+      return {
+        ...snap,
+        heldScrollTop: actualScrollTop,
+        heldViewportDocTop: snap.heldViewportDocTop + deltaPx,
+        backup: snap.backup
+          ? {
+              rowId: snap.backup.rowId,
+              heldViewportDocTop: snap.backup.heldViewportDocTop + deltaPx,
+            }
+          : null,
+      };
+    };
+    activeUncorrectedSnapshotRef.current = null;
+    if (pendingRef.current) {
+      pendingRef.current = {
+        key: pendingRef.current.key,
+        snapshot: alignSnapshot(pendingRef.current.snapshot),
+      };
+    }
+    sessionAdvanceBaselineRef.current?.(actualScrollTop);
+  }, [root]);
 
   const snapshot = useCallback((key: unknown) => {
     if (!root) return;
@@ -895,7 +982,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   }, [root, stopSession]);
 
   return useMemo(
-    () => ({ snapshot, snapshotHeaderShift, applyHeaderShift, apply, hold, release, setReadingMode, reconcile }),
-    [apply, applyHeaderShift, hold, reconcile, release, setReadingMode, snapshot, snapshotHeaderShift],
+    () => ({ snapshot, snapshotHeaderShift, applyHeaderShift, apply, hold, release, setReadingMode, reconcile, syncBaselineToScrollTop }),
+    [apply, applyHeaderShift, hold, reconcile, release, setReadingMode, snapshot, snapshotHeaderShift, syncBaselineToScrollTop],
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/web/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { oauthAuthorizeUrl } from "@/lib/auth-client";
 

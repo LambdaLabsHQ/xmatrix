@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
+import { Hono } from "hono";
+import { asInternalCaller } from "../src/internal-caller.ts";
+import { registerSecretRoutes } from "../src/index-routes-secrets.ts";
 import { spaceSecretFixture } from "../../db/test/space-secret-postgres.fixture.mjs";
 import { postgresMessageAppend } from "../src/postgres-message-authority.ts";
 import { requestCardAppend, secretAccessRequestAppend, secretRequestAppend } from "../src/secret-request-card.ts";
@@ -19,7 +22,8 @@ async function withSecretSpace(work) {
         return receipt;
       }, env);
   } finally {
-    for (const table of ["idempotency_keys", "outbox", "message_mutations", "messages", "channel_content_counters",
+    for (const table of ["message_attention", "message_attention_revisions", "delivery_cursors",
+      "idempotency_keys", "outbox", "message_mutations", "messages", "channel_content_counters",
       "message_sequence_reservations", "channel_message_sequences", "space_billing_usage", "space_storage_usage"]) {
       await f.client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [f.ids.space]);
     }
@@ -52,6 +56,37 @@ test("saved inventory requests append and replay in PostgreSQL without granting 
   assert.equal((await f.secret.approve({ userId: f.ids.admin, runId: f.ids.run, channelId: f.ids.channel,
     secretRef: card.secretRef })).readable, true);
 }));
+
+test("a committed approval returns while its Channel wait is locked, then clears just that wait", () =>
+  withSecretSpace(async (f, owner, append, env) => {
+    const admin = { id: f.ids.admin, email: "admin@example.test", name: "Admin" };
+    const card = { secretRef: "inventory", runId: f.ids.run, channelId: f.ids.channel };
+    await f.secret.put({ spaceId: f.ids.space, userId: admin.id, secretRef: card.secretRef, value: "test-value" });
+    const request = await secretRequestAppend(card, true, admin);
+    await append(request);
+    const other = await secretRequestAppend({ ...card, secretRef: "another" }, true, admin);
+    await append(other);
+    const app = new Hono();
+    registerSecretRoutes(app);
+    const pending = [];
+    const waits = async () => (await f.client.query(`SELECT message_id FROM data.message_attention
+      WHERE space_id=$1 AND subject_id=$2 AND awaiting_response ORDER BY timeline_sequence FOR UPDATE`,
+      [f.ids.space, `user:${admin.id}`])).rows.map(row => row.message_id);
+    await f.client.query("BEGIN");
+    try {
+      assert.deepEqual(await waits(), [request.messageId, other.messageId]);
+      const answer = await asInternalCaller(admin, headers => app.request("/api/secret-requests/fulfill", {
+        method: "POST", headers, body: JSON.stringify({ ...card, messageId: request.messageId }),
+      }, { ...env, XMATRIX_SECRET_CATALOG_KEY: "space-secret-integration-material" }, { waitUntil: task => pending.push(task) }));
+      assert.equal(answer.status, 200);
+      assert.equal((await answer.json()).readable, true);
+      assert.equal((await f.secret.requestStatus({ ...card, userId: owner.id })).readable, true);
+    } finally {
+      await f.client.query("ROLLBACK");
+      await Promise.all(pending);
+    }
+    assert.deepEqual(await waits(), [other.messageId]);
+  }));
 
 test("a secret access card changes only the secrets a Space admin chose, and no Run or member can", () =>
   withSecretSpace(async (f, owner, append) => {

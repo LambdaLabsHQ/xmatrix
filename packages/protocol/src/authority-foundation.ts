@@ -235,30 +235,19 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     space_admission_policy: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/admission-policy`,
     /** A settings card's settings as its viewer sees them (GET), and one of them made on it (PUT). */
   
+    channel_reply_recovery: (channelId: string, bindingId: string) =>
+      `${api}/channels/${encodeURIComponent(channelId)}/executions/${encodeURIComponent(bindingId)}/recover-reply`,
+    container_blocks: (spaceId: string, containerId: string) =>
+      `${api}/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks`,
+    container_block: (spaceId: string, containerId: string, blockId: string) =>
+      `${api}/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks/${encodeURIComponent(blockId)}`,
     channel_settings_card: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/settings-cards/${encodeURIComponent(messageId)}`,
     push_config: `${api}/push/config` as const,
     push_devices: `${api}/push/devices` as const,
     push_device: (deviceId: string) => `${api}/push/devices/${encodeURIComponent(deviceId)}`,
-    daemon_control: `${api}/daemon/control` as const,
-    daemon_control_result: `${api}/daemon/control-result` as const,
-    daemon_execution_report: `${api}/daemon/executions/report` as const,
-    automations: `${api}/automations` as const,
-    automation: (automationId: string) =>
-    `${api}/automations/${encodeURIComponent(automationId)}`,
-    automation_pause: (automationId: string) =>
-    `${api}/automations/${encodeURIComponent(automationId)}/pause`,
-    automation_resume: (automationId: string) =>
-    `${api}/automations/${encodeURIComponent(automationId)}/resume`,
     workspaces: `${api}/workspaces` as const,
     status: `${api}/status` as const,
-    relay_v2_client_projection_readiness: `${api}/relay-v2/projection/readiness` as const,
-    relay_v2_projection_manifest_bootstrap: `${api}/relay-v2/projection/manifest/bootstrap` as const,
-    relay_v2_projection_manifest_refresh: `${api}/relay-v2/projection/manifest/refresh` as const,
-    relay_v2_projection_redactions: `${api}/relay-v2/projection/redactions` as const,
-    relay_v2_projection_root_capability: `${api}/relay-v2/projection/root-capability` as const,
-    relay_v2_projection_object_capability: `${api}/relay-v2/projection/object-capability` as const,
-    relay_v2_private_r2: `${api}/relay-v2/private-r2` as const,
     spaces: `${api}/spaces` as const,
     space: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}`,
     space_restore: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/restore`,
@@ -277,8 +266,11 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     space_billing_portal: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/portal`,
     space_billing_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/reconcile`,
     space_billing_apple: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple`,
+    space_billing_google_play: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play`,
     space_billing_apple_prepare: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple/prepare`,
+    space_billing_google_play_prepare: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play/prepare`,
     space_billing_apple_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple/reconcile`,
+    space_billing_google_play_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play/reconcile`,
     /** Starts an Agent session that refreshes one Channel About. */
   
     space_channel_about: (spaceId: string) =>
@@ -411,7 +403,6 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     observable_onboarding_step: `${api}/observable/onboarding-step` as const,
     observable_startup_timing: `${api}/observable/startup-timing` as const,
     observable_desktop_daemon_failure: `${api}/observable/desktop-daemon-failure` as const,
-    context_feed: `${api}/context/feed` as const,
     assistant_memory: `${api}/assistant-memory` as const,
     shared_memory: `${api}/shared-memory` as const,
     channel_annotations: (channelId: string) =>
@@ -432,6 +423,25 @@ export const APP_SIGN_IN_FINISH_PATH = "/api/auth/app/finish";
 
 export const HUB_ROUTES = {
   ...sharedApiRoutes("/api"),
+  // These are Hub-only endpoints. There is no browser proxy for them.
+  daemon_control: `/api/daemon/control` as const,
+  daemon_control_result: `/api/daemon/control-result` as const,
+  daemon_execution_report: `/api/daemon/executions/report` as const,
+  automations: `/api/automations` as const,
+  automation: (automationId: string) =>
+    `/api/automations/${encodeURIComponent(automationId)}`,
+  automation_pause: (automationId: string) =>
+    `/api/automations/${encodeURIComponent(automationId)}/pause`,
+  automation_resume: (automationId: string) =>
+    `/api/automations/${encodeURIComponent(automationId)}/resume`,
+  relay_v2_client_projection_readiness: `/api/relay-v2/projection/readiness` as const,
+  relay_v2_projection_manifest_bootstrap: `/api/relay-v2/projection/manifest/bootstrap` as const,
+  relay_v2_projection_manifest_refresh: `/api/relay-v2/projection/manifest/refresh` as const,
+  relay_v2_projection_redactions: `/api/relay-v2/projection/redactions` as const,
+  relay_v2_projection_root_capability: `/api/relay-v2/projection/root-capability` as const,
+  relay_v2_projection_object_capability: `/api/relay-v2/projection/object-capability` as const,
+  relay_v2_private_r2: `/api/relay-v2/private-r2` as const,
+  context_feed: `/api/context/feed` as const,
   login: "/api/auth/cli/login",
   otp_verify: "/api/auth/cli/otp-verify",
   device_start: "/api/auth/cli/device/start",

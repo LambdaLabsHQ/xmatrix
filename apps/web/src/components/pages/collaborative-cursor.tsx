@@ -49,10 +49,10 @@ export interface CollaborativeCursorNodeOptions {
 function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
   if (!live) return [];
   // While actively gliding across characters, hold the caret rock-solid; when paused between
-  // bursts or waiting on a tool, breathe softly (`1 -> 0.35`, never invisible).
+  // bursts or waiting on a tool, breathe softly (`1 -> 0.28`, never invisible).
   return typing
     ? ["animate-none!"]
-    : ["animate-[app-caret-breathe_1.05s_ease-in-out_infinite]!", "data-[animation-visible=false]:[animation-play-state:paused]!", "motion-reduce:animate-none!"];
+    : ["animate-app-caret-breathe!", "data-[animation-visible=false]:[animation-play-state:paused]!", "motion-reduce:animate-none!"];
 }
 
 const CURSOR_FLAG_BASE_CLASS = [

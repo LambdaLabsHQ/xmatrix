@@ -682,6 +682,14 @@ export class PostgresNornProgramRepository {
    */
   async deliverEvent<T>(input: Scope & { eventId: string }, step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "deliver-event", async tx => {
+      const [delivery] = await tx.query<{ delivered_at: unknown }>({
+        name: "norn_event_delivery_status_v1",
+        text: `SELECT delivered_at FROM data.norn_event_deliveries
+          WHERE space_id=$1 AND program_id=$2 AND event_id=$3`,
+        values: [this.placement.spaceId, input.programId, input.eventId],
+        maxRows: 1,
+      });
+      if (delivery && delivery.delivered_at !== null) return undefined;
       const program = await this.running(tx, input);
       const result = program ? await this.pass(tx, program, step) : undefined;
       await tx.query({ name: "norn_event_delivery_settled_v1", text: `UPDATE data.norn_event_deliveries

@@ -3,85 +3,6 @@ import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CON
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
-// A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
-test.describe("on a desktop", () => {
-test.use(E2E_DESKTOP_CONTEXT);
-test("a new conversation completes the Space's repos after a summon", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL],
-    registrations: [{ key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness: "codex" },
-      displayName: "codex", machineName: "My Mac", models: [] }],
-    launchTargets: { repos: [{ value: "owner/xmatrix" }], workspaces: [] } });
-  await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.locator(".app-sidebar .app-list-create").click();
-  const input = page.getByTestId("new-conversation").getByLabel("What should happen");
-  await input.pressSequentially("@codex rep");
-  await expect(page.locator(".app-mention-suggestions").getByRole("option")
-    .filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
-  await input.press("Tab");
-  await expectDraft(input, "@codex repo:owner/xmatrix ");
-});
-
-test("a new conversation opens as borderless WYSIWYG paper identical to the created document", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "hello" };
-  await fixtureConversationCreate(page, created);
-  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
-    { message: { messageId: "m-hello" } }, { method: "POST", delayMs: 2_000 });
-  const composer = await startNewConversation(page);
-  await expect(composer.locator(".app-composer")).toHaveCount(0);
-  await expect(composer.getByRole("button", { name: "Start conversation" })).toHaveCount(0);
-  await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
-  await expect(composer.getByTestId("live-block-attach-button")).toBeHidden();
-  await expect(composer.locator(".app-panel-header")).toBeVisible();
-  const editor = composer.getByLabel("What should happen");
-  await expect(editor).toBeFocused();
-  await expect(composer).toContainText("Write, or @agent…");
-  const newEditorBox = (await editor.boundingBox())!;
-  await page.keyboard.type("hello");
-  await expect(composer).not.toContainText("Write, or @agent…");
-  await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(composer).toBeHidden();
-  const createdProse = page.locator(".app-message-timeline .rich-message").filter({ hasText: "hello" }).first();
-  await expect(createdProse).toBeVisible();
-  const createdProseBox = (await createdProse.boundingBox())!;
-  // New conversation aligns horizontally and vertically with the created channel column.
-  expect(Math.abs(newEditorBox.x - createdProseBox.x)).toBeLessThanOrEqual(2);
-  expect(Math.abs(newEditorBox.width - createdProseBox.width)).toBeLessThanOrEqual(2);
-  expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
-});
-
-test("a new flow allows an optional custom title, desktop media attach, and renders calm draft details", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "Launch checklist" });
-  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
-    { message: { messageId: "m-custom-title" } }, { method: "POST" });
-
-  const composer = await startNewConversation(page);
-  await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
-  const draftDetails = page.getByTestId("draft-flow-details");
-  await expect(draftDetails).toBeVisible();
-  await expect(draftDetails).toContainText("Collaborators");
-  await expect(draftDetails).not.toContainText("Summary");
-  await expect(draftDetails).not.toContainText("Durable decisions automatically crystallize into Memory.");
-
-  // Click header title to assign an explicit custom name before sending the first message.
-  await composer.getByTestId("draft-flow-title").click();
-  const titleInput = composer.getByRole("textbox", { name: "Flow title" });
-  await expect(titleInput).toBeFocused();
-  await titleInput.fill("Launch checklist");
-  await titleInput.press("Enter");
-  await expect(composer.getByTestId("draft-flow-title")).toHaveText("Launch checklist");
-
-  const editor = composer.getByLabel("What should happen");
-  await editor.click();
-  await page.keyboard.type("Verify beta release notes");
-  await page.keyboard.press("ControlOrMeta+Enter");
-
-  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
-  const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
-  expect(createdPayload).toMatchObject({ name: "Launch checklist" });
-});
-
 async function setupSeamlessNewConversation(
   page: import("@playwright/test").Page,
   opts: {
@@ -131,6 +52,86 @@ async function setupSeamlessNewConversation(
     { method: "PATCH", echoChannelId: true },
   );
 }
+
+// A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
+test.describe("on a desktop", () => {
+test.use(E2E_DESKTOP_CONTEXT);
+test("a new conversation completes the Space's repos after a summon", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL],
+    registrations: [{ key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness: "codex" },
+      displayName: "codex", machineName: "My Mac", models: [] }],
+    launchTargets: { repos: [{ value: "owner/xmatrix" }], workspaces: [] } });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await page.locator(".app-sidebar .app-list-create").click();
+  const input = page.getByTestId("new-conversation").getByLabel("What should happen");
+  await input.pressSequentially("@codex rep");
+  await expect(page.locator(".app-mention-suggestions").getByRole("option")
+    .filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+  await input.press("Tab");
+  await expectDraft(input, "@codex repo:owner/xmatrix ");
+});
+
+test("a new conversation opens as borderless WYSIWYG paper identical to the created document", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  const created = { ...E2E_CHANNEL, name: "hello" };
+  await fixtureConversationCreate(page, created);
+  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: { messageId: "m-hello" } }, { method: "POST", delayMs: 2_000 });
+  const composer = await startNewConversation(page);
+  await expect(composer.locator(".app-composer")).toHaveCount(0);
+  await expect(composer.getByRole("button", { name: "Start conversation" })).toHaveCount(0);
+  await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
+  await expect(composer.getByTestId("live-block-attach-button")).toBeHidden();
+  await expect(composer.locator(".app-panel-header")).toBeVisible();
+  const editor = composer.getByLabel("What should happen");
+  await expect(editor).toBeFocused();
+  await expect(composer.getByTestId("composer-hint")).toBeVisible();
+  await expect(composer.getByTestId("composer-hint")).toContainText(/@ to summon an agent|\[\[ for pages|# for channels/);
+  const newEditorBox = (await editor.boundingBox())!;
+  await page.keyboard.type("hello");
+  await expect(composer.getByTestId("composer-hint")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(composer).toBeHidden();
+  const createdProse = page.locator(".app-message-timeline .rich-message").filter({ hasText: "hello" }).first();
+  await expect(createdProse).toBeVisible();
+  const createdProseBox = (await createdProse.boundingBox())!;
+  // New conversation aligns horizontally and vertically with the created channel column.
+  expect(Math.abs(newEditorBox.x - createdProseBox.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(newEditorBox.width - createdProseBox.width)).toBeLessThanOrEqual(2);
+  expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
+});
+
+test("a new flow allows an optional custom title, desktop media attach, and renders calm draft details", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "Launch checklist" });
+  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: { messageId: "m-custom-title" } }, { method: "POST" });
+
+  const composer = await startNewConversation(page);
+  await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
+  const draftDetails = page.getByTestId("draft-flow-details");
+  await expect(draftDetails).toBeVisible();
+  await expect(draftDetails).toContainText("Collaborators");
+  await expect(draftDetails).not.toContainText("Summary");
+  await expect(draftDetails).not.toContainText("Durable decisions automatically crystallize into Memory.");
+
+  // Click header title to assign an explicit custom name before sending the first message.
+  await composer.getByTestId("draft-flow-title").click();
+  const titleInput = composer.getByRole("textbox", { name: "Flow title" });
+  await expect(titleInput).toBeFocused();
+  await titleInput.fill("Launch checklist");
+  await titleInput.press("Enter");
+  await expect(composer.getByTestId("draft-flow-title")).toHaveText("Launch checklist");
+
+  const editor = composer.getByLabel("What should happen");
+  await editor.click();
+  await page.keyboard.type("Verify beta release notes");
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
+  const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
+  expect(createdPayload).toMatchObject({ name: "Launch checklist" });
+});
 
 test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
   await setupSeamlessNewConversation(page, {
@@ -532,8 +533,11 @@ test("clicking blank paper or header chrome on an empty new flow never drops bac
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
   test("the + on the Channels list pushes an empty conversation, and sending opens it", async ({ page }) => {
-    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-    await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "check the release" });
+    // The screenshot can outlast the pause-to-save interval. A real receipt
+    // must support both a pause and the explicit send that follows it.
+    await setupSeamlessNewConversation(page, {
+      messageId: "m-phone", firstBody: "check the release", editedBody: "check the release", delayMs: 0,
+    });
 
     const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();

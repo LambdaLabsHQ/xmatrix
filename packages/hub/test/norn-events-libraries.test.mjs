@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   checkNornProgram,
   collectSpaceLibraries,
+  compactNornSeenEvents,
   diffNornProgramUpgrade,
   eventsStream,
+  NORN_SEEN_EVENTS_TTL_MS,
   nornDelivery,
   nornLibBlocks,
   nornProgramProblems,
@@ -607,4 +609,42 @@ test("compactConsumedOccurrences preserves Holds.members, legacy outsideEventId,
   evaluate(checked.code, untouched, 2_000, { commit: false });
   assert.equal(untouched.occurrences.length, 1);
   assert.equal(untouched.occurrenceOffset, undefined);
+});
+
+test("compactNornSeenEvents evicts expired keys and caps retained entries deterministically during nornStep", () => {
+  const now = 10 * NORN_SEEN_EVENTS_TTL_MS;
+  const ledger = emptyLedger(1_000);
+  ledger.seenEvents = {
+    "github:workflow_run.completed:repo:old-1": now - NORN_SEEN_EVENTS_TTL_MS - 1,
+    "github:workflow_run.completed:repo:edge": now - NORN_SEEN_EVENTS_TTL_MS,
+    "github:workflow_run.completed:repo:mid": now - 1_000,
+    "github:workflow_run.completed:repo:newest": now,
+  };
+  const droppedTtl = compactNornSeenEvents(ledger, now, { maxKeys: 2 });
+  assert.equal(droppedTtl, 2);
+  assert.deepEqual(Object.keys(ledger.seenEvents).sort(), [
+    "github:workflow_run.completed:repo:mid",
+    "github:workflow_run.completed:repo:newest",
+  ]);
+  const droppedAll = compactNornSeenEvents(ledger, now + NORN_SEEN_EVENTS_TTL_MS + 1);
+  assert.equal(droppedAll, 2);
+  assert.equal(ledger.seenEvents, undefined);
+
+  // Verify nornStep compacts stale seenEvents automatically when committing a pass.
+  const prog = makeProgram([
+    "open Std",
+    'let ev = Events.events(Events.kind("github", "workflow_run.completed"), ~source="LambdaLabsHQ/xmatrix")',
+    'ev->filterMap(_ => None)->forEach(_ => ask(@alice, "hi")->wait)',
+  ].join("\n"));
+  const streams = prog.step().write.waits.filter(eventsStream("github", "workflow_run.completed", "LambdaLabsHQ/xmatrix"));
+  assert.equal(streams.length, 1);
+  prog.state.ledger.seenEvents = {
+    "github:workflow_run.completed:LambdaLabsHQ/xmatrix:stale-1": prog.state.nowMs,
+    "github:workflow_run.completed:LambdaLabsHQ/xmatrix:stale-2": prog.state.nowMs + 100,
+  };
+  prog.state.nowMs += NORN_SEEN_EVENTS_TTL_MS + 60_000;
+  prog.step(undefined, workflowRunEvent(streams, "fresh-1", { workflow: "CI", branch: "main" }));
+  assert.deepEqual(Object.keys(prog.state.ledger.seenEvents ?? {}), [
+    "github:workflow_run.completed:LambdaLabsHQ/xmatrix:fresh-1",
+  ]);
 });

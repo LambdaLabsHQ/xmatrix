@@ -200,9 +200,11 @@ export function useDockTabSlide({ slot, view, tabRootShowing, tabTapped, rootRef
     const fromView = previousView.current;
     previousSlot.current = slot;
     previousView.current = view;
-    if (from === slot || landing.current) return;
-    // The app went to a tab by itself: that wins over a slide under way.
-    if (running.current) controller.putAway(running.current);
+    if (landing.current) return;
+    // Opening a conversation can cover the dock while its slot is unchanged.
+    // The previous slide must not commit over the newly opened screen.
+    if (running.current && (!tabRootShowing || from !== slot)) controller.putAway(running.current);
+    if (from === slot) return;
     const track = trackRef.current;
     trackSlide.current?.cancel();
     trackSlide.current = null;

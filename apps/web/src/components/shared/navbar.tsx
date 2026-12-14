@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import Link from "@/web/link";
 import { ArrowRight, Menu } from "lucide-react";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { Button } from "@/components/ui/button";
@@ -87,7 +87,7 @@ export function Navbar({ locale = "en" }: { locale?: Locale }) {
               <a
                 href={REPOSITORY_URL}
                 target="_blank"
-                rel="noopener"
+                rel="noopener noreferrer"
                 className="text-[13px] font-medium tracking-[-0.015em] text-foreground/65 transition-colors hover:text-foreground"
               >
                 GitHub

@@ -195,7 +195,7 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
     for (const entry of entries) {
       assert.equal(typeof entry.scope, "string", entry.name);
       const builds = !entry.partitions.split(/\s+/u).every((part) => part === "web-unit" || part === "web-check");
-      assert.equal(entry.next, builds, entry.name);
+      assert.equal(entry.compile, builds, entry.name);
       scopes.add(entry.scope);
       const writes = entry.primary === true || String(entry.shard).startsWith("1/");
       if (!writes) continue;
@@ -229,6 +229,6 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
     restoreAction,
     /key: turbo-\$\{\{ runner\.os \}\}-\$\{\{ inputs\.scope \}\}-(?:.+?-)?\$\{\{ github\.sha \}\}/u,
   );
-  assert.match(webJob, /runner\.environment == 'github-hosted' && matrix\.next/u);
+  assert.match(webJob, /runner\.environment == 'github-hosted' && matrix\.compile/u);
   assert.doesNotMatch(webJob, /matrix\.primary && 'web'/u);
 });

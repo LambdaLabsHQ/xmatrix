@@ -11,16 +11,15 @@
   word-wrap: break-word;
   padding-bottom: 48px;
 }
-/* A page's Enter starts a paragraph, so most paragraphs are one line: a channel message's 16px gap would
-   read as double spacing here. Avoid universal `+ *` so Blink never marks unrelated scroll lists as
-   direct-adjacent-affected. */
+/* Uniform 8px paragraph rhythm shared across Memory Pages and Flow documents. Avoid universal `+ *`
+   so Blink never marks unrelated scroll lists as direct-adjacent-affected. */
 .page-document > :where(:not(:first-child)) { margin-top: 8px; }
 .page-document h1 { font-size: 1.75em; font-weight: 800; line-height: 1.3; letter-spacing: -0.02em; margin-top: 1.35em; }
 .page-document h2 { font-size: 1.35em; font-weight: 750; line-height: 1.35; letter-spacing: -0.015em; margin-top: 1.3em; }
-.page-document h3 { font-size: 1.12em; font-weight: 700; letter-spacing: -0.01em; margin-top: 1.1em; }
-.page-document h4, .page-document h5, .page-document h6 { font-weight: 700; margin-top: 0.95em; }
+.page-document h3 { font-size: 1.12em; font-weight: 700; line-height: 1.4; letter-spacing: -0.01em; margin-top: 1.1em; }
+.page-document h4, .page-document h5, .page-document h6 { font-size: 1em; font-weight: 700; line-height: 1.5; margin-top: 0.95em; }
 .page-document > :first-child { margin-top: 0; }
-.page-document a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.page-document a { font-weight: 500; color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
 .page-document code {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.86em;
@@ -550,7 +549,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
    only the 2.5px vertical bar breathes calmly while paused (steady while gliding/typing),
    and the solid 24px pill never flickers or turns translucent. */
 .ProseMirror-yjs-cursor[data-working-cursor-caret][data-live]:not([data-typing="true"])::before {
-  animation: app-caret-breathe 1.05s ease-in-out infinite;
+  animation: var(--animate-app-caret-breathe);
 }
 @media (prefers-reduced-motion: reduce) {
   .ProseMirror-yjs-cursor[data-working-cursor-caret][data-live]::before { animation: none; }
