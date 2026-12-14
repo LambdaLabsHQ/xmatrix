@@ -37,14 +37,7 @@ interface ActiveStandbyRequest {
   settled: boolean;
 }
 
-export interface SpaceStandbyCollaboratorState {
-  readonly collaborator: SpaceStandbyCollaborator | null;
-  readonly candidates: readonly SpaceStandbyCollaborator[];
-  readonly loading: boolean;
-  readonly switching: boolean;
-  readonly error: boolean;
-  readonly switchError: boolean;
-  readonly loaded: boolean;
+export interface SpaceStandbyCollaboratorState extends Omit<ScopedStandbyView, "scopeKey"> {
   readonly collaboratorHint: ChannelStandbyCollaboratorHint | undefined;
   readonly selectCollaborator: (candidate: SpaceStandbyCollaborator) => void;
   readonly retry: () => void;
