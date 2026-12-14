@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — faster secret request cards
+
+Web reads secret card status through the same-origin edge route and reuses a settled result for up to 30 seconds on remount. Only status reads use the edge route. The Hub checks the card’s status in one fenced read after finding its Space. Approvals return once the grant commits while the Hub clears the card’s wait and notifies devices in the background. Access rules and client responses stay the same. PostgreSQL timing metrics now distinguish Space secret operations by their fixed operation names. To roll back, revert this change and release a validated Hub and Web beta.
+
 ## Unreleased: remove public GitHub Actions UI screenshot and beta walkthrough workflows
 
 Removes `.github/workflows/ui-visual-review.yml`, `.github/workflows/beta-ui-walkthrough.yml`, `.github/actions/setup-playwright-cjk/action.yml`, and the public PR comment script (`scripts/ui-visual-review-comment.mjs`) so UI screenshot captures and walkthrough artifacts no longer run on every public PR push or publish screenshots to public GitHub Actions. Keeps the local Playwright visual review suite (`apps/web/e2e/visual-review.spec.ts` / `pnpm --filter @xmatrix/web run test:e2e:visual-review`) and standalone `scripts/beta-ui-walkthrough.mjs` for on-demand and internal-system verification. CI/scripts/docs only. Recovery is reverting this change.

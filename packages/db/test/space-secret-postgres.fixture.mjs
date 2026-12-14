@@ -5,7 +5,7 @@ import { createAuthorityDatabase, PostgresSpaceSecretRepository } from "../dist/
 export const connectionString = process.env.XMATRIX_TEST_POSTGRES_URL;
 
 /** A Space with its owner, an admin, and one live registered Run of the owner's. */
-export async function spaceSecretFixture() {
+export async function spaceSecretFixture({ sessionObserver } = {}) {
   assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required");
   const prefix = `space-secret-test:${crypto.randomUUID()}`;
   const ids = Object.fromEntries(["owner", "admin", "space", "channel", "agent", "run", "instance", "machine", "host", "daemon"]
@@ -15,7 +15,7 @@ export async function spaceSecretFixture() {
   ids.run = `${ids.instance}#1`;
   const client = new Client({ connectionString });
   await client.connect();
-  const database = createAuthorityDatabase({ connectionString, shardId: "shard-0",
+  const database = createAuthorityDatabase({ connectionString, sessionObserver, shardId: "shard-0",
     applicationName: "xmatrix-space-secret-regression", statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000 });
   const secret = new PostgresSpaceSecretRepository(database, "space-secret-integration-material");
   const context = { runId: ids.run, instanceId: ids.instance, executionKey: `${prefix}:execution` };
