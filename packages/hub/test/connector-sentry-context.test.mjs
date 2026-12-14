@@ -555,3 +555,68 @@ test("Sentry create_project auto-selects single team, handles ambiguity/409, and
   } finally { legacyStub.restore(); }
 });
 
+test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-shell paths (XMATRIX-WEB-1M)", async () => {
+  const { result } = await run([{ body: issue }, { body: {
+    ...event,
+    tags: [{ key: "component", value: "web" }, { key: "operation", value: "resource.load" }],
+    context: {
+      script: "https://beta.xmatrix.page/_next/static/chunks/app-1234.js",
+      line: 245,
+      column: 31,
+      resourceTag: "SCRIPT",
+      buildCheck: "http_error",
+      buildCheckStatus: 503,
+      hasError: true,
+      emptyMessage: true,
+      messageLen: 0,
+      emptyStack: false,
+      stackFrames: 3,
+      errorName: "ResourceLoadError",
+      causeName: "TypeError",
+      boundary: "route",
+      digest: "NEXT_DIGEST_42",
+      hasDigest: true,
+      rejection: false,
+      domException: false,
+      routeFrame: false,
+      arbitrarySecret: "PRIVATE_SENTINEL",
+    },
+  } }], undefined, "123");
+  assert.match(result.summary, /Capture operation: resource\.load/);
+  assert.match(result.summary, /Browser script: https:\/\/beta\.xmatrix\.page\/_next\/static\/chunks\/app-1234\.js:245:31/);
+  assert.match(result.summary, /Browser error facts: resourceTag=SCRIPT · boundary=route · buildCheck=http_error · buildCheckStatus=503 · errorName=ResourceLoadError · causeName=TypeError · hasError=true · emptyMessage=true · emptyStack=false · routeFrame=false · rejection=false · domException=false · hasDigest=true · messageLen=0 · stackFrames=3 · digest=NEXT_DIGEST_42/);
+  assert.doesNotMatch(result.summary, /PRIVATE_SENTINEL/);
+
+  // App-shell Space/Channel segments are redacted defensively; query strings, credentials and invalid scalars are dropped.
+  const { result: redacted } = await run([{ body: issue }, { body: {
+    ...event,
+    tags: [{ key: "operation", value: "sw.fetch" }],
+    context: {
+      script: "https://beta.xmatrix.page/app/secret-space-123/channels/secret-chan-456",
+      resourceTag: "bad-lowercase",
+      buildCheck: "PRIVATE_SENTINEL",
+      buildCheckStatus: 999,
+      errorName: "has space PRIVATE_SENTINEL",
+      digest: "has space PRIVATE_SENTINEL",
+      messageLen: 9999,
+      stackFrames: -1,
+    },
+  } }], undefined, "123");
+  assert.match(redacted.summary, /Capture operation: sw\.fetch/);
+  assert.match(redacted.summary, /Browser script: https:\/\/beta\.xmatrix\.page\/app\/\*\/channels\/\*/);
+  assert.doesNotMatch(redacted.summary, /secret-space-123|secret-chan-456|PRIVATE_SENTINEL|Browser error facts:/);
+
+  for (const unsafeScript of [
+    "https://beta.xmatrix.page/_next/static/chunks/a.js?token=PRIVATE_SENTINEL",
+    "https://user:PRIVATE_SENTINEL@beta.xmatrix.page/a.js",
+    "javascript:PRIVATE_SENTINEL",
+    "//evil.example/PRIVATE_SENTINEL.js",
+  ]) {
+    const { result: rejected } = await run([{ body: issue }, { body: {
+      ...event,
+      context: { script: unsafeScript },
+    } }], undefined, "123");
+    assert.doesNotMatch(rejected.summary, /Browser script:|PRIVATE_SENTINEL/);
+  }
+});
+
