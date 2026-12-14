@@ -260,23 +260,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       viewport.style.height = `${scrollRoot.clientHeight}px`;
       measureAgain();
     };
-    if (holdSettle) {
-      const holdSizes = new ResizeObserver(() => {
-        viewport.style.height = `${scrollRoot.clientHeight}px`;
-        measureAgain();
-      });
-      for (const element of [content, footerNode, scrollRoot]) {
-        holdSizes.observe(element, { box: "border-box" });
-      }
-      return () => {
-        measureNowRef.current = null;
-        holdSizes.disconnect();
-      };
-    }
-    if (!list) {
-      // Virtuoso is a later sibling in React's commit tree and may attach its
-      // item list right after this layout effect. Measure and wait for it
-      // instead of calling flushSync inside useLayoutEffect.
+    if (holdSettle || !list) {
       let cancelled = false;
       const holdSizes = new ResizeObserver(() => {
         viewport.style.height = `${scrollRoot.clientHeight}px`;
@@ -285,21 +269,25 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       for (const element of [content, footerNode, scrollRoot]) {
         holdSizes.observe(element, { box: "border-box" });
       }
-      const waitObserver = new MutationObserver(() => {
+      if (holdSettle) {
+        return () => {
+          measureNowRef.current = null;
+          holdSizes.disconnect();
+        };
+      }
+      // Virtuoso is a later sibling in React's commit tree and may attach its
+      // item list right after this layout effect. Measure and wait for it
+      // instead of calling flushSync inside useLayoutEffect.
+      const waitObserver = new MutationObserver(() => checkListAttached());
+      const checkListAttached = () => {
         if (cancelled) return;
         if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
           waitObserver.disconnect();
           setListAttachTick((n) => n + 1);
         }
-      });
+      };
       waitObserver.observe(scrollRoot, { childList: true, subtree: true });
-      const fallbackFrame = requestAnimationFrame(() => {
-        if (cancelled) return;
-        if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
-          waitObserver.disconnect();
-          setListAttachTick((n) => n + 1);
-        }
-      });
+      const fallbackFrame = requestAnimationFrame(checkListAttached);
       const fallbackTimer = window.setTimeout(() => {
         if (cancelled) return;
         waitObserver.disconnect();
