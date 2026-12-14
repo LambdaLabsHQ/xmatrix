@@ -1028,7 +1028,7 @@
         },
         "windows": {
           "command": "powershell",
-          "args": ["-NoProfile", "-Command", "irm 'https://hermes-agent.nousresearch.com/install.ps1' | iex"]
+          "args": ["-NoProfile", "-Command", "& ([scriptblock]::Create((irm 'https://hermes-agent.nousresearch.com/install.ps1'))) -NonInteractive"]
         }
       },
       "update": {
@@ -1603,8 +1603,8 @@
           "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g droid || true; fi; rm -f \"$HOME/.local/bin/droid\""]
         },
         "windows": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "droid"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "if (Get-Command npm -ErrorAction SilentlyContinue) { npm uninstall -g droid }; if (Test-Path \"$env:USERPROFILE\\bin\\droid.exe\") { Remove-Item -Path \"$env:USERPROFILE\\bin\\droid.exe\" -Force }"]
         }
       },
       "autoUpdate": {
