@@ -199,6 +199,8 @@ import {
   type ChosenWorkspace,
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
+import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
+import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
 import type { CreateAction } from "./list-create";
 import {
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -1390,7 +1392,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       setNewConversationDraft(body);
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
-    }, customName);
+    }, customName, standbyCollaboratorHintRef.current);
     if (companion) {
       // Remember this tab once, independently of the editor's first save and any retries.
       const page = embedBrowserPage();
@@ -1892,6 +1894,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // The side panel needs the same mounted timeline as the full app. Once the
   // first save binds the draft, replies can land below the still-focused editor.
   const isMainDraftChannel = view === "messages" && composingConversation;
+  const standby = useSpaceStandbyCollaborator({
+    spaceId: currentSpaceId,
+    token,
+    enabled: Boolean(isMainDraftChannel && !companion && currentSpaceId && token),
+    sessionKey: draftChannelSession?.key ?? "draft-new-flow",
+  });
+  const standbyCollaboratorHintRef = useRef(standby.collaboratorHint);
+  standbyCollaboratorHintRef.current = standby.collaboratorHint;
   const mainSurfaceTarget = useMemo(
     () => resolveConversationSurfaceTarget({ isMainDraftChannel, draftSession: draftChannelSession, selectedChannel }),
     [isMainDraftChannel, draftChannelSession, selectedChannel],
@@ -2320,8 +2330,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     () => ({
       commitInlineBlock: commitInlineDocumentBlock,
       uploadInlineImage: uploadInlineDocumentImage,
+      onStartFlow: canCreateChannel ? startNewConversation : undefined,
     }),
-    [commitInlineDocumentBlock, uploadInlineDocumentImage],
+    [commitInlineDocumentBlock, uploadInlineDocumentImage, canCreateChannel, startNewConversation],
   );
   const documentComposeContext = useMemo<DocumentComposeContextValue>(
     () => ({
@@ -2879,7 +2890,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               mode="insert"
               startsConversation={isDraftTarget}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
-              placeholder="Write, or @agent…"
+              placeholder={
+                isDraftTarget && standby.collaborator
+                  ? (welcomeLocale === "zh"
+                    ? `直接写下要做的事，@${standby.collaborator.agentName} 正在等你；或输入 @ 换一位协作者…`
+                    : `Write what you need — @${standby.collaborator.agentName} is standing by, or type @ to switch…`)
+                  : isDraftTarget && !standby.loading && welcomeLocale === "zh"
+                    ? "先接入你的 Agent，或直接写下想法…"
+                    : "Write, or @agent…"
+              }
               autoFocus={
                 inlinePopover
                   ? false
@@ -3135,9 +3154,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setComposingConversation,
     showTailSlot,
     stagedQuote,
+    standby.collaborator,
+    standby.loading,
     tailDraftKey,
     uploadInlineDocumentImage,
     user?.id,
+    welcomeLocale,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const mobileOverviewSection = useMemo(
@@ -3278,7 +3300,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
-      : "New flow";
+      : (welcomeLocale === "zh" ? "新建 Flow" : "New flow");
     const draftModeLabel = newConversationMode === "closed"
       ? "Closed: only people you add can see it"
       : "Open: everyone in the Space can see it";
@@ -3302,6 +3324,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
+            locale={welcomeLocale}
+            collaborator={standby.collaborator}
+            candidates={standby.candidates}
+            loading={standby.loading}
+            switching={standby.switching}
+            onSelectCollaborator={standby.selectCollaborator}
+            onConnectAgent={() => changeAppView("machines")}
           />
         )}
         {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && (
@@ -3395,6 +3424,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             : undefined}
           onOpenSearch={openWorkspaceSearch}
         />
+      )}
+      {!companion && isDraftSurface && !canDockDesktopDetails && (
+        <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-4 pt-2 sm:px-6")}>
+          <DraftStandbyCollaboratorBar
+            locale={welcomeLocale}
+            collaborator={standby.collaborator}
+            candidates={standby.candidates}
+            loading={standby.loading}
+            switching={standby.switching}
+            onSelectCollaborator={standby.selectCollaborator}
+            onConnectAgent={() => changeAppView("machines")}
+          />
+        </div>
       )}
       {showingChannelHistory && selectedChannel && token ? (
         <FlowHistoryView

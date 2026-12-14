@@ -1,0 +1,169 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  WEB_PROXY_ROUTES,
+  standbyCollaboratorKeyEquals,
+  type ChannelStandbyCollaboratorHint,
+  type SpaceStandbyCollaborator,
+  type SpaceStandbyCollaboratorRequest,
+  type SpaceStandbyCollaboratorResponse,
+  type StandbyCollaboratorKey,
+} from "@xmatrix/protocol";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
+
+const WARMING_POLL_INTERVAL_MS = 1_200;
+const WARMING_POLL_MAX_TICKS = 25;
+
+export interface SpaceStandbyCollaboratorState {
+  readonly collaborator: SpaceStandbyCollaborator | null;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly loading: boolean;
+  readonly switching: boolean;
+  readonly collaboratorHint: ChannelStandbyCollaboratorHint | undefined;
+  readonly selectCollaborator: (candidate: SpaceStandbyCollaborator) => void;
+  readonly resetSelection: () => void;
+}
+
+/**
+ * Queries and proactively warms the concrete standby AI collaborator for a new
+ * Flow draft. Polls lightly ONLY while the selected collaborator is actively
+ * transitioning from `warming` -> `ready` on its Machine Daemon.
+ */
+export function useSpaceStandbyCollaborator(input: {
+  spaceId: string | null;
+  token: string | null | undefined;
+  enabled: boolean;
+  sessionKey: string;
+}): SpaceStandbyCollaboratorState {
+  const { spaceId, token, enabled, sessionKey } = input;
+  const [collaborator, setCollaborator] = useState<SpaceStandbyCollaborator | null>(null);
+  const [candidates, setCandidates] = useState<SpaceStandbyCollaborator[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [preferredKey, setPreferredKey] = useState<StandbyCollaboratorKey | null>(null);
+  const requestSeqRef = useRef(0);
+  const preferredKeyRef = useRef<StandbyCollaboratorKey | null>(null);
+  preferredKeyRef.current = preferredKey;
+
+  const resetSelection = useCallback(() => {
+    setPreferredKey(null);
+  }, []);
+
+  useEffect(() => {
+    setPreferredKey(null);
+  }, [spaceId, sessionKey]);
+
+  const fetchStandby = useCallback(async (
+    preferred: StandbyCollaboratorKey | null,
+    warm: boolean,
+    mode: "initial" | "switch" | "poll",
+  ) => {
+    if (!spaceId || !token) return;
+    const seq = ++requestSeqRef.current;
+    if (mode === "initial") setLoading(true);
+    if (mode === "switch") setSwitching(true);
+    try {
+      const body: SpaceStandbyCollaboratorRequest = {
+        ...(preferred ? { preferred } : {}),
+        warm,
+      };
+      const response = await xmatrixApiRequest<SpaceStandbyCollaboratorResponse>({
+        url: WEB_PROXY_ROUTES.space_standby_collaborator(spaceId),
+        token,
+        method: "POST",
+        body,
+      });
+      if (requestSeqRef.current !== seq) return;
+      setCollaborator(response.collaborator ?? null);
+      setCandidates(Array.isArray(response.candidates) ? response.candidates : []);
+    } catch {
+      if (requestSeqRef.current !== seq) return;
+      if (mode === "initial") {
+        setCollaborator(null);
+        setCandidates([]);
+      }
+    } finally {
+      if (requestSeqRef.current === seq) {
+        setLoading(false);
+        setSwitching(false);
+      }
+    }
+  }, [spaceId, token]);
+
+  useEffect(() => {
+    if (!enabled || !spaceId || !token) {
+      setLoading(false);
+      setSwitching(false);
+      return;
+    }
+    void fetchStandby(preferredKeyRef.current, true, "initial");
+  }, [enabled, spaceId, token, sessionKey, fetchStandby]);
+
+  useEffect(() => {
+    if (!enabled || !spaceId || !token || collaborator?.standbyState !== "warming") return;
+    let cancelled = false;
+    let ticks = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (cancelled || ticks >= WARMING_POLL_MAX_TICKS) return;
+      timer = setTimeout(() => {
+        ticks += 1;
+        void fetchStandby(preferredKeyRef.current, false, "poll").then(() => {
+          if (!cancelled) schedule();
+        });
+      }, WARMING_POLL_INTERVAL_MS);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
+
+  const selectCollaborator = useCallback((candidate: SpaceStandbyCollaborator) => {
+    const nextKey: StandbyCollaboratorKey = {
+      ownerUserId: candidate.ownerUserId,
+      machineId: candidate.machineId,
+      harness: candidate.harness,
+    };
+    setPreferredKey(nextKey);
+    const optimisticState =
+      candidate.standbyState === "ready"
+        ? "ready"
+        : candidate.warmCapable
+          ? "warming"
+          : "online";
+    const nextCollaborator: SpaceStandbyCollaborator = {
+      ...candidate,
+      standbyState: optimisticState,
+    };
+    setCollaborator(nextCollaborator);
+    setCandidates((current) =>
+      current.map((item) => (standbyCollaboratorKeyEquals(item, nextKey) ? nextCollaborator : item)),
+    );
+    void fetchStandby(nextKey, true, "switch");
+  }, [fetchStandby]);
+
+  const collaboratorHint = useMemo<ChannelStandbyCollaboratorHint | undefined>(() => {
+    if (!collaborator) return undefined;
+    return {
+      ownerUserId: collaborator.ownerUserId,
+      machineId: collaborator.machineId,
+      harness: collaborator.harness,
+      agentName: collaborator.agentName,
+      ...(collaborator.model ? { model: collaborator.model } : {}),
+      ...(collaborator.effort ? { effort: collaborator.effort } : {}),
+    };
+  }, [collaborator]);
+
+  return {
+    collaborator,
+    candidates,
+    loading,
+    switching,
+    collaboratorHint,
+    selectCollaborator,
+    resetSelection,
+  };
+}

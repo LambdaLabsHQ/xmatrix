@@ -892,6 +892,9 @@ pub enum MachineDaemonReport {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
+    MachineStandbyStatus {
+        slots: Vec<MachineStandbySlotSummary>,
+    },
     MachineHarnessActionResult {
         request_id: String,
         result: HarnessActionResult,
@@ -1222,6 +1225,65 @@ pub enum MachineDaemonConnectionEvent {
         pipe_path: String,
         pipe_token: String,
     },
+    /// Hub asked this daemon to proactively warm one matching standby slot.
+    WarmStandby(Box<MachineDaemonWarmStandby>),
+}
+
+pub const MACHINE_WARM_STANDBY_CAPABILITY: &str = "machine_warm_standby_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineStandbySlotSummary {
+    pub harness: String,
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineDaemonWarmStandby {
+    pub request_id: String,
+    pub space_id: String,
+    pub owner_user_id: String,
+    pub machine_id: String,
+    pub agent_name: String,
+    pub runtime: String,
+    #[serde(default)]
+    pub runtime_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub agent_backend: Option<String>,
+    #[serde(default)]
+    pub agent_preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<AgentHarnessSpec>,
+    #[serde(default)]
+    pub agent_acp_args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AgentAccessGrant>,
+    #[serde(default)]
+    pub role_initial_prompt: Option<String>,
+    #[serde(default)]
+    pub bootstrap_prompts: Option<crate::bootstrap_prompts::BootstrapPrompts>,
+    #[serde(default)]
+    pub working_mode: Option<String>,
+    #[serde(default)]
+    pub space_rules_page_id: Option<String>,
+    #[serde(default)]
+    pub connected_apps: Option<Vec<String>>,
+    #[serde(default)]
+    pub requested_model: Option<String>,
+    #[serde(default)]
+    pub requested_effort: Option<String>,
+    #[serde(default)]
+    pub prewarm_inference: bool,
 }
 
 /// Report identities the daemon request broker gives its approval cards.

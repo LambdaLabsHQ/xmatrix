@@ -304,6 +304,7 @@ export { PostgresRegistrationRevocationRepository, type RegistrationStopIntent }
 
 export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts, ReusableMessageSelection } from "./agent-registration-launch.js";
 export { PostgresRegistrationLaunchRepository, reconcileRegistrationPreparationCancellations } from "./agent-registration-launch.js";
+export { buildWarmStandbyCommand, type PreparedWarmStandbyCommand } from "./standby-collaborator-warm.js";
 export type {
   ReusableChannelInstanceMatch,
   ReusableInstanceCandidateRow,
