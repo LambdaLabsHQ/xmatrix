@@ -204,6 +204,15 @@ fn serialize_connect_message(
     })?)
 }
 
+#[derive(Default, Clone, Debug)]
+struct ChannelEditCursorState {
+    joined: bool,
+    truncated: bool,
+    confirmed: Option<(i128, String)>,
+    pending_join: Option<(i128, String, usize)>,
+    pending_continuation: Option<(crate::protocol::EditCatchupCursor, usize)>,
+}
+
 #[derive(Clone)]
 struct AgentSessionIoHandles {
     write_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
@@ -216,6 +225,7 @@ struct AgentSessionIoHandles {
     pending: Arc<tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>>,
     last_server_activity_ms: Arc<AtomicU64>,
     channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
+    channel_edit_cursors: Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
     last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
     unanswered_reports: UnansweredReports,
     instance_resume_key: Option<String>,
@@ -555,6 +565,17 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            if let Some((cont_channel_id, cont_cursor)) =
+                remember_channel_edit_cursor(&ctx.channel_edit_cursors, &server_msg)
+            {
+                send_edit_catchup_continuation(
+                    &ctx.write_tx,
+                    &ctx.channel_waterlines,
+                    &ctx.channel_edit_cursors,
+                    cont_channel_id,
+                    cont_cursor,
+                );
+            }
             // A poisoned window delivers: a duplicate turn is better than a lost message.
             let first_delivery = match ctx.channel_deliveries.lock() {
                 Ok(mut deliveries) => deliveries.accept(&server_msg),
@@ -726,6 +747,10 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     ctx.acknowledge_channel_delivery(message);
                     continue;
                 }
+                if !own_continuation && !accept_or_deduplicate_edit_wake(&server_msg) {
+                    ctx.acknowledge_channel_delivery(message);
+                    continue;
+                }
             }
             remember_channel_waterline(&ctx.channel_waterlines, &server_msg);
             settle_unanswered_report(&ctx.unanswered_reports, &server_msg);
@@ -826,6 +851,212 @@ fn remember_channel_waterline(
         return;
     };
     advance_channel_waterline(channel_waterlines, channel_id, Some(sequence));
+}
+
+fn commit_confirmed_edit_cursor(state: &mut ChannelEditCursorState, nanos: i128, raw: String) {
+    match state.confirmed {
+        Some((existing, _)) if nanos <= existing => {}
+        _ => {
+            state.confirmed = Some((nanos, raw));
+        }
+    }
+}
+
+fn advance_channel_edit_cursor(
+    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+    channel_id: &str,
+    server_ts: Option<&str>,
+    is_edit_catchup_frame: bool,
+) -> Option<(String, crate::protocol::EditCatchupCursor)> {
+    let parsed = server_ts
+        .map(str::trim)
+        .filter(|ts| !ts.is_empty())
+        .and_then(|raw| crate::instant::parse_rfc3339_nanos(raw).map(|nanos| (nanos, raw.to_string())));
+    let Ok(mut cursors) = channel_edit_cursors.lock() else {
+        return None;
+    };
+    let state = cursors.entry(channel_id.to_string()).or_default();
+    if is_edit_catchup_frame
+        && let Some((cursor, remaining)) = state.pending_continuation.clone()
+    {
+        if remaining <= 1 {
+            state.pending_continuation = None;
+            return Some((channel_id.to_string(), cursor));
+        }
+        state.pending_continuation = Some((cursor, remaining - 1));
+        return None;
+    }
+    // Freeze `confirmed` until `channel_joined` confirms this connection's join
+    // and any pending or truncated edit catch-up batch has finished delivering.
+    if !state.joined || state.truncated {
+        return None;
+    }
+    if let Some((join_nanos, join_ts, remaining)) = state.pending_join.clone() {
+        if !is_edit_catchup_frame {
+            return None;
+        }
+        if remaining <= 1 {
+            state.pending_join = None;
+            commit_confirmed_edit_cursor(state, join_nanos, join_ts);
+            if let Some((nanos, raw)) = parsed {
+                commit_confirmed_edit_cursor(state, nanos, raw);
+            }
+        } else {
+            state.pending_join = Some((join_nanos, join_ts, remaining - 1));
+        }
+        return None;
+    }
+    if let Some((nanos, raw)) = parsed {
+        commit_confirmed_edit_cursor(state, nanos, raw);
+    }
+    None
+}
+
+fn clear_pending_join_edit_cursors(
+    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+) {
+    if let Ok(mut cursors) = channel_edit_cursors.lock() {
+        for state in cursors.values_mut() {
+            state.joined = false;
+            state.pending_join = None;
+            state.pending_continuation = None;
+        }
+    }
+}
+
+fn send_edit_catchup_continuation(
+    write_tx: &mpsc::Sender<String>,
+    channel_waterlines: &Arc<Mutex<HashMap<String, u64>>>,
+    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+    channel_id: String,
+    cursor: crate::protocol::EditCatchupCursor,
+) {
+    let after_sequence = channel_waterlines
+        .lock()
+        .ok()
+        .and_then(|waterlines| waterlines.get(&channel_id).copied())
+        .or_else(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()));
+    let mut edit_watermark = channel_edit_cursors
+        .lock()
+        .ok()
+        .and_then(|cursors| {
+            cursors
+                .get(&channel_id)
+                .and_then(|state| state.confirmed.as_ref())
+                .map(|(_, ts)| crate::protocol::AgentInstanceJoinEditWatermark {
+                    edited_after: Some(ts.clone()),
+                    ..Default::default()
+                })
+        })
+        .unwrap_or_else(|| join_edit_watermark(&channel_id, PROMPT_CARRIED_HISTORY.get()));
+    edit_watermark.edit_catchup_cursor = Some(cursor);
+    let msg = AgentInstanceClientMessage::JoinChannel {
+        request_id: Some(format!("edit-catchup-{}", uuid::Uuid::new_v4())),
+        channel_id,
+        history_limit: 0,
+        after_sequence,
+        edit_watermark,
+    };
+    if let Ok(json) = serde_json::to_string(&msg)
+        && let Err(mpsc::error::TrySendError::Full(json)) = write_tx.try_send(json)
+    {
+        let write_tx = write_tx.clone();
+        tokio::spawn(async move {
+            let _ = write_tx.send(json).await;
+        });
+    }
+}
+
+fn remember_channel_edit_cursor(
+    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+    server_msg: &AgentInstanceServerMessage,
+) -> Option<(String, crate::protocol::EditCatchupCursor)> {
+    match server_msg {
+        AgentInstanceServerMessage::ChannelJoined {
+            channel_id,
+            server_time,
+            pending_edit_catchup_count,
+            edit_catchup_cursor,
+            ..
+        } => {
+            let Ok(mut cursors) = channel_edit_cursors.lock() else {
+                return None;
+            };
+            let state = cursors.entry(channel_id.clone()).or_default();
+            state.joined = true;
+            let pending = pending_edit_catchup_count.unwrap_or(0);
+            if let Some(cursor) = edit_catchup_cursor.clone() {
+                // Batch hit the Hub's per-batch page cap: hold `confirmed` and
+                // request the next page over the same socket once this batch's
+                // frames arrive (or immediately when 0 frames survived filtering).
+                state.truncated = true;
+                state.pending_join = None;
+                if pending == 0 {
+                    state.pending_continuation = None;
+                    return Some((channel_id.clone(), cursor));
+                }
+                state.pending_continuation = Some((cursor, pending));
+                return None;
+            }
+            state.truncated = false;
+            state.pending_continuation = None;
+            let Some(raw) = server_time.as_deref().map(str::trim).filter(|ts| !ts.is_empty()) else {
+                state.pending_join = None;
+                return None;
+            };
+            let nanos = crate::instant::parse_rfc3339_nanos(raw)?;
+            if pending > 0 {
+                // Hold advancing `confirmed` until every follow-up edit catch-up frame
+                // actually arrives; disconnecting before delivery keeps the prior cursor.
+                state.pending_join = Some((nanos, raw.to_string(), pending));
+            } else {
+                state.pending_join = None;
+                commit_confirmed_edit_cursor(state, nanos, raw.to_string());
+            }
+            None
+        }
+        AgentInstanceServerMessage::ChannelMessageUpdated {
+            channel_id,
+            message,
+        } => advance_channel_edit_cursor(
+            channel_edit_cursors,
+            channel_id,
+            message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+            true,
+        ),
+        AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
+            advance_channel_edit_cursor(
+                channel_edit_cursors,
+                &message.channel_id,
+                message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                message.edited_at.is_some(),
+            )
+        }
+        AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => {
+            advance_channel_edit_cursor(
+                channel_edit_cursors,
+                &message.channel_id,
+                message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                false,
+            )
+        }
+        AgentInstanceServerMessage::ChannelHistory {
+            channel_id,
+            messages,
+            ..
+        } => {
+            for message in messages {
+                let _ = advance_channel_edit_cursor(
+                    channel_edit_cursors,
+                    channel_id,
+                    message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                    false,
+                );
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Records the newest ack per channel so a reconnect can replay it.

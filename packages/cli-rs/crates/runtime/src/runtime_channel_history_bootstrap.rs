@@ -116,8 +116,15 @@ fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchCo
         let _ = CHANNEL_CO_WRITE.set(instruction);
     }
     if let Some(through) = context.through_sequence {
-        xmatrix_cli_core::agent_instance_connection::record_prompt_carried_history(
-            channel_id, through,
+        xmatrix_cli_core::agent_instance_connection::record_prompt_carried_history_snapshot(
+            xmatrix_cli_core::agent_instance_connection::PromptCarriedHistory {
+                channel_id: channel_id.to_string(),
+                through_sequence: through,
+                content_revision: context.content_revision,
+                snapshot_at: context.snapshot_at,
+                snapshot_from_sequence: context.snapshot_from_sequence,
+                edited_versions: context.edited_versions,
+            },
         );
     }
     if let Some(started_for) = context.started_for {

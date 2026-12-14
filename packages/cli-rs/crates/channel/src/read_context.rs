@@ -96,6 +96,15 @@ pub struct LaunchContext {
     pub text: Option<String>,
     /// The newest sequence the text covers.
     pub through_sequence: Option<u64>,
+    /// Monotonic Channel content revision at the launch snapshot read.
+    pub content_revision: Option<u64>,
+    /// Exact RFC-3339 millisecond timestamp when the launch snapshot was read.
+    pub snapshot_at: Option<String>,
+    /// Oldest sequence covered by `edited_versions` in this snapshot window.
+    pub snapshot_from_sequence: Option<u64>,
+    /// `messageId -> entityVersion` for messages in `[snapshot_from_sequence, through_sequence]`
+    /// whose version exceeded 1 at launch snapshot time.
+    pub edited_versions: Option<std::collections::BTreeMap<String, u64>>,
     /// The message the Run was started for, as that read returned it.
     pub started_for: Option<protocol::ChannelMessage>,
     /// The first message's ordinary input, prepared by the Hub.

@@ -899,6 +899,7 @@ fn one_socket_drops_duplicate_live_and_history_delivery_by_message_identity() {
         steer_allowed: None,
         delivery_intent: None,
         prompt: None,
+        wake_entity_version: None,
     };
 
     assert!(deduper.accept(&live));
@@ -919,6 +920,7 @@ fn one_socket_drops_duplicate_live_and_history_delivery_by_message_identity() {
         steer_allowed: None,
         delivery_intent: None,
         prompt: None,
+        wake_entity_version: None,
     };
     assert!(
         deduper.accept(&edited_live),
@@ -989,6 +991,7 @@ async fn in_place_edited_message_with_higher_entity_version_starts_a_new_turn_ov
             steer_allowed: None,
             delivery_intent: intent.map(str::to_string),
             prompt: None,
+            wake_entity_version: None,
         })
     }
     let hub = tokio::spawn(async move {
@@ -1071,6 +1074,7 @@ async fn a_reconnect_hands_the_runtime_only_what_it_does_not_already_hold() {
                 steer_allowed: None,
                 delivery_intent: None,
                 prompt: None,
+                wake_entity_version: None,
             }))
             .await
             .unwrap();
@@ -1199,13 +1203,173 @@ fn reconnect_stops_only_on_a_terminal_hub_rejection() {
 
 #[test]
 fn reconnect_catchup_reestablishes_the_active_channel_before_replay() {
-    let message = reconnect_channel_catchup_message("channel-1".into(), Some(41));
+    let message = reconnect_channel_catchup_message(
+        "channel-1".into(),
+        Some(41),
+        crate::protocol::AgentInstanceJoinEditWatermark::default(),
+    );
     let json = serde_json::to_value(message).unwrap();
 
     assert_eq!(json["type"], "join_channel");
     assert_eq!(json["channelId"], "channel-1");
     assert_eq!(json["historyLimit"], 0);
     assert_eq!(json["afterSequence"], 41);
+    assert!(json.get("editedAfter").is_none());
+
+    let with_edit_watermark = reconnect_channel_catchup_message(
+        "channel-1".into(),
+        Some(41),
+        crate::protocol::AgentInstanceJoinEditWatermark {
+            edited_after: Some("2026-12-14T15:00:35.000Z".into()),
+            ..Default::default()
+        },
+    );
+    let json_with_edit = serde_json::to_value(with_edit_watermark).unwrap();
+    assert_eq!(json_with_edit["editedAfter"], "2026-12-14T15:00:35.000Z");
+
+    // Server-authored edit cursor holds advancing past ChannelJoined.server_time while
+    // pending_edit_catchup_count > 0 so disconnecting before catch-up frames arrive keeps
+    // the prior cursor (or falls back to LaunchContext.snapshot_at on initial join).
+    let cursors: Arc<Mutex<HashMap<String, super::ChannelEditCursorState>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let confirmed = || {
+        cursors
+            .lock()
+            .unwrap()
+            .get("channel-1")
+            .and_then(|s| s.confirmed.as_ref())
+            .map(|(_, ts)| ts.clone())
+    };
+    let send_joined = |rid: &str, ts: &str, pending: Option<usize>| {
+        super::remember_channel_edit_cursor(
+            &cursors,
+            &AgentInstanceServerMessage::ChannelJoined {
+                request_id: Some(rid.into()),
+                channel_id: "channel-1".into(),
+                agent: trace_test_agent("inst-1"),
+                server_time: Some(ts.into()),
+                pending_edit_catchup_count: pending,
+                edit_catchup_cursor: None,
+            },
+        );
+    };
+    send_joined("r0", "2020-01-01T00:00:20Z", Some(2));
+    assert_eq!(confirmed(), None);
+    super::clear_pending_join_edit_cursors(&cursors);
+    assert_eq!(confirmed(), None);
+
+    // Rejoin with 2 pending frames; delivering both commits server_time.
+    send_joined("r1", "2020-01-01T00:00:20Z", Some(2));
+    let mut edited_msg = serde_json::from_value::<crate::protocol::ChannelMessage>(serde_json::json!({
+        "messageId": "m-1",
+        "channelId": "channel-1",
+        "sequence": 1,
+        "entityVersion": 2,
+        "from": { "kind": "user", "label": "Daniel", "userId": "u1", "email": "d@x.test" },
+        "body": "updated",
+        "sentAt": "2020-01-01T00:00:01Z",
+        "editedAt": "2020-01-01T00:00:05Z"
+    }))
+    .unwrap();
+    let send_updated = |msg: &crate::protocol::ChannelMessage| {
+        super::remember_channel_edit_cursor(
+            &cursors,
+            &AgentInstanceServerMessage::ChannelMessageUpdated {
+                channel_id: "channel-1".into(),
+                message: msg.clone(),
+            },
+        );
+    };
+    send_updated(&edited_msg);
+    assert_eq!(confirmed(), None);
+    super::remember_channel_edit_cursor(
+        &cursors,
+        &AgentInstanceServerMessage::ChannelMessageReceived {
+            message: edited_msg.clone(),
+            client_message_id: None,
+            ack_required: Some(true),
+            interrupt_requested: Some(true),
+            steer_allowed: Some(true),
+            delivery_intent: None,
+            prompt: None,
+            wake_entity_version: None,
+        },
+    );
+    assert_eq!(confirmed().as_deref(), Some("2020-01-01T00:00:20Z"));
+    // Older server timestamp never rewinds the cursor, newer live edit advances it.
+    edited_msg.edited_at = Some("2020-01-01T00:00:02Z".into());
+    send_updated(&edited_msg);
+    assert_eq!(confirmed().as_deref(), Some("2020-01-01T00:00:20Z"));
+    edited_msg.edited_at = Some("2020-01-01T00:00:25Z".into());
+    send_updated(&edited_msg);
+    assert_eq!(confirmed().as_deref(), Some("2020-01-01T00:00:25Z"));
+
+    // Live update arriving BEFORE channel_joined must never advance confirmed cursor.
+    let pre_join_cursors: Arc<Mutex<HashMap<String, super::ChannelEditCursorState>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut pre_join_msg = edited_msg.clone();
+    pre_join_msg.message_id = "other".into();
+    pre_join_msg.edited_at = Some("2020-01-01T00:00:18Z".into());
+    super::remember_channel_edit_cursor(
+        &pre_join_cursors,
+        &AgentInstanceServerMessage::ChannelMessageUpdated {
+            channel_id: "channel-1".into(),
+            message: pre_join_msg,
+        },
+    );
+    super::remember_channel_edit_cursor(
+        &pre_join_cursors,
+        &AgentInstanceServerMessage::ChannelJoined {
+            request_id: Some("join".into()),
+            channel_id: "channel-1".into(),
+            agent: trace_test_agent("inst-1"),
+            server_time: Some("2020-01-01T00:00:20Z".into()),
+            pending_edit_catchup_count: Some(3),
+            edit_catchup_cursor: None,
+        },
+    );
+    super::clear_pending_join_edit_cursors(&pre_join_cursors);
+    assert_eq!(
+        pre_join_cursors
+            .lock()
+            .unwrap()
+            .get("channel-1")
+            .and_then(|s| s.confirmed.as_ref()),
+        None,
+        "reconnect must fall back to the launch snapshot"
+    );
+
+    // Truncated edit catch-up batch holds confirmed cursor frozen even if live edits follow.
+    super::remember_channel_edit_cursor(
+        &pre_join_cursors,
+        &AgentInstanceServerMessage::ChannelJoined {
+            request_id: Some("join-trunc".into()),
+            channel_id: "channel-1".into(),
+            agent: trace_test_agent("inst-1"),
+            server_time: None,
+            pending_edit_catchup_count: Some(500),
+            edit_catchup_cursor: Some(crate::protocol::EditCatchupCursor {
+                edited_at: "2020-01-01T00:00:10Z".into(),
+                sequence: 500,
+            }),
+        },
+    );
+    super::remember_channel_edit_cursor(
+        &pre_join_cursors,
+        &AgentInstanceServerMessage::ChannelMessageUpdated {
+            channel_id: "channel-1".into(),
+            message: edited_msg,
+        },
+    );
+    assert_eq!(
+        pre_join_cursors
+            .lock()
+            .unwrap()
+            .get("channel-1")
+            .and_then(|s| s.confirmed.as_ref()),
+        None,
+        "truncated catch-up must never confirm batch completion"
+    );
 }
 
 #[test]
@@ -1931,6 +2095,117 @@ mod operation_failure_tests {
     }
 
     #[tokio::test]
+    async fn truncated_join_requests_the_next_edit_page_over_the_same_socket() {
+        let (listener, address) = super::attachment_test_listener().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, body) = accept_connect_frame(listener).await;
+            let agent = send_agent_connected(
+                &mut socket,
+                &[
+                    AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+                    crate::protocol::AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
+                ],
+            )
+            .await;
+            let cursor = serde_json::json!({"editedAt":"2026-12-14T15:00:36.000Z","sequence":500});
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "channel_joined",
+                    "requestId": body["joinChannel"]["requestId"],
+                    "channelId": "ch-review",
+                    "agent": agent,
+                    "pendingEditCatchupCount": 1,
+                    "editCatchupCursor": cursor,
+                }),
+            )
+            .await;
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "channel_message_updated",
+                    "channelId": "ch-review",
+                    "message": {
+                        "messageId": "silent", "channelId": "ch-review", "sequence": 500,
+                        "entityVersion": 2, "body": "draft",
+                        "from": {"kind": "user", "label": "Test", "userId": "user-1"},
+                        "sentAt": "2026-12-14T15:00:30Z", "editedAt": cursor["editedAt"]
+                    }
+                }),
+            )
+            .await;
+            let continued_req = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while let Some(Ok(frame)) = socket.next().await {
+                    if let Message::Text(text) = frame {
+                        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if v["editCatchupCursor"] == cursor {
+                            return Some(v);
+                        }
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(req) = &continued_req {
+                send_json_frame(
+                    &mut socket,
+                    serde_json::json!({
+                        "type": "channel_joined",
+                        "requestId": req["requestId"],
+                        "channelId": "ch-review",
+                        "agent": agent,
+                        "serverTime": "2026-12-14T15:00:37.000Z",
+                        "pendingEditCatchupCount": 1
+                    }),
+                )
+                .await;
+                send_json_frame(
+                    &mut socket,
+                    serde_json::json!({
+                        "type": "channel_message_received",
+                        "message": {
+                            "messageId": "block-501", "channelId": "ch-review", "sequence": 501,
+                            "entityVersion": 2, "body": "Question?",
+                            "from": {"kind": "user", "label": "Test", "userId": "user-1"},
+                            "sentAt": "2026-12-14T15:00:30Z", "editedAt": "2026-12-14T15:00:36.500Z"
+                        },
+                        "prompt": "Question?",
+                        "ackRequired": true,
+                        "interruptRequested": true
+                    }),
+                )
+                .await;
+            }
+            continued_req.is_some()
+        });
+        let mut client = connect_test_client(address);
+        let mut events = client.event_rx.take().unwrap();
+        client.set_initial_join_channel("ch-review".into(), 0);
+        client.register().await.unwrap();
+        client.join_channel("ch-review".into(), 0).await.unwrap();
+        let continued = server.await.unwrap();
+        assert!(continued, "no continuation for the only waking edit on page 11");
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(event) = events.recv().await {
+                if let AgentInstanceConnectionEvent::Server(
+                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. },
+                ) = event
+                    && message.message_id == "block-501"
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        client.disconnect();
+        assert!(received, "page 11 waking edit was not delivered to runtime");
+    }
+
+    #[tokio::test]
     async fn inline_join_channel_falls_back_to_standalone_join_on_legacy_hub() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2123,4 +2398,38 @@ mod operation_failure_tests {
         assert_eq!(outcome.sequence, Some(9));
         assert_eq!(outcome.body.as_deref(), Some("Hi there"));
     }
+}
+
+#[tokio::test]
+async fn edit_continuation_survives_a_temporarily_full_writer() {
+    let (tx, mut rx) = mpsc::channel(WRITE_CHANNEL_CAPACITY);
+    for _ in 0..WRITE_CHANNEL_CAPACITY {
+        tx.try_send("busy".to_string()).unwrap();
+    }
+
+    let cursors = Arc::new(Mutex::new(HashMap::new()));
+    let waterlines = Arc::new(Mutex::new(HashMap::from([("ch-review".into(), 501_u64)])));
+    let joined = AgentInstanceServerMessage::ChannelJoined {
+        request_id: Some("first-batch".into()),
+        channel_id: "ch-review".into(),
+        agent: trace_test_agent("inst-1"),
+        server_time: None,
+        pending_edit_catchup_count: Some(0),
+        edit_catchup_cursor: Some(crate::protocol::EditCatchupCursor {
+            edited_at: "2026-12-14T15:00:38.000Z".into(),
+            sequence: 500,
+        }),
+    };
+    let (id, cursor) = super::remember_channel_edit_cursor(&cursors, &joined).unwrap();
+    super::send_edit_catchup_continuation(&tx, &waterlines, &cursors, id, cursor);
+    for _ in 0..WRITE_CHANNEL_CAPACITY {
+        assert_eq!(rx.recv().await.unwrap(), "busy");
+    }
+    let followup = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("no continuation after capacity returned on the same socket")
+        .unwrap();
+    let frame: serde_json::Value = serde_json::from_str(&followup).unwrap();
+    assert_eq!(frame["type"], "join_channel");
+    assert_eq!(frame["editCatchupCursor"]["sequence"], 500);
 }

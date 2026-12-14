@@ -12,13 +12,14 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::agent_instance_delivery::{
-    PROMPT_CARRIED_HISTORY, RegisteredAuthor, delivery_is_acknowledged_and_dropped,
-    join_after_sequence, keep_context_for_next_turn, keep_updated_block_for_next_turn,
-    registered_author_from, spawn_initial_message_id,
+    PROMPT_CARRIED_HISTORY, RegisteredAuthor, accept_or_deduplicate_edit_wake,
+    delivery_is_acknowledged_and_dropped, join_after_sequence, join_edit_watermark,
+    keep_context_for_next_turn, keep_updated_block_for_next_turn, registered_author_from,
+    spawn_initial_message_id,
 };
 pub use crate::agent_instance_delivery::{
-    PromptCarriedHistory, record_prompt_carried_history, take_context_evicted_count,
-    take_context_for_next_turn,
+    PromptCarriedHistory, record_prompt_carried_history, record_prompt_carried_history_snapshot,
+    take_context_evicted_count, take_context_for_next_turn,
 };
 use crate::agent_runtime_issue::RuntimeIssueTracker;
 use crate::agent_trace_read::{
@@ -678,6 +679,10 @@ pub struct AgentInstanceConnectionClient {
     /// This is intentionally process-local; if the CLI restarts, the hub's
     /// durable per-instance channel cursor is the recovery source of truth.
     channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
+    /// Server-authored UTC RFC-3339 edit cursor per channel (from `channel_joined.serverTime`
+    /// once catch-up completes, `editedAt`, `sentAt`, or `LaunchContext.snapshotAt`), immune to
+    /// local client clock skew and mid-catchup disconnects.
+    channel_edit_cursors: Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
     /// Merged live presentation last reported by this process. A reconnect
     /// creates a fresh Runtime socket session, so replay the snapshot before
     /// exposing the new writer to concurrent outbound updates.
@@ -766,6 +771,7 @@ impl AgentInstanceConnectionClient {
             intentional_close: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             history_channels: Arc::new(Mutex::new(HashSet::new())),
             channel_waterlines: Arc::new(Mutex::new(HashMap::new())),
+            channel_edit_cursors: Arc::new(Mutex::new(HashMap::new())),
             latest_presence: Arc::new(Mutex::new(None)),
             trace_store: Arc::new(Mutex::new(AgentHostTraceStore::default())),
             hub_capabilities: Arc::new(RwLock::new(Vec::new())),
@@ -1018,6 +1024,7 @@ impl AgentInstanceConnectionClient {
             pending: self.pending.clone(),
             last_server_activity_ms: self.last_server_activity_ms.clone(),
             channel_waterlines: self.channel_waterlines.clone(),
+            channel_edit_cursors: self.channel_edit_cursors.clone(),
             last_channel_acks: self.last_channel_acks.clone(),
             unanswered_reports: self.unanswered_reports.clone(),
             instance_resume_key: self.instance_resume_key.clone(),
@@ -1052,11 +1059,17 @@ impl AgentInstanceConnectionClient {
                 let after_sequence = (*history_limit == 0)
                     .then(|| join_after_sequence(channel_id, PROMPT_CARRIED_HISTORY.get()))
                     .flatten();
+                let edit_watermark = if *history_limit == 0 {
+                    join_edit_watermark(channel_id, PROMPT_CARRIED_HISTORY.get())
+                } else {
+                    Default::default()
+                };
                 AgentInstanceInlineJoinChannel {
                     request_id: Some(format!("inline-join-{}", uuid::Uuid::new_v4())),
                     channel_id: channel_id.clone(),
                     history_limit: *history_limit,
                     after_sequence,
+                    edit_watermark,
                 }
             });
         let (identity_id, name, run_context) = self.current_registration_identity();
@@ -1150,10 +1163,11 @@ impl AgentInstanceConnectionClient {
                 io.signals
                     .disconnect_generation
                     .store(0, std::sync::atomic::Ordering::Release);
-                let last_activity_age_ms = now_ms().saturating_sub(
-                    io.last_server_activity_ms
-                        .load(std::sync::atomic::Ordering::Acquire),
-                );
+                clear_pending_join_edit_cursors(&io.channel_edit_cursors);
+                let last_server_activity_ms = io
+                    .last_server_activity_ms
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let last_activity_age_ms = now_ms().saturating_sub(last_server_activity_ms);
                 emit_reconnect(
                     "reconnecting",
                     "failed",
@@ -1365,13 +1379,46 @@ impl AgentInstanceConnectionClient {
                         Ok(set) => set.iter().cloned().collect(),
                         Err(_) => Vec::new(),
                     };
+                    let supports_edit_catchup = hub_capabilities
+                        .read()
+                        .ok()
+                        .is_some_and(|caps| {
+                            caps.iter()
+                                .any(|cap| cap == crate::protocol::AGENT_JOIN_EDIT_CATCHUP_CAPABILITY)
+                        });
                     for channel_id in channels_for_catchup {
                         let after_sequence = io
                             .channel_waterlines
                             .lock()
                             .ok()
                             .and_then(|waterlines| waterlines.get(&channel_id).copied());
-                        let msg = reconnect_channel_catchup_message(channel_id, after_sequence);
+                        let edit_watermark = if supports_edit_catchup {
+                            if let Some(confirmed_ts) = io
+                                .channel_edit_cursors
+                                .lock()
+                                .ok()
+                                .and_then(|cursors| {
+                                    cursors
+                                        .get(&channel_id)
+                                        .and_then(|state| state.confirmed.as_ref())
+                                        .map(|(_, ts)| ts.clone())
+                                })
+                            {
+                                crate::protocol::AgentInstanceJoinEditWatermark {
+                                    edited_after: Some(confirmed_ts),
+                                    ..Default::default()
+                                }
+                            } else {
+                                join_edit_watermark(&channel_id, PROMPT_CARRIED_HISTORY.get())
+                            }
+                        } else {
+                            crate::protocol::AgentInstanceJoinEditWatermark::default()
+                        };
+                        let msg = reconnect_channel_catchup_message(
+                            channel_id,
+                            after_sequence,
+                            edit_watermark,
+                        );
                         if let Ok(json) = serde_json::to_string(&msg) {
                             let _ = new_write_tx.try_send(json);
                         }
@@ -1686,6 +1733,11 @@ impl AgentInstanceConnectionClient {
         let after_sequence = (history_limit == 0)
             .then(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()))
             .flatten();
+        let edit_watermark = if history_limit == 0 {
+            join_edit_watermark(&channel_id, PROMPT_CARRIED_HISTORY.get())
+        } else {
+            Default::default()
+        };
         advance_channel_waterline(&self.channel_waterlines, channel_id.clone(), after_sequence);
         let response = self
             .request(AgentInstanceClientMessage::JoinChannel {
@@ -1693,6 +1745,7 @@ impl AgentInstanceConnectionClient {
                 channel_id: channel_id.clone(),
                 history_limit,
                 after_sequence,
+                edit_watermark,
             })
             .await?;
         self.finish_join_channel_response(channel_id, response)
@@ -2209,6 +2262,7 @@ fn terminal_reconnect_rejection(message: &AgentInstanceServerMessage) -> Option<
 fn reconnect_channel_catchup_message(
     channel_id: String,
     after_sequence: Option<u64>,
+    edit_watermark: crate::protocol::AgentInstanceJoinEditWatermark,
 ) -> AgentInstanceClientMessage {
     // A WebSocket reconnect creates a new Hub transport session. Re-establish
     // its active-channel binding before asking for catch-up; a replay-only
@@ -2218,6 +2272,7 @@ fn reconnect_channel_catchup_message(
         channel_id,
         history_limit: 0,
         after_sequence,
+        edit_watermark,
     }
 }
 

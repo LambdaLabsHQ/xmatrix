@@ -1352,10 +1352,36 @@ pub(crate) struct AgentInstanceRuntimeIdentity {
 /// Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
 /// `agent_instance_connect.joinChannel` in the same round trip as connect.
 pub const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY: &str = "connect_join_channel_v1";
+/// Advertised in `agent_instance_connected.hubCapabilities` when the Hub catches
+/// up in-place edited blocks (`sequence <= afterSequence`) on `join_channel` and
+/// `replay_channel_history` using snapshot revision/timestamp/version watermarks.
+pub const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY: &str = "join_edit_catchup_v1";
 /// Hub serves blockless continuous Channel document read/patch/cursor routes.
 pub const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1: &str = "channel_document_v1";
 /// Hub supports character-exact `working_presence` spans (`charOffset`/`charEnd`).
 pub const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1: &str = "working_presence_char_span_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditCatchupCursor {
+    pub edited_at: String,
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInstanceJoinEditWatermark {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_content_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub edited_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub snapshot_from_sequence: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub edited_versions: Option<std::collections::BTreeMap<String, u64>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub edit_catchup_cursor: Option<EditCatchupCursor>,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1366,6 +1392,8 @@ pub(crate) struct AgentInstanceInlineJoinChannel {
     pub history_limit: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub after_sequence: Option<u64>,
+    #[serde(flatten)]
+    pub edit_watermark: AgentInstanceJoinEditWatermark,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1555,6 +1583,8 @@ pub enum AgentInstanceClientMessage {
         history_limit: u32,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         after_sequence: Option<u64>,
+        #[serde(flatten)]
+        edit_watermark: AgentInstanceJoinEditWatermark,
     },
     ReplayChannelHistory {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1563,6 +1593,8 @@ pub enum AgentInstanceClientMessage {
         history_limit: u32,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         after_sequence: Option<u64>,
+        #[serde(flatten)]
+        edit_watermark: AgentInstanceJoinEditWatermark,
     },
     LeaveChannel {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2070,6 +2102,15 @@ pub enum AgentInstanceServerMessage {
         request_id: Option<String>,
         channel_id: String,
         agent: SerializedAgent,
+        /// Server-authored UTC RFC-3339 timestamp at join, used as a client-clock-independent edit catch-up cursor.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        server_time: Option<String>,
+        /// Exact count of edit catch-up frames immediately following this `channel_joined` frame.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pending_edit_catchup_count: Option<usize>,
+        /// Continuation cursor when edit catch-up hit its per-batch page cap with more blocks remaining.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        edit_catchup_cursor: Option<EditCatchupCursor>,
     },
     ChannelLeft {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2101,6 +2142,10 @@ pub enum AgentInstanceServerMessage {
         /// Hub. Absent from an older Hub; the runtime then renders it itself.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         prompt: Option<String>,
+        /// For edit catch-up wakes: the highest entityVersion whose edit requested
+        /// Agent notification when newer silent edits have since bumped `message.entity_version`.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        wake_entity_version: Option<u64>,
     },
     ChannelHistoryReplay {
         message: ChannelMessage,
@@ -2489,6 +2534,7 @@ mod tests {
                     channel_id: "ch-1".into(),
                     history_limit: 25,
                     after_sequence: None,
+                    edit_watermark: Default::default(),
                 },
                 serde_json::json!({ "type": "join_channel", "requestId": "j1", "channelId": "ch-1", "historyLimit": 25 }),
             ),
@@ -2498,6 +2544,7 @@ mod tests {
                     channel_id: "ch-1".into(),
                     history_limit: 100,
                     after_sequence: Some(42),
+                    edit_watermark: Default::default(),
                 },
                 serde_json::json!({ "type": "join_channel", "channelId": "ch-1", "historyLimit": 100, "afterSequence": 42 }),
             ),
@@ -2507,6 +2554,7 @@ mod tests {
                     channel_id: "ch-1".into(),
                     history_limit: 100,
                     after_sequence: Some(42),
+                    edit_watermark: Default::default(),
                 },
                 serde_json::json!({ "type": "replay_channel_history", "channelId": "ch-1", "historyLimit": 100, "afterSequence": 42 }),
             ),

@@ -3,12 +3,13 @@
 //! and catch-up its first prompt already carried. Orientation is not lost with
 //! the turn it must not start: it is kept here for the run's next one.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use crate::protocol::{
-    AgentInstanceServerMessage, CHANNEL_ACTIVITY_PROVENANCE, ChannelMessage, SerializedAgent,
-    channel_page_co_write, cross_channel_reply_source, is_work_activity,
+    AgentInstanceJoinEditWatermark, AgentInstanceServerMessage, CHANNEL_ACTIVITY_PROVENANCE,
+    ChannelMessage, SerializedAgent, channel_page_co_write, cross_channel_reply_source,
+    is_work_activity,
 };
 
 /// Who this connection is as a channel author.
@@ -244,6 +245,52 @@ const CONTEXT_FOR_NEXT_TURN_MAX: usize = 20;
 static CONTEXT_FOR_NEXT_TURN: OnceLock<Mutex<HashMap<String, VecDeque<ChannelMessage>>>> =
     OnceLock::new();
 static CONTEXT_EVICTED_COUNT: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static DELIVERED_EDIT_WAKE_VERSIONS: OnceLock<Mutex<HashMap<(String, String), u64>>> =
+    OnceLock::new();
+
+const DELIVERED_EDIT_WAKE_MAX: usize = 256;
+
+/// Returns `true` when `server_msg` is a duplicate edited `ChannelMessageReceived`
+/// whose `(channel_id, message_id, wake_version)` was already accepted for
+/// execution (for example across a live/join-catchup overlap, a silent save
+/// following an already-handled wake, or a WebSocket reconnect).
+/// Records newer versions so subsequent duplicates are suppressed.
+pub(crate) fn accept_or_deduplicate_edit_wake(
+    server_msg: &AgentInstanceServerMessage,
+) -> bool {
+    let AgentInstanceServerMessage::ChannelMessageReceived {
+        message,
+        wake_entity_version,
+        ..
+    } = server_msg
+    else {
+        return true;
+    };
+    if message.edited_at.is_none() {
+        return true;
+    }
+    let Some(version) = wake_entity_version
+        .filter(|&v| v >= 1)
+        .or_else(|| message.entity_version.filter(|&v| v >= 1))
+    else {
+        return true;
+    };
+    let Ok(mut seen) = DELIVERED_EDIT_WAKE_VERSIONS
+        .get_or_init(Default::default)
+        .lock()
+    else {
+        return true;
+    };
+    let key = (message.channel_id.clone(), message.message_id.clone());
+    if seen.get(&key).is_some_and(|&prev| version <= prev) {
+        return false;
+    }
+    if seen.len() >= DELIVERED_EDIT_WAKE_MAX && !seen.contains_key(&key) {
+        seen.clear();
+    }
+    seen.insert(key, version);
+    true
+}
 
 /// Whether a dropped delivery is orientation this run has not been shown.
 ///
@@ -397,11 +444,39 @@ pub fn take_context_evicted_count(channel_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The newest channel message this run's first prompt already carried.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The newest channel message this run's first prompt already carried,
+/// together with optional launch-snapshot edit watermarks so `join_channel`
+/// catches up any block edited in place between the snapshot and join.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptCarriedHistory {
     pub channel_id: String,
     pub through_sequence: u64,
+    pub content_revision: Option<u64>,
+    pub snapshot_at: Option<String>,
+    pub snapshot_from_sequence: Option<u64>,
+    pub edited_versions: Option<BTreeMap<String, u64>>,
+}
+
+/// The edit-catchup watermark for `channel_id` from the launch snapshot, when
+/// the Hub supplied one. Omitted for older Hubs so `inlineJoinChannel` stays
+/// strictly backward-compatible.
+pub(crate) fn join_edit_watermark(
+    channel_id: &str,
+    carried: Option<&PromptCarriedHistory>,
+) -> AgentInstanceJoinEditWatermark {
+    let Some(carried) = carried.filter(|carried| carried.channel_id == channel_id) else {
+        return AgentInstanceJoinEditWatermark::default();
+    };
+    AgentInstanceJoinEditWatermark {
+        after_content_revision: carried.content_revision,
+        edited_after: carried.snapshot_at.clone(),
+        snapshot_from_sequence: carried.snapshot_from_sequence,
+        edited_versions: carried
+            .edited_versions
+            .clone()
+            .filter(|versions| !versions.is_empty()),
+        edit_catchup_cursor: None,
+    }
 }
 
 pub(crate) static PROMPT_CARRIED_HISTORY: OnceLock<PromptCarriedHistory> = OnceLock::new();
@@ -414,10 +489,36 @@ pub(crate) static PROMPT_CARRIED_HISTORY: OnceLock<PromptCarriedHistory> = OnceL
 /// that backlog arrives a second time as fresh tasks — a stopped instance's
 /// `/kill all` or summon, hours old, re-executed by its successor.
 pub fn record_prompt_carried_history(channel_id: &str, through_sequence: u64) {
-    let _ = PROMPT_CARRIED_HISTORY.set(PromptCarriedHistory {
+    record_prompt_carried_history_snapshot(PromptCarriedHistory {
         channel_id: channel_id.to_string(),
         through_sequence,
+        ..Default::default()
     });
+}
+
+/// Record the channel history read into the first prompt together with the
+/// Hub's edit-catchup snapshot watermark (`contentRevision`, `snapshotAt`,
+/// `snapshotFromSequence`, `editedVersions`).
+pub fn record_prompt_carried_history_snapshot(carried: PromptCarriedHistory) {
+    if let Some(versions) = carried.edited_versions.as_ref()
+        && let Ok(mut seen) = DELIVERED_EDIT_WAKE_VERSIONS
+            .get_or_init(Default::default)
+            .lock()
+    {
+        for (message_id, &version) in versions {
+            if version < 1 {
+                continue;
+            }
+            let key = (carried.channel_id.clone(), message_id.clone());
+            if seen.len() >= DELIVERED_EDIT_WAKE_MAX && !seen.contains_key(&key) {
+                seen.clear();
+            }
+            seen.entry(key)
+                .and_modify(|prev| *prev = (*prev).max(version))
+                .or_insert(version);
+        }
+    }
+    let _ = PROMPT_CARRIED_HISTORY.set(carried);
 }
 
 /// The join floor this run can vouch for in `channel_id`: the newest message
@@ -434,7 +535,8 @@ pub(crate) fn join_after_sequence(
 /// Catch-up the first prompt already showed this run as read-only history.
 ///
 /// Only replay frames qualify: a live delivery is new by construction, even
-/// when its sequence is not.
+/// when its sequence is not. A replay frame carrying a newer `entity_version`
+/// than the prompt snapshot saw for that block is also new work.
 fn delivery_was_carried_by_prompt(
     server_msg: &AgentInstanceServerMessage,
     carried: Option<&PromptCarriedHistory>,
@@ -444,10 +546,30 @@ fn delivery_was_carried_by_prompt(
     else {
         return false;
     };
-    message.channel_id == carried.channel_id
-        && message
-            .sequence
-            .is_some_and(|sequence| sequence <= carried.through_sequence)
+    if message.channel_id != carried.channel_id {
+        return false;
+    }
+    let Some(sequence) = message.sequence else {
+        return false;
+    };
+    if sequence > carried.through_sequence {
+        return false;
+    }
+    if message.edited_at.is_some()
+        && let Some(current_version) = message.entity_version
+        && let Some(from_seq) = carried.snapshot_from_sequence
+        && sequence >= from_seq
+    {
+        let seen_version = carried
+            .edited_versions
+            .as_ref()
+            .and_then(|versions| versions.get(&message.message_id).copied())
+            .unwrap_or(1);
+        if current_version > seen_version {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -505,6 +627,7 @@ pub(crate) mod tests {
             steer_allowed: None,
             delivery_intent: None,
             prompt: None,
+            wake_entity_version: None,
         }
     }
 
@@ -679,6 +802,7 @@ pub(crate) mod tests {
                 steer_allowed: None,
                 delivery_intent: None,
                 prompt: None,
+                wake_entity_version: None,
             };
         assert!(delivery_is_acknowledged_and_dropped(
             &live("chan-1:6", "agent"),
@@ -822,6 +946,7 @@ pub(crate) mod tests {
         let carried = PromptCarriedHistory {
             channel_id: "ch-1".into(),
             through_sequence: 1405,
+            ..Default::default()
         };
         assert_eq!(join_after_sequence("ch-1", Some(&carried)), Some(1405));
         assert_eq!(join_after_sequence("ch-2", Some(&carried)), None);
@@ -833,6 +958,7 @@ pub(crate) mod tests {
         let carried = PromptCarriedHistory {
             channel_id: "ch-1".into(),
             through_sequence: 23,
+            ..Default::default()
         };
         let replay = |sequence| {
             replay_frame(
@@ -856,6 +982,7 @@ pub(crate) mod tests {
         let other = PromptCarriedHistory {
             channel_id: "ch-2".into(),
             through_sequence: 23,
+            ..Default::default()
         };
         assert!(!delivery_was_carried_by_prompt(&replay(17), Some(&other)));
         // Live delivery is never backlog.
@@ -864,6 +991,123 @@ pub(crate) mod tests {
             message.sequence = Some(17);
         }
         assert!(!delivery_was_carried_by_prompt(&live, Some(&carried)));
+
+        // A replay frame for an in-place edited block whose entity_version advanced
+        // past the launch snapshot is new work, never dropped as prompt-carried.
+        let mut edited_versions = std::collections::BTreeMap::new();
+        edited_versions.insert("msg-2".into(), 2);
+        let carried_with_snapshot = PromptCarriedHistory {
+            channel_id: "ch-1".into(),
+            through_sequence: 2,
+            content_revision: Some(2),
+            snapshot_at: Some("2026-12-14T15:00:35.100Z".into()),
+            snapshot_from_sequence: Some(1),
+            edited_versions: Some(edited_versions),
+        };
+        let mut edited_m1 = test_channel_message(
+            "msg-1",
+            Some(1),
+            "user",
+            Some("user:1"),
+            "OpenNext 是什么？",
+            "2026-12-14T15:00:33.007Z",
+        );
+        edited_m1.entity_version = Some(2);
+        edited_m1.edited_at = Some("2026-12-14T15:00:36.112Z".into());
+        assert!(!delivery_was_carried_by_prompt(
+            &replay_frame(edited_m1, None),
+            Some(&carried_with_snapshot)
+        ));
+        // An edited block still at the exact version already shown in the prompt stays carried.
+        let mut unchanged_m2 = test_channel_message(
+            "msg-2",
+            Some(2),
+            "user",
+            Some("user:1"),
+            "already seen",
+            "2026-12-14T15:00:34.000Z",
+        );
+        unchanged_m2.entity_version = Some(2);
+        unchanged_m2.edited_at = Some("2026-12-14T15:00:34.500Z".into());
+        assert!(delivery_was_carried_by_prompt(
+            &replay_frame(unchanged_m2, None),
+            Some(&carried_with_snapshot)
+        ));
+
+        let watermark = super::join_edit_watermark("ch-1", Some(&carried_with_snapshot));
+        assert_eq!(watermark.after_content_revision, Some(2));
+        assert_eq!(
+            watermark.edited_after.as_deref(),
+            Some("2026-12-14T15:00:35.100Z")
+        );
+        assert_eq!(watermark.snapshot_from_sequence, Some(1));
+        assert_eq!(
+            watermark.edited_versions.as_ref().and_then(|v| v.get("msg-2")),
+            Some(&2)
+        );
+        assert_eq!(
+            super::join_edit_watermark("ch-2", Some(&carried_with_snapshot)),
+            crate::protocol::AgentInstanceJoinEditWatermark::default()
+        );
+
+        // Duplicate edited ChannelMessageReceived (live + join-catchup overlap or reconnect)
+        // is suppressed for the same or older entity_version, while a newer version wakes.
+        let mut live_edit = live_channel_message_from("user", Some("user:1"));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
+            message.channel_id = "ch-dedup".into();
+            message.message_id = "m-dedup".into();
+            message.entity_version = Some(2);
+            message.edited_at = Some("2026-12-14T15:00:36.112Z".into());
+        }
+        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
+        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
+            message.entity_version = Some(3);
+            message.edited_at = Some("2026-12-14T15:00:40.000Z".into());
+        }
+        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
+
+        // A silent save v4 after already-woken v3 carries wake_entity_version=Some(3)
+        // and must be deduplicated, whereas a subsequent waking v5 must pass through.
+        if let AgentInstanceServerMessage::ChannelMessageReceived {
+            message,
+            wake_entity_version,
+            ..
+        } = &mut live_edit
+        {
+            message.entity_version = Some(4);
+            *wake_entity_version = Some(3);
+        }
+        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
+        if let AgentInstanceServerMessage::ChannelMessageReceived {
+            message,
+            wake_entity_version,
+            ..
+        } = &mut live_edit
+        {
+            message.entity_version = Some(5);
+            *wake_entity_version = None;
+        }
+        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
+
+        // Recording a launch snapshot seeds already-seen edited_versions so a quick
+        // reconnect within the clock-skew window cannot re-wake on an old version.
+        super::record_prompt_carried_history_snapshot(PromptCarriedHistory {
+            channel_id: "ch-seed".into(),
+            through_sequence: 2,
+            edited_versions: Some(std::collections::BTreeMap::from([("m-seed".into(), 2)])),
+            ..Default::default()
+        });
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
+            message.channel_id = "ch-seed".into();
+            message.message_id = "m-seed".into();
+            message.entity_version = Some(2);
+        }
+        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
+            message.entity_version = Some(3);
+        }
+        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
     }
 
     /// Orientation is acknowledged and skipped; work is executed. The hub is
@@ -906,6 +1150,7 @@ pub(crate) mod tests {
             steer_allowed: None,
             delivery_intent: Some("context".into()),
             prompt: None,
+            wake_entity_version: None,
         };
         assert!(delivery_is_context_only(&live_notice));
     }
@@ -973,6 +1218,7 @@ pub(crate) mod tests {
             steer_allowed: None,
             delivery_intent: Some("context".into()),
             prompt: None,
+            wake_entity_version: None,
         }
     }
 
@@ -1065,6 +1311,7 @@ pub(crate) mod tests {
         let carried = PromptCarriedHistory {
             channel_id: "ch-1".into(),
             through_sequence: 7,
+            ..Default::default()
         };
         assert!(
             context_is_new_to_this_run(&stop(false), Some(&me), None, Some(&carried), Some(3))
@@ -1136,6 +1383,7 @@ pub(crate) mod tests {
                 steer_allowed: None,
                 delivery_intent: None,
                 prompt: None,
+                wake_entity_version: None,
             },
             Some(&registered_author("agent:1", "instance-1")),
             None,
