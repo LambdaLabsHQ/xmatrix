@@ -76,6 +76,39 @@ interface ChannelBlockIdentity {
   readonly blockId: string;
 }
 
+export function buildBlockStreamCreateCommand(input: {
+  readonly baseCommand: Record<string, unknown>;
+  readonly convergedBody: string;
+  readonly placement?: BlockStreamPlacement;
+}): Record<string, unknown> {
+  const existingResidual = input.baseCommand.residual &&
+      typeof input.baseCommand.residual === "object" &&
+      !Array.isArray(input.baseCommand.residual)
+    ? input.baseCommand.residual as Record<string, unknown>
+    : {};
+  const placementAfter = typeof input.placement?.afterMessageId === "string"
+    ? input.placement.afterMessageId.trim()
+    : "";
+  const placementUnder = typeof input.placement?.underMessageId === "string"
+    ? input.placement.underMessageId.trim()
+    : "";
+  const placementReplyTo = typeof input.placement?.replyToMessageId === "string"
+    ? input.placement.replyToMessageId.trim()
+    : "";
+  const mergedResidual: Record<string, unknown> = {
+    ...existingResidual,
+    ...(placementReplyTo ? { replyToMessageId: placementReplyTo } : {}),
+    ...(placementAfter ? { afterMessageId: placementAfter } : {}),
+  };
+  return {
+    ...input.baseCommand,
+    body: input.convergedBody,
+    ...(placementAfter ? { afterMessageId: placementAfter } : {}),
+    ...(placementUnder ? { underMessageId: placementUnder } : {}),
+    ...(Object.keys(mergedResidual).length > 0 ? { residual: mergedResidual } : {}),
+  };
+}
+
 export function isChannelBlockSocket(socket: WebSocket): boolean {
   const att = socket.deserializeAttachment() as { kind?: unknown } | null;
   return att?.kind === "channel-block";
@@ -720,21 +753,11 @@ export class ChannelBlockDoHost {
             if (!payload.createCommand) {
               throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
             }
-            const existingResidual = payload.createCommand.residual &&
-                typeof payload.createCommand.residual === "object" &&
-                !Array.isArray(payload.createCommand.residual)
-              ? payload.createCommand.residual as Record<string, unknown>
-              : {};
-            const mergedResidual = placement?.replyToMessageId
-              ? { ...existingResidual, replyToMessageId: placement.replyToMessageId }
-              : existingResidual;
-            const createCmd: Record<string, unknown> = {
-              ...payload.createCommand,
-              body: convergedBody,
-              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
-              ...(placement?.underMessageId ? { underMessageId: placement.underMessageId } : {}),
-              ...(Object.keys(mergedResidual).length > 0 ? { residual: mergedResidual } : {}),
-            };
+            const createCmd = buildBlockStreamCreateCommand({
+              baseCommand: payload.createCommand,
+              convergedBody,
+              placement,
+            });
             const committed = await appendChannelMessage(this.env, payload.channelId!, createCmd);
             const committedSenderSnapshot = committed.senderSnapshot &&
                 typeof committed.senderSnapshot === "object" &&
@@ -756,10 +779,14 @@ export class ChannelBlockDoHost {
             const appMetadata = residual?.appMetadata && typeof residual.appMetadata === "object" && !Array.isArray(residual.appMetadata)
               ? residual.appMetadata as Record<string, unknown>
               : undefined;
+            const committedAfterMessageId =
+              (typeof placement?.afterMessageId === "string" && placement.afterMessageId.trim())
+              || (typeof residual?.afterMessageId === "string" && residual.afterMessageId.trim())
+              || undefined;
             const committedPlacement = {
               ...(typeof committed.position === "string" ? { position: committed.position } : {}),
               ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
-              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+              ...(committedAfterMessageId ? { afterMessageId: committedAfterMessageId } : {}),
             };
             const committedEntityVersion = typeof committed.entityVersion === "number" && committed.entityVersion >= 1
               ? committed.entityVersion
