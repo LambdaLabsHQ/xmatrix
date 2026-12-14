@@ -49,7 +49,7 @@ import { sameValue,shareByKey } from "../../lib/same-value";
 import { channelTitle } from "./channel-links";
 import { channelWaitingMessageId } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
-import { buildConversationRows,timelineItemActivity } from "./conversation-activity-rows";
+import { buildConversationRows, timelineItemActivity, timelineItemPullRequest } from "./conversation-activity-rows";
 import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
 import {
   buildBoundEditOptions,
@@ -849,6 +849,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   const prependSettlingRef = useRef(false);
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
+  const openingFoldFillDispatchedRef = useRef<{ channelId?: string; cursorKey?: string; count: number }>({ count: 0 });
+  const [openingFoldFillExhaustedChannelId, setOpeningFoldFillExhaustedChannelId] = useState<string | null>(null);
   const [underfilledTopSpacer, setUnderfilledTopSpacer] = useState<{ channelId?: string; px: number }>({ px: 0 });
   const topSpacerTrackerRef = useRef<{
     channelId?: string;
@@ -1314,7 +1316,24 @@ export const MessageTimeline = memo(function MessageTimeline({
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
-  const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
+  // When an unrevealed Channel (direct open or batch-warmed switch) has hit the
+  // server's fold scan cap (e.g. >100 consecutive connector calls) and still has
+  // older history, keep the opening skeleton until older prose lands so a single
+  // folded `100 calls` row never paints alone above a blank viewport.
+  const MAX_OPENING_FOLD_FILL_PASSES = 4;
+  const foldOnlyOpeningWindow =
+    !inPageMargin
+    && !draftChannelMode
+    && !hasSuppressedTailBlock
+    && listStep !== "open"
+    && hasOlderMessages
+    && !olderLoadFailed
+    && rows.length > 0
+    && rows.every((row) => Boolean(row.connectorCalls?.length || timelineItemPullRequest(row)))
+    && !(openingFoldFillExhaustedChannelId === channel?.id && !olderLoading);
+  const revealTimelineContent = hasTimelineContent && !foldOnlyOpeningWindow;
+  const showOpeningSkeleton = loading || foldOnlyOpeningWindow;
+  const opening = revealTimelineContent && rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -1445,11 +1464,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [listStep, rows.length, skipTailOpening, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
-    if (hasTimelineContent) return;
+    if (revealTimelineContent) return;
     openingDecisionRef.current = null;
     openingHostsRef.current.hosts.clear();
     if (listProgress !== null) setListProgress(null);
-  }, [hasTimelineContent, listProgress]);
+  }, [listProgress, revealTimelineContent]);
 
   const setTimelineScrollRoot = useCallback((node: HTMLDivElement | null) => {
     timelineScrollRef.current = node;
@@ -1467,6 +1486,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelPrependSettle();
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
+    openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
+    setOpeningFoldFillExhaustedChannelId(null);
     topSpacerTrackerRef.current = {
       channelId: channel?.id,
       px: 0,
@@ -1505,7 +1526,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // shards shrink the spacer from above without pushing already-read lines down — retaining
   // any remaining spacer even if `hasOlderMessages` flips `true -> false` during this reading session.
   const reconcileUnderfilledTopSpacer = useStableCallback(() => {
-    if (!timelineScrollRoot || rows.length === 0 || inPageMargin) return;
+    if (!timelineScrollRoot || rows.length === 0 || inPageMargin || foldOnlyOpeningWindow) return;
     const viewportHeightPx = timelineScrollRoot.clientHeight;
     if (viewportHeightPx <= 0) return;
     const tracker = topSpacerTrackerRef.current;
@@ -1609,11 +1630,15 @@ export const MessageTimeline = memo(function MessageTimeline({
       userDrivingScroll: timelineUserGestureRef.current,
     });
     const nextSpacerPx = plan.topSpacerAfterPx;
-    const overflowScrollTopDelta = plan.scrollTopAfterPx - current.appliedOverflowScrollTop;
+    const targetScrollTop = plan.scrollTopAfterPx;
+    const overflowScrollTopDelta = targetScrollTop - current.appliedOverflowScrollTop;
+    const shouldSyncScrollTop = !timelineUserGestureRef.current && (nextSpacerPx > 0 || Math.abs(overflowScrollTopDelta) >= 0.1);
+    const needsScrollTopSync = shouldSyncScrollTop && Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1;
     if (
       Math.abs(nextSpacerPx - current.px) < 0.1
       && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.1
       && Math.abs(overflowScrollTopDelta) < 0.1
+      && !needsScrollTopSync
     ) {
       return;
     }
@@ -1625,9 +1650,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (spacerEl) {
       spacerEl.style.height = `${nextSpacerPx}px`;
     }
-    if (!timelineUserGestureRef.current && Math.abs(overflowScrollTopDelta) >= 0.1) {
-      timelineScrollRoot.scrollTop = Math.max(0, timelineScrollRoot.scrollTop + overflowScrollTopDelta);
-      current.appliedOverflowScrollTop = plan.scrollTopAfterPx;
+    if (shouldSyncScrollTop) {
+      // Child `<Virtuoso>` `useLayoutEffect` runs before this parent effect and may
+      // have nudged `scrollTop` for prepended items before the top spacer shrank
+      // (leaving a residual +12px scrollTop when the first row flipped headed ->
+      // continuation). Snap synchronously to the Z3-proved `plan.scrollTopAfterPx`
+      // before browser paint so visible pixels stay at 0px drift on every frame.
+      if (Math.abs(timelineScrollRoot.scrollTop - targetScrollTop) >= 0.1) {
+        timelineScrollRoot.scrollTop = targetScrollTop;
+      }
+      current.appliedOverflowScrollTop = targetScrollTop;
     }
     setUnderfilledTopSpacer((prev) => (
       prev.channelId === channel?.id && prev.px === nextSpacerPx
@@ -1966,8 +1998,33 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const hasTimelineRows = timeline.length > 0;
   const firstTimelineItemId = timeline[0]?.id;
+  // When an unrevealed Channel contains only folded connector/PR rows and still
+  // has older history (e.g. >100 consecutive calls exceeding the server fold cap),
+  // fetch older pages immediately while holding the opening skeleton so prose and
+  // the full fold count reveal together on Frame 0 with zero blank flash.
+  useEffect(() => {
+    if (!foldOnlyOpeningWindow || olderLoading || !channel?.id) return;
+    const cursorKey = `${timeline.length}:${firstTimelineItemId ?? ""}`;
+    if (openingFoldFillDispatchedRef.current.channelId !== channel.id) {
+      openingFoldFillDispatchedRef.current = { channelId: channel.id, count: 0 };
+    }
+    if (
+      openingFoldFillDispatchedRef.current.cursorKey === cursorKey
+      || openingFoldFillDispatchedRef.current.count >= MAX_OPENING_FOLD_FILL_PASSES
+    ) {
+      setOpeningFoldFillExhaustedChannelId(channel.id);
+      return;
+    }
+    openingFoldFillDispatchedRef.current.cursorKey = cursorKey;
+    openingFoldFillDispatchedRef.current.count += 1;
+    if (openingFoldFillDispatchedRef.current.count >= MAX_OPENING_FOLD_FILL_PASSES) {
+      setOpeningFoldFillExhaustedChannelId(channel.id);
+    }
+    stableOnAutoFillOlder();
+  }, [channel?.id, firstTimelineItemId, foldOnlyOpeningWindow, olderLoading, stableOnAutoFillOlder, timeline.length]);
+
   // When an initial tail still folds/filters shorter than the viewport while
-  // older history exists (e.g. >100 consecutive connector calls), automatically
+  // older history exists (e.g. short prose before a trailing fold), automatically
   // fill upward from the pre-warmed adjacent shard. Uses `onAutoFillOlder` so a
   // pending initial scroll settle never silently drops the load, tracks
   // `timeline.length` + `firstTimelineItemId` so folds merging into the same
@@ -1989,6 +2046,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     ) return;
     if (autoFillStateRef.current.channelId !== channel?.id) {
       autoFillStateRef.current = { channelId: channel?.id, count: 0 };
+    openingFoldFillDispatchedRef.current = { channelId: channel?.id, count: 0 };
+    setOpeningFoldFillExhaustedChannelId(null);
     }
     if (autoFillStateRef.current.count >= MAX_AUTO_FILL_PASSES) return;
     let cancelled = false;
@@ -3879,7 +3938,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {!draftChannelMode && !hasSuppressedTailBlock && loading && !hasTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && showOpeningSkeleton && !revealTimelineContent && (
                   <MessageTimelineSkeleton
                     messageCount={catalogChannel?.messageCount}
                     compactLayout={compactLayout}
@@ -3892,7 +3951,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {!draftChannelMode && !loading && hasChannels && !channel && (
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
                 )}
-                {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && !showOpeningSkeleton && hasChannels && channel && !revealTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     {(documentHeaderSlot || linkedMemoryAssignment.headerEntries.length > 0) && (
@@ -3974,7 +4033,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     })}
                   </TimelineOpeningTail>
                 )}
-                {(hasTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
+                {(revealTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
