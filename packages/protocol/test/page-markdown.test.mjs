@@ -305,6 +305,20 @@ test("unchanged text and syntax-only changes show nothing", async () => {
   assert.deepEqual(pageEditGlimpses("keep\n\ngone line\n", "keep\n").map((glimpse) => glimpse.kind), ["removed"]);
 });
 
+test("a small edit in a long Memory line keeps the unchanged edges out of the word diff budget", async () => {
+  const { pageEditGlimpses } = await import("../dist/index.js");
+  const prefix = "保留原文。".repeat(720);
+  const suffix = "周末照常开放。".repeat(130);
+  const read = (text) => pageEditGlimpses(prefix + "北京" + suffix, prefix + text + suffix);
+  assert.deepEqual(read("上海").map(({ segments }) => segments), [[
+    { text: prefix }, { text: "北京", change: "removed" }, { text: "上海", change: "added" }, { text: suffix },
+  ]]);
+  assert.deepEqual(read("北京南").map(({ segments }) => segments), [[
+    { text: prefix + "北京" }, { text: "南", change: "added" }, { text: suffix },
+  ]]);
+  assert.deepEqual(pageEditGlimpses("你".repeat(4000), "他".repeat(4000)).map((line) => line.kind), ["removed", "added"]);
+});
+
 test("pageEditGlimpses pairs reordered paragraphs, coalesces tiny islands, and marks heavy rewrites with replacedText", async () => {
   const { pageEditGlimpses } = await import("../dist/index.js");
 
@@ -352,6 +366,16 @@ test("pageEditGlimpses pairs reordered paragraphs, coalesces tiny islands, and m
     text: "前端合一 M2 余项：继续收敛剩余单侧能力——包括跨段连续编辑、活程序块与共写建议模式，以及在 Memory 承接协作者控制与异质活块（PR/CI 事实卡、Norn 审批卡）。",
     change: "added",
   }]);
+
+  // 4. Inline backtick code spans preserve angle-bracket placeholders like <#seq|id|self>.
+  const codePlaceholders = pageEditGlimpses(
+    "## Contract\n\nOld line.\n",
+    "## Contract\n\n- Supports `⟦doc comment:<#seq|id|self> quote:\"…\"⟧` and `<pageId>`.\n",
+  );
+  assert.ok(
+    codePlaceholders.some((g) => g.segments.some((s) => s.text.includes("<#seq|id|self>") && s.text.includes("<pageId>"))),
+    "angle-bracket tokens inside backticks must not be stripped as HTML tags",
+  );
 });
 
 test("a section is its heading and everything under it, up to the next heading of its depth", () => {

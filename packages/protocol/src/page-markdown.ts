@@ -562,6 +562,34 @@ export function pageLineDiff(before: string, after: string): PageLineDiff {
 
 const GIST_LENGTH = 160;
 
+/** Runs `stripHtmlTags` only outside backtick inline code spans so `<#seq|id|self>` inside code stays intact. */
+function stripHtmlTagsOutsideInlineCode(text: string): string {
+  if (!text.includes("`")) return stripHtmlTags(text);
+  let out = "";
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < text.length && text[tickEnd] === "`") tickEnd += 1;
+    const ticks = text.slice(i, tickEnd);
+    const close = text.indexOf(ticks, tickEnd);
+    if (close < 0) {
+      i = tickEnd;
+      continue;
+    }
+    if (i > plainStart) out += stripHtmlTags(text.slice(plainStart, i));
+    out += text.slice(tickEnd, close);
+    i = close + ticks.length;
+    plainStart = i;
+  }
+  if (plainStart < text.length) out += stripHtmlTags(text.slice(plainStart));
+  return out;
+}
+
 /** A markdown line as the words a reader sees: no list, quote, emphasis or link syntax; a table row's cells joined. */
 function plainPageLine(line: string): string {
   let text = line.trim();
@@ -569,7 +597,7 @@ function plainPageLine(line: string): string {
   if (text.startsWith("|")) {
     text = text.replace(/^\||\|$/gu, "").split("|").map((cell) => cell.trim()).filter(Boolean).join(" · ");
   }
-  return stripHtmlTags(text
+  return stripHtmlTagsOutsideInlineCode(text
     .replace(/^(?:>\s*)+/u, "")
     .replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1"))
@@ -623,7 +651,7 @@ export interface PageEditGlimpse {
 
 /** Words of Latin script whole, and each CJK character alone, so a rewrite marks what a reader changed. */
 const EDIT_TOKEN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}_]+|\s+|[^\s]/gu;
-/** Past this many tokens a rewritten line is shown as taken out and added whole, not word by word. */
+/** Compare only the edges when the changed middle exceeds this many tokens. */
 const EDIT_TOKENS = 600;
 const BRIDGE_STOP_PUNCTUATION = /[。！？；.!?;:\n]/u;
 
@@ -756,12 +784,23 @@ function coalesceEditSegments(raw: readonly PageEditSegment[]): PageEditSegment[
   return out;
 }
 
+/** Keep long, unchanged edges out of the quadratic word comparison. */
+export function pageEditWindow(a: readonly string[], b: readonly string[]) {
+  const shorter = Math.min(a.length, b.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < shorter && a[prefix] === b[prefix]) prefix++;
+  while (prefix + suffix < shorter && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  return { prefix, suffix };
+}
+
 function lineSegments(before: string, after: string): PageEditSegment[] {
   const a = before.match(EDIT_TOKEN) ?? [];
   const b = after.match(EDIT_TOKEN) ?? [];
-  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) {
-    return [{ text: before, change: "removed" }, { text: " " }, { text: after, change: "added" }];
-  }
+  const { prefix, suffix } = pageEditWindow(a, b);
+  const old = a.slice(prefix, a.length - suffix);
+  const now = b.slice(prefix, b.length - suffix);
+  const withinBudget = Math.max(old.length, now.length) <= EDIT_TOKENS;
   const segments: PageEditSegment[] = [];
   const push = (text: string, change?: PageEditSegment["change"]) => {
     if (!text) return;
@@ -769,22 +808,27 @@ function lineSegments(before: string, after: string): PageEditSegment[] {
     if (last && last.change === change) last.text += text;
     else segments.push(change ? { text, change } : { text });
   };
-  for (const part of diffComm(a, b)) {
+  push(b.slice(0, prefix).join(""));
+  const parts = withinBudget ? diffComm(old, now) : [{ common: undefined, buffer1: old, buffer2: now }];
+  for (const part of parts) {
     if (part.common) push(part.common.join(""));
     else {
       push((part.buffer1 ?? []).join(""), "removed");
       push((part.buffer2 ?? []).join(""), "added");
     }
   }
+  push(b.slice(b.length - suffix).join(""));
   return coalesceEditSegments(segments);
 }
 
 /** Order-sensitive LCS overlap measured against the shorter line. */
 function lcsSimilarity(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
-  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) return 0;
-  const kept = diffComm([...a], [...b]).reduce((count, part) => count + (part.common?.length ?? 0), 0);
-  return kept / Math.min(a.length, b.length);
+  const { prefix, suffix } = pageEditWindow(a, b);
+  const withinBudget = Math.max(a.length, b.length) - prefix - suffix <= EDIT_TOKENS;
+  const kept = withinBudget ? diffComm(a.slice(prefix, a.length - suffix), b.slice(prefix, b.length - suffix))
+    .reduce((count, part) => count + (part.common?.length ?? 0), 0) : 0;
+  return (prefix + suffix + kept) / Math.min(a.length, b.length);
 }
 
 /** Order-insensitive multiset token overlap measured against the shorter line. */
@@ -805,7 +849,7 @@ function bagSimilarity(a: readonly string[], b: readonly string[]): number {
 }
 
 /** Extracts a bullet's short topic label before the first colon, ignoring parenthetical tags. */
-function leadTopic(text: string): string {
+export function leadTopic(text: string): string {
   const colon = text.search(/[：:]/u);
   if (colon <= 0 || colon > 60) return "";
   const raw = text.slice(0, colon)
@@ -816,7 +860,7 @@ function leadTopic(text: string): string {
   return len >= 3 && len <= 30 ? raw : "";
 }
 
-function topicsAlike(aTopic: string, bTopic: string): boolean {
+export function topicsAlike(aTopic: string, bTopic: string): boolean {
   if (!aTopic || !bTopic) return false;
   if (aTopic === bTopic) return true;
   if (aTopic.startsWith(bTopic) || bTopic.startsWith(aTopic)) return true;

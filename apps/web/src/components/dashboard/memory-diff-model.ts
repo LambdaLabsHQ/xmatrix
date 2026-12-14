@@ -1,14 +1,12 @@
-import type { PageDocument, PageEditGlimpse, PageEditSegment, PageResultKind } from "@xmatrix/protocol";
+import type {
+  PageDiffJsonNode,
+  PageDocument,
+  PageResultKind,
+  PageRichDiffEntry,
+} from "@xmatrix/protocol";
 import type { MemoryWindowActivity } from "./memory-activity-model";
 
-export interface CompactDiffSegment {
-  readonly text: string;
-  readonly change?: PageEditSegment["change"];
-  readonly elided?: boolean;
-  readonly elidedChars?: number;
-}
-
-export interface CompactChangedSegmentsOptions {
+export interface CompactRichDiffOptions {
   readonly minLineChars?: number;
   readonly leadContext?: number;
   readonly tailContext?: number;
@@ -16,16 +14,17 @@ export interface CompactChangedSegmentsOptions {
   readonly minSavedChars?: number;
 }
 
-const DEFAULT_MIN_LINE_CHARS = 96;
-const DEFAULT_LEAD_CONTEXT = 24;
-const DEFAULT_TAIL_CONTEXT = 24;
-const DEFAULT_BRIDGE_SIDE = 16;
-const DEFAULT_MIN_SAVED_CHARS = 22;
+const DEFAULT_MIN_LINE_CHARS = 120;
+const DEFAULT_LEAD_CONTEXT = 28;
+const DEFAULT_TAIL_CONTEXT = 28;
+const DEFAULT_BRIDGE_SIDE = 18;
+const DEFAULT_MIN_SAVED_CHARS = 26;
 const FOLD_REMOVED_MIN_CHARS = 120;
 const SUMMARY_AWAIT_WINDOW_MS = 45_000;
 
 const ASCII_WORD = /[A-Za-z0-9_]/u;
 const ENTITY_REF = /(?:channel|page):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:#[\p{L}\p{N}_-]+)?/giu;
+const TEXTBLOCK_TYPES = new Set(["paragraph", "heading", "table_cell", "table_header"]);
 
 function entityRefSpans(chars: readonly string[]): Array<{ start: number; end: number }> {
   const text = chars.join("");
@@ -48,7 +47,6 @@ function sliceLeadingTail(chars: readonly string[], keep: number): { kept: strin
       break;
     }
   }
-  // Avoid cutting an ASCII identifier/word in half when snapping slightly right stays meaningful.
   if (start > 0 && start < chars.length && ASCII_WORD.test(chars[start - 1]!) && ASCII_WORD.test(chars[start]!)) {
     let forward = start;
     while (forward < chars.length - 6 && ASCII_WORD.test(chars[forward]!)) forward += 1;
@@ -73,111 +71,312 @@ function sliceTrailingHead(chars: readonly string[], keep: number): { kept: stri
   return { kept: chars.slice(0, end).join(""), elided: chars.length - end };
 }
 
-/** Keeps a short bullet topic label (e.g. `当前现状：`) before an elided leading stretch. */
-function topicPrefixLength(chars: readonly string[]): number {
-  const limit = Math.min(chars.length, 26);
-  for (let i = 2; i < limit; i++) {
-    if (chars[i] === "：" || chars[i] === ":") return i + 1;
+function isChangedInline(node: PageDiffJsonNode): boolean {
+  return Boolean(node.marks?.some((mark) => mark.type === "inserted" || mark.type === "deleted"));
+}
+
+function isAtomicInline(node: PageDiffJsonNode): boolean {
+  if (node.type !== "text") return true;
+  return Boolean(node.marks?.some((mark) => mark.type === "code" || mark.type === "link"));
+}
+
+function inlineNodeCharLength(node: PageDiffJsonNode): number {
+  if (node.type === "text") return [...(node.text ?? "")].length;
+  if (node.type === "markdown_inline") return [...(typeof node.attrs?.source === "string" ? node.attrs.source : "")].length;
+  return 1;
+}
+
+function inlineNodesCharLength(nodes: readonly PageDiffJsonNode[]): number {
+  let total = 0;
+  for (const node of nodes) total += inlineNodeCharLength(node);
+  return total;
+}
+
+/** Keeps the first `limit` characters from a sequence of rich inline nodes without splitting atomic code/link nodes. */
+function takeInlinePrefix(
+  nodes: readonly PageDiffJsonNode[],
+  limit: number,
+  allowExactTopicBreak = false,
+): { readonly kept: PageDiffJsonNode[]; readonly consumed: number } {
+  const kept: PageDiffJsonNode[] = [];
+  let remaining = limit;
+  let consumed = 0;
+  for (const node of nodes) {
+    if (remaining <= 0) break;
+    const len = inlineNodeCharLength(node);
+    if (len <= remaining) {
+      kept.push(node);
+      remaining -= len;
+      consumed += len;
+      continue;
+    }
+    if (node.type === "text" && (!isAtomicInline(node) || allowExactTopicBreak)) {
+      const chars = [...(node.text ?? "")];
+      const sliced = allowExactTopicBreak
+        ? { kept: chars.slice(0, remaining).join("") }
+        : sliceTrailingHead(chars, remaining);
+      if (sliced.kept) {
+        kept.push({ ...node, text: sliced.kept });
+        consumed += [...sliced.kept].length;
+      }
+      break;
+    }
+    // Atomic inline (code/link): keep whole if close to budget, otherwise stop before it.
+    if (consumed === 0 && len <= remaining + 12) {
+      kept.push(node);
+      consumed += len;
+    }
+    break;
+  }
+  return { kept, consumed };
+}
+
+/** Keeps the last `limit` characters from a sequence of rich inline nodes without splitting atomic code/link nodes. */
+function takeInlineSuffix(
+  nodes: readonly PageDiffJsonNode[],
+  limit: number,
+): { readonly kept: PageDiffJsonNode[]; readonly consumed: number } {
+  const rev: PageDiffJsonNode[] = [];
+  let remaining = limit;
+  let consumed = 0;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    if (remaining <= 0) break;
+    const node = nodes[i]!;
+    const len = inlineNodeCharLength(node);
+    if (len <= remaining) {
+      rev.push(node);
+      remaining -= len;
+      consumed += len;
+      continue;
+    }
+    if (node.type === "text" && !isAtomicInline(node)) {
+      const chars = [...(node.text ?? "")];
+      const sliced = sliceLeadingTail(chars, remaining);
+      if (sliced.kept) {
+        rev.push({ ...node, text: sliced.kept });
+        consumed += [...sliced.kept].length;
+      }
+      break;
+    }
+    if (consumed === 0 && len <= remaining + 12) {
+      rev.push(node);
+      consumed += len;
+    }
+    break;
+  }
+  rev.reverse();
+  return { kept: rev, consumed };
+}
+
+/** Finds a short topic label length (up to first `：` / `:`) across rich inline nodes. */
+function topicPrefixLengthInNodes(nodes: readonly PageDiffJsonNode[]): number {
+  let offset = 0;
+  for (const node of nodes) {
+    if (offset >= 28) return 0;
+    if (node.type !== "text") {
+      offset += inlineNodeCharLength(node);
+      continue;
+    }
+    const chars = [...(node.text ?? "")];
+    for (let i = 0; i < chars.length && offset + i < 28; i++) {
+      if (offset + i >= 2 && (chars[i] === "：" || chars[i] === ":")) {
+        return offset + i + 1;
+      }
+    }
+    offset += chars.length;
   }
   return 0;
 }
 
-/**
- * Compacts long unchanged stretches inside a `kind === "changed"` diff line while preserving
- * surrounding context around every edit. Short lines are returned unchanged.
- */
-export function compactChangedSegments(
-  segments: readonly PageEditSegment[],
-  options: CompactChangedSegmentsOptions = {},
-): { readonly segments: readonly CompactDiffSegment[]; readonly elidedChars: number } {
-  const minLineChars = options.minLineChars ?? DEFAULT_MIN_LINE_CHARS;
-  const leadContext = options.leadContext ?? DEFAULT_LEAD_CONTEXT;
-  const tailContext = options.tailContext ?? DEFAULT_TAIL_CONTEXT;
-  const bridgeSide = options.bridgeSide ?? DEFAULT_BRIDGE_SIDE;
-  const minSavedChars = options.minSavedChars ?? DEFAULT_MIN_SAVED_CHARS;
-
+function compactInlineContent(
+  nodes: readonly PageDiffJsonNode[],
+  opts: Required<CompactRichDiffOptions>,
+): { readonly content: PageDiffJsonNode[]; readonly elidedChars: number } {
   let totalChars = 0;
-  let firstChange = -1;
-  let lastChange = -1;
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    totalChars += [...seg.text].length;
-    if (seg.change) {
-      if (firstChange === -1) firstChange = i;
-      lastChange = i;
+  let hasChanged = false;
+  for (const node of nodes) {
+    totalChars += inlineNodeCharLength(node);
+    if (isChangedInline(node)) hasChanged = true;
+  }
+  if (!hasChanged || totalChars < opts.minLineChars) {
+    return { content: [...nodes], elidedChars: 0 };
+  }
+
+  // Group contiguous runs of unchanged vs changed inline nodes.
+  type Run = { readonly changed: boolean; readonly nodes: PageDiffJsonNode[] };
+  const runs: Run[] = [];
+  for (const node of nodes) {
+    const changed = isChangedInline(node);
+    const last = runs.at(-1);
+    if (last && last.changed === changed) last.nodes.push(node);
+    else runs.push({ changed, nodes: [node] });
+  }
+
+  const firstChangedRun = runs.findIndex((run) => run.changed);
+  let lastChangedRun = -1;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    if (runs[i]!.changed) {
+      lastChangedRun = i;
+      break;
     }
   }
 
-  if (firstChange === -1 || totalChars < minLineChars) {
-    return {
-      segments: segments.map((seg) => (seg.change ? { text: seg.text, change: seg.change } : { text: seg.text })),
-      elidedChars: 0,
-    };
-  }
-
-  const out: CompactDiffSegment[] = [];
+  const out: PageDiffJsonNode[] = [];
   let elidedChars = 0;
 
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    if (seg.change) {
-      out.push({ text: seg.text, change: seg.change });
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!;
+    if (run.changed) {
+      out.push(...run.nodes);
       continue;
     }
-    const chars = [...seg.text];
-    if (i < firstChange) {
-      const prefixLen = topicPrefixLength(chars);
-      const keepTopic = prefixLen > 0 && chars.length - prefixLen - leadContext >= minSavedChars;
-      const bodyChars = keepTopic ? chars.slice(prefixLen) : chars;
-      if (bodyChars.length > leadContext + minSavedChars) {
-        const tail = sliceLeadingTail(bodyChars, leadContext);
-        if (tail.elided >= minSavedChars) {
-          if (keepTopic) out.push({ text: chars.slice(0, prefixLen).join("") });
-          out.push({ text: "…", elided: true, elidedChars: tail.elided });
-          if (tail.kept) out.push({ text: tail.kept });
-          elidedChars += tail.elided;
+    const runLen = inlineNodesCharLength(run.nodes);
+
+    if (i < firstChangedRun) {
+      const topicLen = topicPrefixLengthInNodes(run.nodes);
+      const keepTopic = topicLen > 0 && runLen - topicLen - opts.leadContext >= opts.minSavedChars;
+      if (keepTopic) {
+        const topic = takeInlinePrefix(run.nodes, topicLen, true);
+        const tail = takeInlineSuffix(run.nodes, opts.leadContext);
+        const saved = runLen - topic.consumed - tail.consumed;
+        if (saved >= opts.minSavedChars) {
+          out.push(...topic.kept, { type: "diff_elided", attrs: { chars: saved } }, ...tail.kept);
+          elidedChars += saved;
+          continue;
+        }
+      } else if (runLen > opts.leadContext + opts.minSavedChars) {
+        const tail = takeInlineSuffix(run.nodes, opts.leadContext);
+        const saved = runLen - tail.consumed;
+        if (saved >= opts.minSavedChars) {
+          out.push({ type: "diff_elided", attrs: { chars: saved } }, ...tail.kept);
+          elidedChars += saved;
           continue;
         }
       }
-      out.push({ text: seg.text });
-    } else if (i > lastChange) {
-      if (chars.length > tailContext + minSavedChars) {
-        const head = sliceTrailingHead(chars, tailContext);
-        if (head.elided >= minSavedChars) {
-          if (head.kept) out.push({ text: head.kept });
-          out.push({ text: "…", elided: true, elidedChars: head.elided });
-          elidedChars += head.elided;
+      out.push(...run.nodes);
+    } else if (i > lastChangedRun) {
+      if (runLen > opts.tailContext + opts.minSavedChars) {
+        const head = takeInlinePrefix(run.nodes, opts.tailContext);
+        const saved = runLen - head.consumed;
+        if (saved >= opts.minSavedChars) {
+          out.push(...head.kept, { type: "diff_elided", attrs: { chars: saved } });
+          elidedChars += saved;
           continue;
         }
       }
-      out.push({ text: seg.text });
+      out.push(...run.nodes);
     } else {
-      if (chars.length > bridgeSide * 2 + minSavedChars) {
-        const head = sliceTrailingHead(chars, bridgeSide);
-        const tail = sliceLeadingTail(chars, bridgeSide);
-        const middleElided = chars.length - [...head.kept].length - [...tail.kept].length;
-        if (middleElided >= minSavedChars) {
-          if (head.kept) out.push({ text: head.kept });
-          out.push({ text: "…", elided: true, elidedChars: middleElided });
-          if (tail.kept) out.push({ text: tail.kept });
-          elidedChars += middleElided;
+      if (runLen > opts.bridgeSide * 2 + opts.minSavedChars) {
+        const head = takeInlinePrefix(run.nodes, opts.bridgeSide);
+        const tail = takeInlineSuffix(run.nodes, opts.bridgeSide);
+        const saved = runLen - head.consumed - tail.consumed;
+        if (saved >= opts.minSavedChars) {
+          out.push(...head.kept, { type: "diff_elided", attrs: { chars: saved } }, ...tail.kept);
+          elidedChars += saved;
           continue;
         }
       }
-      out.push({ text: seg.text });
+      out.push(...run.nodes);
     }
   }
 
-  return { segments: out, elidedChars };
+  return { content: out, elidedChars };
 }
 
-export function glimpsePlainText(segments: readonly PageEditSegment[]): string {
-  return segments.map((seg) => seg.text).join("");
+/**
+ * Compacts long unchanged stretches inside edited rich-text diff blocks while preserving all
+ * inline formatting (`strong`, `em`, `code`, `link`, `strike`) and never slicing through inline
+ * code, links, or `page:`/`channel:` references.
+ */
+export function compactRichDiffDoc(
+  doc: PageDiffJsonNode,
+  options: CompactRichDiffOptions = {},
+): { readonly doc: PageDiffJsonNode; readonly elidedChars: number } {
+  const opts: Required<CompactRichDiffOptions> = {
+    minLineChars: options.minLineChars ?? DEFAULT_MIN_LINE_CHARS,
+    leadContext: options.leadContext ?? DEFAULT_LEAD_CONTEXT,
+    tailContext: options.tailContext ?? DEFAULT_TAIL_CONTEXT,
+    bridgeSide: options.bridgeSide ?? DEFAULT_BRIDGE_SIDE,
+    minSavedChars: options.minSavedChars ?? DEFAULT_MIN_SAVED_CHARS,
+  };
+  let totalElided = 0;
+  const walk = (node: PageDiffJsonNode): PageDiffJsonNode => {
+    if (!node.content?.length) return node;
+    if (TEXTBLOCK_TYPES.has(node.type)) {
+      const compacted = compactInlineContent(node.content, opts);
+      totalElided += compacted.elidedChars;
+      return compacted.elidedChars > 0 ? { ...node, content: compacted.content } : node;
+    }
+    let changed = false;
+    const nextContent = node.content.map((child) => {
+      const next = walk(child);
+      if (next !== child) changed = true;
+      return next;
+    });
+    return changed ? { ...node, content: nextContent } : node;
+  };
+  const nextDoc = walk(doc);
+  return { doc: nextDoc, elidedChars: totalElided };
 }
 
-export function shouldFoldRemovedGlimpse(glimpse: PageEditGlimpse): boolean {
-  if (glimpse.kind !== "removed") return false;
-  return [...glimpsePlainText(glimpse.segments)].length >= FOLD_REMOVED_MIN_CHARS;
+function firstPreviewInlineNodes(node: PageDiffJsonNode): PageDiffJsonNode[] | null {
+  if (TEXTBLOCK_TYPES.has(node.type) && node.content?.length) {
+    return node.content;
+  }
+  if (node.type === "code_block") {
+    const raw = (node.content ?? []).map((child) => child.text ?? "").join("");
+    const firstLine = raw.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+    return firstLine ? [{ type: "text", text: firstLine, marks: [{ type: "code" }] }] : null;
+  }
+  if (node.type === "table") {
+    const rows = node.content ?? [];
+    const targetRow = rows.find((row, idx) => idx > 0 && row.content?.some((cell) => Boolean(cell.attrs?.change) || cell.content?.some(isChangedInline)))
+      ?? rows[0];
+    if (!targetRow?.content?.length) return null;
+    const joined: PageDiffJsonNode[] = [];
+    targetRow.content.forEach((cell, idx) => {
+      if (!cell.content?.length) return;
+      if (joined.length > 0 && idx > 0) joined.push({ type: "text", text: " · " });
+      joined.push(...cell.content);
+    });
+    return joined.length ? joined : null;
+  }
+  for (const child of node.content ?? []) {
+    const found = firstPreviewInlineNodes(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Produces a single-paragraph rich inline preview clipped to the first change (preserving bold,
+ * inline code, links, `<ins>`, and `<del>`) for folded `PageEditCard` rows.
+ */
+export function clipRichDiffPreviewDoc(doc: PageDiffJsonNode, leadChars = 28): PageDiffJsonNode {
+  const raw = firstPreviewInlineNodes(doc) ?? [];
+  if (raw.length === 0) return { type: "doc", content: [{ type: "paragraph", content: [] }] };
+  const firstChangeIdx = raw.findIndex(isChangedInline);
+  if (firstChangeIdx <= 0) {
+    return { type: "doc", content: [{ type: "paragraph", content: raw }] };
+  }
+  const leading = raw.slice(0, firstChangeIdx);
+  const leadingLen = inlineNodesCharLength(leading);
+  if (leadingLen <= leadChars) {
+    return { type: "doc", content: [{ type: "paragraph", content: raw }] };
+  }
+  const tail = takeInlineSuffix(leading, leadChars);
+  return {
+    type: "doc",
+    content: [{
+      type: "paragraph",
+      content: [{ type: "text", text: "…" }, ...tail.kept, ...raw.slice(firstChangeIdx)],
+    }],
+  };
+}
+
+export function shouldFoldRemovedRichDiff(entry: Pick<PageRichDiffEntry, "kind" | "plainText">): boolean {
+  if (entry.kind !== "removed") return false;
+  return [...entry.plainText].length >= FOLD_REMOVED_MIN_CHARS;
 }
 
 export function formatFoldedTextPreview(text: string, maxChars = 40): string {
@@ -187,7 +386,7 @@ export function formatFoldedTextPreview(text: string, maxChars = 40): string {
   return `${chars.slice(0, maxChars).join("").trimEnd()}…`;
 }
 
-export interface MemoryResultKindMeta {
+interface MemoryResultKindMeta {
   readonly label: string;
   readonly pillClass: string;
 }
