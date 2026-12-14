@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — phone Flow opening and scroll position
+
+Opening a Flow link on a phone now mounts the phone layout immediately.
+While the channel selection catches up with the catalog, the timeline stays
+mounted even in Spaces with no Agent configured. The virtual list rechecks
+its final scroll position before revealing the newest message, so a late
+WebKit row measurement keeps it in view. Scrolling or following an explicit
+message target retains control of the position. Web only. To roll back,
+revert the change and publish a verified Web beta.
+
 ## Unreleased — atomic Memory page mounting, stale-tree protection, and error recovery
 
 Opening an explicitly linked Memory page that is not yet in a cached page tree

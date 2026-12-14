@@ -50,10 +50,9 @@ export { agentInstancePresenceLabel } from "./workspace-shell-presence";
 
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
-  useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
@@ -727,22 +726,22 @@ export function useStableCallback<T extends (...args: never[]) => unknown>(callb
   return useCallback(((...args: Parameters<T>) => callbackRef.current(...args)) as T, []);
 }
 
+const PHONE_MEDIA_QUERY = "(max-width: 767px)";
+
+function subscribeToViewport(onChange: () => void) {
+  const query = window.matchMedia(PHONE_MEDIA_QUERY);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function mobileViewportSnapshot() {
+  return !isExtensionCompanion() && window.matchMedia(PHONE_MEDIA_QUERY).matches;
+}
+
+// Read the layout before mounting either conversation surface. Starting on
+// desktop and correcting in an effect discards the first timeline on phones.
 export function useIsMobileViewport() {
-  const [isMobile, setIsMobile] = useState(false);
-
-  useEffect(() => {
-    if (isExtensionCompanion()) {
-      setIsMobile(false);
-      return;
-    }
-    const query = window.matchMedia("(max-width: 767px)");
-    const update = () => setIsMobile(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-
-  return isMobile;
+  return useSyncExternalStore(subscribeToViewport, mobileViewportSnapshot, () => false);
 }
 
 /** What a message row reads of its conversation: never the catalog's whole, ever-changing record. */
