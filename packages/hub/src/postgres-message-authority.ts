@@ -663,9 +663,19 @@ export async function postgresMessageAppend(
           [WORK_TARGET_INSTANCE_KEY]: workTargetMetadataValue(resolvedWorkTarget),
         }
       : sanitizedAppMetadata;
+    const persistedAfterMessageId =
+      typeof command.afterMessageId === "string" && command.afterMessageId.trim().length > 0
+        ? command.afterMessageId.trim()
+        : undefined;
     const effectiveResidual = (() => {
-      if (rawResidual === undefined && !resolvedWorkTarget) return undefined;
+      if (rawResidual === undefined && !resolvedWorkTarget && !persistedAfterMessageId) return undefined;
       const base = rawResidual ? { ...rawResidual } : {};
+      if (
+        persistedAfterMessageId &&
+        !(typeof base.afterMessageId === "string" && base.afterMessageId.trim().length > 0)
+      ) {
+        base.afterMessageId = persistedAfterMessageId;
+      }
       if (effectiveAppMetadata && Object.keys(effectiveAppMetadata).length > 0) {
         base.appMetadata = effectiveAppMetadata;
       } else {

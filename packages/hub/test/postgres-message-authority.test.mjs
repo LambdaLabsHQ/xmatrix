@@ -1037,3 +1037,64 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   );
   assert.deepEqual(queried.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
 });
+
+test("postgresMessageAppend persists command.afterMessageId in payload residual even when caller omits residual.afterMessageId", async () => {
+  const calls = [];
+  const database = agentAppendDatabase({
+    calls,
+    sequenceChannelId: "channel-1",
+    commitChannelId: "channel-1",
+    rows: (query) => {
+      if (query.name === "message_append_run_proof_v3") return [provenRunRow()];
+      if (query.name === "message_move_channel_lock_v1") return [{}];
+      if (query.name === "message_block_position_anchor_v2") {
+        return [{
+          target_message_id: "comment-reply-16",
+          resolved_parent_id: "parent-12",
+          lo: "0000000000000000016",
+          hi: null,
+          max_sequence: 17,
+        }];
+      }
+      return agentChannelRows(query);
+    },
+  });
+
+  await postgresMessageAppend({}, "channel-1", {
+    commandId: "command-after-residual-1",
+    messageId: "reply-18",
+    channelId: "channel-1",
+    body: "streamed reply inside comment thread",
+    afterMessageId: "comment-reply-16",
+    principal: { kind: "agent", id: "instance-1" },
+    agentRunProof: {
+      runId: "run-1",
+      executionKey: "execution-1",
+      instanceId: "instance-1",
+    },
+  }, {
+    database,
+    spaceId: "space-1",
+    placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+
+  const commitQuery = calls.find((q) => q.name === "message_append_commit_facts_v6");
+  assert.ok(commitQuery, "expected message_append_commit_facts_v6 insert");
+  const product = postgresProductMessage({
+    channelId: "channel-1",
+    messageId: "reply-18",
+    sequence: 18,
+    entityVersion: 1,
+    senderKind: "agent",
+    senderId: "instance-1",
+    sentAt: "2026-12-14T08:53:23.576Z",
+    parentMessageId: "parent-12",
+    codecId: commitQuery.values[10],
+    payloadSchemaVersion: commitQuery.values[11],
+    fieldPresenceBase64: commitQuery.values[12],
+    payloadBundleBase64: commitQuery.values[13],
+  });
+  assert.equal(product.afterMessageId, "comment-reply-16");
+  assert.equal(product.parentMessageId, "parent-12");
+  assert.equal(product.body, "streamed reply inside comment thread");
+});
