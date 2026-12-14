@@ -1,7 +1,7 @@
 import { evaluateSpaceFeatureFlag, maySpaceFeatureFlagBeEnabled } from "./block-revision-flag";
 import type { Env } from "./types";
 
-type BlockPlacementsFlagEnv = Pick<
+export type BlockPlacementsFlagEnv = Pick<
   Env,
   "BLOCK_PLACEMENTS_ENABLED" | "BLOCK_PLACEMENTS_SPACE_IDS"
 >;

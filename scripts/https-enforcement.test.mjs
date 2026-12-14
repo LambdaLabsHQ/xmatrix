@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { copyFile, readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { verifyHttpsRedirect } from "./https-postdeploy-smoke.mjs";
 import { loadProfile, renderComponent, resolveProfile } from "./deploy-config.mjs";
@@ -28,36 +29,46 @@ test("Hub rejects insecure processing before auth, including spoofed forwarding 
 /** The Web's worker.mjs, with the modules it imports, over a stub OpenNext handler in a temporary directory. */
 async function webWorkerFixture(prefix, openNextSource) {
   const dir = await mkdtemp(`${tmpdir()}/${prefix}`);
-  await mkdir(`${dir}/.open-next`);
-  await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
+  // A prebuilt handoff restores .open-next without installing Web dependencies
+  // or building protocol/dist. Keep the tagged layout, including the real
+  // transport source, outside any workspace node_modules.
+  const web = `${dir}/apps/web`;
+  await mkdir(`${web}/.open-next/assets`, { recursive: true });
+  await writeFile(`${web}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
-  // These static checks also run before a protocol build. Mount the actual
-  // dependency in the isolated fixture without pulling in the rest of the app.
-  const pkg = `${dir}/node_modules/@xmatrix/protocol`;
-  await mkdir(pkg, { recursive: true });
-  await writeFile(`${pkg}/package.json`, JSON.stringify({ type: "module", exports: { "./hub-transport": "./hub-transport.js" } }));
-  const transport = await readFile(new URL("../packages/protocol/src/hub-transport.ts", import.meta.url), "utf8");
-  await writeFile(`${pkg}/hub-transport.js`, ts.transpileModule(transport, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText);
+  await mkdir(`${dir}/packages/protocol/src`, { recursive: true });
+  const transport = "packages/protocol/src/hub-transport.ts";
+  await copyFile(new URL(`../${transport}`, import.meta.url), `${dir}/${transport}`);
   const workerModules = [
     "worker.mjs",
+    "wrangler.jsonc",
     "site-host.mjs",
     "release-download.mjs",
     "public-share-cache.mjs",
     "edge-hub-proxy.mjs",
   ];
   for (const file of workerModules) {
-    await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
+    await copyFile(new URL(`../apps/web/${file}`, import.meta.url), `${web}/${file}`);
   }
   return dir;
 }
+
+test("Wrangler bundles the Web wrapper with a prebuilt OpenNext handoff and no workspace install", async (t) => {
+  const dir = await webWorkerFixture("xmatrix-handoff-", 'export default { fetch: () => new Response("app") };');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const manifest = new URL(import.meta.resolve("wrangler/package.json"));
+  const { bin } = JSON.parse(await readFile(manifest, "utf8"));
+  const wrangler = fileURLToPath(new URL(bin.wrangler, manifest));
+  execFileSync(process.execPath, [wrangler, "deploy", "--dry-run", "--config", "wrangler.jsonc"], {
+    cwd: `${dir}/apps/web`, timeout: 30_000, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" },
+  });
+});
 
 test("Web redirects before assets or OpenNext and preserves secure routing", async () => {
   const dir = await webWorkerFixture("xmatrix-https-",
     'export const sentinel = 1; export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker, sentinel } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker, sentinel } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     assert.equal(sentinel, 1);
     for (const path of ["/", "/favicon.ico", "/_next/static/a.js", "/api/auth?q=a%2Fb"]) {
       for (const method of ["GET", "HEAD", "POST", "OPTIONS"]) {
@@ -104,7 +115,7 @@ test("Web redirects before assets or OpenNext and preserves secure routing", asy
 test("Web sends anything but the site at the site origin to the app origin, after the TLS guard and before assets", async () => {
   const dir = await webWorkerFixture("xmatrix-site-", 'export default { fetch: () => new Response("app") };');
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const assets = { fetch: async () => new Response("asset") };
     const env = { ASSETS: assets, XMATRIX_SITE_ORIGIN: "https://xmatrix.page", XMATRIX_APP_ORIGIN: "https://xmatrix.sh" };
     const insecure = await worker.fetch(new Request("http://xmatrix.page/app"), env, {});
@@ -138,7 +149,7 @@ test("Web serves /api/web-build and injects runtime release meta tags from Worke
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const sha = "0123456789abcdef0123456789abcdef01234567";
     const env = {
       ASSETS: { fetch: async () => new Response("missing", { status: 404 }) },
@@ -183,7 +194,7 @@ test("Web caches settled prerendered /app shell HTML in isolate memory and answe
     };
   `);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const first = await worker.fetch(new Request("https://xmatrix.sh/app"), env, {});
     assert.equal(first.status, 200);
@@ -221,7 +232,7 @@ test("Web makes every cache revalidate prerendered pages", async () => {
       return new Response("page:" + path, { headers: { "cache-control": cacheControl, etag: "page-hash", "x-opennext-cache": "HIT" } });
     } };`);
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     for (const [path, cacheControl] of [
       ["/app", "public, max-age=0, must-revalidate"],
       ["/", "public, max-age=0, must-revalidate"],
@@ -300,7 +311,7 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   }
   globalThis.FixedLengthStream = StubFixedLengthStream;
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
@@ -382,7 +393,7 @@ async function withFakeReleaseEdgeCache(prefix, openNextCode, run) {
     },
   };
   try {
-    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const { default: worker } = await import(pathToFileURL(`${dir}/apps/web/worker.mjs`));
     const pending = [];
     const ctx = { waitUntil: (promise) => pending.push(promise) };
     await run({ worker, stored, pending, ctx });
