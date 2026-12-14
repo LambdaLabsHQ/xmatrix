@@ -152,7 +152,7 @@ export function notionRichTextToMarkdown(
 }
 
 function escapeCell(value: string): string {
-  return value.replace(/\r?\n/gu, "<br>").replace(/\|/gu, "\\|").trim();
+  return value.replace(/\r?\n/gu, "<br>").replace(/[\\|]/gu, "\\$&").trim();
 }
 
 /** Formats a single Notion page property value for Markdown display or database tables. */

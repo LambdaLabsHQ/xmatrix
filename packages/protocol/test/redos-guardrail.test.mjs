@@ -16,6 +16,7 @@ import {
 import {
   agentFailureEvidence,
   compactMessageBodyPreview,
+  extractNotionIdFromUrl,
   extractShareShortLinkMatches,
   genericConnectorEventCard,
   inlinePreviewSegments,
@@ -23,7 +24,9 @@ import {
   launchRejectionNoticeOf,
   legacyConnectorEventCard,
   replacePageSection,
+  rewriteNotionMarkdownLinks,
   slugifyChannelDocumentHeading,
+  stripNotionIdSuffix,
 } from "../dist/index.js";
 import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
 
@@ -130,6 +133,16 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(compactMessageBodyPreview(`--- | ---${tabs}x`), "--- | --- x");
   assert.equal(inlinePreviewSegments(`# a${tabs}x`).length, 1);
   assert.equal(extractShareShortLinkMatches(`https://xmatrix.page/p/abc123def456${".".repeat(25_000)}x`, "page").length, 0);
+  assert.equal(extractNotionIdFromUrl("http://notion.so/".repeat(2_000)), null);
+  assert.equal(stripNotionIdSuffix(`${tabs}x`).notionId, null);
+  assert.equal(
+    rewriteNotionMarkdownLinks(`${"[\\".repeat(5_000)} ${"[]((".repeat(5_000)}`, {
+      currentPath: "Doc.md",
+      pageIdByExportPath: new Map(),
+      pageIdByNotionId: new Map(),
+    }).rewrittenLinks,
+    0,
+  );
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);
