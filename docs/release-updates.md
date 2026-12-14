@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: uniform 8px document block spacing across Channel flows
+
+Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so consecutive blocks (same-author, cross-author Human/Agent turns, inline/remote insert slots, and the tail `Write, or @agent…` editor and trigger) all use the uniform `8px` `.page-document` paragraph rhythm (`pt-1 pb-0.5` + `.rich-message` `mt-0.5`, with `pt-1.5` and `leading-[1.65]` on the tail trigger and editor placeholder). Web only (desktop, mobile WebViews, and extension). To roll back, revert the change and ship a CI-validated Web beta.
+
 ## Unreleased — faster secret request cards
 
 Web reads secret card status through the same-origin edge route and reuses a settled result for up to 30 seconds on remount. Only status reads use the edge route. The Hub checks the card’s status in one fenced read after finding its Space. Approvals return once the grant commits while the Hub clears the card’s wait and notifies devices in the background. Access rules and client responses stay the same. PostgreSQL timing metrics now distinguish Space secret operations by their fixed operation names. To roll back, revert this change and release a validated Hub and Web beta.

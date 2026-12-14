@@ -29,12 +29,12 @@ export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block [contain:layout_style] px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] hover:z-10 focus-within:z-10";
-/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph rhythm):
-    author-switch boundaries breathe slightly wider (`pt-3.5 pb-0.5`, ~16px) so Human
-    and Agent turns scan effortlessly on blank paper while same-author continuations
-    stay tight (`pt-0.5 pb-0.5`, ~4px). */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-0.5";
-export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
+/** Uniform document-rhythm row spacing aligned with `.page-document` (`8px` paragraph rhythm):
+    every block uses `pt-1 pb-0.5` (`4px` top + `2px` bottom, plus `.rich-message`'s `2px` `mt-0.5`
+    = `8px` between consecutive blocks) regardless of author switches or tail/inline slots, so a
+    Channel reads continuously as one document rather than separated chat turns. */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-1 pb-0.5";
+export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-1 pb-0.5";
 /** Unified paper-style jump highlight for timeline rows.
     Prose and folded rows receive a calm rounded warm-paper wash plus a crisp
     6px brass editorial margin dot aligned to the first line — never a square

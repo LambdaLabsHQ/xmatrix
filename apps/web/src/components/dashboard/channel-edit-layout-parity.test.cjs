@@ -1061,4 +1061,28 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
       && richMsgSrc.includes("resolveLiveTaskCursorSignal("),
     "Read-mode TaskPlanCard must ignore default tail cursors and only prefer explicit mid-block live agent cursors",
   );
+
+  // 7. Uniform 8px document-paragraph block spacing across all Channel blocks, author boundaries,
+  //    inline/remote insert slots, tail editor slot, and tail trigger (matching `.page-document` 8px rhythm).
+  const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
+  const headedRowMatch = /export const MESSAGE_ROW_HEADED_CLASS_NAME = "([^"]+)"/.exec(rowFramesSrc);
+  const continuationRowMatch = /export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "([^"]+)"/.exec(rowFramesSrc);
+  assert.equal(
+    headedRowMatch?.[1],
+    "pt-1 pb-0.5",
+    "MESSAGE_ROW_HEADED_CLASS_NAME must use uniform 8px document rhythm (pb-0.5 + pt-1 + mt-0.5 = 8px) with no extra speaker-switch gap",
+  );
+  assert.equal(
+    continuationRowMatch?.[1],
+    headedRowMatch?.[1],
+    "MESSAGE_ROW_CONTINUATION_CLASS_NAME must equal MESSAGE_ROW_HEADED_CLASS_NAME so all blocks share one document pitch",
+  );
+  assert.ok(
+    editorSrc.includes('mt-0.5 text-[15px] leading-[1.65] text-muted-foreground/45 select-none'),
+    "LiveBlockEditor placeholder must match RICH_MESSAGE_CLASS_NAME line-height (1.65)",
+  );
+  assert.ok(
+    timelineSrc.includes('compactLayout ? "px-5 pt-1.5" : "px-[var(--mobile-content-inset,1.75rem)] pt-1.5 md:px-[var(--app-doc-inset,1.25rem)]"'),
+    "document-tail-trigger must use pt-1.5 (2px prev pb-0.5 + 6px = 8px) for 0px jump into document-tail-slot",
+  );
 });

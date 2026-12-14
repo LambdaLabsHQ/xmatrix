@@ -2868,7 +2868,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           data-testid="document-tail-slot"
           className={cn(
             !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            companion ? "px-5 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
+            companion ? cn("px-5", MESSAGE_ROW_HEADED_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
