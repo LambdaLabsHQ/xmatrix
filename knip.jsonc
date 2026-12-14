@@ -46,6 +46,8 @@
         "mermaid-server-stub.mjs!",
         "mermaid-browser-loader.mjs!",
         "open-next.config.ts",
+        "worker.mjs!",
+        "worker/*.test.mjs",
         "postcss.config.mjs",
         "src/middleware.ts",
         "src/app/**/*.{ts,tsx}",

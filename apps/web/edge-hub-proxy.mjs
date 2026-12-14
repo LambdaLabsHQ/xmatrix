@@ -399,7 +399,7 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
   });
 }
 
-function parseCookieHeader(header) {
+export function parseCookieHeader(header) {
   const cookies = new Map();
   for (const part of (header || "").split(";")) {
     const eq = part.indexOf("=");
@@ -416,7 +416,7 @@ function parseCookieHeader(header) {
   return cookies;
 }
 
-function decodeBase64UrlJson(segment) {
+export function decodeBase64UrlJson(segment) {
   if (typeof segment !== "string" || !segment) return null;
   const normalized = segment.replace(/-/gu, "+").replace(/_/gu, "/");
   const padding = (4 - (normalized.length % 4)) % 4;
@@ -430,10 +430,26 @@ function decodeBase64UrlJson(segment) {
   }
 }
 
-function decodeJwtClaims(token) {
+export function decodeJwtClaims(token) {
   const parts = typeof token === "string" ? token.split(".") : [];
   if (parts.length !== 3) return null;
   return decodeBase64UrlJson(parts[1]);
+}
+
+export function decodeNativeSessionProfileForSubject(rawProfile, expectedSub) {
+  if (!rawProfile || !expectedSub) return null;
+  const profile = decodeBase64UrlJson(rawProfile);
+  const user = profile?.user;
+  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
+  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
+  if (
+    !user || typeof user !== "object" || Array.isArray(user)
+    || typeof user.id !== "string" || user.id.trim() !== expectedSub
+    || !hubUrl || !relayUrl
+  ) {
+    return null;
+  }
+  return { user, hubUrl, relayUrl };
 }
 
 function normalizeAuthProvider(value) {
@@ -472,17 +488,11 @@ export function tryServeFastNativeSession(request, url, nowSeconds = Math.floor(
     return null;
   }
 
-  const profile = decodeBase64UrlJson(rawProfile);
-  const user = profile?.user;
-  const hubUrl = typeof profile?.hubUrl === "string" ? profile.hubUrl.trim() : "";
-  const relayUrl = typeof profile?.relayUrl === "string" ? profile.relayUrl.trim() : "";
-  if (
-    !user || typeof user !== "object" || Array.isArray(user)
-    || typeof user.id !== "string" || user.id.trim() !== sub
-    || !hubUrl || !relayUrl
-  ) {
+  const verifiedProfile = decodeNativeSessionProfileForSubject(rawProfile, sub);
+  if (!verifiedProfile) {
     return null;
   }
+  const { user, hubUrl, relayUrl } = verifiedProfile;
 
   const authProvider = normalizeAuthProvider(cookies.get(NATIVE_PROVIDER_COOKIE));
   return new Response(JSON.stringify({

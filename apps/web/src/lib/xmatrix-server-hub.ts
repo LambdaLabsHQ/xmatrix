@@ -6,6 +6,7 @@ import {
   fetchEdgeHub,
   formatHubServerTiming,
 } from "../../edge-hub-proxy.mjs";
+import { getWorkerEnv } from "./worker-request-context";
 
 export { HUB_TRANSPORT_HEADER, appendServerTiming, formatHubServerTiming };
 
@@ -23,6 +24,8 @@ type HubServiceBinding = {
 };
 
 function getHubServiceBinding(): HubServiceBinding | undefined {
+  const workerBinding = getWorkerEnv()?.[HUB_SERVICE_BINDING_NAME] as HubServiceBinding | undefined;
+  if (workerBinding && typeof workerBinding.fetch === "function") return workerBinding;
   try {
     const env = getCloudflareContext().env as Record<string, unknown> | undefined;
     const binding = env?.[HUB_SERVICE_BINDING_NAME] as HubServiceBinding | undefined;

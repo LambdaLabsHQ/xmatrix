@@ -15,7 +15,8 @@ test("the site origin serves the site's pages, files and assets", () => {
     "/p/space-1/page-1", "/f/space-1/channel-1",
     "/p/k8x4m2n9q7p2", "/p/delaware-llc-2026-k8x4m2n9q7p2", "/f/launch-log-k8x4m2n9q7p2",
     "/subprocessors", "/cookies", "/robots.txt", "/sitemap.xml", "/llms.txt", "/index.md", "/pricing.md",
-    "/install.sh", "/_next/static/chunks/main-0123456789abcdef.js", "/brand/xmatrix-share-card.jpg",
+    "/install.sh", "/_next/static/chunks/main-0123456789abcdef.js", "/assets/index-AbCdEf12.js",
+    "/_astro/guide.AbCdEf12.css", "/static/mermaid/12.4.1/mermaid.esm.min.mjs", "/brand/xmatrix-share-card.jpg",
     "/fonts/inter.0123456789.woff2", "/icon-192.png", "/api/releases/latest",
     "/71d38a28828cfa8a824127e9320a4668.txt",
   ]) {
