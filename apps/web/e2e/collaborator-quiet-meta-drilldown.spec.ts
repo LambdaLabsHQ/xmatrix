@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import {
   E2E_CHANNEL,
   E2E_MOBILE_CONTEXT,
@@ -101,6 +101,17 @@ const REGISTRATIONS = [
   },
 ];
 
+async function expectAvatarCentered(row: Locator, name: string) {
+  // Measure both in one frame, even while the mobile drawer is sliding into view.
+  const pair = row.locator(".identity-avatar-face").or(row.getByText(name, { exact: true }));
+  await expect(pair).toHaveCount(2);
+  const [face, label] = await pair.evaluateAll((elements) => elements.map((element) => {
+    const { top, height } = element.getBoundingClientRect();
+    return top + height / 2;
+  }));
+  expect(Math.abs(face - label), `Avatar alignment for ${name}`).toBeLessThanOrEqual(0.5);
+}
+
 async function openQuietMetaChannel(page: Parameters<typeof installWorkspaceStubs>[0]) {
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
@@ -108,7 +119,10 @@ async function openQuietMetaChannel(page: Parameters<typeof installWorkspaceStub
     registrations: REGISTRATIONS,
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  return openChannelDetails(page);
+  const rail = await openChannelDetails(page);
+  await expectAvatarCentered(rail.locator('[data-rail-human="e2e-user"]'), "E2E Tester");
+  await expectAvatarCentered(rail.locator('[data-rail-agent="instance-agy-1"]'), "@antigravity:1");
+  return rail;
 }
 
 test.describe("desktop 1440px collaborator quiet metadata and in-place inline expansion", () => {
