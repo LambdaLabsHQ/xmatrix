@@ -976,7 +976,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
 
   const sessionChanges = useRef(onChanges);
   sessionChanges.current = onChanges;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!host.current) return;
     const PAGE_DEFERRABLE_IME_KEYS: readonly unknown[] = [
       yCursorPluginKey,

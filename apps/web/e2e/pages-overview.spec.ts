@@ -538,8 +538,7 @@ test.describe("on a phone", () => {
     await stubOverview(browser);
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     const dock = browser.getByRole("navigation", { name: "Primary" });
-    const tabLabels = await dock.getByRole("button").evaluateAll((els) => els.map((el) => el.textContent?.trim()));
-    expect(tabLabels).toEqual(["Flow", "Memory", "Agents", "More"]);
+    await expect(dock.getByRole("button")).toHaveText(["Flow", "Memory", "Agents", "More"]);
 
     const flowList = browser.getByTestId("mobile-flow-list");
     const entry = flowList.getByTestId("page-overview-entry");

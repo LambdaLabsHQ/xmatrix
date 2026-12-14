@@ -26,6 +26,7 @@ import {
   type PageComment, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
+import { pageMarkdown } from "@/lib/pages/page-markdown-edit";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME, PAGE_COLUMN_CLASS_NAME } from "@/components/dashboard/row-frames";
@@ -543,18 +544,39 @@ function PagesView({
     session.updateUser({ id: userId, name: userName, color: pageAuthorColor({ kind: "user", id: userId }) });
   }, [session, userId, userName]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!spaceId || !pageId || !userId || !hasToken) return;
     let disposed = false;
     let lineageResets = 0;
     let currentLive: PageLiveSession | null = null;
     let currentOff: (() => void) | null = null;
+    const syncLiveMarkdownToDocumentCache = (live: PageLiveSession) => {
+      if (!live.synced || !live.pageId) return;
+      try {
+        const body = pageMarkdown(live.doc);
+        const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, live.pageId]);
+        queryClient.setQueryData<Record<string, unknown> | undefined>(queryKey, (existing) => {
+          if (!existing || typeof existing !== "object") return existing;
+          const nextRev = typeof live.headRevision === "number"
+            ? Math.max(typeof existing.headRevision === "number" ? existing.headRevision : 0, live.headRevision)
+            : existing.headRevision;
+          const nextTitle = pageTitleLine(body) || (typeof existing.title === "string" ? existing.title : "");
+          if (existing.body === body && existing.headRevision === nextRev && existing.title === nextTitle) {
+            return existing;
+          }
+          return { ...existing, body, title: nextTitle, headRevision: nextRev };
+        });
+      } catch {
+        // Ignore transient Y.Doc serialization errors during teardown.
+      }
+    };
     const disposeCurrent = () => {
       currentOff?.();
       currentOff = null;
       const live = currentLive;
       currentLive = null;
       if (!live) return;
+      syncLiveMarkdownToDocumentCache(live);
       if (documentSessionPool && live.pageId !== null) {
         documentSessionPool.pool.release(spaceId, live.pageId, live);
       } else {
@@ -582,6 +604,7 @@ function PagesView({
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
         if (event.type === "committed") {
+          syncLiveMarkdownToDocumentCache(live);
           void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
         } else if (event.type === "suggestion") {
           waitingRefetch.current();
@@ -1182,8 +1205,18 @@ function PagesView({
     onOpenPromoted: (conversationId) => inlineCommentActionsRef.current.onOpenPromoted(conversationId),
   }), [canEdit, hasAiResolver, pageComments, promotingCommentIds, resolvingCommentIds]);
 
+  const missingTreeRefetchRef = useRef<string | null>(null);
+  const explicitPageMissingFromTree = Boolean(spaceId && effectiveSelectedPageId && tree.data && !page);
+  useEffect(() => {
+    if (!explicitPageMissingFromTree || !spaceId || !effectiveSelectedPageId || document.isError) return;
+    const key = `${spaceId}:${effectiveSelectedPageId}`;
+    if (missingTreeRefetchRef.current === key) return;
+    missingTreeRefetchRef.current = key;
+    void invalidateTree();
+  }, [document.isError, effectiveSelectedPageId, explicitPageMissingFromTree, invalidateTree, spaceId]);
+
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
-  if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
+  if (canMigrate && tree.data && ((!page && !effectiveSelectedPageId) || reviewing === spaceId)) {
     return (
       <div className={phone
         ? "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y"
@@ -1193,11 +1226,11 @@ function PagesView({
       </div>
     );
   }
-  if (tree.data && !page) {
+  if (tree.data && !page && (!effectiveSelectedPageId || (document.isError && !drawn && !document.data))) {
     return (
       <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground" data-testid="pages-empty-state">
-        <p>Memory grows automatically as you work in flows.</p>
-        {onStartFlow && (
+        <p>{effectiveSelectedPageId ? "This page could not be found." : "Memory grows automatically as you work in flows."}</p>
+        {onStartFlow && !effectiveSelectedPageId && (
           <Button size="sm" variant="outline" onClick={onStartFlow}>Start a flow</Button>
         )}
       </div>
@@ -1908,10 +1941,22 @@ function PagesView({
                       />
                     </div>
                   )}
-                  {!drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
+                  {!drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page) || Boolean(effectiveSelectedPageId)) && (
                     <PageDocumentSkeleton label="Loading page" />
                   )}
-                  <div className={drawn ? undefined : "hidden"}>
+                  {!drawn && !document.data && document.isError && (
+                    <div
+                      data-testid="page-load-error"
+                      className={noticeClass("attention", "my-6 flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3 text-sm")}
+                    >
+                      <span>Couldn&apos;t load this page right now.</span>
+                      <Button size="xs" variant="outline" onClick={() => void document.refetch()}>Try again</Button>
+                    </div>
+                  )}
+                  <div
+                    className={drawn ? undefined : "pointer-events-none invisible absolute inset-x-0 top-0"}
+                    aria-hidden={!drawn || undefined}
+                  >
                     {session && (
                       <LazyDocumentEditor key={session.doc.guid} session={session} canEdit={canEdit} visible={drawn}
                         pendingCaret={pendingClickCaret} onPendingCaretApplied={clearPendingClickCaret}
@@ -2028,7 +2073,11 @@ function PagesDreamRedirect({ onOpenDreamFlow }: { onOpenDreamFlow?: () => void 
   useEffect(() => {
     openRef.current?.();
   }, []);
-  return null;
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <PageDocumentSkeleton label="Opening Dream" />
+    </div>
+  );
 }
 
 function PagesOverview({ spaceId, pages, overview, page }: {
