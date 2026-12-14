@@ -1,5 +1,6 @@
 import type { Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import { isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 import {
   isDeferrableImeDecorationTransaction,
   isLiveBlockImeInputEvent,
@@ -59,9 +60,9 @@ export interface DocumentImeGuard {
   readonly domEvents: {
     readonly beforeinput: (view: EditorView, event: Event) => boolean;
     readonly input: (view: EditorView, event: Event) => boolean;
-    readonly compositionstart: () => boolean;
-    readonly compositionupdate: () => boolean;
-    readonly compositionend: () => boolean;
+    readonly compositionstart: (view?: EditorView, event?: Event) => boolean;
+    readonly compositionupdate: (view?: EditorView, event?: Event) => boolean;
+    readonly compositionend: (view?: EditorView, event?: Event) => boolean;
   };
   /** Cancels timers and clears queued metadata on editor unmount. */
   destroy(): void;
@@ -246,6 +247,10 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 
   const handleKeyDown = (event: KeyboardEvent): boolean => {
+    const activeView = options.getView();
+    if (activeView?.dom && !activeView.isDestroyed && !isTargetOwnedByEditorDom(activeView.dom, event.target)) {
+      return false;
+    }
     if (!isLiveBlockImeKeyEvent(event)) return false;
     if (event.isComposing) {
       enterComposition();
@@ -293,8 +298,17 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     && phase !== "settling"
     && (!view.composing || staleViewComposing);
 
+  const isForeignEvent = (targetView: EditorView | undefined, event: Event | undefined): boolean =>
+    Boolean(targetView?.dom && event && !isTargetOwnedByEditorDom(targetView.dom, event.target));
+
+  const onCompositionEnter = (compView?: EditorView, event?: Event) => {
+    if (!isForeignEvent(compView, event)) enterComposition();
+    return false;
+  };
+
   const domEvents = {
     beforeinput: (inputView: EditorView, event: Event) => {
+      if (isForeignEvent(inputView, event)) return false;
       const inputEvent = event as InputEvent;
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
@@ -309,6 +323,10 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       return false;
     },
     input: (inputView: EditorView, event: Event) => {
+      // `prosemirror-view` does not run widget `stopEvent` for `input`, so bubbling
+      // `insertCompositionText` from a nested comment `<textarea>` or embedded Memory
+      // editor would otherwise lock the outer `DocumentImeGuard` in `composing`.
+      if (isForeignEvent(inputView, event)) return false;
       const inputEvent = event as InputEvent;
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
@@ -328,16 +346,10 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       }
       return false;
     },
-    compositionstart: () => {
-      enterComposition();
-      return false;
-    },
-    compositionupdate: () => {
-      enterComposition();
-      return false;
-    },
-    compositionend: () => {
-      scheduleSettle();
+    compositionstart: onCompositionEnter,
+    compositionupdate: onCompositionEnter,
+    compositionend: (compView?: EditorView, event?: Event) => {
+      if (!isForeignEvent(compView, event)) scheduleSettle();
       return false;
     },
   };

@@ -181,6 +181,7 @@ export function externalWorkingCursorsPlugin(options: {
                 side: 1,
                 key: widgetKey,
                 ignoreSelection: true,
+                stopEvent: () => true,
               },
             ),
           );

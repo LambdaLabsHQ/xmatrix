@@ -21,6 +21,7 @@ import { DocumentCompletionPortal } from "@/components/document/document-complet
 import { isTextblockSummonLanded, type ActiveTextblockSnapshot, type TextblockCompletionApplyResult } from "@/components/document/document-textblock-completion";
 import type { DocumentBlockFoldStore } from "@/components/document/block-fold-store";
 import { isInTable, linkAt, setLink, taskPlanLiveKey } from "@/components/document/document-editor-plugins";
+import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { type DocumentImeGuard } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar, type DocumentSelectionAnchor } from "@/components/document/document-selection-toolbar";
 import { DocumentTableToolbar, measureTableToolbarPosition, type TableToolbarCoords } from "@/components/document/document-table-toolbar";
@@ -1279,8 +1280,16 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
       <div
         ref={editorHostWrapRef}
         className="relative min-w-0 max-w-full"
-        onCompositionStart={() => setImeComposing(true)}
-        onCompositionEnd={() => setImeComposing(false)}
+        onCompositionStart={(event) => {
+          const dom = viewRef.current?.dom;
+          if (dom && !isTargetOwnedByEditorDom(dom, event.target)) return;
+          setImeComposing(true);
+        }}
+        onCompositionEnd={(event) => {
+          const dom = viewRef.current?.dom;
+          if (dom && !isTargetOwnedByEditorDom(dom, event.target)) return;
+          setImeComposing(false);
+        }}
       >
         {showRotatingHint && props.rotatingHint && (
           <div
@@ -1303,7 +1312,6 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           </div>
         )}
         <div ref={hostRef} className="min-w-0 max-w-full" />
-        {commentPortals}
         {tableToolbarPos && (
           <DocumentTableToolbar
             position={tableToolbarPos}
@@ -1536,6 +1544,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
       {mentionFacePortalEntries.map((entry) =>
         createPortal(<MentionChipFace of={entry.target} />, entry.element, entry.key),
       )}
+      {commentPortals}
       <LiveBlockCollaborativeCursorPortals registry={collabCursorRegistry} />
       <LiveBlockInvocationPortals
         portals={invocationPortals}

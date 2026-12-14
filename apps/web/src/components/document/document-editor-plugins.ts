@@ -59,6 +59,7 @@ import {
   type TaskCardHeaderRefs,
 } from "./task-card-dom";
 import { taskListFoldKey, type DocumentBlockFoldStore } from "./block-fold-store";
+import { isElementOwnedByEditorRoot, isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 import { attributedQuotePlugin } from "./attributed-quote-dom";
 import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
 
@@ -636,6 +637,12 @@ export class BulletListView implements NodeView {
     unregisterBulletListView(this.view, this);
   }
 
+  stopEvent(event: Event): boolean {
+    const header = this.headerRefs?.header;
+    const target = event.target;
+    return Boolean(header && target instanceof Node && (target === header || header.contains(target)));
+  }
+
   ignoreMutation(mutation: { type: string; target: Node }) {
     const header = this.headerRefs?.header;
     if (header && (mutation.target === header || header.contains(mutation.target))) {
@@ -734,7 +741,12 @@ function everyCaret(update: (cursor: HTMLElement, clientId: number) => void): Pl
           if (liveCursors.length === 0) return;
           for (let index = 0; index < liveCursors.length; index += 1) {
             const cursor = liveCursors[index];
-            if (cursor instanceof HTMLElement && cursor.dataset.client !== undefined) {
+            if (
+              cursor instanceof HTMLElement
+              && cursor.dataset.client !== undefined
+              && !cursor.hasAttribute("data-external-working-cursor")
+              && isElementOwnedByEditorRoot(initialView.dom, cursor)
+            ) {
               update(cursor, Number(cursor.dataset.client));
             }
           }
@@ -836,6 +848,7 @@ function buildSharedYjsCursorDecorations(
       Decoration.widget(head, () => cursorBuilder(user, clientId), {
         key: String(clientId),
         side: 10,
+        ignoreSelection: true,
       }),
     );
     const from = Math.min(anchor, head);
@@ -978,7 +991,10 @@ function sharedYjsCursorPlugin(
         }
       };
 
-      const onFocusChange = () => publishCursorNow();
+      const onFocusChange = (event: FocusEvent) => {
+        if (!isTargetOwnedByEditorDom(view.dom, event.target)) return;
+        publishCursorNow();
+      };
       awareness.on("change", awarenessListener);
       view.dom.addEventListener("focusin", onFocusChange);
       view.dom.addEventListener("focusout", onFocusChange);
@@ -1010,6 +1026,9 @@ function cursorActivity(awareness: Awareness): Plugin {
         for (const clientId of [...added, ...updated]) {
           if (clientId === awareness.clientID) continue;
           for (const cursor of view.dom.querySelectorAll<HTMLElement>(`.ProseMirror-yjs-cursor[data-client="${clientId}"]`)) {
+            if (cursor.hasAttribute("data-external-working-cursor") || !isElementOwnedByEditorRoot(view.dom, cursor)) {
+              continue;
+            }
             cursor.classList.remove("is-active");
             requestAnimationFrame(() => {
               if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
@@ -1213,7 +1232,14 @@ function cursorGlide(awareness: Awareness): Plugin {
 
         for (let i = 0; i < liveCursors.length; i += 1) {
           const cursor = liveCursors[i];
-          if (!(cursor instanceof HTMLElement) || cursor.dataset.client === undefined) continue;
+          if (
+            !(cursor instanceof HTMLElement)
+            || cursor.dataset.client === undefined
+            || cursor.hasAttribute("data-external-working-cursor")
+            || !isElementOwnedByEditorRoot(initialView.dom, cursor)
+          ) {
+            continue;
+          }
           seenNodes.add(cursor);
           const clientId = Number(cursor.dataset.client);
           seenClients.add(clientId);

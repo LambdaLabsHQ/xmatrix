@@ -304,7 +304,24 @@ export function measureProseMirrorInlineCommentLayout(
         }
       : null;
 
-  for (const target of targets) target.element.style.display = "none";
+  // Collapse comment slots out of normal flow WITHOUT `display: none` so a
+  // focused comment `<textarea>` / `<input>` never receives a synthetic `blur`
+  // or loses an active CJK IME composition while measuring visual line wraps.
+  const previousCssText = targets.map((target) => target.element.style.cssText);
+  for (const target of targets) {
+    const s = target.element.style;
+    s.position = "fixed";
+    s.left = "-99999px";
+    s.top = "0";
+    s.width = "0";
+    s.height = "0";
+    s.margin = "0";
+    s.padding = "0";
+    s.border = "0";
+    s.overflow = "hidden";
+    s.opacity = "0";
+    s.pointerEvents = "none";
+  }
 
   const linePos = new Map<string, number>();
   const alignments = new Map<string, InlineCommentAnchorAlignment>();
@@ -361,7 +378,9 @@ export function measureProseMirrorInlineCommentLayout(
       );
     }
   } finally {
-    for (const target of targets) target.element.style.display = "";
+    for (let i = 0; i < targets.length; i += 1) {
+      targets[i]!.element.style.cssText = previousCssText[i] ?? "";
+    }
     if (preserveFocus && activeEl && ownerDoc.activeElement !== activeEl) {
       activeEl.focus({ preventScroll: true });
       if (textSelection && (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement)) {
@@ -371,6 +390,29 @@ export function measureProseMirrorInlineCommentLayout(
   }
 
   return { linePos, alignments };
+}
+
+/**
+ * Keeps any inline comment slot that currently holds DOM focus pinned at its
+ * previous `slotPos` during resize/remote-edit re-measurement so ProseMirror
+ * never reparents a focused `<textarea>` / `<input>` via `insertBefore` (which
+ * fires a real `blur` event and aborts active CJK IME composition).
+ */
+export function preserveFocusedCommentLinePositions(
+  view: EditorView,
+  targets: readonly { readonly id: string; readonly element: HTMLElement }[],
+  prevLinePos: ReadonlyMap<string, number>,
+  measuredLinePos: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const next = new Map(measuredLinePos);
+  const activeEl = view.dom.ownerDocument.activeElement;
+  if (!activeEl) return next;
+  for (const target of targets) {
+    if (!target.element.contains(activeEl)) continue;
+    const prevPos = prevLinePos.get(target.id);
+    if (prevPos !== undefined) next.set(target.id, prevPos);
+  }
+  return next;
 }
 
 /**
