@@ -107,7 +107,7 @@ test("selectFoldAwareHistoryWindow absorbs contiguous connector-call stretches c
   assert.equal(result.hasMoreFromScan, true);
 });
 
-test("classifyFoldableHistoryRow treats standalone connector receipts and work activities as zero-row without breaking folds", () => {
+test("classifyFoldableHistoryRow distinguishes zero-row receipts, work traces, readonly traces, and non-foldable blocks", () => {
   assert.equal(classifyFoldableHistoryRow(connectorReceipt("r-1", "c-1")), "zero");
   assert.equal(classifyFoldableHistoryRow({
     messageId: "w-1",
@@ -123,7 +123,11 @@ test("classifyFoldableHistoryRow treats standalone connector receipts and work a
         steps: [],
       },
     },
-  }), "zero");
+  }), "work_trace");
+  assert.equal(classifyFoldableHistoryRow({
+    ...connectorCall("ro-1"),
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  }), "readonly_connector_trace");
   // Connector call with extra prose or thread replies stays a normal block.
   assert.equal(classifyFoldableHistoryRow({
     ...connectorCall("c-prose"),
@@ -131,8 +135,37 @@ test("classifyFoldableHistoryRow treats standalone connector receipts and work a
   }), "block");
   assert.equal(classifyFoldableHistoryRow({
     ...connectorCall("c-thread"),
-    threadSummary: { replyCount: 2 },
+    thread: { replyCount: 2 },
   }), "block");
+});
+
+test("selectFoldAwareHistoryWindow matches Web Pass-2 trace attachment for alternating same-author prose and read-only connector calls", () => {
+  const readonlyCall = (id, instanceId = "ins-1") => ({
+    ...connectorCall(id, instanceId),
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const alternating = [];
+  for (let i = 1; i <= 12; i += 1) {
+    alternating.push(prose(`prose-${i}`));
+    alternating.push(readonlyCall(`ro-${i}`));
+  }
+  // Last 10 raw rows are only 5 prose + 5 attached read-only calls = 5 visible rows (not 10!).
+  const shortScan = selectTail(alternating.slice(-10));
+  assert.equal(shortScan.visibleBlocks, 5);
+  // Full scan expands to 20 raw rows (10 prose blocks, each absorbing its adjacent read-only call).
+  const expanded = selectTail(alternating);
+  assert.equal(expanded.visibleBlocks, 10);
+  assert.equal(expanded.messages.length, 20);
+  assert.equal(expanded.messages[0].messageId, "prose-3");
+  assert.equal(expanded.messages.at(-1).messageId, "ro-12");
+  assert.equal(expanded.hasMoreFromScan, true);
+  // Read-only calls from a different author cannot attach and remain 1 standalone folded row.
+  const crossAuthor = [
+    ...Array.from({ length: 9 }, (_, idx) => prose(`p-${idx + 1}`)),
+    readonlyCall("other-1", "ins-other"),
+    readonlyCall("other-2", "ins-other"),
+  ];
+  assert.equal(selectTail(crossAuthor).visibleBlocks, 10);
 });
 
 test("selectFoldAwareHistoryWindow enforces maxRawRows cap when a channel ends with >100 consecutive connector calls", () => {

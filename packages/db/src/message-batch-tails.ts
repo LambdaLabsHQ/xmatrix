@@ -1,7 +1,4 @@
-import {
-  MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT,
-  selectFoldAwareHistoryWindow,
-} from "@xmatrix/protocol";
+import { MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
 import {
@@ -16,7 +13,7 @@ import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { checkedStoredIso } from "./stored-values.js";
 
 const MAX_BATCH_TAIL_CHANNELS = 32;
-const MAX_BATCH_TAIL_LIMIT = 25;
+const MAX_BATCH_TAIL_LIMIT = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
 const DEFAULT_BATCH_TAIL_LIMIT = 10;
 
 export interface BatchChannelHistoryTailsInput {
@@ -104,7 +101,6 @@ export async function readBatchChannelHistoryTails(
       `limit must be between 1 and ${MAX_BATCH_TAIL_LIMIT}`,
     );
   }
-  const scanLimit = Math.min(MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, Math.max(limit, limit * 4));
   const placement = await new PostgresSpacePlacementDirectory(database).resolve(
     { requestId, operation: "message.batch-tails.placement" },
     spaceId,
@@ -157,7 +153,7 @@ export async function readBatchChannelHistoryTails(
       SELECT context.authorized AS principal_authorized,
         COALESCE((SELECT jsonb_agg(to_jsonb(channel_tails)) FROM channel_tails), '[]'::jsonb) AS tails
       FROM principal_context context`,
-    values: [spaceId, principalId, principalKind, channelIds, scanLimit],
+    values: [spaceId, principalId, principalKind, channelIds, limit],
     maxRows: 1,
   }));
   const envelope = envelopes[0];
@@ -168,18 +164,12 @@ export async function readBatchChannelHistoryTails(
   const tails: BatchChannelHistoryTail[] = [];
   for (const row of envelope.tails ?? []) {
     const raw = Array.isArray(row.raw_rows) ? row.raw_rows : [];
-    const hasMoreBeyondScan = raw.length > scanLimit;
-    const scanned = hasMoreBeyondScan ? raw.slice(raw.length - scanLimit) : raw;
-    const serialized = scanned.map((entry) => serializeMessageRow(entry, iso));
-    const selected = selectFoldAwareHistoryWindow(serialized, {
-      targetVisibleBlocks: limit,
-      minRawRows: limit,
-      maxRawRows: scanLimit,
-    });
+    const hasMore = raw.length > limit;
+    const shown = hasMore ? raw.slice(raw.length - limit) : raw;
     tails.push({
       channelId: row.channel_id,
-      messages: selected.messages,
-      hasMore: hasMoreBeyondScan || selected.hasMoreFromScan,
+      messages: shown.map((entry) => serializeMessageRow(entry, iso)),
+      hasMore,
       contentRevision: Number(row.content_revision ?? 0),
       historyHeadSequence: Number(row.history_head_sequence ?? 0),
     });

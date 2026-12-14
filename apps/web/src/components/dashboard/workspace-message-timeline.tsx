@@ -192,7 +192,7 @@ TimelineOpeningTail,
 TimelineRowSlot,
 type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
-import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { readingRowContentElement, useTimelineReadingAnchor } from "./timeline-reading-anchor";
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
@@ -1559,8 +1559,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
       const anchorEl = !opening && anchorDomId ? document.getElementById(anchorDomId) : null;
       const anchorInOpeningOverlay = Boolean(anchorEl?.closest(".app-message-timeline-opening-tail"));
-      const initialHeightAboveAnchor = anchorEl && !anchorInOpeningOverlay
-        ? Math.max(0, (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
+      const anchorContentEl = anchorEl && !anchorInOpeningOverlay ? readingRowContentElement(anchorEl) : null;
+      const initialHeightAboveAnchor = anchorContentEl
+        ? Math.max(0, (anchorContentEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
         : null;
       topSpacerTrackerRef.current = {
         channelId: channel?.id,
@@ -1586,9 +1587,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (opening || current.initialPx <= 0 || !current.anchorRowId) return;
     const anchorEl = document.getElementById(current.anchorRowId);
     if (!anchorEl || !timelineScrollRoot.contains(anchorEl) || anchorEl.closest(".app-message-timeline-opening-tail")) return;
+    const anchorContentEl = readingRowContentElement(anchorEl);
     const heightAboveAnchorNow = Math.max(
       0,
-      (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
+      (anchorContentEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
     );
     if (current.initialHeightAboveAnchor === null) {
       current.initialHeightAboveAnchor = heightAboveAnchorNow;

@@ -27,7 +27,6 @@ import {
   type ChannelFreshInkReadState,
   type QuestionnaireState,
 } from "@xmatrix/protocol";
-import { resolveFoldAwareScanLimit, selectFoldAwareHistoryRows } from "./message-history-fold.js";
 import {
   serializeFreshInkCursorRow,
   upsertDeliveryCursorWithFreshInk,
@@ -1494,13 +1493,6 @@ export interface MessageHistoryInput {
   afterPosition?: string;
   afterMessageId?: string;
   limit?: number;
-  /**
-   * Optional fold-aware scan ceiling (backward `order=position` reads only).
-   * When set above `limit`, the single B-tree scan reads up to `expandFoldedTo`
-   * rows and walks past consecutive collapsed connector calls / receipts / bare
-   * PR activity facts until `limit` visible blocks are collected.
-   */
-  expandFoldedTo?: number;
   /** Only messages this kind of sender wrote: the last thing a person said, above a run of Agent replies. */
   authorKind?: "user" | "agent" | "app";
   /** The Space placement the caller resolved together with the Channel's
@@ -4686,8 +4678,6 @@ export class PostgresMessageRepository {
       ? null : bounded(input.beforeMessageId, "beforeMessageId");
     const afterMessageId = input.afterMessageId === undefined
       ? null : bounded(input.afterMessageId, "afterMessageId");
-    const forward = order === "position" ? afterPosition !== null : after !== null;
-    const scanLimit = resolveFoldAwareScanLimit({ limit, order, forward, expandFoldedTo: input.expandFoldedTo });
     const placement = input.resolvedPlacement
       ? activeMessagePlacement(spaceId, input.resolvedPlacement)
       : await this.placement(requestId, "message.history", spaceId);
@@ -4696,6 +4686,7 @@ export class PostgresMessageRepository {
         requestId, operation: "message.history", statement: "single_read",
         placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
       }, callback);
+    const forward = order === "position" ? afterPosition !== null : after !== null;
     const direction = forward ? "ASC" : "DESC";
     const selectColumns = `message_id, channel_id, timeline_sequence, position, parent_message_id,
       entity_version, author_kind, author_id, message_kind, content_hash, payload_kind, payload_ref,
@@ -4704,7 +4695,7 @@ export class PostgresMessageRepository {
       payload_bundle_base64, body_hash, sender_snapshot_digest, record_digest, record_encoded_bytes`;
     const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
     const baseValues: unknown[] = [
-      spaceId, channelId, principal.kind, principal.id, scanLimit, scanLimit + 1, `${principal.kind}:${principal.id}`,
+      spaceId, channelId, principal.kind, principal.id, limit, limit + 1, `${principal.kind}:${principal.id}`,
     ];
     const buildHistoryQuery = (params: {
       historyPageSql: string;
@@ -4855,22 +4846,14 @@ export class PostgresMessageRepository {
         outerOrderSql,
       }),
       values: [...baseValues, ...extraValues],
-      maxRows: scanLimit + 1,
+      maxRows: limit + 1,
     }));
     const head = rows[0];
     requireAuthorizedChannel(head?.history_authorized, messageCapabilityError);
     const pageRows = rows.filter((row): row is HistoryPageRow & MessageRow => row.message_id !== null);
-    const { page, hasMore } = selectFoldAwareHistoryRows({
-      pageRows,
-      limit,
-      scanLimit,
-      forward,
-      classifyRow: (row) => {
-        const serialized = serializeMessage(row);
-        const replyCount = row.thread_channel_id !== null ? Number(row.reply_count ?? 0) : 0;
-        return replyCount > 0 ? { ...serialized, threadSummary: { replyCount } } : serialized;
-      },
-    });
+    const page = pageRows.slice(0, limit);
+    if (!forward) page.reverse();
+    const hasMore = pageRows.length > limit;
     const threadRows: ThreadSummaryRow[] = page.flatMap((row) => row.thread_channel_id === null ? [] : [{
       root_message_id: row.message_id,
       thread_channel_id: row.thread_channel_id,
