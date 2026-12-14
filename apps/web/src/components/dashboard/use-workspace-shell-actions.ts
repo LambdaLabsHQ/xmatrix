@@ -373,6 +373,24 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void loadOlderMessages();
   });
 
+  const handleConsumePrefetchedOlder = useStableCallback((): boolean => {
+    if (!s.selectedChannel || s.history.length === 0 || !s.hasOlderMessages) return false;
+    const channelId = s.selectedChannel.id;
+    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
+          ? s.selectedChannel.contentAuthority.contentRevision
+          : undefined),
+    );
+    const stagedPage = olderCursor
+      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
+      : undefined;
+    if (!stagedPage) return false;
+    commitStagedOlderPage(channelId, olderCursor, stagedPage);
+    return true;
+  });
+
   // Follow-up evidence often carries an exact sequence. Prefer one bounded
   // seek into that neighborhood over many tail-to-head page walks when the
   // evidence is far behind the currently loaded window.
@@ -2742,6 +2760,28 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  function commitStagedOlderPage(
+    channelId: string,
+    olderCursor: Parameters<typeof olderHistoryPrefetcher.takeReady>[1] | undefined,
+    stagedPage: NonNullable<ReturnType<typeof olderHistoryPrefetcher.takeReady>>,
+  ) {
+    if (stagedPage.openBundle && s.authenticatedUserId) {
+      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
+    }
+    const noProgress = Boolean(
+      olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
+    );
+    mergeAndRememberChannelHistory(
+      channelId,
+      [...stagedPage.messages],
+      stagedPage.hasMore,
+      true,
+      stagedPage.nextCursor,
+    );
+    setHistoryError(null);
+    setOlderErrorChannelId(noProgress ? channelId : null);
+  }
+
   async function loadOlderMessages() {
     if (
       !s.token ||
@@ -2769,21 +2809,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
       : undefined;
     if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
-      if (stagedPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
-      }
-      const noProgress = Boolean(
-        olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
-      );
-      mergeAndRememberChannelHistory(
-        channelId,
-        [...stagedPage.messages],
-        stagedPage.hasMore,
-        true,
-        stagedPage.nextCursor,
-      );
-      setHistoryError(null);
-      setOlderErrorChannelId(noProgress ? channelId : null);
+      commitStagedOlderPage(channelId, olderCursor, stagedPage);
       return;
     }
 
@@ -4039,6 +4065,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineScrollGesture,
     handleTimelineNearTop,
     handleTimelineLoadOlder,
+    handleConsumePrefetchedOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,

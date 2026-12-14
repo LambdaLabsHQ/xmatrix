@@ -680,7 +680,11 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await conversationOpened(page);
       await expect(page.getByText("100 calls")).toBeVisible();
 
-      // Case B: 6 consecutive fold-only older passes still have hasMore:true -> releases at cap cleanly without post-cap auto-fill churn.
+      // Case B: 6 consecutive fold-only older passes still have hasMore:true -> releases at cap cleanly,
+      // and a gentle wheel nudge / tap to load the older prose preserves <= 1px fold-toggle anchor drift.
+      const olderCapProse = Array.from({ length: 13 }, (_, idx) =>
+        foldHistoryMessage(`cap-prose-${idx + 1}`, idx + 1, `### Report ${idx + 1}\n\nEarlier report paragraph ${idx + 1}.`));
+      await observeFoldToggle(page, "cap-prose-13");
       await setupFoldOpenSequence(page, "fold-only-cap-open", 350, [
         foldHistoryPage(makeCallBatch(301, 50), true),
         foldHistoryPage(makeCallBatch(261, 40), true),
@@ -689,13 +693,30 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         foldHistoryPage(makeCallBatch(141, 40), true),
         foldHistoryPage(makeCallBatch(101, 40), true),
         foldHistoryPage(makeCallBatch(61, 40), true),
+        foldHistoryPage(olderCapProse, false),
       ], 20);
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       await conversationOpened(page);
       await expect(page.getByText("290 calls")).toBeVisible();
       await waitForStableFrames(page);
-      // Still 290 calls after settle: post-cap auto-fill does not churn or unmount the revealed fold row.
-      await expect(page.getByText("290 calls")).toBeVisible();
+      // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or mobile touch tap.
+      const scroller = page.locator(".app-message-timeline");
+      if (device === "desktop") {
+        await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
+      } else {
+        await scroller.dispatchEvent("touchstart", { bubbles: true });
+        await scroller.dispatchEvent("touchend", { bubbles: true });
+      }
+      await expect(page.locator('[id="message:cap-prose-13"]')).toBeAttached();
+      await waitForStableFrames(page);
+      const capFrames = await page.evaluate(
+        () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+      );
+      expect(capFrames.length).toBeGreaterThan(2);
+      expect(capFrames.every((f) => !f.missing)).toBe(true);
+      const capInitialTop = capFrames[0]!.top;
+      const capMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - capInitialTop)));
+      expect(capMaxDrift, `cap initial=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
     });
 
     if (device === "mobile") {
