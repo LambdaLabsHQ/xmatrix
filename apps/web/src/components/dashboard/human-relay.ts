@@ -848,7 +848,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const heldRevision = latestChannelContentRevision(message.channelId);
           if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
           if (message.openBundle) {
-            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
+            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
           if (message.unchanged === true && historyBook.has(message.channelId)) {
             if (socketContentRevision !== undefined) {

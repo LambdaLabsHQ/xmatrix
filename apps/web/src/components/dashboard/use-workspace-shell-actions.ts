@@ -2780,7 +2780,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     stagedPage: NonNullable<ReturnType<typeof olderHistoryPrefetcher.takeReady>>,
   ) {
     if (stagedPage.openBundle && s.authenticatedUserId) {
-      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
+      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle, stagedPage.serverContentRevision);
     }
     const noProgress = Boolean(
       olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
@@ -2873,7 +2873,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               signal: controller.signal,
             });
       if ("openBundle" in olderPage && olderPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle);
+        const bundleRev = "serverContentRevision" in olderPage ? olderPage.serverContentRevision : olderPage.contentRevision;
+        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle, bundleRev);
       }
       if (
         controller.signal.aborted ||
