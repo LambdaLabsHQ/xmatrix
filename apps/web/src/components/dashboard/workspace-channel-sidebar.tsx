@@ -228,6 +228,8 @@ function partitionChannelsForFlowList(input: {
 }
 
 export type ChannelSidebarProps = {
+  /** Embedded previews cannot move the surrounding document to reveal a row. */
+  revealSelection?: boolean;
   events: ObservabilityEvent[];
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
@@ -269,6 +271,7 @@ export type ChannelSidebarProps = {
 };
 
 export const ChannelSidebar = memo(function ChannelSidebar({
+  revealSelection = true,
   events,
   spaces,
   currentSpaceId,
@@ -399,7 +402,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   }, [unifiedDesktop]);
 
   useLayoutEffect(() => {
-    if (view !== "messages" || !selectedChannelId) return;
+    if (!revealSelection || view !== "messages" || !selectedChannelId) return;
     let secondFrame = 0;
     const firstFrame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => {
@@ -418,7 +421,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       window.cancelAnimationFrame(firstFrame);
       if (secondFrame) window.cancelAnimationFrame(secondFrame);
     };
-  }, [selectedChannelId, view]);
+  }, [revealSelection, selectedChannelId, view]);
 
   const openChannelContextMenu = useCallback((
     channel: ChannelSnapshot,
