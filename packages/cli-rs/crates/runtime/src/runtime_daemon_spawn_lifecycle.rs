@@ -2342,6 +2342,38 @@ fn clear_spawn_inherited_env(command: &mut std::process::Command) {
     }
 }
 
+/// Bake Claude's startup model and effort into the command env BEFORE
+/// `StandbyShape::of(&command)` so standby reservation, passive refill, and
+/// live claiming all distinguish Claude slots by their actual model/effort.
+fn apply_standby_claude_model_effort_env(
+    command: &mut std::process::Command,
+    model: Option<&str>,
+    effort: Option<&str>,
+) {
+    let is_claude_print = command
+        .get_envs()
+        .any(|(k, v)| k == std::ffi::OsStr::new("XMATRIX_CLAUDE_PRINT") && v.is_some());
+    if !is_claude_print {
+        return;
+    }
+    match model.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(value) => {
+            command.env("XMATRIX_STANDBY_CLAUDE_MODEL", value);
+        }
+        None => {
+            command.env_remove("XMATRIX_STANDBY_CLAUDE_MODEL");
+        }
+    }
+    match effort.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(value) => {
+            command.env("XMATRIX_STANDBY_CLAUDE_EFFORT", value);
+        }
+        None => {
+            command.env_remove("XMATRIX_STANDBY_CLAUDE_EFFORT");
+        }
+    }
+}
+
 fn apply_spawn_local_and_backend_env(
     command: &mut std::process::Command,
     runtime: &str,
@@ -2654,6 +2686,11 @@ async fn spawn_headless_agent(
         &registration.key.owner_user_id,
         &exe,
     )?;
+    apply_standby_claude_model_effort_env(
+        &mut command,
+        intent.requested_model.as_deref(),
+        intent.requested_effort.as_deref(),
+    );
     if let Some(grant) = auth_grant.as_ref() {
         command
             .env(DAEMON_AUTH_URL_ENV, &grant.url)

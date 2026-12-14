@@ -230,8 +230,8 @@ impl StandbySlotMeta {
             harness,
             agent_name,
             agent_preset_id: preset_id,
-            model: None,
-            effort: None,
+            model: env_str("XMATRIX_STANDBY_CLAUDE_MODEL"),
+            effort: env_str("XMATRIX_STANDBY_CLAUDE_EFFORT"),
             started_at: unix_millis_now().to_string(),
         }
     }
@@ -729,16 +729,6 @@ fn start_standby_slot(
         command.env_remove("XMATRIX_STANDBY_PREWARM_INFERENCE");
     }
     let meta = meta_override.unwrap_or_else(|| StandbySlotMeta::from_shape(&shape));
-    if let Some(model) = meta.model.as_deref().filter(|v| !v.is_empty()) {
-        command.env("XMATRIX_STANDBY_CLAUDE_MODEL", model);
-    } else {
-        command.env_remove("XMATRIX_STANDBY_CLAUDE_MODEL");
-    }
-    if let Some(effort) = meta.effort.as_deref().filter(|v| !v.is_empty()) {
-        command.env("XMATRIX_STANDBY_CLAUDE_EFFORT", effort);
-    } else {
-        command.env_remove("XMATRIX_STANDBY_CLAUDE_EFFORT");
-    }
     // A Windows wrapper is authorized over this pipe once claimed.
     #[cfg(windows)]
     let mut bootstrap = {
@@ -883,6 +873,11 @@ fn build_warm_standby_command(
         &cmd.owner_user_id,
         exe,
     )?;
+    apply_standby_claude_model_effort_env(
+        &mut command,
+        cmd.requested_model.as_deref(),
+        cmd.requested_effort.as_deref(),
+    );
     if let Some(url) = auth_broker_url {
         command.env(DAEMON_AUTH_URL_ENV, url);
     } else {
@@ -1203,6 +1198,39 @@ mod standby_pool_tests {
         );
         let meta = StandbySlotMeta::from_shape(&shape);
         assert_eq!(meta.space_id.as_deref(), Some("space-1"));
+        assert_eq!(meta.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(meta.effort.as_deref(), Some("medium"));
+
+        // Different Claude model/effort must produce distinct shapes so a
+        // passive default refill never blocks warming another model/effort.
+        let mut passive_cmd = cmd.clone();
+        passive_cmd.requested_model = None;
+        passive_cmd.requested_effort = None;
+        let (passive_built, _) =
+            build_warm_standby_command("https://hub.example", &passive_cmd, None, None, &exe)
+                .unwrap();
+        let passive_shape = StandbyShape::of(&passive_built).expect("passive claude shape");
+
+        let mut switched_cmd = cmd;
+        switched_cmd.requested_model = Some("claude-opus-4-6".into());
+        switched_cmd.requested_effort = Some("high".into());
+        let (switched_built, _) =
+            build_warm_standby_command("https://hub.example", &switched_cmd, None, None, &exe)
+                .unwrap();
+        let switched_shape = StandbyShape::of(&switched_built).expect("switched claude shape");
+
+        assert_ne!(shape, switched_shape);
+        assert_ne!(passive_shape, switched_shape);
+        let passive_guard = match reserve_standby_slot(&passive_shape, false) {
+            StandbyReservation::Reserved { guard, .. } => guard,
+            _ => panic!("passive slot should reserve cleanly"),
+        };
+        let switched_guard = match reserve_standby_slot(&switched_shape, true) {
+            StandbyReservation::Reserved { guard, .. } => guard,
+            _ => panic!("switched model/effort slot must not be blocked by passive slot"),
+        };
+        drop(switched_guard);
+        drop(passive_guard);
     }
 
     #[test]

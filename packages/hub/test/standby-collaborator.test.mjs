@@ -121,7 +121,7 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     supportsRepoCheckout: true,
     firstReplyLatencies: [{ model: "", effort: "", ms: 2000 }],
   });
-  const mixedLocked = await chooser({
+  const mixedBase = {
     message: "Help me review this architecture.",
     tags: {},
     candidates: [olderDaemonClaude, modernCodex],
@@ -129,6 +129,9 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     automaticHarness: true,
     askToStart: true,
     preferFastReply: true,
+  };
+  const mixedLocked = await chooser({
+    ...mixedBase,
     preferredCollaborator: {
       ownerUserId: "user-1",
       machineId: "m-modern",
@@ -159,13 +162,7 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     };
   });
   const reverseLocked = await jevChooser({
-    message: "Help me review this architecture.",
-    tags: {},
-    candidates: [olderDaemonClaude, modernCodex],
-    managedWorkspace: true,
-    automaticHarness: true,
-    askToStart: true,
-    preferFastReply: true,
+    ...mixedBase,
     preferredCollaborator: {
       ownerUserId: "user-1",
       machineId: "m-old",

@@ -2905,8 +2905,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               placeholder={
                 isDraftTarget && standby.collaborator
                   ? (welcomeLocale === "zh"
-                    ? `直接写下要做的事，@${standby.collaborator.agentName} 正在等你；或输入 @ 换一位协作者…`
-                    : `Write what you need — @${standby.collaborator.agentName} is standing by, or type @ to switch…`)
+                    ? `直接写下任务，@${standby.collaborator.agentName} 会自动接手…`
+                    : `Write a task — @${standby.collaborator.agentName} will take it…`)
                   : isDraftTarget && !standby.loading && welcomeLocale === "zh"
                     ? "先接入你的 Agent，或直接写下想法…"
                     : "Write, or @agent…"
@@ -4022,7 +4022,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}
-              draftTitle={newConversationCustomName.trim() || (newConversationTitleBody.trim() ? automaticConversationName(newConversationTitleBody) : undefined)}
+              draftTitle={newConversationCustomName.trim() || (newConversationTitleBody.trim() ? automaticConversationName(newConversationTitleBody) : (welcomeLocale === "zh" ? "新建 Flow" : "New flow"))}
               draftMode={newConversationMode}
               draftModeDisabled={newConversationLocked}
               onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}

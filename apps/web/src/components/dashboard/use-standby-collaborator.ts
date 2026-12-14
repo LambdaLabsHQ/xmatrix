@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  MACHINE_STANDBY_SLOT_TTL_MS,
   WEB_PROXY_ROUTES,
   standbyCollaboratorKeyEquals,
   type ChannelStandbyCollaboratorHint,
@@ -50,6 +51,7 @@ export function useSpaceStandbyCollaborator(input: {
   const [preferredKey, setPreferredKey] = useState<StandbyCollaboratorKey | null>(null);
   const requestSeqRef = useRef(0);
   const preferredKeyRef = useRef<StandbyCollaboratorKey | null>(null);
+  const readyObservedAtRef = useRef<number | null>(null);
   preferredKeyRef.current = preferredKey;
 
   const resetSelection = useCallback(() => {
@@ -81,17 +83,31 @@ export function useSpaceStandbyCollaborator(input: {
         body,
       });
       if (requestSeqRef.current !== seq) return;
-      setCollaborator(response.collaborator ?? null);
+      const nextCollaborator = response.collaborator ?? null;
+      readyObservedAtRef.current = nextCollaborator?.standbyState === "ready" ? Date.now() : null;
+      setCollaborator(nextCollaborator);
       setCandidates(Array.isArray(response.candidates) ? response.candidates : []);
       setError(false);
       setLoaded(true);
     } catch {
       if (requestSeqRef.current !== seq) return;
       if (mode === "initial") {
+        readyObservedAtRef.current = null;
         setCollaborator(null);
         setCandidates([]);
         setError(true);
         setLoaded(false);
+      } else if (
+        mode === "poll"
+        && readyObservedAtRef.current !== null
+        && Date.now() - readyObservedAtRef.current >= MACHINE_STANDBY_SLOT_TTL_MS
+      ) {
+        // Never leave a stale "Ready" badge past the 30-minute daemon slot TTL
+        // when background revalidation fails (e.g. network hiccup or 500).
+        readyObservedAtRef.current = null;
+        setCollaborator((current) =>
+          current?.standbyState === "ready" ? { ...current, standbyState: "online" } : current,
+        );
       }
     } finally {
       if (requestSeqRef.current === seq) {
@@ -107,6 +123,7 @@ export function useSpaceStandbyCollaborator(input: {
     // collaborator badges, preferred overrides, or first-reply hints.
     requestSeqRef.current += 1;
     preferredKeyRef.current = null;
+    readyObservedAtRef.current = null;
     setPreferredKey(null);
     setCollaborator(null);
     setCandidates([]);
