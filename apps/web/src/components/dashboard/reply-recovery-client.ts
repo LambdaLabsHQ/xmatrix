@@ -1,3 +1,4 @@
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { UserFacingProblem } from "../../lib/user-facing-error";
 
 export type ReplyRecoveryResult = { status: "committed"; messageId: string }
@@ -27,7 +28,7 @@ export async function recoverReply(fetcher: typeof fetch, input: {
   channelId: string; bindingId: string; token: string; requestId: string; messageId?: string;
 }, signal: AbortSignal): Promise<ReplyRecoveryResult> {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-  const endpoint = `/api/xmatrix/channels/${encodeURIComponent(input.channelId)}/executions/${encodeURIComponent(input.bindingId)}/recover-reply`;
+  const endpoint = WEB_PROXY_ROUTES.channel_reply_recovery(input.channelId, input.bindingId);
   const selection = { requestId: input.requestId, ...(input.messageId ? { messageId: input.messageId } : {}) };
   for (let attempt = 0; attempt < 32; attempt++) {
     bounded.throwIfAborted();

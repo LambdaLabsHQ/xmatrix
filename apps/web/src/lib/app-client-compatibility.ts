@@ -9,17 +9,18 @@ import {
   minimumClientVersionFor,
   parseClientCompatibilityIdentity,
   withClientCompatibilityQuery,
-  type ClientCompatibilityAdvisory,
   type ClientCompatibilityDecision,
   type ClientCompatibilityIdentity,
 } from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json" with { type: "json" };
 import { getDesktopBridge } from "./desktop/bridge";
 import { EXTENSION_CLIENT_PLATFORM, extensionEmbedParent } from "./extension-embed";
-import { xmatrixHubOrigin } from "./query/api-client";
+import { xmatrixHubOrigin, xmatrixRawResponse } from "./query/api-client";
+import { acceptedAppCompatibilityAdvisory, recordAppAdmission, requireAcceptedAppCompatibilityIdentity } from "./app-admission";
 import { ClientAdmissionCache } from "./client-admission-cache";
 import { currentWebVersion } from "./web-release-meta";
-import { xmatrixRawResponse } from "@/lib/query/api-client";
+
+export { acceptedAppCompatibilityAdvisory, requireAcceptedAppCompatibilityIdentity };
 
 type CompatibilityResult = { identity: ClientCompatibilityIdentity; decision: ClientCompatibilityDecision };
 const admissionCache = new ClientAdmissionCache<CompatibilityResult>();
@@ -72,17 +73,11 @@ export async function admitAppCompatibility(identity: ClientCompatibilityIdentit
  */
 export function admitRememberedAppCompatibility(identity: ClientCompatibilityIdentity): boolean {
   if (readAdmitted() !== rememberedAdmissionKey(identity) || !evaluateClientCompatibility(identity).compatible) return false;
-  acceptedAdmission = { identity, advisory: acceptedAdmission?.advisory };
+  recordAppAdmission({ identity, advisory: acceptedAppCompatibilityAdvisory() });
   return true;
 }
 
 export const APP_COMPATIBILITY_ADVISORY_EVENT = "xmatrix:app-compatibility-advisory";
-
-let acceptedAdmission: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory } | undefined;
-
-export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {
-  return acceptedAdmission?.advisory;
-}
 
 /**
  * Resolves the client compatibility identity synchronously when no native IPC
@@ -162,22 +157,14 @@ async function requestAppCompatibility(identity: ClientCompatibilityIdentity): P
     throw new Error("The compatibility service returned an invalid response.");
   }
   if (decision.compatible) {
-    acceptedAdmission = { identity, advisory: decision.advisory };
+    recordAppAdmission({ identity, advisory: decision.advisory });
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
       window.dispatchEvent(new Event(APP_COMPATIBILITY_ADVISORY_EVENT));
     }
   } else {
-    acceptedAdmission = undefined;
+    recordAppAdmission(undefined);
   }
   return { identity, decision };
-}
-
-export function requireAcceptedAppCompatibilityIdentity(): ClientCompatibilityIdentity {
-  const identity = acceptedAdmission?.identity;
-  if (!identity || !evaluateClientCompatibility(identity).compatible) {
-    throw new Error("The app compatibility gate has not admitted this client.");
-  }
-  return identity;
 }
 
 /** Same charset the Hub accepts before it routes a socket to `user-<id>`. */

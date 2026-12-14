@@ -168,3 +168,17 @@ test("Codex Voice direct routes answer app origins only with matching methods", 
   }
   assert.equal((await preflight("/api/spaces/sp-1/voice/codex/status", "POST")).headers.get("access-control-allow-origin"), null);
 });
+
+test("the app can read settings, machine history and placements without enabling related writes", async () => {
+  const preflight = makeDirectCorsPreflight();
+  for (const path of [
+    "/api/channels/c/settings-cards/m", "/api/machines/m/resource-history", "/api/spaces/s/containers/c/blocks",
+  ]) {
+    const response = await preflight(path, "GET");
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("access-control-allow-methods"), "GET");
+    assert.equal(response.headers.get("access-control-allow-credentials"), null);
+    assert.equal((await preflight(path, "PUT")).headers.get("access-control-allow-origin"), null);
+    assert.equal((await preflight(path, "GET", strangers[0])).headers.get("access-control-allow-origin"), null);
+  }
+});

@@ -1,3 +1,4 @@
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 
 export interface PlacedMemoryBlock {
@@ -31,7 +32,7 @@ export interface EditPlacedBlockResponse {
 }
 
 function containerBlocksUrl(spaceId: string, containerId: string, blockId?: string): string {
-  const base = `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks`;
+  const base = WEB_PROXY_ROUTES.container_blocks(spaceId, containerId);
   return blockId ? `${base}/${encodeURIComponent(blockId)}` : base;
 }
 
