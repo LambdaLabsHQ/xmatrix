@@ -425,6 +425,31 @@ function linkRows(tx: DatabaseTransaction, spaceId: string, pageId: string | nul
   });
 }
 
+/** A negative answer and its revision must come from one statement. Keep
+ * the same bounded link window as linkRows, then compare it as a set. */
+async function readPageEditWindow(tx: DatabaseTransaction, spaceId: string, conversationId: string) {
+  const [row] = await tx.query<QueryResultRow & {
+    content_revision: string | number;
+    edited_ids: string[];
+  }>({
+    name: "page_conversation_edit_window_v1",
+    text: `SELECT COALESCE((SELECT content_revision FROM data.channel_content_counters
+             WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
+           ARRAY(SELECT DISTINCT page_id FROM (
+             SELECT page_id, source FROM data.page_links
+             WHERE space_id=$1 AND conversation_id=$2
+             ORDER BY last_seen_at DESC, link_id LIMIT ${MAX_LINKS}
+           ) links WHERE source='edit' ORDER BY page_id) AS edited_ids`,
+    values: [spaceId, conversationId],
+    maxRows: 1,
+  });
+  const revision = Number(row?.content_revision);
+  if (!row || row.content_revision == null || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new PageControlError("invalid_content_revision", 503);
+  }
+  return { contentAuthority: { protocolVersion: 1 as const, contentRevision: revision }, editedIds: row.edited_ids };
+}
+
 /** A discussion's anchor as a client sent it: a bounded quote and two opaque positions. */
 function linkAnchor(value: PageLinkAnchor): PageLinkAnchor {
   const quote = typeof value?.quote === "string" ? value.quote.trim().slice(0, 1000) : "";
@@ -903,34 +928,35 @@ export class PostgresPageRepository {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
     return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
-      // Read the channel content revision BEFORE querying page links/revisions so under
-      // READ COMMITTED the returned revision is always a monotonic lower bound on the
-      // edits snapshot (never claiming a newer revision for an older edits view).
-      const counterRows = await tx.query<QueryResultRow & { content_revision: string | number | null }>({
-        name: "page_conversation_edits_content_revision_v1",
-        text: `SELECT COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
-          WHERE counter.space_id=$1 AND counter.channel_id=$2), 0) AS content_revision`,
-        values: [spaceId, input.conversationId],
-        maxRows: 1,
-      });
-      const rawRevision = Number(counterRows[0]?.content_revision ?? 0);
-      const contentAuthority = {
-        protocolVersion: 1 as const,
-        contentRevision: Number.isSafeInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0,
-      };
-      if (messageIds.length === 0) return { spaceId, edits: [], contentAuthority };
-      const edited = new Set((await linkRows(tx, spaceId, null, input.conversationId))
-        .filter((link) => link.source === "edit").map((link) => link.page_id));
-      if (edited.size === 0) return { spaceId, edits: [], contentAuthority };
-      const editedIds = [...edited];
-      const tree = new Map((await this.accessibleTree(tx, spaceId, actor, editedIds, editedIds))
-        .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
-      if (tree.size === 0) return { spaceId, edits: [], contentAuthority };
-      const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
-        based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
-        cursor_anchor_json: unknown }>({
-        name: "page_message_edits_v5",
-        text: `WITH sent AS (
+      // Each statement has its own snapshot. Bracket the multi-statement
+      // path and discard all cards if either the channel or link set changed.
+      let window = await readPageEditWindow(tx, spaceId, input.conversationId);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { contentAuthority, editedIds } = window;
+        if (!messageIds.length || !editedIds.length) return { spaceId, edits: [], contentAuthority };
+        const edits = await this.readMessageEdits(tx, spaceId, actor, input.conversationId, messageIds, editedIds);
+        window = await readPageEditWindow(tx, spaceId, input.conversationId);
+        if (window.contentAuthority.contentRevision === contentAuthority.contentRevision
+          && window.editedIds.length === editedIds.length
+          && window.editedIds.every((id, i) => id === editedIds[i])) {
+          return { spaceId, edits, contentAuthority };
+        }
+      }
+      throw new PageControlError("page_edit_window_changed", 409);
+    });
+  }
+
+  private async readMessageEdits(tx: DatabaseTransaction, spaceId: string, actor: Actor, conversationId: string,
+    messageIds: string[], editedIds: string[]): Promise<PageMessageEdit[]> {
+    const edited = new Set(editedIds);
+    const tree = new Map((await this.accessibleTree(tx, spaceId, actor, editedIds, editedIds))
+      .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
+    if (tree.size === 0) return [];
+    const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
+      based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
+      cursor_anchor_json: unknown }>({
+      name: "page_message_edits_v5",
+      text: `WITH sent AS (
             SELECT message_id, author_id, sent_at, edited_at FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
               AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
@@ -996,30 +1022,29 @@ export class PostgresPageRepository {
               ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
           ORDER BY spans.message_id, r.page_id, r.revision
           LIMIT ${MAX_PAGE_EDIT_REVISIONS}`,
-        values: [spaceId, input.conversationId, messageIds, [...tree.keys()]],
-        maxRows: MAX_PAGE_EDIT_REVISIONS,
-      });
-      const edits = new Map<string, PageMessageEdit>();
-      for (const row of rows) {
-        const key = `${row.message_id}\u0000${row.page_id}`;
-        let edit = edits.get(key);
-        if (!edit) {
-          edit = { messageId: row.message_id, pageId: row.page_id, title: this.summary(tree.get(row.page_id)!).title,
-            revisions: [] };
-          edits.set(key, edit);
-        }
-        edit.revisions.push({ revision: Number(row.revision),
-          basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
-        if (row.result_kind && row.result_text) {
-          edit.result = { kind: row.result_kind, text: row.result_text };
-        }
-        const anchor = sanitizePageEditCursorAnchor(row.cursor_anchor_json);
-        if (anchor && anchor.blockId === row.message_id) {
-          edit.cursorAnchor = anchor;
-        }
-      }
-      return { spaceId, edits: [...edits.values()], contentAuthority };
+      values: [spaceId, conversationId, messageIds, [...tree.keys()]],
+      maxRows: MAX_PAGE_EDIT_REVISIONS,
     });
+    const edits = new Map<string, PageMessageEdit>();
+    for (const row of rows) {
+      const key = `${row.message_id}\u0000${row.page_id}`;
+      let edit = edits.get(key);
+      if (!edit) {
+        edit = { messageId: row.message_id, pageId: row.page_id, title: this.summary(tree.get(row.page_id)!).title,
+          revisions: [] };
+        edits.set(key, edit);
+      }
+      edit.revisions.push({ revision: Number(row.revision),
+        basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
+      if (row.result_kind && row.result_text) {
+        edit.result = { kind: row.result_kind, text: row.result_text };
+      }
+      const anchor = sanitizePageEditCursorAnchor(row.cursor_anchor_json);
+      if (anchor && anchor.blockId === row.message_id) {
+        edit.cursorAnchor = anchor;
+      }
+    }
+    return [...edits.values()];
   }
 
   /**
