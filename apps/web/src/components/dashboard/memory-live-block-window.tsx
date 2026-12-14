@@ -48,6 +48,7 @@ import {
 } from "./lazy-live-block-editor";
 import {
   armPointerDownEditIntent,
+  captureDiffReadCaretAnchor,
   captureReadCaretAnchor,
   resolveClickEditCaretTarget,
   hasNonEmptyDocumentSelection,
@@ -76,7 +77,9 @@ import {
   buildMemorySliceSavePayload,
   createMemorySliceSaveQueue,
   extractMemorySectionSlice,
+  findMemoryProseBlockRange,
   formatMemorySectionForSave,
+  resolveMemoryDiffFocusTexts,
   stripRedundantLeadingHeading,
   type MemorySectionSlice,
   type MemorySliceSaveQueue,
@@ -226,9 +229,13 @@ export function MemoryLiveBlockWindow({
   const [editing, setEditing] = useState(false);
   const [activeEditSnapshot, setActiveEditSnapshot] = useState<FrozenEditSnapshot | null>(null);
   const activeEditSnapshotRef = useRef<FrozenEditSnapshot | null>(null);
+  const pendingOpenEditKeyRef = useRef<string | null>(null);
   const [editCaret, setEditCaret] = useState<LiveBlockCaretTarget | undefined>(undefined);
   const [editSeed, setEditSeed] = useState(0);
   const [diffOverride, setDiffOverride] = useState<boolean | null>(null);
+  const [clickedFocusTexts, setClickedFocusTexts] = useState<readonly string[] | null>(null);
+  const clickedFocusTextsRef = useRef<readonly string[] | null>(null);
+  clickedFocusTextsRef.current = clickedFocusTexts;
   const [justSavedLocally, setJustSavedLocally] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const targetKey = `${pageId}:${blockId ?? ""}`;
@@ -241,6 +248,7 @@ export function MemoryLiveBlockWindow({
 
   useEffect(() => {
     setDiffOverride(null);
+    setClickedFocusTexts(null);
     setJustSavedLocally(false);
     setOptimisticOverlay((current) => (current && current.key !== targetKey ? null : current));
   }, [pageId, blockId, targetKey]);
@@ -311,6 +319,27 @@ export function MemoryLiveBlockWindow({
   const isSameContainer = hostContainerId === pageId;
   const canReadHome = placedBlock ? true : !pageQuery.isError;
 
+  const targetSectionId = blockId && blockId.length > 0 ? blockId : null;
+  const previousBody = typeof previousPageQuery.data === "string" ? previousPageQuery.data : null;
+  const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
+  const latestDiff = useMemo<{ entries: readonly PageRichDiffEntry[]; scopedToSection: boolean } | null>(() => {
+    if (currentBody === null || previousBody === null) return null;
+    const all = pageRichDiffBlocks(previousBody, currentBody);
+    if (targetSectionId) {
+      const inSection = all.filter((entry) => entry.blockId === targetSectionId);
+      if (inSection.length > 0) return { entries: inSection, scopedToSection: true };
+    }
+    return { entries: all, scopedToSection: false };
+  }, [currentBody, previousBody, targetSectionId]);
+
+  const diffFocusTexts = useMemo<readonly string[] | undefined>(
+    () => (latestDiff && (!targetSectionId || latestDiff.scopedToSection)
+      ? resolveMemoryDiffFocusTexts(latestDiff.entries, targetSectionId)
+      : undefined),
+    [latestDiff, targetSectionId],
+  );
+  const effectiveFocusTexts = clickedFocusTexts ?? (focusTexts?.length ? focusTexts : diffFocusTexts);
+
   const resolvedTitle = pageQuery.data?.title || pageTitle || "Memory";
   const slice = useMemo<MemorySectionSlice | null>(() => {
     if (placedBlock) {
@@ -339,10 +368,10 @@ export function MemoryLiveBlockWindow({
     }
     if (!pageQuery.data) return null;
     return extractMemorySectionSlice(pageQuery.data.body, blockId, {
-      focusTexts,
+      focusTexts: effectiveFocusTexts,
       allowPreamble,
     });
-  }, [allowPreamble, blockId, focusTexts, pageQuery.data, placedBlock, sectionTitle]);
+  }, [allowPreamble, blockId, effectiveFocusTexts, pageQuery.data, placedBlock, sectionTitle]);
 
   const resolvedSectionTitle = slice?.sectionTitle || sectionTitle;
   const openTargetBlock = slice?.sectionId ?? (blockId || null);
@@ -499,6 +528,17 @@ export function MemoryLiveBlockWindow({
               : prev
         ));
       }
+      if (clickedFocusTextsRef.current) {
+        const nextFocusLines = outcome.nextVisibleDraft
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter((line) => line.length >= 3);
+        if (nextFocusLines.length > 0) {
+          const middle = nextFocusLines[Math.floor(nextFocusLines.length / 2)]!;
+          setClickedFocusTexts([middle]);
+        }
+      }
+      setDiffOverride(false);
       setJustSavedLocally(true);
       showSavedFlash();
       await Promise.all([
@@ -534,18 +574,6 @@ export function MemoryLiveBlockWindow({
       onClose?.();
     },
   });
-
-  const previousBody = typeof previousPageQuery.data === "string" ? previousPageQuery.data : null;
-  const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
-  const latestDiff = useMemo<{ entries: readonly PageRichDiffEntry[]; scopedToSection: boolean } | null>(() => {
-    if (currentBody === null || previousBody === null) return null;
-    const all = pageRichDiffBlocks(previousBody, currentBody);
-    if (slice?.sectionId) {
-      const inSection = all.filter((entry) => entry.blockId === slice.sectionId);
-      if (inSection.length > 0) return { entries: inSection, scopedToSection: true };
-    }
-    return { entries: all, scopedToSection: false };
-  }, [currentBody, previousBody, slice?.sectionId]);
 
   const sectionDiffState: "unknown" | "scoped" | "unscoped" = previousBody === null
     ? "unknown"
@@ -623,33 +651,49 @@ export function MemoryLiveBlockWindow({
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
 
-  const prepareEditSession = useCallback((editKey: string): FrozenEditSnapshot | null => {
-    if (!slice) return null;
+  const prepareEditSession = useCallback((
+    editKey: string,
+    sliceOverride?: MemorySectionSlice | null,
+  ): FrozenEditSnapshot | null => {
+    const targetSlice = sliceOverride ?? slice;
+    if (!targetSlice) return null;
+    const targetRaw = sliceOverride ? targetSlice.markdown : rawMarkdown;
+    const targetSection = targetSlice.sectionTitle || sectionTitle;
+    const targetDisplay = sliceOverride
+      ? stripRedundantLeadingHeading(targetRaw, resolvedTitle, targetSection)
+      : displayMarkdown;
+    const targetHeadingStripped = sliceOverride ? targetDisplay !== targetRaw : headingStrippedForDisplay;
     setSavedNotice(false);
     saveMutation.reset();
-    lastCommittedVisibleRef.current = displayMarkdown;
+    lastCommittedVisibleRef.current = targetDisplay;
     sessionDocRef.current = !placedBlock && pageQuery.data
-      ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice }
+      ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice: targetSlice }
       : null;
     const frozen: FrozenEditSnapshot = {
       editKey,
       draftId: `memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`,
-      initialBody: displayMarkdown,
-      slice,
-      headingStrippedForDisplay,
+      initialBody: targetDisplay,
+      slice: targetSlice,
+      headingStrippedForDisplay: targetHeadingStripped,
     };
     activeEditSnapshotRef.current = frozen;
     return frozen;
-  }, [displayMarkdown, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, saveMutation, slice]);
+  }, [displayMarkdown, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, rawMarkdown, resolvedTitle, saveMutation, sectionTitle, slice]);
 
-  const openInlineEdit = useCallback((caret?: LiveBlockCaretTarget) => {
-    if (editAuthority !== "direct_edit" || !slice) return;
+  const openInlineEdit = useCallback((
+    caret?: LiveBlockCaretTarget,
+    sliceOverride?: MemorySectionSlice | null,
+  ) => {
+    const targetSlice = sliceOverride ?? slice;
+    if (editAuthority !== "direct_edit" || !targetSlice) return;
     void preloadLiveBlockEditor();
     setCollapsed(false);
     setDiffOverride(false);
     const nextSeed = editSeed + 1;
-    const frozen = prepareEditSession(`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`);
+    const nextEditKey = `memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`;
+    const frozen = prepareEditSession(nextEditKey, sliceOverride);
     if (!frozen) return;
+    pendingOpenEditKeyRef.current = nextEditKey;
     setActiveEditSnapshot(frozen);
     setEditCaret(caret);
     setEditSeed(nextSeed);
@@ -657,6 +701,87 @@ export function MemoryLiveBlockWindow({
   }, [editAuthority, editSeed, openTargetBlock, pageId, prepareEditSession, slice]);
 
   const memoryEditIntentKey = `memory:${hostContainerId}:${pageId}:${blockId ?? ""}`;
+  const memoryDiffEditIntentKey = `memory-diff:${hostContainerId}:${pageId}:${blockId ?? ""}`;
+  const canDirectEditDiff = editAuthority === "direct_edit" && Boolean(slice) && sectionDiffState === "scoped";
+
+  const resolveDiffClickTarget = useCallback((target: EventTarget | null) => {
+    if (!(target instanceof Element) || !slice) return null;
+    const editableBlock = target.closest<HTMLElement>("[data-memory-diff-editable='true']");
+    if (!editableBlock) return null;
+    const rawIdx = editableBlock.dataset.memoryDiffEntryIndex;
+    const entryIndex = rawIdx !== undefined ? Number(rawIdx) : Number.NaN;
+    const clickedEntry = Number.isInteger(entryIndex) && latestDiff?.entries[entryIndex]
+      ? latestDiff.entries[entryIndex]!
+      : null;
+    const entryFocusTexts = latestDiff && clickedEntry
+      ? (resolveMemoryDiffFocusTexts(latestDiff.entries, targetSectionId, entryIndex) ?? effectiveFocusTexts)
+      : effectiveFocusTexts;
+    const targetSlice = (!placedBlock && currentBody && entryFocusTexts?.length)
+      ? (extractMemorySectionSlice(currentBody, blockId, { focusTexts: entryFocusTexts, allowPreamble }) ?? slice)
+      : slice;
+    const targetRaw = targetSlice === slice ? rawMarkdown : targetSlice.markdown;
+    const targetDisplayMarkdown = stripRedundantLeadingHeading(
+      targetRaw,
+      resolvedTitle,
+      targetSlice.sectionTitle || sectionTitle,
+    );
+    const blockRange = clickedEntry?.plainText
+      ? findMemoryProseBlockRange(targetDisplayMarkdown, clickedEntry.plainText)
+      : null;
+    return {
+      editableBlock,
+      entryFocusTexts,
+      targetSlice,
+      targetDisplayMarkdown,
+      blockRange,
+    };
+  }, [allowPreamble, blockId, currentBody, effectiveFocusTexts, latestDiff, placedBlock, rawMarkdown, resolvedTitle, sectionTitle, slice, targetSectionId]);
+
+  const handleDiffPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+    if (!canDirectEditDiff || editing || event.button !== 0) return;
+    if (isInlineEditBypassTarget(event.target)) return;
+    const resolved = resolveDiffClickTarget(event.target);
+    if (!resolved) return;
+    const anchor = captureDiffReadCaretAnchor(
+      resolved.editableBlock,
+      resolved.targetDisplayMarkdown,
+      event.clientX,
+      event.clientY,
+      resolved.blockRange,
+    );
+    armPointerDownEditIntent({
+      targetKey: memoryDiffEditIntentKey,
+      anchor,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }, event.currentTarget.ownerDocument);
+  }, [canDirectEditDiff, editing, memoryDiffEditIntentKey, resolveDiffClickTarget]);
+
+  const handleDiffClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+    if (!canDirectEditDiff || editing || event.button !== 0) return;
+    if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) {
+      return;
+    }
+    const resolved = resolveDiffClickTarget(event.target);
+    if (!resolved) return;
+    const resolution = resolveClickEditCaretTarget(
+      memoryDiffEditIntentKey,
+      resolved.editableBlock,
+      resolved.targetDisplayMarkdown,
+      event.clientX,
+      event.clientY,
+      (el, md, x, y) => captureDiffReadCaretAnchor(el, md, x, y, resolved.blockRange),
+    );
+    if (resolution.action === "abort") return;
+
+    tableScrollOffsetsRef.current = captureTableScrollOffsets(resolved.editableBlock);
+    if (resolved.entryFocusTexts?.length) {
+      setClickedFocusTexts(resolved.entryFocusTexts);
+    }
+    openInlineEdit(resolution.caret, resolved.targetSlice);
+  }, [canDirectEditDiff, editing, memoryDiffEditIntentKey, openInlineEdit, resolveDiffClickTarget]);
 
   const handleBodyPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -717,6 +842,14 @@ export function MemoryLiveBlockWindow({
   const handleLiveFocusChange = useCallback((focused: boolean) => {
     setEditing(focused);
     if (!focused) return;
+    setDiffOverride(false);
+    if (
+      pendingOpenEditKeyRef.current
+      && activeEditSnapshotRef.current?.editKey === pendingOpenEditKeyRef.current
+    ) {
+      pendingOpenEditKeyRef.current = null;
+      return;
+    }
     prepareEditSession(`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}`);
   }, [openTargetBlock, pageId, prepareEditSession]);
 
@@ -744,6 +877,7 @@ export function MemoryLiveBlockWindow({
     }
 
     if (shouldExit) {
+      pendingOpenEditKeyRef.current = null;
       sessionDocRef.current = null;
       activeEditSnapshotRef.current = null;
       setActiveEditSnapshot(null);
@@ -752,6 +886,7 @@ export function MemoryLiveBlockWindow({
   }, [restoreHeadingIfStripped, slice, targetKey]);
 
   const handleLiveCancel = useCallback(() => {
+    pendingOpenEditKeyRef.current = null;
     sessionDocRef.current = null;
     activeEditSnapshotRef.current = null;
     setActiveEditSnapshot(null);
@@ -794,7 +929,7 @@ export function MemoryLiveBlockWindow({
         data-testid="memory-live-window-chip"
         onClick={(event) => {
           event.stopPropagation();
-          onOpenPage(pageId, openTargetBlock, focusTexts);
+          onOpenPage(pageId, openTargetBlock, effectiveFocusTexts);
         }}
         className={cn(
           "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_9%,transparent)]",
@@ -854,7 +989,7 @@ export function MemoryLiveBlockWindow({
           data-testid="memory-live-window-breadcrumb"
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
           {...openFullPrewarmProps}
-          onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
+          onClick={() => onOpenPage(pageId, openTargetBlock, effectiveFocusTexts)}
           className="group/crumb flex min-w-0 flex-[1_1_12.5rem] cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <MemoryActivityBadge
@@ -1021,7 +1156,13 @@ export function MemoryLiveBlockWindow({
               <span className="app-skeleton-bar block h-3.5 w-1/2 rounded-sm" />
             </div>
           ) : diffOpen && previousRevision !== null ? (
-            <div className="pt-2.5" data-testid="memory-live-window-diff">
+            <div
+              className="pt-2.5"
+              data-testid="memory-live-window-diff"
+              data-coeditable-block={canDirectEditDiff ? "true" : undefined}
+              onPointerDown={canDirectEditDiff ? handleDiffPointerDown : undefined}
+              onClick={canDirectEditDiff ? handleDiffClick : undefined}
+            >
               {previousPageQuery.isLoading ? (
                 <div className="space-y-2" aria-busy="true" aria-label="Loading latest revision diff">
                   <span className="app-skeleton-bar block h-3.5 w-4/5 rounded-sm" />
@@ -1033,12 +1174,20 @@ export function MemoryLiveBlockWindow({
                 </p>
               ) : latestDiff && latestDiff.entries.length > 0 ? (
                 <div>
-                  <p className="mb-1.5 text-[11.5px] text-muted-foreground tabular-nums">
+                  <p
+                    data-inline-edit-bypass="true"
+                    className="mb-1.5 text-[11.5px] text-muted-foreground tabular-nums"
+                  >
                     r{previousRevision} → r{headRevision}
                     {!latestDiff.scopedToSection && resolvedSectionTitle ? " · latest page changes" : ""}
                   </p>
                   {latestDiff.entries.map((entry, index) => (
-                    <MemoryRichDiffBlock key={index} entry={entry} />
+                    <MemoryRichDiffBlock
+                      key={index}
+                      entry={entry}
+                      entryIndex={index}
+                      editable={canDirectEditDiff}
+                    />
                   ))}
                 </div>
               ) : (
@@ -1075,8 +1224,10 @@ export function MemoryLiveBlockWindow({
                       draftId={`memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`}
                       mode="edit"
                       persistent
-                      autoFocus={false}
+                      autoFocus={editing}
                       initialBody={activeEditSnapshot?.initialBody ?? displayMarkdown}
+                      initialCaret={editCaret}
+                      initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
                       focusRequest={editSeed > 0 ? { seed: editSeed, caret: editCaret } : null}
                       blockFoldStore={blockFoldStore}
                       showAttachButton={false}
@@ -1129,7 +1280,7 @@ export function MemoryLiveBlockWindow({
                     type="button"
                     data-testid="memory-live-window-open-full"
                     {...openFullPrewarmProps}
-                    onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
+                    onClick={() => onOpenPage(pageId, openTargetBlock, effectiveFocusTexts)}
                     className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 font-medium text-foreground/85 transition-colors hover:text-foreground hover:underline hover:underline-offset-2 md:min-h-0"
                   >
                     View full page

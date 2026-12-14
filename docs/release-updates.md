@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — direct editing from Flow Memory diffs
+
+Clicking live text inside a Flow Memory diff now opens the inline editor
+directly at the clicked position instead of requiring a manual Diff toggle
+first. Long sections focus on the clicked passage, local saves stay in the
+live editor, and folded old text or read-only pages remain safe from
+accidental edits. Web only, with no Hub or data migration.
+To roll back, revert this change and ship a verified Web beta.
+
 ## Unreleased — voice greetings at pickup
 
 Codex Voice waits through the pickup chime and gives early speech time
