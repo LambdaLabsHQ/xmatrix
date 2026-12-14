@@ -208,3 +208,175 @@ test("resolves pure re-export barrels by named import, follows export-* and #imp
   ]);
   assert.deepEqual(afterNonBarrel.cachedFiles, ["packages/db/test/migration-only-postgres.test.mjs"]);
 });
+
+test("ignores TypeScript import().Type queries, prunes destructured await imports, and keeps runtime Promise calls tracked", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({
+      name: "@xmatrix/protocol",
+      main: "./dist/index.js",
+      exports: { ".": { default: "./dist/index.js" } },
+    }),
+    "packages/protocol/src/alpha.ts": "export const alphaFn = () => 1;\nexport type AlphaType = { a: number };\n",
+    "packages/protocol/src/beta.ts": "export const betaFn = () => 2;\n",
+    "packages/protocol/src/index.ts": [
+      "export { alphaFn, type AlphaType } from './alpha.js';",
+      "export { betaFn } from './beta.js';",
+      "",
+    ].join("\n"),
+    "packages/db/package.json": JSON.stringify({
+      name: "@xmatrix/db",
+      version: "1.0.0",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+    "packages/db/src/type-query.ts": [
+      "import { alphaFn } from '@xmatrix/protocol';",
+      "export function run(x: unknown): import('@xmatrix/protocol').AlphaType {",
+      "  return { a: alphaFn() + (x as import('@xmatrix/protocol').AlphaType).a };",
+      "}",
+      "",
+    ].join("\n"),
+    "packages/db/src/runtime-promise.ts": [
+      "export function loadAll() {",
+      "  return import('@xmatrix/protocol').then((m) => m.betaFn());",
+      "}",
+      "",
+    ].join("\n"),
+    "packages/db/test/type-query.test.mjs": "import { run } from '../src/type-query.ts';\nconsole.log(run);\n",
+    "packages/db/test/runtime-promise.test.mjs": "import { loadAll } from '../src/runtime-promise.ts';\nconsole.log(loadAll);\n",
+    "packages/db/test/destructured.test.mjs": "const { alphaFn: fn } = await import('@xmatrix/protocol');\nconsole.log(fn);\n",
+    "packages/db/test/destructured-rest.test.mjs": "const { alphaFn, ...rest } = await import('@xmatrix/protocol');\nconsole.log(alphaFn, rest);\n",
+  });
+
+  const files = [
+    "packages/db/test/type-query.test.mjs",
+    "packages/db/test/runtime-promise.test.mjs",
+    "packages/db/test/destructured.test.mjs",
+    "packages/db/test/destructured-rest.test.mjs",
+  ];
+  partitionCachedTests({ rootDir: root, scope: "db-unit", files, env }).recordPassed();
+
+  // Mutating beta.ts must NOT invalidate type-query.test.mjs or destructured.test.mjs,
+  // while runtime `.then(...)` and `...rest` destructuring stay fail-closed.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export const betaFn = () => 3;\n");
+  const afterBeta = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterBeta.cachedFiles, [
+    "packages/db/test/type-query.test.mjs",
+    "packages/db/test/destructured.test.mjs",
+  ]);
+  assert.deepEqual(afterBeta.uncachedFiles, [
+    "packages/db/test/runtime-promise.test.mjs",
+    "packages/db/test/destructured-rest.test.mjs",
+  ]);
+  afterBeta.recordPassed();
+
+  // Release-commit `"version"` bumps on workspace package.json must not poison test hashes,
+  // whereas structural manifest changes (like dependencies/exports) must invalidate.
+  await writeFile(
+    path.join(root, "packages/db/package.json"),
+    JSON.stringify({
+      name: "@xmatrix/db",
+      version: "5.1.8-beta.1",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+  );
+  const afterVersionBump = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterVersionBump.cachedFiles, files);
+  assert.deepEqual(afterVersionBump.uncachedFiles, []);
+
+  await writeFile(
+    path.join(root, "packages/db/package.json"),
+    JSON.stringify({
+      name: "@xmatrix/db",
+      version: "5.1.8-beta.1",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*", pg: "^8.0.0" },
+    }),
+  );
+  const afterDepChange = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
+  assert.deepEqual(afterDepChange.uncachedFiles, files);
+});
+
+test("scopes pnpm-lock.yaml hashing per workspace and fails closed on global or unresolvable edits", async (t) => {
+  const makeLockfile = ({ mermaidVer = "11.0.0", pgVer = "8.13.0", overrideLine = "" } = {}) => [
+    "lockfileVersion: '9.0'",
+    "",
+    "settings:",
+    "  autoInstallPeers: true",
+    ...(overrideLine ? ["", "overrides:", `  ${overrideLine}`] : []),
+    "",
+    "importers:",
+    "",
+    "  .:",
+    "    devDependencies:",
+    "      tsx:",
+    "        specifier: 4.19.0",
+    "        version: 4.19.0",
+    "",
+    "  apps/web:",
+    "    dependencies:",
+    "      mermaid:",
+    `        specifier: ^${mermaidVer}`,
+    `        version: ${mermaidVer}`,
+    "",
+    "  packages/db:",
+    "    dependencies:",
+    "      pg:",
+    `        specifier: ^${pgVer}`,
+    `        version: ${pgVer}`,
+    "",
+    "packages:",
+    "",
+    "  tsx@4.19.0:",
+    "    resolution: {integrity: sha512-tsx}",
+    "",
+    `  mermaid@${mermaidVer}:`,
+    `    resolution: {integrity: sha512-mermaid-${mermaidVer}}`,
+    "",
+    `  pg@${pgVer}:`,
+    `    resolution: {integrity: sha512-pg-${pgVer}}`,
+    "",
+    "snapshots:",
+    "",
+    "  tsx@4.19.0: {}",
+    "",
+    `  mermaid@${mermaidVer}: {}`,
+    "",
+    `  pg@${pgVer}: {}`,
+    "",
+  ].join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "pnpm-lock.yaml": makeLockfile(),
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/test/web.test.mjs": "export const w = 1;\n",
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/test/db.test.mjs": "export const d = 1;\n",
+  });
+  const files = ["apps/web/test/web.test.mjs", "packages/db/test/db.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "lock-test", files, env }).recordPassed();
+
+  // Updating an apps/web-only dependency invalidates apps/web but leaves packages/db cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLockfile({ mermaidVer: "11.1.0" }));
+  const afterWebDep = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterWebDep.uncachedFiles, ["apps/web/test/web.test.mjs"]);
+  assert.deepEqual(afterWebDep.cachedFiles, ["packages/db/test/db.test.mjs"]);
+  afterWebDep.recordPassed();
+
+  // Updating a packages/db dependency invalidates packages/db but leaves apps/web cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLockfile({ mermaidVer: "11.1.0", pgVer: "8.14.0" }));
+  const afterDbDep = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterDbDep.uncachedFiles, ["packages/db/test/db.test.mjs"]);
+  assert.deepEqual(afterDbDep.cachedFiles, ["apps/web/test/web.test.mjs"]);
+  afterDbDep.recordPassed();
+
+  // Updating top-level overrides invalidates every workspace test (fail-closed).
+  await writeFile(
+    path.join(root, "pnpm-lock.yaml"),
+    makeLockfile({ mermaidVer: "11.1.0", pgVer: "8.14.0", overrideLine: "undici: 7.0.0" }),
+  );
+  const afterOverride = partitionCachedTests({ rootDir: root, scope: "lock-test", files, env });
+  assert.deepEqual(afterOverride.uncachedFiles, files);
+  assert.deepEqual(afterOverride.cachedFiles, []);
+});

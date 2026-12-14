@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-const CACHE_SCHEMA_VERSION = 2;
+const CACHE_SCHEMA_VERSION = 3;
 const IGNORED_DIRS = new Set([
   ".git",
   ".next",
@@ -19,7 +19,7 @@ const IGNORED_DIRS = new Set([
 
 const ESM_IMPORT_RE = /\bimport\s+(?:(type)\s+)?(?:(\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)|(\{[^}]*\})|([A-Za-z_$][A-Za-z0-9_$]*(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*|\{[^}]*\}))?))?\s*(?:from\s+)?["']([^"']+)["']/gu;
 const ESM_EXPORT_FROM_RE = /\bexport\s+(?:(type)\s+)?(?:(\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?)|(\{[^}]*\}))\s*from\s*["']([^"']+)["']/gu;
-const CALL_IMPORT_RE = /(?:import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/gu;
+const CALL_IMPORT_RE = /(import|require)\s*\(\s*["']([^"']+)["']/gu;
 const URL_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/gu;
 const CJS_SOURCE_RE = /compileCommonJsSourceModule\s*\([^,]+,\s*["']([^"']+)["']/gu;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'])/u;
@@ -189,8 +189,273 @@ function parseNamedList(bracedBlock, { pickExported = false } = {}) {
   return names;
 }
 
+function parseDestructuredImportNames(bracedBlock) {
+  if (bracedBlock.includes("...") || bracedBlock.includes("[")) return null;
+  const inner = bracedBlock.slice(1, -1);
+  const names = [];
+  for (const raw of inner.split(",")) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const keyPart = trimmed.split(":")[0].split("=")[0].trim();
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(keyPart)) return null;
+    names.push(keyPart);
+  }
+  return names.length > 0 ? names : null;
+}
+
+function unquoteYamlScalar(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replaceAll("''", "'");
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function splitTwoSpaceYamlKey(line) {
+  if (!line.startsWith("  ") || line.startsWith("   ") || line.trim() === "") return null;
+  const rest = line.slice(2);
+  if (rest.startsWith("'")) {
+    const end = rest.indexOf("':", 1);
+    return end === -1 ? null : rest.slice(1, end).replaceAll("''", "'");
+  }
+  if (rest.startsWith("\"")) {
+    const end = rest.indexOf("\":", 1);
+    return end === -1 ? null : rest.slice(1, end);
+  }
+  const idx = rest.indexOf(":");
+  return idx === -1 ? null : rest.slice(0, idx).trim();
+}
+
+function createLockfileHasher(lockfilePath, globalLockHash) {
+  const scopeHashCache = new Map();
+  let parsed = null;
+  try {
+    const text = readFileSync(lockfilePath, "utf8");
+    const lines = text.split(/\r?\n/u);
+    const sections = new Map();
+    let curSection = null;
+    let curLines = [];
+    for (const line of lines) {
+      if (/^[a-zA-Z0-9_.-]+:/u.test(line)) {
+        if (curSection !== null) sections.set(curSection, curLines);
+        curSection = line.slice(0, line.indexOf(":"));
+        curLines = [line];
+      } else if (curSection !== null) {
+        curLines.push(line);
+      }
+    }
+    if (curSection !== null) sections.set(curSection, curLines);
+    const versionLines = sections.get("lockfileVersion");
+    if (
+      versionLines?.length
+      && /^lockfileVersion:\s*['"]?9\.0['"]?\s*$/u.test(versionLines[0])
+      && sections.has("importers")
+      && sections.has("packages")
+      && sections.has("snapshots")
+    ) {
+      const parseBlockMap = (sectionLines) => {
+        const map = new Map();
+        let curKey = null;
+        let buf = [];
+        for (let i = 1; i < sectionLines.length; i += 1) {
+          const line = sectionLines[i];
+          const key = splitTwoSpaceYamlKey(line);
+          if (key !== null) {
+            if (curKey !== null) map.set(curKey, buf.join("\n"));
+            curKey = key;
+            buf = [line];
+          } else if (curKey !== null) {
+            buf.push(line);
+          }
+        }
+        if (curKey !== null) map.set(curKey, buf.join("\n"));
+        return map;
+      };
+
+      const globalParts = [];
+      for (const [name, secLines] of [...sections.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        if (name === "importers" || name === "packages" || name === "snapshots") continue;
+        globalParts.push(secLines.join("\n"));
+      }
+      parsed = {
+        globalHeaderHash: hash("sha256", globalParts.join("\n---\n")),
+        importers: parseBlockMap(sections.get("importers")),
+        packages: parseBlockMap(sections.get("packages")),
+        snapshots: parseBlockMap(sections.get("snapshots")),
+        importerDepsCache: new Map(),
+        snapshotDepsCache: new Map(),
+      };
+    }
+  } catch {
+    parsed = null;
+  }
+
+  function extractImporterDeps(impKey, rawBlock) {
+    const cached = parsed.importerDepsCache.get(impKey);
+    if (cached !== undefined) return cached;
+    const deps = [];
+    const blkLines = rawBlock.split("\n");
+    let inDepGroup = false;
+    let curDep = null;
+    for (let i = 1; i < blkLines.length; i += 1) {
+      const l = blkLines[i];
+      if (!l.trim()) continue;
+      if (/^    [a-zA-Z]+:\s*(?:\{\})?$/u.test(l)) {
+        if (curDep !== null) return null;
+        const g = l.trim().slice(0, l.trim().indexOf(":"));
+        inDepGroup = g === "dependencies" || g === "devDependencies" || g === "optionalDependencies";
+        curDep = null;
+        continue;
+      }
+      if (!inDepGroup) continue;
+      if (l.startsWith("      ") && !l.startsWith("       ")) {
+        if (curDep !== null) return null;
+        const colon = l.lastIndexOf(":");
+        if (colon === -1) return null;
+        curDep = unquoteYamlScalar(l.slice(6, colon));
+      } else if (curDep !== null && l.startsWith("        version:")) {
+        deps.push({ name: curDep, version: unquoteYamlScalar(l.slice("        version:".length)) });
+        curDep = null;
+      }
+    }
+    if (curDep !== null) return null;
+    parsed.importerDepsCache.set(impKey, deps);
+    return deps;
+  }
+
+  function extractSnapshotDeps(snapKey, rawBlock) {
+    const cached = parsed.snapshotDepsCache.get(snapKey);
+    if (cached !== undefined) return cached;
+    const deps = [];
+    const blkLines = rawBlock.split("\n");
+    let inDepGroup = false;
+    for (let i = 1; i < blkLines.length; i += 1) {
+      const l = blkLines[i];
+      if (!l.trim()) continue;
+      if (/^    [a-zA-Z]+:/u.test(l)) {
+        const g = l.trim().slice(0, l.trim().indexOf(":"));
+        inDepGroup = g === "dependencies" || g === "optionalDependencies";
+        continue;
+      }
+      if (!inDepGroup) continue;
+      if (l.startsWith("      ") && !l.startsWith("       ")) {
+        const rest = l.slice(6);
+        let name;
+        let version;
+        if (rest.startsWith("'")) {
+          const end = rest.indexOf("':", 1);
+          if (end === -1) return null;
+          name = rest.slice(1, end).replaceAll("''", "'");
+          version = unquoteYamlScalar(rest.slice(end + 2));
+        } else if (rest.startsWith("\"")) {
+          const end = rest.indexOf("\":", 1);
+          if (end === -1) return null;
+          name = rest.slice(1, end);
+          version = unquoteYamlScalar(rest.slice(end + 2));
+        } else {
+          const idx = rest.indexOf(":");
+          if (idx === -1) return null;
+          name = rest.slice(0, idx).trim();
+          version = unquoteYamlScalar(rest.slice(idx + 1));
+        }
+        deps.push({ name, version });
+      }
+    }
+    parsed.snapshotDepsCache.set(snapKey, deps);
+    return deps;
+  }
+
+  function resolveSnapshotKey(name, version) {
+    if (parsed.snapshots.has(version)) return version;
+    const combined = `${name}@${version}`;
+    if (parsed.snapshots.has(combined)) return combined;
+    return null;
+  }
+
+  function snapshotToPackageKey(snapKey) {
+    if (parsed.packages.has(snapKey)) return snapKey;
+    const parenIdx = snapKey.indexOf("(");
+    if (parenIdx !== -1) {
+      const base = snapKey.slice(0, parenIdx);
+      if (parsed.packages.has(base)) return base;
+    }
+    return null;
+  }
+
+  return function hashLockfileForImporters(importerKeys) {
+    if (!parsed) return globalLockHash;
+    const sortedRoots = [...new Set([".", ...importerKeys])].sort();
+    const cacheKey = sortedRoots.join("\0");
+    const cached = scopeHashCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const failClosed = () => {
+      scopeHashCache.set(cacheKey, globalLockHash);
+      return globalLockHash;
+    };
+    const visitedImporters = new Set();
+    const visitedSnaps = new Set();
+    const visitedPkgs = new Set();
+    const impQueue = [...sortedRoots];
+    const snapQueue = [];
+
+    const enqueueSnapshot = (name, version) => {
+      const sk = resolveSnapshotKey(name, version);
+      if (!sk) return false;
+      if (!visitedSnaps.has(sk)) snapQueue.push(sk);
+      return true;
+    };
+
+    while (impQueue.length > 0) {
+      const imp = impQueue.pop();
+      if (visitedImporters.has(imp)) continue;
+      const blk = parsed.importers.get(imp);
+      if (!blk) return failClosed();
+      visitedImporters.add(imp);
+      const deps = extractImporterDeps(imp, blk);
+      if (!deps) return failClosed();
+      for (const { name, version } of deps) {
+        if (version.startsWith("link:")) {
+          const target = path.posix.normalize(path.posix.join(imp === "." ? "" : imp, version.slice(5))) || ".";
+          if (!visitedImporters.has(target)) impQueue.push(target);
+        } else if (!enqueueSnapshot(name, version)) {
+          return failClosed();
+        }
+      }
+    }
+
+    while (snapQueue.length > 0) {
+      const sk = snapQueue.pop();
+      if (visitedSnaps.has(sk)) continue;
+      visitedSnaps.add(sk);
+      const pk = snapshotToPackageKey(sk);
+      if (!pk) return failClosed();
+      visitedPkgs.add(pk);
+      const deps = extractSnapshotDeps(sk, parsed.snapshots.get(sk));
+      if (!deps) return failClosed();
+      for (const { name, version } of deps) {
+        if (!version.startsWith("link:") && !enqueueSnapshot(name, version)) {
+          return failClosed();
+        }
+      }
+    }
+
+    const parts = [`hdr:${parsed.globalHeaderHash}`];
+    for (const imp of [...visitedImporters].sort()) parts.push(`imp:${imp}\n${parsed.importers.get(imp)}`);
+    for (const pk of [...visitedPkgs].sort()) parts.push(`pkg:${pk}\n${parsed.packages.get(pk)}`);
+    for (const sk of [...visitedSnaps].sort()) parts.push(`snap:${sk}\n${parsed.snapshots.get(sk)}`);
+    const digest = hash("sha256", parts.join("\n---\n"));
+    scopeHashCache.set(cacheKey, digest);
+    return digest;
+  };
+}
+
 function createTestHasher(rootDir) {
   const fileHashCache = new Map();
+  const manifestHashCache = new Map();
   const relPosixCache = new Map();
   const filePartCache = new Map();
   const ownerDirCache = new Map();
@@ -357,6 +622,26 @@ function createTestHasher(rootDir) {
     return digest;
   }
 
+  function hashPackageManifest(absPath) {
+    const cached = manifestHashCache.get(absPath);
+    if (cached !== undefined) return cached;
+    try {
+      const parsed = JSON.parse(readFileSync(absPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const normalized = { ...parsed };
+        delete normalized.version;
+        const digest = hash("sha256", JSON.stringify(normalized));
+        manifestHashCache.set(absPath, digest);
+        return digest;
+      }
+    } catch {
+      // Fall through to raw file hash.
+    }
+    const raw = hashFile(absPath);
+    manifestHashCache.set(absPath, raw);
+    return raw;
+  }
+
   function hashWorkspacePackage(pkgName, stack = new Set()) {
     const cached = workspaceHashCache.get(pkgName);
     if (cached !== undefined) return cached;
@@ -366,7 +651,7 @@ function createTestHasher(rootDir) {
     stack.add(pkgName);
     const parts = [
       `pkg:${pkgName}`,
-      `manifest:${hashFile(path.join(meta.dir, "package.json"))}`,
+      `manifest:${hashPackageManifest(path.join(meta.dir, "package.json"))}`,
       `src:${hashDirectory(path.join(meta.dir, "src"), { excludeTests: true })}`,
       `dist:${hashDirectory(path.join(meta.dir, "dist"), { excludeTests: true })}`,
       `generated:${hashDirectory(path.join(meta.dir, "generated"))}`,
@@ -667,7 +952,32 @@ function createTestHasher(rootDir) {
       }
     }
 
-    for (const re of [CALL_IMPORT_RE, URL_ASSET_RE, CJS_SOURCE_RE]) {
+    const isTypeScript = /\.(?:[cm]?tsx?)$/u.test(absFile);
+    CALL_IMPORT_RE.lastIndex = 0;
+    while ((match = CALL_IMPORT_RE.exec(stripped)) !== null) {
+      const callKind = match[1];
+      const spec = match[2];
+      const before = stripped.slice(Math.max(0, match.index - 500), match.index);
+      const after = stripped.slice(match.index + match[0].length);
+      // Skip TypeScript compile-time type-query expressions (`import("...").TypeName`),
+      // which erase completely at emit time and cannot be runtime Promise calls.
+      if (
+        isTypeScript
+        && callKind === "import"
+        && !/\bawait\s*$/u.test(before)
+        && /^\s*\)\s*\.\s*(?!(?:then|catch|finally)\b)[A-Za-z_$][A-Za-z0-9_$]*/u.test(after)
+      ) {
+        continue;
+      }
+      const destructRe = callKind === "import"
+        ? /(?:const|let|var)\s*(\{[^{}]*\})\s*=\s*await\s*$/u
+        : /(?:const|let|var)\s*(\{[^{}]*\})\s*=\s*$/u;
+      const destructMatch = /^\s*\)(?:\s*(?:;|\r?\n|$))/u.test(after) ? destructRe.exec(before) : null;
+      const destructNames = destructMatch ? parseDestructuredImportNames(destructMatch[1]) : null;
+      addTarget(resolveSpecifier(absFile, spec), destructNames);
+    }
+
+    for (const re of [URL_ASSET_RE, CJS_SOURCE_RE]) {
       re.lastIndex = 0;
       while ((match = re.exec(stripped)) !== null) {
         addTarget(resolveSpecifier(absFile, match[1]), null);
@@ -688,7 +998,9 @@ function createTestHasher(rootDir) {
     return analysis;
   }
 
-  const globalLockHash = hashFile(path.join(rootDir, "pnpm-lock.yaml"));
+  const lockfilePath = path.join(rootDir, "pnpm-lock.yaml");
+  const globalLockHash = hashFile(lockfilePath);
+  const hashLockfileForImporters = createLockfileHasher(lockfilePath, globalLockHash);
   const selfHash = hashFile(path.join(rootDir, "scripts/test-content-cache.mjs"));
 
   function computeTestInputHash(testRelPath, { extraFiles = [], forcePostgres = false } = {}) {
@@ -727,15 +1039,45 @@ function createTestHasher(rootDir) {
       }
     }
 
+    const sortedExtraFiles = [...extraFiles].sort();
+    for (const extra of sortedExtraFiles) {
+      const absExtra = path.resolve(rootDir, extra);
+      const extraOwnerDir = owningPackageDir(absExtra);
+      const extraOwnerMeta = extraOwnerDir ? workspaceByDir.get(extraOwnerDir) : null;
+      if (extraOwnerMeta) workspaceManifests.add(extraOwnerMeta.name);
+    }
+
+    const touchedImporters = new Set();
+    for (const pkg of workspaceManifests) {
+      const meta = workspaceMap.get(pkg);
+      if (meta) touchedImporters.add(meta.relDir);
+    }
+    for (const pkg of workspacePkgs) {
+      const meta = workspaceMap.get(pkg);
+      if (meta) touchedImporters.add(meta.relDir);
+    }
+    if (needsFullHub) {
+      touchedImporters.add("packages/hub");
+      for (const pkg of ["@xmatrix/db", "@xmatrix/protocol", "@xmatrix/core-mbt", "@xmatrix/billing", "@xmatrix/billing-official"]) {
+        const meta = workspaceMap.get(pkg);
+        if (meta) touchedImporters.add(meta.relDir);
+      }
+    }
+    if (needsPostgres) touchedImporters.add("packages/db");
+
+    const lockHash = needsRepoMeta
+      ? globalLockHash
+      : hashLockfileForImporters(touchedImporters);
+
     const parts = [
       `v:${CACHE_SCHEMA_VERSION}`,
       `node:${process.versions.node}`,
-      `lock:${globalLockHash}`,
+      `lock:${lockHash}`,
       `cache-impl:${selfHash}`,
       `entry:${toPosix(testRelPath)}`,
     ];
 
-    for (const extra of [...extraFiles].sort()) {
+    for (const extra of sortedExtraFiles) {
       const absExtra = path.resolve(rootDir, extra);
       parts.push(`extra:${toPosix(extra)}=${hashFile(absExtra)}`);
     }
@@ -770,7 +1112,7 @@ function createTestHasher(rootDir) {
 
     for (const pkg of [...workspaceManifests].sort()) {
       const meta = workspaceMap.get(pkg);
-      if (meta) parts.push(`pkg-manifest:${pkg}=${hashFile(meta.manifestPath)}`);
+      if (meta) parts.push(`pkg-manifest:${pkg}=${hashPackageManifest(meta.manifestPath)}`);
     }
 
     for (const pkg of [...workspacePkgs].sort()) {

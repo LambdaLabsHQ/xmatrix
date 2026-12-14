@@ -145,6 +145,13 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(stepByUses(ci.jobs["node-checks"].steps, "./.github/actions/node-checks-caches-save"));
   assert.ok(stepByUses(warm.jobs["warm-node"].steps, "./.github/actions/node-checks-caches-save"));
   assert.equal(ciNodeRestore.with["test-pass-lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+  const ciNodeSave = stepByUses(ci.jobs["node-checks"].steps, "./.github/actions/node-checks-caches-save");
+  const ciNodeRun = stepByName(ci.jobs["node-checks"].steps, "Run shared Node checks");
+  // Stamped release trains (`inputs.ref != ''`) run under `refs/heads/main` with
+  // version-bumped manifests and must never overwrite main's `test-pass-cache`.
+  assert.match(ciNodeRestore.with["restore-test-pass-cache"], /inputs\.ref == ''/u);
+  assert.match(ciNodeRun.env.XMATRIX_TEST_CONTENT_CACHE_DIR, /inputs\.ref == ''/u);
+  assert.match(ciNodeSave.with["save-test-pass-cache"], /inputs\.ref == ''/u);
 
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit"]) {
@@ -277,6 +284,10 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(ciHubSave, "ci.yml uses hub-caches-save");
   assert.ok(warmHubSave, "ci-cache-warm.yml uses hub-caches-save");
   assert.equal(ciHubRestore.with["test-pass-lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+  const ciHubRun = stepByName(ciHubSteps, "Run shared Hub checks");
+  assert.match(ciHubRestore.with["restore-test-pass-cache"], /inputs\.ref == ''/u);
+  assert.match(ciHubRun.env.XMATRIX_TEST_CONTENT_CACHE_DIR, /inputs\.ref == ''/u);
+  assert.match(ciHubSave.with["save-test-pass-cache"], /inputs\.ref == ''/u);
   assert.equal(
     stepByUses(warmHubSteps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"],
     stepByUses(ciHubSteps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"],
