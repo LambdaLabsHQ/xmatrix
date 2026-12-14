@@ -404,6 +404,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openWorkspaceSearch,
     selectedChannel,
     historyRenderAuthorized,
+    openingFrameVersion,
     renderableHistory,
     currentSpaceId,
     currentSpace,
@@ -676,7 +677,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
      wood carries only liquid glass and this screen has none. */
   const showSpaceFirstTask =
     !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && emptyLanding;
-  const linkedConversationPages = useConversationPages({
+  const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
     token: selectedChannel && !composingConversation
@@ -3580,6 +3581,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
         loading={isDraftSurface ? false : timelineLoading}
+        openingFrameVersion={isDraftSurface ? undefined : openingFrameVersion}
         openingJumpTarget={isDraftSurface ? undefined : (openingJumpTarget ?? undefined)}
         highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
         timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}
@@ -3619,6 +3621,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
         documentHeaderSlot={!isDraftSurface ? memoizedDocumentHeaderSlot : undefined}
+        pendingMemoryPages={isDraftSurface ? undefined : pendingConversationPages}
         linkedMemoryPages={
           isDraftSurface
             ? undefined
