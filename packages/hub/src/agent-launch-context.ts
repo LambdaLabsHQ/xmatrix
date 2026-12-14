@@ -32,6 +32,14 @@ export interface LaunchContext {
   text?: string;
   /** The newest sequence the text covers: the Run has read through it. */
   throughSequence?: number;
+  /** Monotonic Channel content revision at the launch snapshot read. */
+  contentRevision?: number;
+  /** Exact RFC-3339 millisecond timestamp recorded when the launch snapshot was read. */
+  snapshotAt?: string;
+  /** Oldest sequence covered by `editedVersions` in this snapshot window. */
+  snapshotFromSequence?: number;
+  /** `messageId -> entityVersion` for messages in `[snapshotFromSequence, throughSequence]` with `entityVersion > 1`. */
+  editedVersions?: Record<string, number>;
   /** The message the Run was started for, which the launch otherwise carries only as a body. */
   startedFor?: ChannelMessage;
   /** The first message uses the same Hub envelope as subsequent deliveries. */
@@ -189,6 +197,43 @@ export function renderLaunchContext(input: {
   const through = all.reduce<number | undefined>((max, message) =>
     message.sequence === undefined ? max : Math.max(max ?? 0, message.sequence), undefined);
   if (through !== undefined) result.throughSequence = through;
+  const fromSequence = all.reduce<number | undefined>((min, message) =>
+    message.sequence === undefined ? min : Math.min(min ?? message.sequence, message.sequence), undefined);
+  const editedCandidates = all.filter(
+    (message) =>
+      typeof message.entityVersion === "number" &&
+      Number.isSafeInteger(message.entityVersion) &&
+      message.entityVersion > 1,
+  );
+  // Prioritize most-recently-edited blocks (by `editedAt DESC`, then `sequence DESC`) up to the
+  // 256-entry protocol bound. If any edited block still had to be omitted, advance
+  // `snapshotFromSequence` past the highest omitted sequence so `snapshotFromSequence..through`
+  // NEVER claims an omitted edited block was at v1.
+  const MAX_SNAPSHOT_EDITED_VERSIONS = 256;
+  const prioritizedEdited = editedCandidates.length <= MAX_SNAPSHOT_EDITED_VERSIONS
+    ? editedCandidates
+    : [...editedCandidates].sort((left, right) => {
+        const leftMs = left.editedAt ? Date.parse(left.editedAt) : Number.NEGATIVE_INFINITY;
+        const rightMs = right.editedAt ? Date.parse(right.editedAt) : Number.NEGATIVE_INFINITY;
+        if (leftMs !== rightMs) return rightMs - leftMs;
+        return (right.sequence ?? -1) - (left.sequence ?? -1);
+      });
+  const keptEdited = prioritizedEdited.slice(0, MAX_SNAPSHOT_EDITED_VERSIONS);
+  const omittedEdited = prioritizedEdited.slice(MAX_SNAPSHOT_EDITED_VERSIONS);
+  const editedVersions: Record<string, number> = {};
+  for (const message of keptEdited) {
+    editedVersions[message.messageId] = message.entityVersion as number;
+  }
+  let safeFromSequence = fromSequence;
+  for (const omitted of omittedEdited) {
+    if (typeof omitted.sequence === "number" && Number.isSafeInteger(omitted.sequence)) {
+      safeFromSequence = safeFromSequence === undefined
+        ? omitted.sequence + 1
+        : Math.max(safeFromSequence, omitted.sequence + 1);
+    }
+  }
+  if (safeFromSequence !== undefined) result.snapshotFromSequence = safeFromSequence;
+  if (Object.keys(editedVersions).length > 0) result.editedVersions = editedVersions;
   const startedFor = input.startedForId ? all.find((message) => message.messageId === input.startedForId) : undefined;
   if (startedFor) {
     result.startedFor = startedFor;
@@ -328,7 +373,11 @@ export async function readLaunchContext(input: {
   startedForId?: string;
   reader?: AgentTurnReader;
   readAt: string;
-  history: (page: { beforeSequence?: number; limit: number }) => Promise<{ messages: ChannelMessage[]; hasMore: boolean }>;
+  history: (page: { beforeSequence?: number; limit: number }) => Promise<{
+    messages: ChannelMessage[];
+    hasMore: boolean;
+    contentRevision?: number;
+  }>;
   about: () => Promise<{ summary?: string; summarySource?: ChannelSummarySource } | null>;
   /** The conversation's linked pages as the reader may open them; a failed read leaves them out. */
   pages?: () => Promise<{ pages: PageDocument[]; readOnlyPageIds?: readonly string[] }>;
@@ -341,8 +390,16 @@ export async function readLaunchContext(input: {
   let beforeSequence: number | undefined;
   let complete = false;
   let estimated = 0;
+  let snapshotContentRevision: number | undefined;
+  const snapshotAt = new Date().toISOString();
   for (;;) {
     const page = await input.history({ beforeSequence, limit: LAUNCH_HISTORY_PAGE });
+    if (snapshotContentRevision === undefined &&
+        typeof page.contentRevision === "number" &&
+        Number.isSafeInteger(page.contentRevision) &&
+        page.contentRevision >= 0) {
+      snapshotContentRevision = page.contentRevision;
+    }
     messages.push(...page.messages);
     for (const message of page.messages) estimated += message.body.length + 160;
     const oldest = page.messages.reduce<number | undefined>((min, message) =>
@@ -362,6 +419,8 @@ export async function readLaunchContext(input: {
   const rendered = render();
   // The About is derived from the transcript; it is worth its read only when part of it was left out.
   const context = rendered.cut ? render(await input.about().catch(() => null)).context : rendered.context;
+  if (snapshotContentRevision !== undefined) context.contentRevision = snapshotContentRevision;
+  context.snapshotAt = snapshotAt;
   const linked = await pages;
   const sections = [
     renderPeerInstances(await peers ?? []),

@@ -184,10 +184,17 @@ impl InboundChannelMessage {
             ));
         }
         // Exclude the waking message itself when a prior `channel_message_updated`
-        // for the same in-place edited block landed right before this turn.
+        // for the same (or older) version landed right before this turn, while
+        // preserving a strictly newer contextual edit (`entry.entity_version > self.entity_version`).
         let context: Vec<_> = agent_instance_connection::take_context_for_next_turn(&self.channel_id)
             .into_iter()
-            .filter(|entry| entry.message_id != self.message_id)
+            .filter(|entry| {
+                entry.message_id != self.message_id
+                    || matches!(
+                        (entry.entity_version, self.entity_version),
+                        (Some(ctx_ver), Some(work_ver)) if ctx_ver > work_ver
+                    )
+            })
             .collect();
         let evicted = agent_instance_connection::take_context_evicted_count(&self.channel_id);
         // What became of the replies the Agent marked comes first: its output is

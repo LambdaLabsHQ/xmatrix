@@ -3917,6 +3917,7 @@ fn inbound_event_backfills_attachment_channel_and_message_id() {
             interrupt_requested: None,
             steer_allowed: None,
             delivery_intent: None,
+            wake_entity_version: None,
         });
 
     let message = inbound_channel_message_from_event(event).unwrap();

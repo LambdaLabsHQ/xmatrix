@@ -49,6 +49,7 @@ fn channel_live_event(
         interrupt_requested,
         steer_allowed,
         delivery_intent: None,
+        wake_entity_version: None,
     })
 }
 

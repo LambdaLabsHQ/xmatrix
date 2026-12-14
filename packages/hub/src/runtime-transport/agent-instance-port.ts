@@ -21,6 +21,7 @@ import {
   routingModelOptions,
   sanitizeAgentInstancePresentation,
   type AgentStatus,
+  type ChannelMessage,
   type ClientPlatform,
   type ClientReleaseChannel,
   type LiveAgentStatus,
@@ -158,6 +159,15 @@ export interface AgentInstanceAuthorityRunBinding {
   cwd?: string;
   /** Server-owned Run repository, for presentation only. */
   repository?: string;
+  /** Run creation timestamp captured on the first `starting -> running` connect for legacy-CLI edit catch-up. */
+  initialJoinSince?: string;
+  /** Exact launch-context snapshot watermark persisted on the Run for legacy-CLI edit catch-up. */
+  initialJoinWatermark?: {
+    snapshotAt: string;
+    contentRevision?: number;
+    snapshotFromSequence?: number;
+    editedVersions?: Record<string, number>;
+  };
 }
 
 export interface AgentInstanceAuthorityAuthentication {
@@ -303,6 +313,8 @@ export class AgentInstanceRuntimeTransport {
   private readonly reprojectGate = new ConcurrencyGate(REPROJECT_MACHINE_CONCURRENCY);
   /** Sockets that already have a queued machine-reachability checkpoint waiting to start. */
   private readonly pendingReproject = new WeakSet<WebSocket>();
+  /** Per-socket highest `entityVersion` already delivered as a waking edit `channel_message_received`, preventing live/join-catchup overlap from triggering two turns. */
+  private readonly deliveredEditWakeVersions = new WeakMap<WebSocket, Map<string, number>>();
 
   constructor(
     backend: AgentInstanceSocketBackend,
@@ -537,7 +549,7 @@ export class AgentInstanceRuntimeTransport {
             : deliveryWasAuthoredBy(input.from, session);
           const shouldWakeOnUpdate = !updateWasAuthoredBySelf &&
             (input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId)));
-          if (shouldWakeOnUpdate) {
+          if (shouldWakeOnUpdate && this.acceptEditWakeDelivery(socket, message)) {
             const recipient = {
               agentName: session.principal.agentName,
               instanceId: session.run.instanceId,
@@ -1223,7 +1235,10 @@ export class AgentInstanceRuntimeTransport {
       // Each report is the connection's next: what it persists and what it
       // shows carry the same revision.
       if (message.type === "presence_update") session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
-      const output = await this.backend.execute(session, message);
+      const rawOutput = await this.backend.execute(session, message);
+      const output = (message.type === "join_channel" || message.type === "replay_channel_history")
+        ? this.deduplicateCatchupEditWakes(ws, rawOutput)
+        : rawOutput;
       this.sockets.sendOutput(ws, output);
       if (message.type === "presence_update") {
         const previousStatus = session.run.instanceStatus;
@@ -1263,6 +1278,60 @@ export class AgentInstanceRuntimeTransport {
         await this.onPresenceChange?.({ reason: "disconnect", session });
       }
     });
+  }
+
+  private acceptEditWakeDelivery(ws: WebSocket, message: ChannelMessage, wakeEntityVersion?: number): boolean {
+    if (!message.editedAt) return true;
+    const version = typeof wakeEntityVersion === "number" &&
+      Number.isSafeInteger(wakeEntityVersion) &&
+      wakeEntityVersion >= 1
+      ? wakeEntityVersion
+      : message.entityVersion;
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return true;
+    let seen = this.deliveredEditWakeVersions.get(ws);
+    if (!seen) {
+      seen = new Map();
+      this.deliveredEditWakeVersions.set(ws, seen);
+    }
+    const key = `${message.channelId}\0${message.messageId}`;
+    const prev = seen.get(key);
+    if (prev !== undefined && version <= prev) return false;
+    seen.set(key, version);
+    if (seen.size > 256) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    return true;
+  }
+
+  private deduplicateCatchupEditWakes(
+    ws: WebSocket,
+    output: AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined,
+  ): AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined {
+    if (!output) return output;
+    if (Array.isArray(output)) {
+      const filtered = (output as readonly AgentInstanceServerMessage[]).filter((frame) =>
+        frame.type !== "channel_message_received" ||
+        this.acceptEditWakeDelivery(ws, frame.message, frame.wakeEntityVersion),
+      );
+      if (filtered[0]?.type === "channel_joined" && filtered[0].pendingEditCatchupCount !== undefined) {
+        const remainingEditFrames = filtered.filter((frame) =>
+          frame.type === "channel_message_updated" ||
+          (frame.type === "channel_message_received" && Boolean(frame.message.editedAt)),
+        ).length;
+        const { pendingEditCatchupCount: _drop, ...joinedBase } = filtered[0];
+        filtered[0] = remainingEditFrames > 0
+          ? { ...joinedBase, pendingEditCatchupCount: remainingEditFrames }
+          : joinedBase;
+      }
+      return filtered;
+    }
+    const single = output as AgentInstanceServerMessage;
+    if (single.type === "channel_message_received" &&
+        !this.acceptEditWakeDelivery(ws, single.message, single.wakeEntityVersion)) {
+      return undefined;
+    }
+    return single;
   }
 
   private completeTraceHistory(ws: WebSocket, message: Message<"trace_history_result">): void {
@@ -1549,7 +1618,42 @@ function messageSenderFromDelivery(value: unknown): MessageSender | undefined {
   };
 }
 
-const INLINE_JOIN_CHANNEL_KEYS = new Set(["requestId", "channelId", "historyLimit", "afterSequence"]);
+const INLINE_JOIN_CHANNEL_KEYS = new Set([
+  "requestId",
+  "channelId",
+  "historyLimit",
+  "afterSequence",
+  "afterContentRevision",
+  "editedAfter",
+  "snapshotFromSequence",
+  "editedVersions",
+  "editCatchupCursor",
+]);
+
+function parseOptionalEditCatchupCursor(value: unknown): { editedAt: string; sequence: number } | undefined | null {
+  if (value === undefined) return undefined;
+  const record = plainDeliveryRecord(value);
+  if (!record || Object.keys(record).some((k) => k !== "editedAt" && k !== "sequence")) return null;
+  if (typeof record.editedAt !== "string" || !Number.isFinite(Date.parse(record.editedAt))) return null;
+  if (typeof record.sequence !== "number" || !Number.isSafeInteger(record.sequence) || record.sequence < 0) return null;
+  return { editedAt: new Date(Date.parse(record.editedAt)).toISOString(), sequence: record.sequence };
+}
+
+function parseOptionalEditedVersions(value: unknown): Record<string, number> | undefined | null {
+  if (value === undefined) return undefined;
+  const record = plainDeliveryRecord(value);
+  if (!record) return null;
+  const keys = Object.keys(record);
+  if (keys.length > 256) return null;
+  const result: Record<string, number> = {};
+  for (const key of keys) {
+    if (!key.trim() || key.length > 300) return null;
+    const version = record[key];
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return null;
+    result[key] = version;
+  }
+  return result;
+}
 
 function parseInlineJoinChannel(value: unknown): Message<"join_channel"> | undefined {
   const record = plainDeliveryRecord(value);
@@ -1560,11 +1664,32 @@ function parseInlineJoinChannel(value: unknown): Message<"join_channel"> | undef
   if (record.afterSequence !== undefined && (typeof record.afterSequence !== "number" || !Number.isFinite(record.afterSequence))) {
     return undefined;
   }
+  if (record.afterContentRevision !== undefined &&
+      (typeof record.afterContentRevision !== "number" || !Number.isSafeInteger(record.afterContentRevision) || record.afterContentRevision < 0)) {
+    return undefined;
+  }
+  if (record.editedAfter !== undefined &&
+      (typeof record.editedAfter !== "string" || !Number.isFinite(Date.parse(record.editedAfter)))) {
+    return undefined;
+  }
+  if (record.snapshotFromSequence !== undefined &&
+      (typeof record.snapshotFromSequence !== "number" || !Number.isSafeInteger(record.snapshotFromSequence) || record.snapshotFromSequence < 0)) {
+    return undefined;
+  }
+  const editedVersions = parseOptionalEditedVersions(record.editedVersions);
+  if (editedVersions === null) return undefined;
+  const editCatchupCursor = parseOptionalEditCatchupCursor(record.editCatchupCursor);
+  if (editCatchupCursor === null) return undefined;
   return {
     type: "join_channel",
     channelId: record.channelId,
     historyLimit: record.historyLimit,
     ...(record.requestId !== undefined ? { requestId: record.requestId } : {}),
     ...(record.afterSequence !== undefined ? { afterSequence: record.afterSequence } : {}),
+    ...(record.afterContentRevision !== undefined ? { afterContentRevision: record.afterContentRevision } : {}),
+    ...(record.editedAfter !== undefined ? { editedAfter: record.editedAfter } : {}),
+    ...(record.snapshotFromSequence !== undefined ? { snapshotFromSequence: record.snapshotFromSequence } : {}),
+    ...(editedVersions !== undefined ? { editedVersions } : {}),
+    ...(editCatchupCursor !== undefined ? { editCatchupCursor } : {}),
   };
 }

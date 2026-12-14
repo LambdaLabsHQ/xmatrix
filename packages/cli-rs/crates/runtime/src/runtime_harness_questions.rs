@@ -820,6 +820,7 @@ mod tests {
                     interrupt_requested: Some(true),
                     steer_allowed: None,
                     delivery_intent: None,
+                    wake_entity_version: None,
                 },
             )
         };
