@@ -76,5 +76,8 @@ export function buildVoiceOpeningGreetingPrompt(input: {
   });
   // The title helps infer language locally. It is not a topic to introduce.
   const who = displayName ? JSON.stringify(displayName) : "the user";
-  return `[Voice Call Connected] Greet ${who} briefly in ${languageDirective(language)} and wait. If the user has already started speaking, listen instead.`;
+  return `[Voice Call Connected] Greet ${who} first. Say one short hello aloud in ${languageDirective(language)} now, then wait. If the user has already started speaking, skip the greeting and listen.`;
 }
+
+export const VOICE_OPENING_REMINDER =
+  "[Voice Call Connected] Only if neither of you has spoken yet, say the requested short hello aloud now. Otherwise stay silent.";

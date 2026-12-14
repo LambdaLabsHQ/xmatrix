@@ -5,7 +5,9 @@
 Codex Voice waits through the pickup chime and gives early speech time
 to register. Steady microphone noise alone can no longer postpone the
 greeting until it expires. Once a conversation starts, the assistant
-skips the greeting. Optional updates still wait for a pause. Web only.
+skips the greeting. If Realtime acknowledges the opening but the call
+stays silent, the browser can send one brief reminder over the live
+connection. Optional updates still wait for a pause. Web only.
 To roll back, revert this change and ship a verified Web beta.
 
 ## Unreleased — steadier Flow and Memory scrolling
