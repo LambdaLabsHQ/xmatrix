@@ -1,3 +1,4 @@
+import { parseMachineStandbySlots } from "@xmatrix/protocol";
 import type { MachineDaemonRuntimeSession } from "./machine-daemon-port";
 import {
   hibernationBoundedJson,
@@ -35,7 +36,7 @@ export function parseMachineDaemonHibernationAttachment(value: unknown): Machine
   const session = value.session;
   const keys = ["principal", "connectionEpoch", "displayName", "capabilities", "machineMetadata", "connectedAt", "lastSeenAt"] as const;
   if (!hibernationRecord(session) ||
-      !hibernationHasOnlyKeys(session, [...keys, "clientVersion", "clientProtocolVersion", "catalogHealNotBefore"]) ||
+      !hibernationHasOnlyKeys(session, [...keys, "clientVersion", "clientProtocolVersion", "catalogHealNotBefore", "standbySlots"]) ||
       !keys.every((key) => key in session) || !hibernationBoundedString(session.displayName) ||
       !Number.isSafeInteger(session.connectionEpoch) || (session.connectionEpoch as number) < 1 ||
       !(session.clientVersion === undefined || hibernationBoundedString(session.clientVersion)) ||
@@ -71,6 +72,9 @@ export function parseMachineDaemonHibernationAttachment(value: unknown): Machine
       lastSeenAt: session.lastSeenAt,
       ...(catalogHealNotBefore(session.catalogHealNotBefore)
         ? { catalogHealNotBefore: session.catalogHealNotBefore as string }
+        : {}),
+      ...(Array.isArray(session.standbySlots) && session.standbySlots.length > 0
+        ? { standbySlots: Object.freeze(parseMachineStandbySlots(session.standbySlots)) }
         : {}),
     },
   };

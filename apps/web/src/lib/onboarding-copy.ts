@@ -84,6 +84,7 @@ const en = {
   copy: (copied: boolean): string => copied ? "Copied" : "Copy",
   agentsIn: (names: string, one: boolean) =>
     `${names} ${one ? "is" : "are"} in. Mention ${one ? "it" : "one"} here to give ${one ? "it" : "them"} work.`,
+  startFirstFlow: "Start your first flow",
   /* Live co-writing on a page: its first-line placeholder and the co-writer's state beside its face. */
   coWrite: { firstLine: (agent: string) => `Write the first line here. @${agent} writes the next.`,
     /** Beside a co-writing Agent's face: how long it has been thinking, and that it went quiet. */
@@ -230,6 +231,7 @@ const zh: OnboardingCopy = {
   copy: (copied) => copied ? "已复制" : "复制",
   agentsIn: (names, one) =>
     `${names} 已接入。在这里 @ ${one ? "它" : "其中一个"}就能派活。`,
+  startFirstFlow: "开始第一个 Flow",
   coWrite: { firstLine: (agent) => `在这里写下第一句，@${agent} 会接着写。`,
     thinkingFor: (seconds) => seconds < 60 ? `想了 ${seconds} 秒` : `想了 ${Math.floor(seconds / 60)} 分钟`,
     quiet: "没有动静了",

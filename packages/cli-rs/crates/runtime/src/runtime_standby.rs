@@ -89,10 +89,11 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     let prepared = prepare_headless_spawn_cwd()?;
     let cwd = external_registration_cwd(prepared.as_deref())
         .map(|path| path.to_string_lossy().to_string());
+    let prewarm_inference = env_flag("XMATRIX_STANDBY_PREWARM_INFERENCE");
     if let Some(config) = standby_acp_config(tool) {
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd.as_deref(), config).await?;
         app.handshake().await?;
-        app.warm_up_session(cwd.as_deref()).await;
+        app.warm_up_session(cwd.as_deref(), prewarm_inference).await;
         *STANDBY_ACP_SESSION.lock_unpoisoned() = Some(app);
     } else if env_flag("XMATRIX_CLAUDE_PRINT") {
         // Started as a launch without a model of its own would start it; a
@@ -113,6 +114,9 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         app.handshake().await?;
         let (parameter_schemas, initial_usage) = read_codex_startup_catalogs(&mut app, cmd).await;
         let available_models = read_codex_model_catalog(&mut app).await;
+        if prewarm_inference {
+            app.warm_up_inference(cwd.as_deref()).await;
+        }
         *STANDBY_CODEX_SESSION.lock_unpoisoned() = Some(StandbyCodexSession {
             app,
             parameter_schemas,

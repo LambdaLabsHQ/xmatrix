@@ -396,6 +396,7 @@ const ROUTES: readonly RouteSpec[] = [
     return withSearchParams(HUB_ROUTES.support_handoff_part(p.spaceId, p.grantId, part), pickSearchParams(url.searchParams, ["limit", "beforeSequence"]));
   }],
   ["spaces/:spaceId/welcome", P, (p) => HUB_ROUTES.space_welcome(p.spaceId)],
+  ["spaces/:spaceId/standby-collaborator", P, (p) => HUB_ROUTES.space_standby_collaborator(p.spaceId)],
 ];
 
 type CompiledSegment = { kind: "static"; value: string } | { kind: "param"; name: string } | { kind: "rest" };

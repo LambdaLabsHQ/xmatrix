@@ -173,8 +173,59 @@ fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> 
         .collect()
 }
 
+struct StandbySlotMeta {
+    harness: String,
+    agent_name: String,
+    agent_preset_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    started_at: String,
+}
+
+impl StandbySlotMeta {
+    fn from_shape(shape: &StandbyShape) -> Self {
+        let env_str = |key: &str| {
+            shape
+                .env
+                .get(std::ffi::OsStr::new(key))
+                .and_then(|v| v.as_deref())
+                .and_then(std::ffi::OsStr::to_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let preset_id = env_str("XMATRIX_AGENT_PRESET_ID");
+        let harness = preset_id
+            .clone()
+            .or_else(|| {
+                if env_str("XMATRIX_CODEX_APP").is_some() {
+                    Some("codex".to_string())
+                } else if env_str("XMATRIX_CLAUDE_PRINT").is_some() {
+                    Some("claude".to_string())
+                } else if env_str("XMATRIX_GROK_APP").is_some() {
+                    Some("grok".to_string())
+                } else {
+                    env_str("XMATRIX_SPAWN_RUNTIME")
+                }
+            })
+            .unwrap_or_else(|| "agent".to_string());
+        let agent_name = env_str("XMATRIX_AGENT_NAME")
+            .or_else(|| env_str("XMATRIX_AGENT_NAME_OVERRIDE"))
+            .unwrap_or_else(|| harness.clone());
+        Self {
+            harness,
+            agent_name,
+            agent_preset_id: preset_id,
+            model: None,
+            effort: None,
+            started_at: unix_millis_now().to_string(),
+        }
+    }
+}
+
 struct StandbySlot {
     shape: StandbyShape,
+    meta: StandbySlotMeta,
     /// The xMatrix-managed directory the slot works in, and its Run will.
     cwd: PathBuf,
     child: std::process::Child,
@@ -196,10 +247,90 @@ struct ClaimedStandbySlot {
 }
 
 static STANDBY_SLOTS: std::sync::Mutex<Vec<StandbySlot>> = std::sync::Mutex::new(Vec::new());
+/// Active daemon WebSocket connection used to push real-time standby pool state.
+static STANDBY_STATUS_RELAY: std::sync::Mutex<Option<SharedMachineDaemonConnection>> =
+    std::sync::Mutex::new(None);
 /// Bumped whenever slots are discarded for an account change, so a slot whose
 /// spawn raced with sign-in/sign-out never enters the pool with stale auth.
 static STANDBY_POOL_GENERATION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+fn set_standby_status_relay(relay: Option<SharedMachineDaemonConnection>) {
+    *STANDBY_STATUS_RELAY.lock_unpoisoned() = relay;
+    publish_standby_status_now();
+}
+
+fn standby_slot_is_ready(status_file_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(status_file_path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    value.get("phase").and_then(serde_json::Value::as_str) == Some(STANDBY_READY_PHASE)
+}
+
+fn current_standby_slot_summaries()
+-> Vec<xmatrix_cli_core::machine_daemon_connection::MachineStandbySlotSummary> {
+    let mut slots = STANDBY_SLOTS.lock_unpoisoned();
+    prune_standby_slots(&mut slots);
+    slots
+        .iter()
+        .map(|slot| {
+            let phase = if standby_slot_is_ready(&slot.files.status_file_path) {
+                "ready"
+            } else {
+                "warming"
+            };
+            xmatrix_cli_core::machine_daemon_connection::MachineStandbySlotSummary {
+                harness: slot.meta.harness.clone(),
+                agent_name: slot.meta.agent_name.clone(),
+                agent_preset_id: slot.meta.agent_preset_id.clone(),
+                model: slot.meta.model.clone(),
+                effort: slot.meta.effort.clone(),
+                phase: phase.to_string(),
+                started_at: Some(slot.meta.started_at.clone()),
+            }
+        })
+        .collect()
+}
+
+fn publish_standby_status_now() {
+    let relay = STANDBY_STATUS_RELAY.lock_unpoisoned().clone();
+    let Some(relay) = relay else {
+        return;
+    };
+    let slots = current_standby_slot_summaries();
+    let _ = relay.send_report(
+        xmatrix_cli_core::machine_daemon_connection::MachineDaemonReport::MachineStandbyStatus {
+            slots,
+        },
+    );
+}
+
+fn watch_standby_slot_readiness(status_file_path: PathBuf) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        for _ in 0..240 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if standby_slot_is_ready(&status_file_path) {
+                publish_standby_status_now();
+                return;
+            }
+            let still_tracked = STANDBY_SLOTS
+                .lock_unpoisoned()
+                .iter()
+                .any(|slot| slot.files.status_file_path == status_file_path);
+            if !still_tracked {
+                publish_standby_status_now();
+                return;
+            }
+        }
+        publish_standby_status_now();
+    });
+}
 
 /// Stop and remove every waiting standby slot running `preset`'s harness so
 /// the next fresh Run picks up newly signed-in (or signed-out) credentials.
@@ -222,6 +353,9 @@ pub(crate) fn discard_standby_slots_for_preset(preset: &xmatrix_cli_agent::Agent
         let _ = slot.child.kill();
         let _ = slot.child.wait();
         let _ = std::fs::remove_dir_all(&slot.cwd);
+    }
+    if count > 0 {
+        publish_standby_status_now();
     }
     count
 }
@@ -330,6 +464,12 @@ fn claim_standby_slot(
     })
 }
 
+fn publish_after_claim(claimed: bool) {
+    if claimed {
+        publish_standby_status_now();
+    }
+}
+
 fn standby_refill_delay(claimed: bool) -> Duration {
     if claimed {
         Duration::ZERO
@@ -353,20 +493,67 @@ fn refill_standby_slot_later(shape: StandbyShape, claimed: bool) {
             if generation != STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            if let Err(err) = start_standby_slot(shape, generation) {
+            if let Err(err) = start_standby_slot(shape, generation, None, false, false) {
                 eprintln!("{} standby slot not started: {err}", "⚠".yellow().bold());
             }
         });
     });
 }
 
-fn start_standby_slot(shape: StandbyShape, generation: u64) -> error::Result<()> {
+/// Proactively warm one standby slot requested by the Hub when a person opens
+/// a new Flow or switches the Flow's standby collaborator.
+fn warm_standby_slot_now(
+    shape: StandbyShape,
+    meta: StandbySlotMeta,
+    prewarm_inference: bool,
+) {
+    if !standby_pool_enabled() {
+        return;
+    }
+    let generation = STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    tokio::task::spawn_blocking(move || {
+        if generation != STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Err(err) = start_standby_slot(shape, generation, Some(meta), prewarm_inference, true) {
+            eprintln!("{} proactive standby slot not started: {err}", "⚠".yellow().bold());
+        }
+    });
+}
+
+fn start_standby_slot(
+    shape: StandbyShape,
+    generation: u64,
+    meta_override: Option<StandbySlotMeta>,
+    prewarm_inference: bool,
+    evict_oldest_if_full: bool,
+) -> error::Result<()> {
+    let mut evicted: Option<StandbySlot> = None;
     {
         let mut slots = STANDBY_SLOTS.lock_unpoisoned();
         prune_standby_slots(&mut slots);
-        if slots.len() >= STANDBY_POOL_LIMIT || slots.iter().any(|slot| slot.shape == shape) {
+        if slots.iter().any(|slot| slot.shape == shape) {
+            drop(slots);
+            publish_standby_status_now();
             return Ok(());
         }
+        if slots.len() >= STANDBY_POOL_LIMIT {
+            if !evict_oldest_if_full {
+                return Ok(());
+            }
+            if let Some((idx, _)) = slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, slot)| slot.started)
+            {
+                evicted = Some(slots.swap_remove(idx));
+            }
+        }
+    }
+    if let Some(mut old) = evicted {
+        let _ = old.child.kill();
+        let _ = old.child.wait();
+        let _ = std::fs::remove_dir_all(&old.cwd);
     }
     let slot_id = format!("standby-{}", uuid::Uuid::new_v4().simple());
     // Apart from Runs' files, so a slot that exits is never taken for a Run
@@ -402,6 +589,11 @@ fn start_standby_slot(shape: StandbyShape, generation: u64) -> error::Result<()>
         .stdin(std::process::Stdio::piped())
         .stdout(daemon_run_log_stdio(Some(&files.stdout_log_path)))
         .stderr(daemon_run_log_stdio(Some(&files.stderr_log_path)));
+    if prewarm_inference {
+        command.env("XMATRIX_STANDBY_PREWARM_INFERENCE", "1");
+    } else {
+        command.env_remove("XMATRIX_STANDBY_PREWARM_INFERENCE");
+    }
     // A Windows wrapper is authorized over this pipe once claimed.
     #[cfg(windows)]
     let mut bootstrap = {
@@ -438,8 +630,11 @@ fn start_standby_slot(shape: StandbyShape, generation: u64) -> error::Result<()>
         let _ = std::fs::remove_dir_all(&cwd);
         return Ok(());
     }
+    let status_file_path = files.status_file_path.clone();
+    let meta = meta_override.unwrap_or_else(|| StandbySlotMeta::from_shape(&shape));
     slots.push(StandbySlot {
         shape,
+        meta,
         cwd,
         child,
         stdin,
@@ -448,6 +643,123 @@ fn start_standby_slot(shape: StandbyShape, generation: u64) -> error::Result<()>
         #[cfg(windows)]
         bootstrap,
     });
+    drop(slots);
+    publish_standby_status_now();
+    watch_standby_slot_readiness(status_file_path);
+    Ok(())
+}
+
+/// Build the exact managed launch shape for a Hub `machine_warm_standby` hint
+/// and proactively warm a standby slot (including optional static `ready`
+/// pre-inference when requested).
+fn warm_standby_from_hub(
+    hub_url: &str,
+    cmd: &xmatrix_cli_core::machine_daemon_connection::MachineDaemonWarmStandby,
+    auth_broker_url: Option<&str>,
+    request_broker_url: Option<&str>,
+) -> error::Result<()> {
+    if !standby_pool_enabled() {
+        return Ok(());
+    }
+    let runtime = cmd.runtime.as_str();
+    let agent_backend = cmd.agent_backend.as_deref();
+    let agent_preset_id = cmd.agent_preset_id.as_deref();
+    let agent_name = cmd.agent_name.as_str();
+    let raw_runtime_args = cmd.runtime_args.clone().unwrap_or_default();
+    let raw_acp_args = cmd.agent_acp_args.clone().unwrap_or_default();
+    let connected_apps = cmd.connected_apps.clone().unwrap_or_default();
+
+    let auto_update = runtime_daemon_harness_policy::spawn_auto_update_overrides(
+        agent_preset_id,
+        agent_backend,
+        &daemon_isolated_runtime_args(runtime, &raw_runtime_args)?,
+        &raw_acp_args,
+    );
+    let runtime_args = auto_update.runtime_args;
+    let mut local_env = apply_authoritative_agent_execution_env(
+        apply_spawn_connected_apps(
+            apply_spawn_space_rules(
+                apply_spawn_working_mode(
+                    apply_spawn_initial_prompt(BTreeMap::new(), cmd.role_initial_prompt.as_deref()),
+                    cmd.working_mode.as_deref(),
+                )?,
+                cmd.space_rules_page_id.as_deref(),
+            )?,
+            &connected_apps,
+        )?,
+        agent_backend,
+        agent_preset_id,
+        &auto_update.acp_args,
+    )?;
+    local_env = apply_spawn_bootstrap_prompts(local_env, cmd.bootstrap_prompts.as_ref())?;
+    local_env.extend(auto_update.env);
+    if let Some(access) = cmd.access.as_ref() {
+        local_env = apply_spawn_access(local_env, access)?;
+    }
+    let harness_key = agent_preset_id.unwrap_or(runtime).to_string();
+    let registration_key = xmatrix_cli_core::agent_registration::SpaceAgentRegistrationKey {
+        space_id: cmd.space_id.clone(),
+        owner_user_id: cmd.owner_user_id.clone(),
+        machine_id: cmd.machine_id.clone(),
+        harness: harness_key.clone(),
+    };
+    local_env.insert(
+        "XMATRIX_AGENT_REGISTRATION".into(),
+        serde_json::to_string(&registration_key)?,
+    );
+    harness_launcher_preflight(
+        agent_preset_id,
+        runtime,
+        local_env.get("PATH").map(String::as_str),
+    )?;
+    let exe = headless_wrapper_executable()?;
+    let mut command = std::process::Command::new(&exe);
+    clear_spawn_inherited_env(&mut command);
+    command
+        .arg(runtime)
+        .args(&runtime_args)
+        .env("XMATRIX_HUB_URL", hub_url)
+        .env("XMATRIX_HEADLESS", "1")
+        .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
+        .env("XMATRIX_AGENT_NAME", agent_name)
+        .env("XMATRIX_SPAWN_RUNTIME", runtime);
+    if let Some(profile_id) = config::active_profile_context().map(|profile| profile.id) {
+        command.env("XMATRIX_RUN_PROFILE_ID", profile_id.as_str());
+    }
+    apply_spawn_local_and_backend_env(
+        &mut command,
+        runtime,
+        &runtime_args,
+        &auto_update.remove_env,
+        &local_env,
+        &cmd.owner_user_id,
+        &exe,
+    )?;
+    if let Some(url) = auth_broker_url {
+        command.env(DAEMON_AUTH_URL_ENV, url);
+    } else {
+        command.env_remove(DAEMON_AUTH_URL_ENV);
+    }
+    command.env_remove(DAEMON_AUTH_CAPABILITY_ENV);
+    command.env_remove(git_credential::GIT_CREDENTIAL_CAPABILITY_ENV);
+    if let Some(url) = request_broker_url {
+        command.env(DAEMON_REQUEST_URL_ENV, url);
+    } else {
+        command.env_remove(DAEMON_REQUEST_URL_ENV);
+    }
+    command.env_remove(DAEMON_REQUEST_CAPABILITY_ENV);
+    let Some(shape) = StandbyShape::of(&command) else {
+        return Ok(());
+    };
+    let meta = StandbySlotMeta {
+        harness: harness_key,
+        agent_name: cmd.agent_name.clone(),
+        agent_preset_id: cmd.agent_preset_id.clone(),
+        model: cmd.requested_model.clone(),
+        effort: cmd.requested_effort.clone(),
+        started_at: unix_millis_now().to_string(),
+    };
+    warm_standby_slot_now(shape, meta, cmd.prewarm_inference);
     Ok(())
 }
 
@@ -553,6 +865,7 @@ mod standby_pool_tests {
         let stdin = child.stdin.take().unwrap();
         STANDBY_SLOTS.lock().unwrap().push(StandbySlot {
             shape: shape.clone(),
+            meta: StandbySlotMeta::from_shape(&shape),
             cwd: dir.join("slot-cwd"),
             child,
             stdin,

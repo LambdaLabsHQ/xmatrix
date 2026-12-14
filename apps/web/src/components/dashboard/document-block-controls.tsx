@@ -17,6 +17,11 @@ import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
+import type {
+  OnboardingLocale,
+  SpaceStandbyCollaborator,
+} from "@xmatrix/protocol";
+import { DraftStandbyCollaboratorSection } from "./draft-standby-collaborator";
 import { DetailBlock } from "./workspace-admin-views";
 import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
@@ -209,34 +214,59 @@ export function DraftChannelHeaderBar({
  */
 export function DraftFlowDetailsDrawer({
   author,
+  locale = "en",
+  collaborator = null,
+  candidates = [],
+  loading = false,
+  switching = false,
+  onSelectCollaborator,
+  onConnectAgent,
 }: {
   readonly author: { readonly id: string; readonly name: string } | null;
+  readonly locale?: OnboardingLocale;
+  readonly collaborator?: SpaceStandbyCollaborator | null;
+  readonly candidates?: readonly SpaceStandbyCollaborator[];
+  readonly loading?: boolean;
+  readonly switching?: boolean;
+  readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onConnectAgent?: () => void;
 }) {
   return (
     <DocumentDetailsDrawerFrame
-      ariaLabel="New flow details"
-      overlayTitle="New flow"
+      ariaLabel={locale === "zh" ? "新建 Flow 详情" : "New flow details"}
+      overlayTitle={locale === "zh" ? "新建 Flow" : "New flow"}
       testId="draft-flow-details"
     >
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
         <div className="app-material-scroll-content min-h-full space-y-4 p-4">
-          {author && (
-            <DetailBlock
-              title="Collaborators"
-              icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
-            >
-              <div className="flex items-center gap-2 py-0.5 text-[12px]">
-                <Face
-                  of={{ kind: "user", id: author.id, name: author.name }}
-                  size="xs"
-                  status="online"
-                  className="shrink-0"
-                />
-                <span className="truncate font-semibold text-foreground">{author.name}</span>
-                <span className="text-muted-foreground">You</span>
-              </div>
-            </DetailBlock>
-          )}
+          <DetailBlock
+            title={locale === "zh" ? "协作者" : "Collaborators"}
+            icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+          >
+            <div className="space-y-1">
+              {author && (
+                <div className="flex items-center gap-2 px-1.5 py-1 text-[12px]">
+                  <Face
+                    of={{ kind: "user", id: author.id, name: author.name }}
+                    size="xs"
+                    status="online"
+                    className="shrink-0"
+                  />
+                  <span className="truncate font-semibold text-foreground">{author.name}</span>
+                  <span className="text-muted-foreground">{locale === "zh" ? "你" : "You"}</span>
+                </div>
+              )}
+              <DraftStandbyCollaboratorSection
+                locale={locale}
+                collaborator={collaborator}
+                candidates={candidates}
+                loading={loading}
+                switching={switching}
+                onSelectCollaborator={onSelectCollaborator}
+                onConnectAgent={onConnectAgent}
+              />
+            </div>
+          </DetailBlock>
         </div>
       </div>
     </DocumentDetailsDrawerFrame>
@@ -301,6 +331,7 @@ export function buildInlineBlockCommitInput(
 export type DocumentComposeActionsContextValue = Readonly<{
   commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
   uploadInlineImage?: (file: File, options?: DocumentAttachmentUploadOptions) => Promise<ChannelAttachment | null>;
+  onStartFlow?: () => void;
 }>;
 
 export type DocumentComposeContextValue = Readonly<{

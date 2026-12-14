@@ -11,8 +11,8 @@ export type ConversationRequest = {
   memberName: string;
   mode: "open" | "closed";
 } & (
-  | { body: string; metadata?: Record<string, string | boolean> }
-  | { name: string; metadata: Record<string, string | boolean> }
+  | { body: string; metadata?: Record<string, unknown> }
+  | { name: string; metadata: Record<string, unknown> }
 );
 
 function conversationFields(input: ConversationRequest) {
