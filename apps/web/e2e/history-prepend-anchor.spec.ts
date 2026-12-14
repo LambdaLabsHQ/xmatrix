@@ -44,48 +44,18 @@ async function sampleReaderAcrossPrepend(
   options: { startScrollTop: number; step: number; frames: number; cpuRate?: number },
 ): Promise<Frame[]> {
   const timeline = page.locator(".app-message-timeline");
-  if (options.step === 0) {
-    // A slow handover can auto-fill the older page before the very first
-    // sample. Deliver it with the positioning wheel so the stationary case
-    // always has a real before frame. Moving readers keep the warm page.
-    const tailSize = 10;
-    await openHeldOlderHistoryTail(page, {
-      tailRuleId: "stationary-history-tail",
-      tailSize,
-      olderRuleId: CHANNEL_HISTORY_PAGES_RULE,
-      olderMessages: HISTORY.slice(0, -tailSize),
-    });
-    await releaseFixture(page, CHANNEL_HISTORY_PAGES_RULE, "wheel");
-  } else {
-    // Keep a 10-row initial tail (which fills the desktop viewport) and a 20-row
-    // older page so the 40x CPU-throttled scroll test starts right beside the
-    // prepend boundary without jumping across 40 virtualized rows under throttle.
-    const tailSize = 10;
-    const channel = {
-      ...E2E_CHANNEL,
-      messageCount: HISTORY.length,
-      lastMessageSequence: HISTORY.length,
-      updatedAt: E2E_NOW,
-    };
-    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-    await fixtureRule(page, {
-      id: "moving-history-tail",
-      pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
-      responder: { kind: "static", json: { hasMore: true, messages: HISTORY.slice(-tailSize) } },
-    });
-    await fixtureRule(page, {
-      id: CHANNEL_HISTORY_PAGES_RULE,
-      pattern: new RegExp(`/api/xmatrix/channels/${channel.id}/history\\?.*(?:beforePosition|beforeSequence)=`),
-      responder: { kind: "static", json: { hasMore: false, messages: HISTORY.slice(HISTORY.length - tailSize - 20, -tailSize) } },
-    });
-    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
-      waitUntil: "domcontentloaded",
-    });
-    await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
-    // Let the virtual list take over before throttling and scrolling. Its
-    // initial bottom alignment (#1893) can otherwise undo the first scroll.
-    await conversationOpened(page);
-  }
+  // With read-ahead a warm response can finish before the first
+  // sample. Deliver it on the positioning wheel in every case, so that
+  // the anchor really is a visible row in the original ten-row tail.
+  const tailSize = 10;
+  const older = HISTORY.slice(0, -tailSize);
+  await openHeldOlderHistoryTail(page, {
+    tailRuleId: "history-tail",
+    tailSize,
+    olderRuleId: CHANNEL_HISTORY_PAGES_RULE,
+    olderMessages: options.step === 0 ? older : older.slice(-20),
+  });
+  await releaseFixture(page, CHANNEL_HISTORY_PAGES_RULE, "wheel");
 
   // A constrained renderer exposes delayed virtualizer measurements that
   // otherwise finish between our scroll and the next painted frame.
@@ -154,6 +124,9 @@ async function sampleReaderAcrossPrepend(
     body: JSON.stringify(frames), contentType: "application/json",
   });
   expect(await requestedHistoryCursors(page)).toContain(47);
+  expect(frames[0]!.prepended).toBe(false);
+  expect(frames[0]!.textTop).toBeGreaterThanOrEqual(0);
+  expect(frames[0]!.textTop).toBeLessThan(E2E_DESKTOP_CONTEXT.viewport.height);
   for (const frame of frames) expect(frame.textTop).not.toBeNull();
   return frames;
 }
