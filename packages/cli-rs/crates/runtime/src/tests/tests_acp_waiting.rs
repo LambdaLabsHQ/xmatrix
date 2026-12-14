@@ -1203,6 +1203,7 @@ async fn acp_execute_turn_with_recovery_ignores_queued_app_notifications_and_emi
                     steer_allowed: Some(false),
                     delivery_intent: None,
                     prompt: None,
+                    wake_entity_version: None,
                 },
             ),
         ];

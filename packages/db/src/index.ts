@@ -132,6 +132,18 @@ export {
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
 export {
+  readChannelEditedMessagesSince,
+  readRunLaunchContextWatermark,
+  recordEditMutationNotifyFallback,
+  recordRunLaunchContextWatermark,
+  setEditMutationNotify,
+  type ChannelEditedMessageRecord,
+  type ChannelEditedMessagesCursor,
+  type ChannelEditedMessagesSinceInput,
+  type ChannelEditedMessagesSinceResult,
+  type RunLaunchContextWatermark,
+} from "./message-edited-since.js";
+export {
   PostgresDocumentSettledOpsRepository,
   normalizeDocumentRecoveryOpIds,
 } from "./document-settled-ops.js";

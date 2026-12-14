@@ -182,7 +182,7 @@ export async function recordMessageExecutionsBatch(tx: DatabaseTransaction,
     }
   }
   if (!entries.length) return;
-  await tx.query({ name: "runtime_message_execution_upsert_v4", text: `WITH incoming AS (
+  await tx.query({ name: "runtime_message_execution_upsert_v5", text: `WITH incoming AS (
       SELECT * FROM jsonb_to_recordset($1::jsonb) AS entry(
         id text,space_id text,channel_id text,run_id text,instance_id text,
         agent_name text,channel_instance_id text,execution_id text,
@@ -197,8 +197,20 @@ export async function recordMessageExecutionsBatch(tx: DatabaseTransaction,
         FROM incoming JOIN data.messages message
         ON message.space_id=incoming.space_id AND message.channel_id=incoming.channel_id
         AND message.message_id=incoming.message_id
-        AND incoming.entity_version BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-        AND message.body_hash=incoming.body_hash
+        AND (
+          (
+            incoming.entity_version BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+            AND message.body_hash=incoming.body_hash
+          )
+          OR EXISTS (
+            SELECT 1 FROM data.message_mutations mm
+            WHERE mm.space_id=incoming.space_id AND mm.channel_id=incoming.channel_id
+              AND mm.message_id=incoming.message_id
+              AND mm.entity_version=incoming.entity_version
+              AND mm.mutation_kind='edit'
+              AND mm.mutation_json->>'wakeBodyHash'=incoming.body_hash
+          )
+        )
         AND message.timeline_sequence=incoming.sequence AND message.deleted_at IS NULL AND message.recalled_at IS NULL
         AND incoming.is_new
       UNION

@@ -34,6 +34,8 @@ import {
   parseHarnessCapabilityMentions,
   parseLaunchConditions,
   launchReusePolicy,
+  selectionLaunchConditions,
+  summonMentions,
   MENTION_BROADCAST_NAMES,
   type ChannelMessage,
 } from "@xmatrix/protocol";
@@ -86,6 +88,115 @@ export function hasExactInstanceMention(body: string): boolean {
 export function hasBroadcastMention(body: string): boolean {
   return filterOperationalMentions(body, scanMentionAddresses(body,
     mentionAddressTokens(MENTION_BROADCAST_NAMES))).length > 0;
+}
+
+function operationalExactMentionCounts(body: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!body) return counts;
+  const raw = [...body.matchAll(existingInstanceMentionScanner())].map((match) => {
+    const token = match[1]!;
+    const start = match.index! + match[0].length - token.length - 1;
+    return { start, end: start + token.length + 1, token: token.trim().toLowerCase() };
+  });
+  for (const mention of filterOperationalMentions(body, raw)) {
+    counts.set(mention.token, (counts.get(mention.token) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Resolves the effective operational `@` mention text for an in-place block edit:
+ * - Newly introduced `@all` or `@name:N` tokens always take precedence over pre-existing mentions;
+ * - When an edit adds no new `@` mention on an Agent-authored block (whose original prose may mention
+ *   other peers), stale `@peer:N` tokens inside the Agent's reply never hijack or suppress wakeup;
+ * - When an edit refines a Human-authored block without adding a new `@`, its existing `@name:N`
+ *   address continues targeting that recipient.
+ */
+export function effectiveEditMentionScope(
+  edited: Record<string, unknown>,
+  previousBody?: string,
+): { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean } {
+  const nextBody = typeof edited.body === "string" ? edited.body : "";
+  if (previousBody === undefined) {
+    return {
+      body: nextBody,
+      hasBroadcast: hasBroadcastMention(nextBody),
+      hasExact: hasExactInstanceMention(nextBody),
+    };
+  }
+  const addedBroadcast = hasBroadcastMention(nextBody) && !hasBroadcastMention(previousBody);
+  const prevCounts = operationalExactMentionCounts(previousBody);
+  const nextCounts = operationalExactMentionCounts(nextBody);
+  const addedTokens: string[] = [];
+  for (const [token, count] of nextCounts) {
+    if (count > (prevCounts.get(token) ?? 0)) addedTokens.push(token);
+  }
+  if (addedBroadcast) {
+    return { body: "@all", hasBroadcast: true, hasExact: addedTokens.length > 0 };
+  }
+  if (addedTokens.length > 0) {
+    return {
+      body: addedTokens.map((token) => `@${token}`).join(" "),
+      hasBroadcast: false,
+      hasExact: true,
+    };
+  }
+  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
+    ? edited.from as { kind?: unknown }
+    : undefined;
+  if (from?.kind === "agent") {
+    return { body: "", hasBroadcast: false, hasExact: false };
+  }
+  return {
+    body: nextBody,
+    hasBroadcast: hasBroadcastMention(nextBody),
+    hasExact: hasExactInstanceMention(nextBody),
+  };
+}
+
+/**
+ * Canonical routing scope persisted alongside a waking edit mutation so later
+ * silent edits adding or removing `@mentions` never hijack or redirect catch-up:
+ * - `"@all"` for broadcast;
+ * - space-separated exact `@name:N` tokens for directed mentions;
+ * - `""` (empty string) for unmentioned wake-all.
+ */
+export function canonicalEditWakeMentionScope(
+  scope: { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean },
+): string {
+  if (scope.hasBroadcast) return "@all";
+  if (scope.hasExact) {
+    return [...operationalExactMentionCounts(scope.body).keys()].map((token) => `@${token}`).join(" ");
+  }
+  return "";
+}
+
+/**
+ * Returns operational new-instance summon phrases (`@harness`, `@auto`,
+ * `@harness machine:...`, etc.) that were newly added by an edit from
+ * `previousBody` to `nextBody`.
+ */
+export function addedSummonTexts(previousBody: string, nextBody: string): string[] {
+  const previousCounts = new Map<string, number>();
+  for (const mention of summonMentions(previousBody)) {
+    const full = previousBody.slice(mention.start, selectionLaunchConditions(previousBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    previousCounts.set(key, (previousCounts.get(key) ?? 0) + 1);
+  }
+  const added: string[] = [];
+  for (const mention of summonMentions(nextBody)) {
+    const full = nextBody.slice(mention.start, selectionLaunchConditions(nextBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    const prev = previousCounts.get(key) ?? 0;
+    if (prev > 0) {
+      previousCounts.set(key, prev - 1);
+    } else {
+      added.push(full);
+    }
+  }
+  return added;
 }
 
 /** Whether a normal Human/Agent message without explicit Agent `@` or broadcast
@@ -289,6 +400,67 @@ export function agentChannelMessageMaySteer(
 ): boolean {
   if (!agentChannelMessageRequestsInterrupt(message, recipient)) return false;
   return !messageAddressesRecipient(message.body, recipient);
+}
+
+/**
+ * Whether an in-place edited block caught up during `join_channel` /
+ * `replay_channel_history` should wake `recipient` as work (mirroring live
+ * `editWakesAllLiveAgents` / `selectEditNotifyInstanceIds`).
+ *
+ * Crucially, this ignores `xmatrixWorkTargetInstanceId === "none"`, which may
+ * have been stamped on block #1 before any Agent existed in the Channel (prior
+ * to `xmatrix-summon:<id>` launching the first Agent).
+ */
+export function agentEditedMessageShouldWake(
+  message: ChannelMessage,
+  recipient: AgentDeliveryRecipient,
+  mentionScopeBody?: string | null,
+): boolean {
+  const target = connectorMessageWakeTarget(message);
+  if (message.from.kind === "app" || target) return false;
+  if (
+    message.editedBy?.kind === "agent" &&
+    message.editedBy.instanceId &&
+    recipient.instanceId &&
+    message.editedBy.instanceId === recipient.instanceId
+  ) {
+    return false;
+  }
+  if (isStructuralContextMessage(message)) return false;
+  if (parseProductAgentStopCommand(message.body)) return false;
+  if (parseAgentInterruptCommand(message.body)) return false;
+  if (parseProductAgentControlCommands(message.body).length > 0) return false;
+  if (parseAgentGoalCommands(message.body).length > 0) return false;
+  if (extractCollaboratorDeclarationBlocks(message.body).length > 0 &&
+      stripCollaboratorDeclarationBlocks(message.body).trim().length === 0) return false;
+  if (parseBlockRevisionCommand(message.body)) return false;
+  if (parseProductHandoffInstanceMentions(message.body).length > 0 ||
+      parseProductRebornInstanceMentions(message.body).length > 0) return false;
+  const scopeBody = typeof mentionScopeBody === "string" ? mentionScopeBody : message.body;
+  const metadata = message.metadata;
+  const isScheduledAutomation = Boolean(
+    metadata && typeof metadata === "object" &&
+    (metadata as Record<string, unknown>).xmatrixProvenance === "scheduled_automation",
+  );
+  const hasBroadcast = hasBroadcastMention(scopeBody);
+  if (hasBroadcast && !isScheduledAutomation) return true;
+  const addressed = hasExactInstanceMention(scopeBody) && !hasBroadcast;
+  if (addressed) {
+    return addressesInstance(scopeBody, addressable(recipient));
+  }
+  if (isScheduledAutomation) {
+    return addressesInstance(scopeBody, addressable(recipient));
+  }
+  return true;
+}
+
+export function agentEditedMessageMaySteer(
+  message: ChannelMessage,
+  recipient: AgentDeliveryRecipient,
+  mentionScopeBody?: string | null,
+): boolean {
+  const scopeBody = typeof mentionScopeBody === "string" ? mentionScopeBody : message.body;
+  return message.from.kind !== "app" && !messageAddressesRecipient(scopeBody, recipient);
 }
 
 export function messageAddressesRecipient(body: string, recipient: AgentDeliveryRecipient): boolean {

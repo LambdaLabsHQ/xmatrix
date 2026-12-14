@@ -1,4 +1,10 @@
 import type { ChunkMutationOp } from "./channel-document-adapter";
+import { classifyDeterministicEditWake } from "./edit-wake-gate";
+import {
+  addedSummonTexts,
+  canonicalEditWakeMentionScope,
+  effectiveEditMentionScope,
+} from "./runtime-transport/channel-message-frame";
 import { reportPostgresConflict } from "./postgres-conflict-diagnostic";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { recordMessageSearchFailure } from "./postgres-request-failure";
@@ -13,6 +19,7 @@ import {
   PostgresSpaceControlRepository,
   normalizeDocumentRecoveryOpIds,
   readBatchChannelHistoryTails,
+  readChannelEditedMessagesSince,
   SpaceControlError,
   type AuthorityDatabase,
   type DingTalkEffectAuthority,
@@ -1075,6 +1082,69 @@ export async function postgresMessageHistory(
   };
 }
 
+export async function postgresMessageEditedSince(
+  env: Env,
+  input: {
+    channelId: string;
+    principal: AuthorityPrincipal;
+    editedAfter: string;
+    maxSequence: number;
+    limit?: number;
+    snapshotFromSequence?: number;
+    editedVersions?: Record<string, number>;
+    afterEditedAt?: string;
+    afterSequence?: number;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{
+  entries: Array<{
+    message: Record<string, unknown>;
+    notifyAgentsMaxVersion: number | null;
+    notifyMentionScope: string | null;
+    notifyingEdits: readonly {
+      version: number;
+      mentionScope: string | null;
+      occurredAt: string;
+      body: string | null;
+      bodyHash: string | null;
+    }[];
+  }>;
+  hasMore: boolean;
+  nextCursor?: { editedAt: string; sequence: number };
+}> {
+  const { value: result } = await runChannelReadWithCachedRoute(
+    env,
+    input,
+    "message-edited-since",
+    dependencies,
+    ({ authorityDatabase, requestId, channelId: scopedChannelId, actor, route }) =>
+      readChannelEditedMessagesSince(authorityDatabase, {
+        requestId,
+        spaceId: route.spaceId,
+        channelId: scopedChannelId,
+        principal: actor,
+        resolvedPlacement: route.placement,
+        editedAfter: input.editedAfter,
+        maxSequence: input.maxSequence,
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        ...(input.snapshotFromSequence !== undefined ? { snapshotFromSequence: input.snapshotFromSequence } : {}),
+        ...(input.editedVersions !== undefined ? { editedVersions: input.editedVersions } : {}),
+        ...(input.afterEditedAt !== undefined ? { afterEditedAt: input.afterEditedAt } : {}),
+        ...(input.afterSequence !== undefined ? { afterSequence: input.afterSequence } : {}),
+      }),
+  );
+  return {
+    entries: result.entries.map((entry) => ({
+      message: postgresProductMessage(entry.message),
+      notifyAgentsMaxVersion: entry.notifyAgentsMaxVersion,
+      notifyMentionScope: entry.notifyMentionScope,
+      notifyingEdits: entry.notifyingEdits,
+    })),
+    hasMore: result.hasMore,
+    ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+  };
+}
+
 const BATCH_TAILS_TOTAL_BYTE_BUDGET = 3 * 1024 * 1024;
 
 /**
@@ -1877,6 +1947,45 @@ export async function postgresMessageMutation(
           ? input.sourceExecutionId.trim().slice(0, 300)
           : undefined;
         const launchOnEdit = family === "edit-message" && actor.kind === "user" && input.notifyAgents === true;
+        const prevForWakeGate = bundle.body === body && typeof input.diffPreviousBody === "string"
+          ? input.diffPreviousBody
+          : bundle.body;
+        const editScope = family === "edit-message" && input.notifyAgents === true
+          ? effectiveEditMentionScope({ body, from: { kind: candidate.senderKind } }, prevForWakeGate)
+          : undefined;
+        const hasNewSummonOnly = Boolean(
+          launchOnEdit &&
+          editScope &&
+          !editScope.hasBroadcast &&
+          !editScope.hasExact &&
+          (addedSummonTexts(prevForWakeGate, body).length > 0 || input.invocationSelections !== undefined),
+        );
+        const shouldCheckEditWakeGate =
+          launchOnEdit &&
+          !hasNewSummonOnly &&
+          !editScope?.hasBroadcast &&
+          !editScope?.hasExact &&
+          prevForWakeGate.length > 0 &&
+          prevForWakeGate !== body;
+        const deterministicWake = shouldCheckEditWakeGate
+          ? classifyDeterministicEditWake(prevForWakeGate, body)
+          : undefined;
+        const editWakeSuppressed = deterministicWake?.wake === false;
+        // When Jev must arbitrate an ambiguous human edit, commit `notifyAgents: false`
+        // so joining Agents never wake before Jev finishes; channel-messages.ts promotes
+        // the mutation row to `true` before live broadcast only if Jev approves waking.
+        const editNotifyDeferredToJev = Boolean(
+          shouldCheckEditWakeGate && deterministicWake === null && env.JEV_AI_GATEWAY_API_KEY,
+        );
+        const persistNotifyAgents = family === "edit-message"
+          ? input.notifyAgents === true && !editWakeSuppressed && !hasNewSummonOnly && !editNotifyDeferredToJev
+          : undefined;
+        const persistWakeMentionScope =
+          family === "edit-message" &&
+          (persistNotifyAgents === true || editNotifyDeferredToJev) &&
+          editScope
+            ? canonicalEditWakeMentionScope(editScope)
+            : undefined;
         const selectionMatchesBody = body === incomingBody;
         const recoveryOpIds = family === "edit-message" && input.recoveryOpIds !== undefined
           ? normalizeDocumentRecoveryOpIds(input.recoveryOpIds)
@@ -1893,6 +2002,8 @@ export async function postgresMessageMutation(
             previousBody: bundle.body,
             nextBody: body,
             includeLiveRouting: family === "edit-message",
+            ...(persistNotifyAgents !== undefined ? { notifyAgents: persistNotifyAgents } : {}),
+            ...(persistWakeMentionScope !== undefined ? { wakeMentionScope: persistWakeMentionScope } : {}),
             ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
             ...(launchOnEdit ? { launch: true } : {}),
             ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
@@ -1937,6 +2048,7 @@ export async function postgresMessageMutation(
           ...(Array.isArray(editedMessage.attachments) ? { attachments: editedMessage.attachments } : {}),
           fanoutSpaceId: spaceId,
           previousBody: bundle.body,
+          ...(editNotifyDeferredToJev ? { editNotifyDeferredToJev: true } : {}),
           ...(liveRouting !== undefined ? { liveRouting } : {}),
           editedMessage,
         };
