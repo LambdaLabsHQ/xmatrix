@@ -663,12 +663,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     desktopWelcomeOpened.current = welcomeChannelId;
     requestChannelNavigation(welcomeChannelId);
   }, [welcomeChannelId, desktopBridge, spaceAgents.length, selectedChannel, requestChannelNavigation]);
-  // Only on the empty first screen: an open conversation is never covered.
-  const showSpaceAgentSetup = (spaceAgentSetup.kind !== "hidden" || keepHarnessSetup) && !selectedChannel && !welcomePending;
+  // The catalog resolves a deep link one commit before selection catches
+  // up. Showing onboarding in that gap unmounts the conversation timeline.
+  const resolvingConversation = view === "messages" && !selectedChannel && Boolean(
+    routeChannelId || (catalogPending && (routeInfo.channelKey || routeInfo.legacyChannelId || selectedChannelId)),
+  );
+  const emptyLanding = !selectedChannel && !resolvingConversation;
+  const showSpaceAgentSetup = (spaceAgentSetup.kind !== "hidden" || keepHarnessSetup) && emptyLanding && !welcomePending;
   /* A failed read is not onboarding: it reads on the tool pages' paper, since
      wood carries only liquid glass and this screen has none. */
   const showSpaceFirstTask =
-    !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && !selectedChannel;
+    !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && emptyLanding;
   const linkedConversationPages = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
@@ -1961,6 +1966,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     composerDraftAtom.flush();
   }, [selectedChannelId, composerDraftAtom]);
   const timelineLoading =
+    resolvingConversation ||
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
     Boolean(selectedChannelId && !selectedChannel && catalogPending) ||

@@ -43,9 +43,9 @@ export async function* textTaskMachines(
     connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS, statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000,
     lockTimeoutMs: 2_000 });
   const directory = createPostgresAuthorityFleet(env, { applicationName, ...POSTGRES_AUTHORITY_TIMEOUTS }).directoryDatabase;
-  const placement = await new PostgresSpacePlacementDirectory(directory).resolve(
+  const placement = await new PostgresSpacePlacementDirectory(directory).find(
     { requestId: `${purpose}-placement:${crypto.randomUUID()}`, operation: `${purpose}.placement` }, spaceId);
-  if (placement.state !== "active" || placement.spaceId !== spaceId) return;
+  if (!placement || placement.state !== "active" || placement.targetShardId !== null || placement.spaceId !== spaceId) return;
   const repository = new PostgresRegistrationLaunchRepository(database, directory, {
     spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch });
   const candidates = await repository.textTaskCandidates(TEXT_TASK_HARNESSES);
