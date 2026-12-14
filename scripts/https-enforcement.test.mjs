@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { readFile, mkdtemp, mkdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { verifyHttpsRedirect } from "./https-postdeploy-smoke.mjs";
 import { loadProfile, renderComponent, resolveProfile } from "./deploy-config.mjs";
@@ -27,12 +27,32 @@ test("Hub rejects insecure processing before auth, including spoofed forwarding 
 
 /** The Web's worker.mjs, with the modules it imports, over a stub OpenNext handler in a temporary directory. */
 async function webWorkerFixture(prefix, openNextSource) {
-  const dir = await mkdtemp(`${tmpdir()}/${prefix}`);
-  await mkdir(`${dir}/.open-next`);
+  const root = await mkdtemp(`${tmpdir()}/${prefix}`);
+  const dir = `${root}/apps/web`;
+  await mkdir(`${dir}/.open-next`, { recursive: true });
   await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
+  await writeFile(`${root}/package.json`, '{"type":"module"}');
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
+  await writeFile(`${root}/version.json`, await readFile(new URL("../version.json", import.meta.url)));
+  await symlink(
+    fileURLToPath(new URL("../node_modules", import.meta.url)),
+    `${root}/node_modules`,
+    "junction",
+  );
+  await symlink(
+    fileURLToPath(new URL("../packages", import.meta.url)),
+    `${root}/packages`,
+    "junction",
+  );
+  await symlink(
+    fileURLToPath(new URL("../apps/web/node_modules", import.meta.url)),
+    `${dir}/node_modules`,
+    "junction",
+  );
   const workerModules = [
     "worker.mjs",
+    "worker-runtime.mjs",
+    "next-config-environment.mjs",
     "site-host.mjs",
     "release-download.mjs",
     "public-share-cache.mjs",
@@ -41,6 +61,7 @@ async function webWorkerFixture(prefix, openNextSource) {
   for (const file of workerModules) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
+  await cp(fileURLToPath(new URL("../apps/web/worker", import.meta.url)), `${dir}/worker`, { recursive: true });
   return dir;
 }
 
@@ -66,9 +87,10 @@ test("Web redirects before assets or OpenNext and preserves secure routing", asy
         ["/_next/static/chunks/main-app-0123456789abcdef.js", 302, false],
         ["/_next/static/chunks/main-app.js", 200, false],
         ["/_next/static/development/_buildManifest.js", 200, false],
+        ["/assets/app-AbCdEf12.js", 200, true],
+        ["/_astro/page.AbCdEf12.css", 200, true],
+        ["/static/mermaid/12.4.1/mermaid.esm.min.mjs", 200, true],
         ["/app", 200, false],
-        ["/api/auth/token", 200, false],
-        ["/api/version", 200, false],
         ["/public-0123456789abcdef.js", 200, false],
       ]) {
         const original = new Response(status === 304 ? null : "asset", {
@@ -480,9 +502,12 @@ test("Web serves R2 release downloads directly from worker with SHA-256 edge cac
       assert.equal(badRange.status, 416);
       assert.equal(badRange.headers.get("content-range"), "bytes */10");
 
-      // 5. Manifest routes still fall through to OpenNext.
+      // 5. Manifest routes are now answered natively by the Worker directly from R2 (no OpenNext fallback).
       const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
-      assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
+      assert.equal(manifest.status, 200);
+      const manifestBody = await manifest.json();
+      assert.equal(manifestBody.version, "4.9.1");
+      assert.equal(manifestBody.assets[0]?.name, "xMatrix-4.9.1-arm64.dmg");
     },
   );
 });

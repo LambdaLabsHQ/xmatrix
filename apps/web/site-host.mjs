@@ -20,8 +20,8 @@ const LOCALE_PREFIX = /^\/(?:zh|zh-tw|ja|ko|es)(?=\/|$)/u;
 
 /** Path prefixes of the site's pages, its assets, published reader pages/flows, and the public API its pages read. */
 const SITE_PREFIXES = [
-  "/docs/", "/releases/", "/p/", "/f/", "/_next/", "/api/", "/brand/", "/fonts/", "/textures/",
-  "/agent-vendors/", "/app-connectors/", "/role-avatars/", "/skills/", "/prompts/",
+  "/docs/", "/releases/", "/p/", "/f/", "/_next/", "/assets/", "/_astro/", "/static/mermaid/", "/api/",
+  "/brand/", "/fonts/", "/textures/", "/agent-vendors/", "/app-connectors/", "/role-avatars/", "/skills/", "/prompts/",
 ];
 
 /** Top-level files and flat competitor alternative pages (`/raft-alternatives`, …). */
