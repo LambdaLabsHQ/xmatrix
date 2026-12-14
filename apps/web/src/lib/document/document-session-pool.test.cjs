@@ -134,24 +134,59 @@ test("token rotation updates sessions in place while Space or user change clears
   assert.equal(created[0].destroyed, false);
   assert.deepEqual(created[0].setTokenCalls, ["tok-2"]);
 
-  // Switching Space destroys parked sessions and clears active tracking
-  pool.acquire(docInput("p-active", "tok-2"));
+  // Switching Space destroys both parked and active sessions
+  const active1 = pool.acquire(docInput("p-active", "tok-2"));
   assert.equal(pool.activeSize, 1);
   pool.setScope("s-2", "u-1", "tok-2");
   assert.equal(pool.parkedSize, 0);
   assert.equal(pool.activeSize, 0);
   assert.equal(created[0].destroyed, true);
+  assert.equal(active1.session.destroyed, true);
 
-  // Clearing scope or destroying all also clears active tracking
-  pool.acquire(docInput("p-active-2", "tok-2", "s-2"));
+  // Clearing scope or destroying all also destroys active sessions
+  const active2 = pool.acquire(docInput("p-active-2", "tok-2", "s-2"));
   assert.equal(pool.activeSize, 1);
   pool.setScope(null, null, null);
   assert.equal(pool.activeSize, 0);
+  assert.equal(active2.session.destroyed, true);
 
-  pool.acquire(docInput("p-active-3", "tok-2", "s-2"));
+  const active3 = pool.acquire(docInput("p-active-3", "tok-2", "s-2"));
   assert.equal(pool.activeSize, 1);
   pool.destroyAll();
   assert.equal(pool.activeSize, 0);
+  assert.equal(active3.session.destroyed, true);
+});
+
+test("concurrent acquire for the same active document reuses the session via ref-counting without duplicate sockets", () => {
+  const { pool, created, docInput } = createTestPool();
+
+  const first = pool.acquire(docInput("p-shared"));
+  assert.equal(first.reused, false);
+  assert.equal(created.length, 1);
+  assert.equal(pool.activeSize, 1);
+
+  const second = pool.acquire(docInput("p-shared", "tok-2"));
+  assert.equal(second.reused, true);
+  assert.equal(second.session, first.session);
+  assert.equal(created.length, 1, "must not open a duplicate socket while already active");
+  assert.equal(first.session.token, "tok-2");
+
+  // Releasing one borrower keeps the shared session active (not parked or destroyed).
+  pool.release("s-1", "p-shared", first.session);
+  assert.equal(pool.activeSize, 1);
+  assert.equal(pool.parkedSize, 0);
+  assert.equal(first.session.parked, false);
+  assert.equal(first.session.destroyed, false);
+
+  // Releasing the final borrower parks it cleanly.
+  pool.release("s-1", "p-shared", second.session);
+  assert.equal(pool.activeSize, 0);
+  assert.equal(pool.parkedSize, 1);
+  assert.equal(first.session.parked, true);
+  assert.equal(first.session.destroyed, false);
+
+  pool.destroyAll();
+  assert.equal(first.session.destroyed, true);
 });
 
 test("access revocation, session-reset, and explicit evict remove and destroy parked session", () => {

@@ -102,7 +102,7 @@ export class DocumentSessionPool {
       this.scope = null;
       this.parsedDocs.clear();
       this.liveBlockDocs.clear();
-      this.store.clearActive();
+      this.store.destroyActive();
       this.store.clearParked();
       return;
     }
@@ -117,7 +117,7 @@ export class DocumentSessionPool {
     this.scope = { spaceId, userId, token };
     this.parsedDocs.clear();
     this.liveBlockDocs.clear();
-    this.store.clearActive();
+    this.store.destroyActive();
     this.store.clearParked();
   }
 
@@ -218,12 +218,13 @@ export class DocumentSessionPool {
         token: input.token,
         user: input.user,
       }),
+      meta: undefined,
     });
   }
 
   release(spaceId: string, pageId: string, session: PageLiveSession): void {
     const key = `${spaceId}:${pageId}`;
-    this.store.deactivate(key, session);
+    if (this.store.deactivate(key, session) > 0) return;
     if (this.scope?.spaceId !== spaceId || !session.canPark() || this.store.hasActive(key)) {
       session.destroy();
       return;
@@ -239,7 +240,8 @@ export class DocumentSessionPool {
   destroyAll(): void {
     this.scope = null;
     this.parsedDocs.clear();
-    this.store.clearActive();
+    this.liveBlockDocs.clear();
+    this.store.destroyActive();
     this.store.clearParked();
   }
 }
