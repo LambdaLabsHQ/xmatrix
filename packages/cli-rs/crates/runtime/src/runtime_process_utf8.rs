@@ -57,7 +57,7 @@ use agent_presentation::{
     resolve_switchable_model,
 };
 use cli::{
-    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, ProfileCommand, RequestCommand, SecretCommand,
+    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, NotionDuplicatePolicy, ProfileCommand, RequestCommand, SecretCommand,
     SetupCommand,
 };
 use config::CliSession;

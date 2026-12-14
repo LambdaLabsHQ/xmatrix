@@ -53,7 +53,32 @@ impl HubRoutes {
     pub const MIGRATIONS_SLACK: &str = "/api/migrations/slack";
     pub const SLACK_OAUTH_START: &str = "/api/migrations/slack/oauth/start";
     pub const SLACK_OAUTH_TOKEN: &str = "/api/migrations/slack/oauth/token";
+    pub const MIGRATIONS_NOTION_PREPARE: &str = "/api/migrations/notion/prepare";
+    pub const MIGRATIONS_NOTION_DISCOVER: &str = "/api/migrations/notion/discover";
+    pub const MIGRATIONS_NOTION_SYNC_PAGES: &str = "/api/migrations/notion/sync-pages";
+    pub const MIGRATIONS_NOTION_IMPORT_BATCH: &str = "/api/migrations/notion/import-batch";
+    pub const MIGRATIONS_NOTION_MEDIA: &str = "/api/migrations/notion/media";
     pub const CROSS_SPACE_READ_REQUESTS: &str = "/api/cross-space-read/requests";
+}
+
+/// Deterministic UUIDv5-shaped xMatrix page ID for `(space_id, source_key)`, matching
+/// `@xmatrix/protocol`'s `notionMigratedPageId` byte-for-byte.
+pub fn notion_migrated_page_id(space_id: &str, source_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(format!("xmatrix-notion-migration:{space_id}:{source_key}").as_bytes());
+    let mut digest = [0u8; 16];
+    digest.copy_from_slice(&hasher.finalize()[..16]);
+    digest[6] = (digest[6] & 0x0f) | 0x50;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3],
+        digest[4], digest[5],
+        digest[6], digest[7],
+        digest[8], digest[9],
+        digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
+    )
 }
 
 /// A machine owner's harness environment: its launch and confirmed access.

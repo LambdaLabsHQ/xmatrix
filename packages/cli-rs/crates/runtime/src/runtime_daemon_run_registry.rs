@@ -3039,6 +3039,36 @@ async fn cmd_migrate(
             );
             Ok(())
         }
+        MigrateCommand::Notion {
+            export_path,
+            notion_token,
+            from_space,
+            space,
+            space_name,
+            import_key,
+            parent_page,
+            root_title,
+            restricted,
+            on_duplicate,
+            dry_run,
+        } => {
+            cmd_migrate_notion(
+                hub_url,
+                token_override,
+                export_path,
+                notion_token,
+                from_space,
+                space,
+                space_name,
+                import_key,
+                parent_page,
+                root_title,
+                restricted,
+                on_duplicate,
+                dry_run,
+            )
+            .await
+        }
     }
 }
 

@@ -118,6 +118,7 @@ include!("runtime_daemon_spawn_lifecycle.rs");
 include!("runtime_daemon_standby_pool.rs");
 include!("runtime_daemon_spawn_state.rs");
 include!("runtime_daemon_run_registry.rs");
+include!("runtime_notion_migrate.rs");
 include!("runtime_daemon_agent_runtime.rs");
 include!("runtime_codex_app_session.rs");
 include!("runtime_codex_capacity_retry.rs");

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use xmatrix_cli_core::error::{CliError, Result};
 
+pub mod notion;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlackMigrationPayload {
