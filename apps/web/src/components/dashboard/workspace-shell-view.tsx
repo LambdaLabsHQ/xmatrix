@@ -1037,20 +1037,20 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // A `page:<id>#<section>` chip or edit card hands its target directly to a mounted PagesView,
   // or queues it once for the upcoming mount without leaving replayable state behind.
   const pageSectionBridgeRef = useRef<{
-    deliver: ((target: QueuedPageSectionTarget) => void) | null;
+    receiver: { pageId: string | null; deliver: (target: QueuedPageSectionTarget) => void } | null;
     pending: QueuedPageSectionTarget | null;
     seq: number;
-  }>({ deliver: null, pending: null, seq: 0 });
+  }>({ receiver: null, pending: null, seq: 0 });
   const peekPageSectionTarget = useCallback(() => pageSectionBridgeRef.current.pending, []);
-  const registerPageSectionTarget = useCallback((deliver: (target: QueuedPageSectionTarget) => void) => {
+  const registerPageSectionTarget = useCallback((pageId: string | null, deliver: (target: QueuedPageSectionTarget) => void) => {
     const bridge = pageSectionBridgeRef.current;
-    bridge.deliver = deliver;
+    bridge.receiver = { pageId, deliver };
     if (bridge.pending) {
       const queued = bridge.pending;
       bridge.pending = null;
-      deliver(queued);
+      if (queued.pageId === pageId) deliver(queued);
     }
-    return () => { if (bridge.deliver === deliver) bridge.deliver = null; };
+    return () => { if (bridge.receiver?.deliver === deliver) bridge.receiver = null; };
   }, []);
   const openPageAt = useStableCallback((pageId: string, blockId?: string | null, opening?: PageEditOpening) => {
     const bridge = pageSectionBridgeRef.current;
@@ -1067,14 +1067,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(opening ? { opening } : {}),
       seq: bridge.seq,
     };
-    if (bridge.deliver) {
-      bridge.pending = null;
-      openPage(pageId);
-      bridge.deliver(target);
-    } else {
-      bridge.pending = target;
-      openPage(pageId);
-    }
+    const receiver = bridge.receiver?.pageId === pageId ? bridge.receiver : null;
+    bridge.pending = receiver ? null : target;
+    openPage(pageId);
+    receiver?.deliver(target);
   });
   const openPageFromMemoryList = useStableCallback(
     (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => {

@@ -253,7 +253,7 @@ test("phone Flow list folds quiet older Flows behind Earlier flows and expands o
 });
 
 test("phone Flow renders placed Memory live window with zero overflow and writes back to Memory truth", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [{ ...E2E_SPACE, blockPlacementsEnabled: true }], channels: [E2E_CHANNEL] });
   const placedBlock = {
     blockId: "blk-mobile", containerId: E2E_CHANNEL.id, containerKind: "channel",
     homeContainerId: "p-plan", homeContainerKind: "page", isExternalPlacement: true,
