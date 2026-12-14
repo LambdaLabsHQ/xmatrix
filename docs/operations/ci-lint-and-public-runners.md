@@ -212,20 +212,23 @@ ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
-jobs (`next-cache-<lockfile>-*` plus Turbo scopes `turbo-Linux-product`,
-`turbo-Linux-web-check`, and `turbo-Linux-web-unit`), Hub fast-tier jobs
+jobs (`next-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
+`turbo-Linux-web-check`, and `turbo-Linux-web-unit`, plus
+`test-pass-cache-Linux-web-unit` for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
 and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
 pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
-exact file-level dependencies through workspace package entrypoints, `#imports`
+exact file-level dependencies through workspace package entrypoints, package-local
+`@/` source aliases, `#imports`
 (such as `@xmatrix/core-mbt`'s `#mbt`), destructured `await import(...)`, and
 verified pure re-export barrels (`packages/protocol/src/index.ts`,
 `packages/db/src/index.ts`), ignores compile-time TypeScript `import().Type`
 queries and workspace `package.json` `"version"` stamps, and scopes
 `pnpm-lock.yaml` hashing per workspace importer closure — failing closed on
-namespace/default/dynamic imports, non-barrel modules, global or unresolvable
+namespace/default/dynamic imports, opaque filesystem/eval reads (`skipOpaqueIo`),
+non-barrel modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
 trigger full-suite cache misses. Release-stamped `ci.yml` runs
 (`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped

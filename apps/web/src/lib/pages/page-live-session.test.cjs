@@ -58,6 +58,17 @@ Module._resolveFilename = resolveFilename;
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+function deliverServerSyncStep1(socket) {
+  const Y = require("yjs");
+  const { encodePageSync } = require("./page-sync-codec.ts");
+  const syncProtocol = require("y-protocols/sync");
+  const server = new Y.Doc();
+  for (const fn of socket.handlers.get("message") ?? []) {
+    fn({ data: encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, server)).buffer });
+  }
+  return server;
+}
+
 test("a renewed token is used for the next ticket and keeps the document", async () => {
   tickets.length = 0;
   sockets.length = 0;
@@ -118,6 +129,7 @@ test("a new page is only its document until the first write makes it, then goes 
   sockets[0].open();
   assert.equal(live.underway, false);
   assert.equal(live.doc.getText("t").toString(), "first words and more");
+  deliverServerSyncStep1(sockets[0]);
   live.destroy();
 });
 
@@ -155,9 +167,22 @@ test("a new page whose making fails is made by a later write; one not seeded is 
 });
 
 for (const phase of ["creating", "created", "opened"]) {
-  test(`a new page left while ${phase} hands over its complete document before closing`, async () => {
+  test(`a new page left while ${phase} hands over its complete document before closing`, async (t) => {
     sockets.length = 0;
     let resolveMake;
+    const clearedTimers = [];
+    const scheduledTimers = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) => {
+      const handle = origSetTimeout(fn, delay, ...args);
+      if (delay >= 1_000) scheduledTimers.push(handle);
+      return handle;
+    });
+    t.mock.method(globalThis, "clearTimeout", (handle) => {
+      clearedTimers.push(handle);
+      return origClearTimeout(handle);
+    });
     const live = new PageLiveSession({ spaceId: "s", pageId: null, token: "t", user: { name: "u", color: "#000" },
       make: () => new Promise((resolve) => { resolveMake = resolve; }) });
     const notices = [];
@@ -182,14 +207,9 @@ for (const phase of ["creating", "created", "opened"]) {
     if (phase !== "opened") socket.open();
     assert.equal(socket.closedWith, null);
     // The session's first sync message, from a document that has only what the page was made from.
-    const Y = require("yjs");
-    const { encodePageSync } = require("./page-sync-codec.ts");
-    const syncProtocol = require("y-protocols/sync");
-    const server = new Y.Doc();
-    for (const fn of socket.handlers.get("message") ?? []) {
-      fn({ data: encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, server)).buffer });
-    }
+    const server = deliverServerSyncStep1(socket);
     // Its answer carries everything written here, which the session takes in.
+    const syncProtocol = require("y-protocols/sync");
     const decoding = require("lib0/decoding");
     const encoding = require("lib0/encoding");
     for (const data of sent) {
@@ -198,6 +218,11 @@ for (const phase of ["creating", "created", "opened"]) {
     }
     assert.equal(server.getText("t").toString(), "first words typed after");
     assert.notEqual(socket.closedWith, null, "then it closes");
+    assert.ok(scheduledTimers.length >= 1, "leave flush schedules a bounded timer");
+    assert.ok(
+      scheduledTimers.every((handle) => clearedTimers.includes(handle)),
+      "completing handoff clears every scheduled timer without leaking",
+    );
     assert.equal(notices.includes("made"), phase !== "creating", "only a page made before leaving is opened");
   });
 
@@ -230,6 +255,8 @@ test("a new page starts directly as a materialized h1 document without triggerin
   assert.equal(makeCalls, 1);
   assert.equal(live.pageId, "p-h1");
   assert.equal(sockets.length, 1);
+  sockets[0].open();
+  deliverServerSyncStep1(sockets[0]);
   live.destroy();
 });
 
