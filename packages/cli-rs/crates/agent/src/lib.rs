@@ -808,12 +808,19 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
         "jcode" if cfg!(windows) => local
             .map(|local| vec![local.join("jcode").join("bin")])
             .unwrap_or_default(),
-        // install.ps1 MSI installs to %ProgramFiles%\Kiro-Cli\kiro-cli.exe.
-        "kiro" if cfg!(windows) => xmatrix_cli_core::run_env::var("ProgramFiles")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|pf| vec![PathBuf::from(pf).join("Kiro-Cli")])
-            .unwrap_or_else(|| vec![PathBuf::from(r"C:\Program Files\Kiro-Cli")]),
+        // install.ps1 MSI installs to %ProgramFiles%\Kiro-Cli (and \bin).
+        "kiro" if cfg!(windows) => {
+            let root = xmatrix_cli_core::run_env::var("ProgramFiles")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|pf| PathBuf::from(pf).join("Kiro-Cli"))
+                .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\Kiro-Cli"));
+            vec![root.join("bin"), root]
+        }
+        // install.ps1: %LOCALAPPDATA%\hermes\bin.
+        "hermes" if cfg!(windows) => local
+            .map(|local| vec![local.join("hermes").join("bin")])
+            .unwrap_or_default(),
         // install.ps1: %LOCALAPPDATA%\Programs\TraeCLI\bin\traecli.exe.
         "trae" if cfg!(windows) => local
             .map(|local| vec![local.join("Programs").join("TraeCLI").join("bin")])

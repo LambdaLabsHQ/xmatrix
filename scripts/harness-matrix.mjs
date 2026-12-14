@@ -158,10 +158,12 @@ export function buildCleanSandboxEnv(sandboxDir, platform, baseEnv = process.env
 
   env.HOME = dirs.home;
   env.XMATRIX_CONFIG_DIR = dirs.xmatrixConfig;
-  env.XDG_CONFIG_HOME = dirs.xdgConfig;
-  env.XDG_DATA_HOME = dirs.xdgData;
-  env.XDG_CACHE_HOME = dirs.xdgCache;
-  env.XDG_STATE_HOME = dirs.xdgState;
+  if (!isWin) {
+    env.XDG_CONFIG_HOME = dirs.xdgConfig;
+    env.XDG_DATA_HOME = dirs.xdgData;
+    env.XDG_CACHE_HOME = dirs.xdgCache;
+    env.XDG_STATE_HOME = dirs.xdgState;
+  }
   env.NPM_CONFIG_PREFIX = dirs.npmPrefix;
   env.NPM_CONFIG_CACHE = path.join(dirs.xdgCache, "npm");
   env.BUN_INSTALL = dirs.bunInstall;
