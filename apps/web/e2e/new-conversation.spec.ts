@@ -3,6 +3,56 @@ import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CON
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
+async function setupSeamlessNewConversation(
+  page: import("@playwright/test").Page,
+  opts: {
+    readonly messageId: string;
+    readonly firstBody: string;
+    readonly editedBody: string;
+    readonly delayMs: number;
+  },
+) {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.firstBody });
+  const firstMessage = {
+    messageId: opts.messageId,
+    channelId: "echoed",
+    sequence: 1,
+    entityVersion: 1,
+    from: E2E_USER_SENDER,
+    body: opts.firstBody,
+    sentAt: "2026-07-01T00:00:00.000Z",
+  };
+  await fixtureJson(
+    page,
+    "conversation-first-message",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: firstMessage },
+    { method: "POST", delayMs: opts.delayMs, echoChannelId: true },
+  );
+  await fixtureJson(
+    page,
+    "conversation-created-history",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/history`, "u"),
+    { messages: [firstMessage], hasMore: false },
+    { echoChannelId: true },
+  );
+  await fixtureJson(
+    page,
+    "conversation-first-message-edit",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/${opts.messageId}$`, "u"),
+    {
+      message: {
+        ...firstMessage,
+        entityVersion: 2,
+        body: opts.editedBody,
+        editedAt: "2026-07-01T00:00:05.000Z",
+      },
+    },
+    { method: "PATCH", echoChannelId: true },
+  );
+}
+
 // A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
 test.describe("on a desktop", () => {
 test.use(E2E_DESKTOP_CONTEXT);
@@ -81,56 +131,6 @@ test("a new flow allows an optional custom title, desktop media attach, and rend
   const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
   expect(createdPayload).toMatchObject({ name: "Launch checklist" });
 });
-
-async function setupSeamlessNewConversation(
-  page: import("@playwright/test").Page,
-  opts: {
-    readonly messageId: string;
-    readonly firstBody: string;
-    readonly editedBody: string;
-    readonly delayMs: number;
-  },
-) {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.firstBody });
-  const firstMessage = {
-    messageId: opts.messageId,
-    channelId: "echoed",
-    sequence: 1,
-    entityVersion: 1,
-    from: E2E_USER_SENDER,
-    body: opts.firstBody,
-    sentAt: "2026-07-01T00:00:00.000Z",
-  };
-  await fixtureJson(
-    page,
-    "conversation-first-message",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
-    { message: firstMessage },
-    { method: "POST", delayMs: opts.delayMs, echoChannelId: true },
-  );
-  await fixtureJson(
-    page,
-    "conversation-created-history",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/history`, "u"),
-    { messages: [firstMessage], hasMore: false },
-    { echoChannelId: true },
-  );
-  await fixtureJson(
-    page,
-    "conversation-first-message-edit",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/${opts.messageId}$`, "u"),
-    {
-      message: {
-        ...firstMessage,
-        entityVersion: 2,
-        body: opts.editedBody,
-        editedAt: "2026-07-01T00:00:05.000Z",
-      },
-    },
-    { method: "PATCH", echoChannelId: true },
-  );
-}
 
 test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
   await setupSeamlessNewConversation(page, {
@@ -532,8 +532,11 @@ test("clicking blank paper or header chrome on an empty new flow never drops bac
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
   test("the + on the Channels list pushes an empty conversation, and sending opens it", async ({ page }) => {
-    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-    await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "check the release" });
+    // The screenshot can outlast the pause-to-save interval. A real receipt
+    // must support both a pause and the explicit send that follows it.
+    await setupSeamlessNewConversation(page, {
+      messageId: "m-phone", firstBody: "check the release", editedBody: "check the release", delayMs: 0,
+    });
 
     const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();

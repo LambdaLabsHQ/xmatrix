@@ -29,6 +29,8 @@
         // Script tests are entries in their own right; nothing else should
         // depend on a package script happening to run `node --test`.
         "scripts/**/*.test.mjs",
+        // Web CI launches the isolated deployment check as a separate process.
+        "scripts/check-web-handoff.mjs",
         // The node test suite spawns these by path (`--import`, `--test-reporter`,
         // child processes), never through an import knip can follow.
         "scripts/test-telemetry/{node-resource-probe,ordered-node-test-runner,node-test-reporter}.mjs",

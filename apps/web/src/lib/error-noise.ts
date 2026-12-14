@@ -167,8 +167,7 @@ export function rejectionEventFacts(reason: unknown): Record<string, string | nu
 }
 
 /**
- * Bounded facts for a React / Next.js error boundary crash (`error.tsx` /
- * `global-error.tsx`). Carries only boundary kind, digest presence/id, error
+ * Bounded facts for a React error boundary crash. Carries only boundary kind, digest presence/id, error
  * class, stack shape and redacted script location — never the error message.
  */
 export function screenFailureEventFacts(

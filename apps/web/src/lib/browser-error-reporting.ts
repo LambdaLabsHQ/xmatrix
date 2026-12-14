@@ -118,7 +118,7 @@ function isScreenErrorBoundaryEvent(event: SentryBrowser.Event): boolean {
 
 /**
  * Keeps Sentry's default `Dedupe` integration active for noisy global error
- * loops while never dropping explicit React / Next.js error-boundary reports:
+ * loops while never dropping explicit React error-boundary reports:
  * clicking "Try again" and hitting the same crash again in the same tab must
  * still reach Sentry so the displayed `Reference:` matches a real event.
  */
@@ -162,7 +162,7 @@ export interface BrowserErrorReportingDeps {
 }
 
 /**
- * Single owner for browser Sentry lifecycle and React / Next.js error boundary
+ * Single owner for browser Sentry lifecycle and React error boundary
  * reporting. Keeps marketing and legal routes free of Sentry, enforces the
  * diagnostics consent gate and protocol allowlist on every report, and falls
  * back to same-origin `/api/client-defects` when browser Sentry is unavailable
@@ -551,7 +551,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   };
 
   /**
-   * Reports a React / Next.js error boundary crash (`error.tsx`, `global-error.tsx`)
+   * Reports a React error boundary crash
    * once per Error instance and resolves to its Sentry reference id when reported.
    *
    * React error boundaries swallow render errors before `window.onerror` fires, so

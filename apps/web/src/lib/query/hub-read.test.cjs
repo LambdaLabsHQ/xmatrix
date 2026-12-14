@@ -230,7 +230,7 @@ function jwtToken(claims) {
   return `hdr.${Buffer.from(JSON.stringify(claims), "utf8").toString("base64url")}.sig`;
 }
 
-test("stale JWT closures upgrade in 0 ms and concurrent expired requests share one renewal without hitting OpenNext", async (t) => {
+test("stale JWT closures upgrade in 0 ms and concurrent expired requests share one renewal without using the fallback proxy", async (t) => {
   await admitStandardApp(t);
   const { registerLiveSessionTokenBridge } = require("../auth-events.ts");
   const { xmatrixApiRequest } = require("./api-client.ts");
@@ -304,9 +304,9 @@ test("stale JWT closures upgrade in 0 ms and concurrent expired requests share o
   assert.deepEqual(waking, Array(4).fill({ ok: "edge-fresh1" }));
   assert.equal(renewCalls.length, 1);
   assert.equal(renewCalls[0].forceRefresh, false);
-  assert.equal(requests.every((r) => r.url.startsWith("/_hub/")), true, "zero OpenNext fallbacks after shared renewal");
+  assert.equal(requests.every((r) => r.url.startsWith("/_hub/")), true, "zero fallback proxy requests after shared renewal");
 
-  // 4. Active 401 on an unexpired token triggers forced renewal once, retries /_hub once, and succeeds without OpenNext.
+  // 4. Active 401 on an unexpired token triggers forced renewal once, retries /_hub once, and succeeds without the fallback proxy.
   const unexpiredRevoked = jwtToken({ sub: "u1", exp: nowSec + 1800 });
   liveToken = unexpiredRevoked;
   requests.length = 0;
