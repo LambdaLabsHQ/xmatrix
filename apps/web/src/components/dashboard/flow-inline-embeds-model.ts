@@ -4,11 +4,13 @@ import {
   githubWorkflowRunFactOf,
   markdownToPageJson,
   messageReferenceSpans,
+  normalizeCursorAnchorExcerpt,
   parseConnectorInvocation,
   parseLegacyGitHubWorkflowRunBody,
   trimEnd,
   type GitHubWorkflowRunFact,
   type PageDocumentJsonNode,
+  type PageEditCursorAnchor,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
@@ -210,13 +212,29 @@ const EMPTY_LAYOUT: MessageInlineEmbedLayout = {
 
 interface ExtractedParagraphRefs {
   readonly offset: number;
+  readonly sourceEnd?: number;
   readonly paraIndex: number;
   readonly paraEndPos?: number;
+  readonly plainText: string;
+  readonly textStart: number;
+  readonly textEnd: number;
   readonly memoryKeys: ReadonlySet<string>;
   readonly pageIds: ReadonlySet<string>;
   readonly githubKeys: ReadonlySet<string>;
   readonly connectorProviders: ReadonlySet<string>;
   readonly urls: ReadonlySet<string>;
+}
+
+function collectPageReferenceIds(
+  text: string,
+  sets: { readonly memoryKeys: Set<string>; readonly pageIds: Set<string> },
+): void {
+  for (const span of messageReferenceSpans(text)) {
+    if (span.kind !== "page") continue;
+    sets.pageIds.add(span.pageId.toLowerCase());
+    const blockId = span.blockId?.trim();
+    if (blockId) sets.memoryKeys.add(memoryEmbedTargetKey(span.pageId, blockId));
+  }
 }
 
 function inspectInlineTextRefs(
@@ -229,12 +247,7 @@ function inspectInlineTextRefs(
   },
 ): void {
   if (!text) return;
-  for (const span of messageReferenceSpans(text)) {
-    if (span.kind !== "page") continue;
-    sets.pageIds.add(span.pageId.toLowerCase());
-    const blockId = span.blockId?.trim();
-    if (blockId) sets.memoryKeys.add(memoryEmbedTargetKey(span.pageId, blockId));
-  }
+  collectPageReferenceIds(text, sets);
   for (const match of text.matchAll(GITHUB_PR_URL_RE)) {
     sets.githubKeys.add(`pr:${match[1]!.toLowerCase()}#${match[2]!}`);
   }
@@ -250,6 +263,8 @@ function inspectInlineTextRefs(
 function inspectLinkHrefRefs(
   href: string,
   sets: {
+    readonly memoryKeys: Set<string>;
+    readonly pageIds: Set<string>;
     readonly githubKeys: Set<string>;
     readonly connectorProviders: Set<string>;
     readonly urls: Set<string>;
@@ -261,6 +276,7 @@ function inspectLinkHrefRefs(
     sets.connectorProviders.add(connectorProvider);
     return;
   }
+  collectPageReferenceIds(href, sets);
   const prKey = parseGitHubPullRequestUrlKey(href);
   if (prKey) sets.githubKeys.add(prKey);
   const runKey = parseGitHubWorkflowRunUrlKey(href);
@@ -283,41 +299,68 @@ function buildSlotKey(slot: {
   return parts.join("|");
 }
 
-function collectParagraphInlineRefs(node: PageDocumentJsonNode, paraIndex: number): ExtractedParagraphRefs | null {
+function collectParagraphInlineRefs(
+  node: PageDocumentJsonNode,
+  paraIndex: number,
+  textCursor: { value: number },
+): ExtractedParagraphRefs | null {
   const offset = node.sourceSpan?.start;
   if (typeof offset !== "number") return null;
+  const sourceEnd = typeof node.sourceSpan?.end === "number" ? node.sourceSpan.end : undefined;
   const memoryKeys = new Set<string>();
   const pageIds = new Set<string>();
   const githubKeys = new Set<string>();
   const connectorProviders = new Set<string>();
   const urls = new Set<string>();
+  const plainParts: string[] = [];
 
   for (const child of node.content ?? []) {
     const marks = child.marks ?? [];
     for (const mark of marks) {
       if (mark.type !== "link") continue;
       const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-      inspectLinkHrefRefs(href, { githubKeys, connectorProviders, urls });
+      inspectLinkHrefRefs(href, { memoryKeys, pageIds, githubKeys, connectorProviders, urls });
     }
     if (child.type === "text" && child.text) {
+      plainParts.push(child.text);
       const hasCode = marks.some((mark) => mark.type === "code");
       if (hasCode) {
         const provider = parseConnectorEmbedCode(child.text);
         if (provider) connectorProviders.add(provider);
       }
       inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
+    } else if (child.type === "hard_break") {
+      plainParts.push(" ");
     }
   }
 
-  return { offset, paraIndex, memoryKeys, pageIds, githubKeys, connectorProviders, urls };
+  const plainText = plainParts.join("").replace(/\s+/gu, " ").trim();
+  const textStart = textCursor.value;
+  const textEnd = textStart + plainText.length;
+  textCursor.value = textEnd + 2;
+
+  return {
+    offset,
+    ...(sourceEnd !== undefined ? { sourceEnd } : {}),
+    paraIndex,
+    plainText,
+    textStart,
+    textEnd,
+    memoryKeys,
+    pageIds,
+    githubKeys,
+    connectorProviders,
+    urls,
+  };
 }
 
 function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagraphRefs[] {
   const out: ExtractedParagraphRefs[] = [];
   let paraIndex = 0;
+  const textCursor = { value: 0 };
   const visit = (node: PageDocumentJsonNode) => {
     if (node.type === "paragraph") {
-      const extracted = collectParagraphInlineRefs(node, paraIndex++);
+      const extracted = collectParagraphInlineRefs(node, paraIndex++, textCursor);
       if (extracted) out.push(extracted);
       return;
     }
@@ -332,6 +375,7 @@ function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagrap
 function collectProseMirrorParagraphs(doc: PmNode): ExtractedParagraphRefs[] {
   const out: ExtractedParagraphRefs[] = [];
   let paraIndex = 0;
+  let textCursor = 0;
   doc.descendants((node, pos) => {
     if (node.type.name !== "paragraph") return true;
     const memoryKeys = new Set<string>();
@@ -339,25 +383,36 @@ function collectProseMirrorParagraphs(doc: PmNode): ExtractedParagraphRefs[] {
     const githubKeys = new Set<string>();
     const connectorProviders = new Set<string>();
     const urls = new Set<string>();
+    const plainParts: string[] = [];
     node.forEach((child) => {
       for (const mark of child.marks) {
         if (mark.type.name !== "link") continue;
         const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-        inspectLinkHrefRefs(href, { githubKeys, connectorProviders, urls });
+        inspectLinkHrefRefs(href, { memoryKeys, pageIds, githubKeys, connectorProviders, urls });
       }
       if (child.isText && child.text) {
+        plainParts.push(child.text);
         const hasCode = child.marks.some((mark) => mark.type.name === "code");
         if (hasCode) {
           const provider = parseConnectorEmbedCode(child.text);
           if (provider) connectorProviders.add(provider);
         }
         inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
+      } else if (child.type.name === "hard_break") {
+        plainParts.push(" ");
       }
     });
+    const plainText = plainParts.join("").replace(/\s+/gu, " ").trim();
+    const textStart = textCursor;
+    const textEnd = textStart + plainText.length;
+    textCursor = textEnd + 2;
     out.push({
       offset: pos,
       paraIndex: paraIndex++,
       paraEndPos: pos + node.nodeSize,
+      plainText,
+      textStart,
+      textEnd,
       memoryKeys,
       pageIds,
       githubKeys,
@@ -367,6 +422,76 @@ function collectProseMirrorParagraphs(doc: PmNode): ExtractedParagraphRefs[] {
     return false;
   });
   return out;
+}
+
+function resolveCursorAnchorParagraphIndex(
+  paragraphs: readonly ExtractedParagraphRefs[],
+  anchor: PageEditCursorAnchor,
+): number | null {
+  if (paragraphs.length === 0) return null;
+  const excerpt = normalizeCursorAnchorExcerpt(anchor.paragraphExcerpt);
+  const charOffset = typeof anchor.charOffset === "number" && Number.isFinite(anchor.charOffset)
+    ? Math.max(0, anchor.charOffset)
+    : undefined;
+  const measurePos = (para: ExtractedParagraphRefs) =>
+    para.sourceEnd !== undefined ? para.offset : para.textStart;
+
+  if (excerpt) {
+    const matches: number[] = [];
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      const text = paragraphs[i]!.plainText;
+      if (!text) continue;
+      if (text.includes(excerpt) || (text.length >= 16 && excerpt.includes(text))) {
+        matches.push(i);
+      }
+    }
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length > 1) {
+      if (charOffset === undefined) return matches[0]!;
+      let best = matches[0]!;
+      let bestDist = Math.abs(measurePos(paragraphs[best]!) - charOffset);
+      for (let i = 1; i < matches.length; i += 1) {
+        const idx = matches[i]!;
+        const dist = Math.abs(measurePos(paragraphs[idx]!) - charOffset);
+        if (dist < bestDist) {
+          best = idx;
+          bestDist = dist;
+        }
+      }
+      return best;
+    }
+  }
+
+  if (charOffset === undefined) return null;
+
+  const hasMarkdownSpans = paragraphs[0]!.sourceEnd !== undefined;
+  if (hasMarkdownSpans) {
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      const para = paragraphs[i]!;
+      if (charOffset >= para.offset && charOffset <= (para.sourceEnd ?? para.offset)) {
+        return i;
+      }
+    }
+    let preceding = 0;
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      if (paragraphs[i]!.offset <= charOffset) preceding = i;
+      else break;
+    }
+    return preceding;
+  }
+
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    const para = paragraphs[i]!;
+    if (charOffset >= para.textStart && charOffset <= para.textEnd) {
+      return i;
+    }
+  }
+  let preceding = 0;
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    if (paragraphs[i]!.textStart <= charOffset) preceding = i;
+    else break;
+  }
+  return preceding;
 }
 
 function planParagraphEmbedsFromRefs(
@@ -422,11 +547,26 @@ function planParagraphEmbedsFromRefs(
     };
   });
 
-  for (const para of paragraphs) {
-    const slotMemory: InlineMemoryEmbedTarget[] = [];
-    const slotEdits: PageMessageEdit[] = [];
-    const slotGitHub: GitHubSlipEntry[] = [];
-    const slotConnectors: TimelineItem[] = [];
+  const slotBuckets = new Map<
+    number,
+    {
+      memoryEmbeds: InlineMemoryEmbedTarget[];
+      pageEdits: PageMessageEdit[];
+      githubSlips: GitHubSlipEntry[];
+      connectorGroups: TimelineItem[];
+    }
+  >();
+  const ensureBucket = (idx: number) => {
+    let bucket = slotBuckets.get(idx);
+    if (!bucket) {
+      bucket = { memoryEmbeds: [], pageEdits: [], githubSlips: [], connectorGroups: [] };
+      slotBuckets.set(idx, bucket);
+    }
+    return bucket;
+  };
+
+  for (let paraIdx = 0; paraIdx < paragraphs.length; paraIdx += 1) {
+    const para = paragraphs[paraIdx]!;
 
     if (para.memoryKeys.size > 0) {
       for (let i = 0; i < memoryEmbeds.length; i += 1) {
@@ -434,7 +574,7 @@ function planParagraphEmbedsFromRefs(
         const target = memoryEmbeds[i]!;
         if (para.memoryKeys.has(memoryEmbedTargetKey(target.pageId, target.blockId))) {
           placedMemory.add(i);
-          slotMemory.push(target);
+          ensureBucket(paraIdx).memoryEmbeds.push(target);
         }
       }
     }
@@ -445,7 +585,7 @@ function planParagraphEmbedsFromRefs(
         const edit = pageEdits[i]!;
         if (para.pageIds.has(edit.pageId.toLowerCase())) {
           placedEdits.add(i);
-          slotEdits.push(edit);
+          ensureBucket(paraIdx).pageEdits.push(edit);
         }
       }
     }
@@ -456,7 +596,7 @@ function planParagraphEmbedsFromRefs(
         const entryKeys = githubKeysByIndex[i]!;
         if (entryKeys.some((key) => para.githubKeys.has(key))) {
           placedGitHub.add(i);
-          slotGitHub.push(ownedGitHubSlips[i]!);
+          ensureBucket(paraIdx).githubSlips.push(ownedGitHubSlips[i]!);
         }
       }
     }
@@ -469,30 +609,42 @@ function planParagraphEmbedsFromRefs(
         const matchesUrl = !matchesProvider && meta.urls.some((url) => para.urls.has(url));
         if (matchesProvider || matchesUrl) {
           placedConnectors.add(i);
-          slotConnectors.push(ownedConnectorGroups[i]!);
+          ensureBucket(paraIdx).connectorGroups.push(ownedConnectorGroups[i]!);
         }
       }
     }
+  }
 
-    if (slotMemory.length > 0 || slotEdits.length > 0 || slotGitHub.length > 0 || slotConnectors.length > 0) {
-      const slot: ParagraphInlineEmbedSlot = {
-        slotKey: buildSlotKey({
-          pageEdits: slotEdits,
-          memoryEmbeds: slotMemory,
-          githubSlips: slotGitHub,
-          connectorGroups: slotConnectors,
-        }),
-        memoryEmbeds: slotMemory,
-        pageEdits: slotEdits,
-        githubSlips: slotGitHub,
-        connectorGroups: slotConnectors,
-      };
-      byParagraphOffset.set(para.offset, slot);
-      byParagraphIndex.set(para.paraIndex, slot);
-      orderedSlots.push(slot);
-      if (typeof para.paraEndPos === "number") {
-        placements.push({ paraEndPos: para.paraEndPos, slot });
-      }
+  // Pass 2: Place unreferenced PageEdits beneath the paragraph where the Agent's
+  // cursor rested at commit time (strictly scoped to anchors targeting this message).
+  for (let i = 0; i < pageEdits.length; i += 1) {
+    if (placedEdits.has(i)) continue;
+    const edit = pageEdits[i]!;
+    const anchor = edit.cursorAnchor;
+    if (!anchor) continue;
+    if (edit.messageId && anchor.blockId !== edit.messageId) continue;
+    const targetParaIdx = resolveCursorAnchorParagraphIndex(paragraphs, anchor);
+    if (targetParaIdx === null) continue;
+    placedEdits.add(i);
+    ensureBucket(targetParaIdx).pageEdits.push(edit);
+  }
+
+  for (let paraIdx = 0; paraIdx < paragraphs.length; paraIdx += 1) {
+    const bucket = slotBuckets.get(paraIdx);
+    if (!bucket) continue;
+    const para = paragraphs[paraIdx]!;
+    const slot: ParagraphInlineEmbedSlot = {
+      slotKey: buildSlotKey(bucket),
+      memoryEmbeds: bucket.memoryEmbeds,
+      pageEdits: bucket.pageEdits,
+      githubSlips: bucket.githubSlips,
+      connectorGroups: bucket.connectorGroups,
+    };
+    byParagraphOffset.set(para.offset, slot);
+    byParagraphIndex.set(para.paraIndex, slot);
+    orderedSlots.push(slot);
+    if (typeof para.paraEndPos === "number") {
+      placements.push({ paraEndPos: para.paraEndPos, slot });
     }
   }
 

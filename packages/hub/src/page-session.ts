@@ -6,7 +6,7 @@ import {
   isDuplicatedFullPageCorruption, measurePageWriteBudget, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
-  parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
+  parsePageCoWriteReply, type PageCoWriteRequest, type PageEditCursorAnchor, type PageEditResult,
   utf8ByteLength,
 } from "@xmatrix/protocol";
 import {
@@ -106,6 +106,8 @@ export interface PageCommitInput {
   notifyAgents?: boolean;
   /** True when the commit originated from a live Yjs WebSocket turn (not an HTTP submitEdit). */
   fromLiveSocket?: boolean;
+  /** Commit-time Channel cursor anchor for an Agent's page edit, when captured. */
+  cursorAnchor?: PageEditCursorAnchor | null;
 }
 
 export class PageSessionConflict extends Error {
@@ -1545,6 +1547,7 @@ export class PageSession {
    */
   submitEdit(principal: PageSessionPrincipal, input: {
     baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
+    cursorAnchor?: PageEditCursorAnchor | null;
   }): Promise<PageEditResult> {
     return this.serial(async () => {
       if (!this.base) throw new Error("page session is not loaded");
@@ -1647,6 +1650,7 @@ export class PageSession {
         conversationIds: input.conversationIds, coAuthors: [],
         blockIds: pageChangedBlocks(current, target).filter((id) => id),
         fromLiveSocket: false,
+        ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
         ...(input.notifyAgents !== undefined ? { notifyAgents: input.notifyAgents } : {}),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}) });
       // The repository decides what the edit became. A suggestion (the page turned suggest-only

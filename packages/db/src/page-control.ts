@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, listPageNornRunNames, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, isPlainRecord, listPageNornRunNames, normalizeCursorAnchorExcerpt, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -37,7 +37,7 @@ import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, wa
 import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
-  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLatestResult, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageRecentChangesFeed, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageRecentChangesFeed, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing, ShareResolveResult,
   SpaceDreamMetrics, SpaceDreamProposalResolution, SpaceDreamRecord, SpaceDreamReport,
 } from "@xmatrix/protocol";
@@ -148,6 +148,33 @@ export interface PageBriefingStanding { path: string[]; summary: string }
 
 /** The stretch of a page's revisions that falls in a stretch of time: what a briefing is kept by, without the text. */
 export type PageBriefingSpan = Pick<PageBriefingChange, "pageId" | "fromRevision" | "revision" | "at"> & { title: string };
+
+/** Strictly sanitizes a commit-time Agent Channel cursor anchor before persistence or read projection. */
+function sanitizePageEditCursorAnchor(raw: unknown): PageEditCursorAnchor | null {
+  if (!isPlainRecord(raw)) return null;
+  const blockId = typeof raw.blockId === "string" ? raw.blockId.trim() : "";
+  if (!blockId || blockId.length > 300) return null;
+  let charOffset: number | undefined;
+  if (raw.charOffset !== undefined && raw.charOffset !== null) {
+    if (
+      typeof raw.charOffset !== "number"
+      || !Number.isSafeInteger(raw.charOffset)
+      || raw.charOffset < 0
+      || raw.charOffset > 10_000_000
+    ) {
+      return null;
+    }
+    charOffset = raw.charOffset;
+  }
+  const paragraphExcerpt = normalizeCursorAnchorExcerpt(
+    typeof raw.paragraphExcerpt === "string" ? raw.paragraphExcerpt : undefined,
+  );
+  return {
+    blockId,
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(paragraphExcerpt ? { paragraphExcerpt } : {}),
+  };
+}
 
 /** A person who reads a Space's Overview, as far as their briefings are written in the background. */
 export interface PageBriefingReader { spaceId: string; userId: string; timeZone: string }
@@ -668,6 +695,8 @@ export interface PageRepositoryOptions {
   mirrorPageRevisions?: boolean;
   /** Invoked when a legacy/block page fails canonical round-trip verification and falls back to legacy storage. */
   onBlockUpgradeFallback?: (event: { spaceId: string; pageId: string; headRevision: number; reason: string }) => void;
+  /** Optional decoder for `data.messages` payload bundles so commit-time cursor anchors can extract paragraph excerpts. */
+  decodeMessageBody?: (row: { payloadBundleBase64: string | null; legacyBody: string | null }) => string | null;
 }
 
 export class PostgresPageRepository {
@@ -874,8 +903,9 @@ export class PostgresPageRepository {
         .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
       if (tree.size === 0) return { spaceId, edits: [] };
       const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
-        based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null }>({
-        name: "page_message_edits_v3",
+        based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
+        cursor_anchor_json: unknown }>({
+        name: "page_message_edits_v4",
         text: `WITH sent AS (
             SELECT message_id, author_id, sent_at, edited_at FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
@@ -900,11 +930,39 @@ export class PostgresPageRepository {
             FROM sent
           )
           SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
-            pr.kind AS result_kind, pr.text AS result_text
+            pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
           FROM spans JOIN data.page_revisions r ON r.space_id=$1 AND r.page_id = ANY($4::text[])
             AND $2 = ANY(r.conversation_ids) AND r.kind IN ('edit', 'accepted', 'restore')
             AND r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
-            AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
+            AND (
+              (
+                r.cursor_anchor_json IS NOT NULL
+                AND r.cursor_anchor_json->>'blockId' = spans.message_id
+                AND EXISTS (
+                  SELECT 1 FROM data.messages anchored
+                  WHERE anchored.space_id=$1 AND anchored.channel_id=$2
+                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                    AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
+                    AND anchored.message_kind='xmatrix.message.text'
+                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+                )
+              )
+              OR (
+                (
+                  r.cursor_anchor_json IS NULL
+                  OR r.cursor_anchor_json->>'blockId' IS NULL
+                  OR NOT EXISTS (
+                    SELECT 1 FROM data.messages anchored
+                    WHERE anchored.space_id=$1 AND anchored.channel_id=$2
+                      AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                      AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
+                      AND anchored.message_kind='xmatrix.message.text'
+                      AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+                  )
+                )
+                AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
+              )
+            )
             LEFT JOIN data.page_results pr
               ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
           ORDER BY spans.message_id, r.page_id, r.revision
@@ -925,6 +983,10 @@ export class PostgresPageRepository {
           basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
         if (row.result_kind && row.result_text) {
           edit.result = { kind: row.result_kind, text: row.result_text };
+        }
+        const anchor = sanitizePageEditCursorAnchor(row.cursor_anchor_json);
+        if (anchor && anchor.blockId === row.message_id) {
+          edit.cursorAnchor = anchor;
         }
       }
       return { spaceId, edits: [...edits.values()] };
@@ -1508,18 +1570,55 @@ export class PostgresPageRepository {
 
   private async insertRevision(tx: DatabaseTransaction, spaceId: string, pageId: string, revision: number,
     text: string, authors: PageAuthor[], conversationIds: string[], kind: PageRevision["kind"],
-    basedOn: number | null, now: string, changedBlocks: string[] | null = null): Promise<void> {
+    basedOn: number | null, now: string, changedBlocks: string[] | null = null,
+    cursorAnchor: PageEditCursorAnchor | null = null): Promise<void> {
     await tx.query({
-      name: "page_revision_insert_v2",
+      name: "page_revision_insert_v3",
       text: `INSERT INTO data.page_revisions (space_id,page_id,revision,body,authors_json,
-          conversation_ids,kind,based_on_revision,created_at,changed_blocks)
-        VALUES ($1,$2,$3,$4,$5::jsonb,$6::text[],$7,$8,$9,$10::text[])`,
+          conversation_ids,kind,based_on_revision,created_at,changed_blocks,cursor_anchor_json)
+        VALUES ($1,$2,$3,$4,$5::jsonb,$6::text[],$7,$8,$9,$10::text[],$11::jsonb)`,
       values: [
         spaceId, pageId, revision, text, JSON.stringify(authors), conversationIds, kind, basedOn,
-        now, changedBlocks,
+        now, changedBlocks, cursorAnchor ? JSON.stringify(cursorAnchor) : null,
       ],
       maxRows: 0,
     });
+  }
+
+  private async resolveCommitCursorAnchor(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    conversationIds: readonly string[],
+    actor: Actor,
+    rawAnchor: PageEditCursorAnchor | null | undefined,
+  ): Promise<PageEditCursorAnchor | null> {
+    if (!actor.isAgent || conversationIds.length === 0) return null;
+    const candidate = sanitizePageEditCursorAnchor(rawAnchor);
+    if (!candidate) return null;
+    const rows = await tx.query<QueryResultRow & { payload_bundle_base64: string | null; legacy_body: string | null }>({
+      name: "page_revision_cursor_anchor_message_v1",
+      text: `SELECT payload_bundle_base64, legacy_body FROM data.messages
+        WHERE space_id=$1 AND channel_id = ANY($2::text[]) AND message_id=$3
+          AND author_kind='agent' AND author_id=$4
+          AND message_kind='xmatrix.message.text'
+          AND deleted_at IS NULL AND recalled_at IS NULL
+        LIMIT 1`,
+      values: [spaceId, [...conversationIds], candidate.blockId, actor.author.id],
+      maxRows: 1,
+    });
+    const row = rows[0];
+    if (!row) return null;
+    const messageBody = this.options.decodeMessageBody?.({
+      payloadBundleBase64: row.payload_bundle_base64,
+      legacyBody: row.legacy_body,
+    }) ?? row.legacy_body ?? "";
+    const paragraphExcerpt = candidate.paragraphExcerpt
+      ?? extractParagraphExcerptAtOffset(messageBody, candidate.charOffset);
+    return {
+      blockId: candidate.blockId,
+      ...(candidate.charOffset !== undefined ? { charOffset: candidate.charOffset } : {}),
+      ...(paragraphExcerpt ? { paragraphExcerpt } : {}),
+    };
   }
 
   /**
@@ -1529,7 +1628,7 @@ export class PostgresPageRepository {
    */
   async edit(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     baseRevision: number; body: string; conversationIds?: string[]; coAuthors?: PageAuthor[];
-    blockIds?: string[] }): Promise<PageCommit> {
+    blockIds?: string[]; cursorAnchor?: PageEditCursorAnchor | null }): Promise<PageCommit> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     return this.inSpace(bounded(input.requestId, "requestId"), "page.edit", spaceId, async (tx) => {
@@ -1537,6 +1636,7 @@ export class PostgresPageRepository {
       return this.commitEdit(tx, spaceId, actor, input.principal, pageId, {
         baseRevision: input.baseRevision, body: input.body, conversationIds: input.conversationIds ?? [],
         coAuthors: input.coAuthors ?? [], blockIds: input.blockIds ?? [], kind: "edit",
+        ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
       });
     });
   }
@@ -1548,7 +1648,8 @@ export class PostgresPageRepository {
    */
   private async commitEdit(tx: DatabaseTransaction, spaceId: string, actor: Actor, principal: PagePrincipal,
     pageId: string, input: { baseRevision: number; body: string; conversationIds: string[];
-      coAuthors: PageAuthor[]; blockIds: string[]; kind: "edit" | "accepted" | "restore" }):
+      coAuthors: PageAuthor[]; blockIds: string[]; kind: "edit" | "accepted" | "restore";
+      cursorAnchor?: PageEditCursorAnchor | null }):
     Promise<PageCommit> {
     const text = pageBody(input.body);
     const conversationIds = [...new Set(input.conversationIds.map((id) => bounded(id, "conversationId")))];
@@ -1653,8 +1754,11 @@ export class PostgresPageRepository {
       }
     }
     const revisionBody = !suggestion && targetStorageMode === "blocks" && !this.mirrorRevisions() ? "" : text;
+    const resolvedCursorAnchor = suggestion
+      ? null
+      : await this.resolveCommitCursorAnchor(tx, spaceId, conversationIds, actor, input.cursorAnchor);
     await this.insertRevision(tx, spaceId, pageId, revision, revisionBody, authors, conversationIds,
-      suggestion ? "suggestion" : input.kind, input.baseRevision, now, changedBlocks);
+      suggestion ? "suggestion" : input.kind, input.baseRevision, now, changedBlocks, resolvedCursorAnchor);
     if (!suggestion) {
       // Preserve canonical URLs for legacy published pages (`public_slug IS NULL`) before a body
       // edit changes their `# H1` title: Latin titles lock their derived slug, while non-Latin

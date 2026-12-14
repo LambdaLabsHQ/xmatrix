@@ -101,9 +101,15 @@ export const PageReferenceRichText = memo(function PageReferenceRichText({ text 
   return <>{pieces}</>;
 });
 
-export function MessageReferenceChip({ span }: { span: MessageReferenceSpan }) {
-  return span.kind === "channel" ? <ChannelReferenceChip span={span} />
-    : span.kind === "request" ? <RequestReferenceChip span={span} /> : <PageReferenceChip span={span} />;
+export function MessageReferenceChip({
+  span,
+  customLabel,
+}: {
+  span: MessageReferenceSpan;
+  customLabel?: string;
+}) {
+  return span.kind === "channel" ? <ChannelReferenceChip span={span} customLabel={customLabel} />
+    : span.kind === "request" ? <RequestReferenceChip span={span} /> : <PageReferenceChip span={span} customLabel={customLabel} />;
 }
 
 export const PAGE_REFERENCE_CHIP_CLASS =
@@ -227,7 +233,13 @@ function UnavailableReference({ kind }: { kind: "page" | "channel" }) {
   </span>;
 }
 
-const ChannelReferenceChip = memo(function ChannelReferenceChip({ span }: { span: ChannelReferenceSpan }) {
+const ChannelReferenceChip = memo(function ChannelReferenceChip({
+  span,
+  customLabel,
+}: {
+  span: ChannelReferenceSpan;
+  customLabel?: string;
+}) {
   const catalog = useMessageReferenceCatalog();
   const channel = catalog?.channels.find((candidate) => candidate.id === span.channelId);
   const requestChannel = catalog?.requestChannel;
@@ -255,10 +267,11 @@ const ChannelReferenceChip = memo(function ChannelReferenceChip({ span }: { span
     );
   }
   const name = channelLabel(channel);
+  const displayLabel = customLabel?.trim() || name;
   return (
     <ReferenceChip
       icon={<Hash aria-hidden="true" />}
-      label={name}
+      label={displayLabel}
       title={name}
       preview={channel.topic?.trim() || channel.summary?.trim() || "Open this channel"}
       ariaLabel={`Open channel ${name}`}
@@ -394,7 +407,13 @@ export function sanitizePageChipTitle(raw: string | undefined): string {
     : cleaned;
 }
 
-export const PageReferenceChip = memo(function PageReferenceChip({ span }: { span: PageReferenceSpan }) {
+export const PageReferenceChip = memo(function PageReferenceChip({
+  span,
+  customLabel,
+}: {
+  span: PageReferenceSpan;
+  customLabel?: string;
+}) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -454,8 +473,9 @@ export const PageReferenceChip = memo(function PageReferenceChip({ span }: { spa
         ? `r${summary.headRevision}`
         : null;
   const heading = section ? `${title} › ${section.title}` : title;
-  const label = revisionLabel ? `${heading} · ${revisionLabel}` : heading;
-  const labelLoading = !page.data && !summary && page.isLoading;
+  const trimmedCustomLabel = customLabel?.trim() || "";
+  const label = trimmedCustomLabel || (revisionLabel ? `${heading} · ${revisionLabel}` : heading);
+  const labelLoading = !trimmedCustomLabel && !page.data && !summary && page.isLoading;
 
   if (!scope) return <UnavailableReference kind="page" />;
 
