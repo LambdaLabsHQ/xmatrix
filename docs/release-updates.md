@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — restore desktop startup on beta Web
+
+Beta Web returned HTTP 503 during the client compatibility check after switching to the externally routed Hub alias. Use the primary Hub origin again for Web builds and Worker requests. Keep the alias mounted for existing links. Verify the compatibility POST through beta Web before switching traffic back.
+
 ## Unreleased: keep machine harness inventory when an ACP readiness refusal spans multiple lines
 
 Normalizes single-line `loginDetail` refusal text in both the Rust daemon (`harness_own_words` in `packages/cli-rs/crates/runtime/src/runtime_daemon_harness_inventory.rs`) and protocol validation (`parseHarnessInventory` in `packages/protocol/src/harness-management.ts`), and preserves an existing stored harness inventory in `commitDaemon` (`packages/db/src/machine-control.ts`) if a reconnect carries an unparseable `harnesses` field. Previously, `failure_detail::sanitize` kept `\n` and `\t` in ACP refusal text while `parseHarnessInventory` rejected any control character and `commitDaemon` deleted `harnesses` on reconnect, wiping `metadata_json.harnesses` for machines with signed-out ACP harnesses. Hub and CLI. Recovery is a CI-validated beta reverting this PR.
