@@ -2,7 +2,7 @@
 
 ## Unreleased — restore desktop startup on beta Web
 
-Beta Web returned HTTP 503 during the client compatibility check after switching to the externally routed Hub alias. Use the primary Hub origin again for Web builds and Worker requests. Keep the alias mounted for existing links. Verify the compatibility POST through beta Web before switching traffic back.
+Beta Web returned HTTP 503 during the desktop compatibility check. Web Workers and Next API routes now use the primary Hub upstream from the deployment profile. Browser and Android clients keep the accelerated Hub alias for direct API and WebSocket traffic. Authentication and third-party callback origins are unchanged.
 
 ## Unreleased: keep machine harness inventory when an ACP readiness refusal spans multiple lines
 
