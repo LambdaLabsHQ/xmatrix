@@ -20,6 +20,10 @@ export type HistoryWindow = Readonly<{
   cachedAt: number;
   olderPositionCursor?: HistoryPositionCursor;
   contentRevision?: number;
+  /** Highest authoritative sequence proven by the server for this tail (covers deleted tail rows). */
+  historyHeadSequence?: number;
+  /** True when an older page merged into this window omitted `contentAuthority` so start-of-channel coverage still needs verification. */
+  olderBoundaryUnverified?: boolean;
 }>;
 
 export type HistoryWindowWriteOptions = {
@@ -41,6 +45,10 @@ export type HistoryWindowWriteOptions = {
    * - omitted / `undefined`: preserves the held revision (unless `resetOlderPositionCursor` is true).
    */
   readonly contentRevision?: number | null;
+  /** Authoritative tail head sequence reported by the server (e.g. when the newest sequence was hard-deleted). */
+  readonly historyHeadSequence?: number;
+  /** Marks whether the merged older boundary lacked a server `contentRevision`. */
+  readonly olderBoundaryUnverified?: boolean;
 };
 
 export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
@@ -122,10 +130,24 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
           : options?.resetOlderPositionCursor
             ? undefined
             : held?.contentRevision;
+      const nextHistoryHeadSequence = options?.historyHeadSequence !== undefined
+        ? (options.resetOlderPositionCursor
+            ? options.historyHeadSequence
+            : Math.max(held?.historyHeadSequence ?? 0, options.historyHeadSequence))
+        : options?.resetOlderPositionCursor
+          ? undefined
+          : held?.historyHeadSequence;
+      const nextOlderBoundaryUnverified = options?.olderBoundaryUnverified !== undefined
+        ? options.olderBoundaryUnverified
+        : options?.resetOlderPositionCursor
+          ? false
+          : (held?.olderBoundaryUnverified ?? false);
       if (
         held
         && held.hasOlderMessages === older
         && held.contentRevision === nextContentRevision
+        && held.historyHeadSequence === nextHistoryHeadSequence
+        && Boolean(held.olderBoundaryUnverified) === nextOlderBoundaryUnverified
         && samePositionCursor(held.olderPositionCursor, nextCursor)
         && sameRows(held.messages, rows)
       ) {
@@ -137,6 +159,8 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         cachedAt,
         ...(nextCursor ? { olderPositionCursor: nextCursor } : {}),
         ...(nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {}),
+        ...(nextHistoryHeadSequence !== undefined ? { historyHeadSequence: nextHistoryHeadSequence } : {}),
+        ...(nextOlderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
       };
       windows.set(channelId, window);
       compact();

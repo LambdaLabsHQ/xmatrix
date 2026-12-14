@@ -50,13 +50,11 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
   );
   const pages = useQueries({
     queries: targets.map(([pageId]) => ({
-      ...currentPageDocumentQuery(identity, spaceId, pageId),
+      ...currentPageDocumentQuery(identity, spaceId, pageId, token!),
       enabled: Boolean(token),
       staleTime: 30_000,
       refetchInterval: () => refetchUnlessHumanPush(30_000),
       retry: false,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        pageApi.read(spaceId, pageId, token!, undefined, signal).then((result) => result.page),
     })),
   });
   return targets.flatMap(([pageId, { blockId, quote, source, createdAt, lastSeenAt }], index) => {
