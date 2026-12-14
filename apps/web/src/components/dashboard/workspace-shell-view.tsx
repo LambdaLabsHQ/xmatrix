@@ -203,10 +203,10 @@ import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
 import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
 import type { CreateAction } from "./list-create";
 import {
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
-  MESSAGE_ROW_HEADED_CLASS_NAME,
 } from "./row-frames";
 import { SPACE_BILLING_SECTION } from "./space-billing";
 import { SpaceAllowanceNotice, useSpaceAllowance } from "./space-allowance-notice";
@@ -2868,7 +2868,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           data-testid="document-tail-slot"
           className={cn(
             !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            companion ? cn("px-5", MESSAGE_ROW_HEADED_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
+            companion ? cn("px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>

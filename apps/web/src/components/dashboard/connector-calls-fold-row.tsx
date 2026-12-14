@@ -9,10 +9,9 @@ import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { Face } from "./face";
 import {
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
-  MESSAGE_ROW_CONTINUATION_CLASS_NAME,
-  MESSAGE_ROW_HEADED_CLASS_NAME,
 } from "./row-frames";
 import { messageAnchorId } from "./timeline-view-model";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -58,7 +57,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       className={cn(
         !compactLayout && !inPageMargin && !insideFold && DOCUMENT_COLUMN_CLASS_NAME,
         "group/row relative",
-        message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
+        DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
         !expanded && isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
       )}
     >
