@@ -2886,6 +2886,8 @@ export class PostgresMessageRepository {
     settleRecoveryOpIds?: boolean;
     bumpContentRevision?: boolean;
     includeLiveRouting?: boolean;
+    notifyAgents?: boolean;
+    wakeMentionScope?: string;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
@@ -2960,7 +2962,17 @@ export class PostgresMessageRepository {
       };
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
-        entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
+        entityVersion, mutationKind: "edit",
+        mutation: {
+          recordDigest,
+          ...(typeof input.notifyAgents === "boolean" ? { notifyAgents: input.notifyAgents } : {}),
+          ...(typeof input.wakeMentionScope === "string" ? { wakeMentionScope: input.wakeMentionScope } : {}),
+          ...((input.notifyAgents === true || typeof input.wakeMentionScope === "string") &&
+            typeof input.nextBody === "string"
+            ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
+            : {}),
+        },
+        principal, result, now,
         ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
       const liveRouting = await optionalMutationLiveRouting(
@@ -3425,7 +3437,7 @@ export class PostgresMessageRepository {
           nextBody = op.nextBody ?? null;
           nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
           nextContentHash = bodyHash;
-          mutationPayload = { recordDigest };
+          mutationPayload = { recordDigest, notifyAgents: false };
           result = {
             kind: "edit",
             messageId: op.messageId,

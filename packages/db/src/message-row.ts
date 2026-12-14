@@ -1,6 +1,14 @@
 import { defaultMessagePosition } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 
+/** Canonical column list for `data.messages` history/catch-up reads aliased as `m`. */
+export const MESSAGE_ROW_SELECT_COLUMNS_ALIASED = `m.message_id, m.channel_id, m.timeline_sequence, m.position, m.parent_message_id,
+  m.entity_version, m.author_kind, m.author_id, m.message_kind, m.content_hash, m.payload_kind, m.payload_ref,
+  m.reactions_json, m.annotations_json, m.attachments_json, m.sent_at, m.edited_at, m.moved_at, m.recalled_at,
+  m.deleted_at, m.updated_at, m.search_rank_sequence, m.codec_id, m.payload_schema_version,
+  m.field_presence_base64, m.payload_bundle_base64, m.body_hash, m.sender_snapshot_digest,
+  m.record_digest, m.record_encoded_bytes`;
+
 /** A stored message's columns, as the message authority reads them. */
 export interface MessageRow extends QueryResultRow {
   message_id: string;

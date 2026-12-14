@@ -32,7 +32,32 @@ import type {
  */
 export const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY = "connect_join_channel_v1";
 
-export interface AgentInstanceInlineJoinChannel {
+/**
+ * Advertised in `agent_instance_connected.hubCapabilities` when the Hub catches
+ * up edited blocks (`sequence <= afterSequence`) on `join_channel` and
+ * `replay_channel_history` using snapshot revision/timestamp/version watermarks.
+ */
+export const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY = "join_edit_catchup_v1";
+
+export interface AgentEditCatchupCursor {
+  editedAt: string;
+  sequence: number;
+}
+
+export interface AgentInstanceJoinEditWatermark {
+  /** Monotonic Channel content revision at snapshot/disconnect; lets Hub skip edit reads when unchanged. */
+  afterContentRevision?: number;
+  /** RFC-3339 timestamp of the client's last snapshot or live observation for edit catch-up. */
+  editedAfter?: string;
+  /** Oldest sequence covered by `editedVersions` (blocks in `[snapshotFromSequence, afterSequence]` absent from `editedVersions` were at v1). */
+  snapshotFromSequence?: number;
+  /** Map of `messageId -> entityVersion` for blocks in the snapshot window whose version exceeded 1. */
+  editedVersions?: Record<string, number>;
+  /** Keyset continuation cursor returned by a truncated `channel_joined`; tells Hub to resume from the next page. */
+  editCatchupCursor?: AgentEditCatchupCursor;
+}
+
+export interface AgentInstanceInlineJoinChannel extends AgentInstanceJoinEditWatermark {
   requestId?: string;
   channelId: string;
   historyLimit: number;
@@ -67,7 +92,7 @@ export interface AgentInstanceConnectMessage {
   joinChannel?: AgentInstanceInlineJoinChannel;
 }
 
-export interface AgentInstanceJoinChannelMessage {
+export interface AgentInstanceJoinChannelMessage extends AgentInstanceJoinEditWatermark {
   type: "join_channel";
   requestId?: string;
   channelId: string;
@@ -76,7 +101,7 @@ export interface AgentInstanceJoinChannelMessage {
   afterSequence?: number;
 }
 
-export interface AgentInstanceReplayChannelHistoryMessage {
+export interface AgentInstanceReplayChannelHistoryMessage extends AgentInstanceJoinEditWatermark {
   type: "replay_channel_history";
   requestId?: string;
   channelId: string;
@@ -501,6 +526,13 @@ type AgentLiveChannelDelivery = AgentChannelDelivery & {
    * predates the field, interrupts as before.
    */
   steerAllowed?: boolean;
+  /**
+   * For edit catch-up wakes: the highest `entityVersion` whose edit actually
+   * requested Agent notification, when newer silent edits have since bumped
+   * `message.entityVersion`. Used by Hub and CLI dedup so a silent save after
+   * an already-handled wake never triggers a duplicate turn.
+   */
+  wakeEntityVersion?: number;
 };
 
 type AgentReplayChannelDelivery = AgentChannelDelivery & {
@@ -579,7 +611,17 @@ export type AgentInstanceServerMessage =
    * cancelled, sent to the Instance alone: it is not a Channel message. Sent
    * only to a runtime that lists `switch_continuation_frame`. */
   | { type: "agent_switch_continuation"; channelId: string; instanceId: string; requestIds: string[]; prompt: string }
-  | { type: "channel_joined"; requestId?: string; channelId: string; agent: SerializedAgent }
+  | {
+      type: "channel_joined";
+      requestId?: string;
+      channelId: string;
+      agent: SerializedAgent;
+      serverTime?: string;
+      /** Exact number of edit catch-up frames immediately following this `channel_joined` frame; CLI holds advancing its reconnect cursor to `serverTime` until all are delivered. */
+      pendingEditCatchupCount?: number;
+      /** Present when edit catch-up hit its per-batch page cap with more edited blocks remaining; CLI resumes from this cursor over the same socket before confirming batch completion. */
+      editCatchupCursor?: AgentEditCatchupCursor;
+    }
   | { type: "channel_left"; requestId?: string; channelId: string; agent: SerializedAgent }
   | AgentLiveChannelDelivery
   | AgentReplayChannelDelivery
