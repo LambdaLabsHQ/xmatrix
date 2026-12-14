@@ -712,9 +712,10 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       (managedOnly || selfCheckout) && managedWorkspace ? [managed] : repositories.length ? repositories
         : [...places, ...(managedWorkspace && !tags.pwd && !tags.repo ? [managed] : [])];
     if (!workspaceOptions.length) throw new Error("No registered workspace matches the explicit constraints");
-    // Only the automatic preview of an explicit extension question, with
-    // no location decision or user tags. The normal claim and subsequent
-    // declarative launch still revalidate the selected registration.
+    // Automatic first-reply preview with no location decision or user tags
+    // (shared across regular new channels, discussions, and Chrome selections).
+    // The normal claim and subsequent declarative launch still revalidate the
+    // selected registration.
     if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
         workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
       const best = firstResponder(eligible, candidate =>
