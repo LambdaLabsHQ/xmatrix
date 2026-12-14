@@ -12,7 +12,7 @@ import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // throttled write-through persistence, live same-origin BroadcastChannel
 // request/reply + delta sync across running views, and socket-generation
 // tail-contiguity tracking.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildProductTailCacheEntry,
   decideProductTailCacheAdmission,
@@ -39,6 +39,7 @@ import { parseAppMentions } from "./mention-complete";
 import { replaceChannel } from "./workspace-admin-views";
 import {
   browserTailCacheNamespace,
+  readWorkingSpaceCache,
   sortChannels,
   PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS,
   type OutgoingMessage,
@@ -184,18 +185,37 @@ export function useWorkspaceShellTailCache(deps: {
     });
   }, [mergeCachedSpaceCatalog]);
 
-  // Read the last same-device catalog in parallel with native-session auth.
+  // Hydrate the first-screen presentation catalog synchronously before first
+  // browser paint from the bounded localStorage mirror (scoped to the user's
+  // last working Space), avoiding any Frame-0 skeleton flash or cross-Space
+  // jump while IndexedDB and native-session auth resolve in parallel.
+  useLayoutEffect(() => {
+    if (mobileListFixture) return;
+    const cachedUserId = user?.id ?? ProductTailCacheStore.lastCatalogUserId();
+    if (!cachedUserId) return;
+    const targetSpaceId = requestedSpaceIdRef.current ?? readWorkingSpaceCache(cachedUserId);
+    const syncRows = ProductTailCacheStore.readSyncStartupCatalog(cachedUserId, targetSpaceId);
+    if (syncRows.length > 0) {
+      setCachedCatalogChannels((current) => (current.length > 0 ? current : sortChannels(syncRows)));
+    }
+  }, [mobileListFixture, user?.id]);
+
+  // Read the last same-device IDB catalog in parallel with native-session auth
+  // when the synchronous mirror has no entry yet (e.g. first launch after upgrade).
   // Only the inert list is rendered from this path; no token or authority is
   // inferred from the persisted user partition.
   useEffect(() => {
     if (user?.id || mobileListFixture) return;
     const cachedUserId = ProductTailCacheStore.lastCatalogUserId();
     if (!cachedUserId) return;
+    const targetSpaceId = requestedSpaceIdRef.current ?? readWorkingSpaceCache(cachedUserId);
+    if (ProductTailCacheStore.readSyncStartupCatalog(cachedUserId, targetSpaceId).length > 0) return;
     const life = new AbortController();
     void (async () => {
       const store = await ProductTailCacheStore.open(browserTailCacheNamespace(cachedUserId));
       if (!store) return;
-      const catalog = await store.readCatalog();
+      const spaceRows = targetSpaceId ? await store.readSpaceCatalog(targetSpaceId) : [];
+      const catalog = spaceRows.length > 0 ? spaceRows : await store.readCatalog();
       store.close();
       if (!life.signal.aborted && catalog.length > 0) setCachedCatalogChannels(sortChannels(catalog));
     })();
@@ -358,9 +378,13 @@ export function useWorkspaceShellTailCache(deps: {
     productTailCacheGapRef.current = new Map();
     persistQueue.cancelTimers();
     // A pre-auth snapshot belongs to an unopened, user-partitioned store. Hide
-    // it when auth resolves to another user, but retain that account's isolated
-    // disk partition so an intentional multi-account switch can reuse it later.
-    if (!nextUserId || ProductTailCacheStore.lastCatalogUserId() !== nextUserId) {
+    // it when signing out or when auth resolves to another user, but keep it on
+    // initial pre-auth boot (`previousUserId === null && nextUserId === null`)
+    // and retain that account's isolated disk partition for multi-account switches.
+    if (
+      (previousUserId && !nextUserId)
+      || (nextUserId && ProductTailCacheStore.lastCatalogUserId() !== nextUserId)
+    ) {
       setCachedCatalogChannels([]);
     }
     const userId = user?.id;
@@ -475,11 +499,10 @@ export function useWorkspaceShellTailCache(deps: {
       if (life.signal.aborted) return;
       if (channelsRef.current.length > 0 && hasAuthoritativeCatalogRef.current) {
         void store.putCatalog(channelsRef.current);
-      } else {
-        setCachedCatalogChannels(sortChannels(cachedCatalog));
-      }
-      if (requestedSpaceId && requestedSpaceCatalog.length > 0) {
+      } else if (requestedSpaceId && requestedSpaceCatalog.length > 0) {
         mergeCachedSpaceCatalog(requestedSpaceId, requestedSpaceCatalog);
+      } else if (cachedCatalog.length > 0) {
+        setCachedCatalogChannels((current) => (current.length > 0 ? current : sortChannels(cachedCatalog)));
       }
       if (activeEntry) {
         productTailCacheCandidatesRef.current.set(activeEntry.channelId, activeEntry);

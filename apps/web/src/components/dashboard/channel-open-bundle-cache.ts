@@ -350,6 +350,18 @@ export function invalidateChannelOpenBundleSidecars(
   queryClient.removeQueries({ queryKey: bundledPageEditsKey(userId, channelId), exact: true });
 }
 
+/** True when a fresh openBundle (evaluation traces + launches sidecar) is already hydrated for `channelId`. */
+export function hasHydratedChannelOpenBundle(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  channelId: string | undefined,
+): boolean {
+  if (!userId || !channelId) return false;
+  const cachedLaunches = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
+  if (!cachedLaunches || Date.now() - cachedLaunches.receivedAt > BUNDLE_SIDECAR_TTL_MS) return false;
+  return queryClient.getQueryData(["channel-evaluation-traces", channelId]) !== undefined;
+}
+
 const MAX_FALLBACK_WINDOW_PAGE_PREFETCH = 8;
 
 function collectMissingEmbedPageIds(

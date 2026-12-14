@@ -1,8 +1,12 @@
 "use client";
 
+import { coldStartListPaintPolicy } from "@xmatrix/core-mbt";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
+import { readCachedPinRecord } from "./channel-pins-client";
+import { readChannelReadCounts, readWorkingSpaceCache } from "./workspace-shell-helpers-extra";
 import { useChannelReadCounts, type ChannelReadCounts } from "./channel-read-counts";
 import { useRealtimeChannel } from "./realtime-channels";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -590,21 +594,36 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       )}
       {/* Unified desktop renders all loaded Flows in one continuous bounded list
           (top 3 newest Needs you → Pinned → remaining Flows by latest activity). */}
-      {unifiedDesktop ? (
-        orderedUnifiedFlows.length > 15 && listScrollRoot ? (
-          <Virtuoso
-            ref={unifiedVirtuosoRef}
-            customScrollParent={listScrollRoot}
-            data={orderedUnifiedFlows}
-            computeItemKey={(_index, channel) => channel.id}
-            fixedItemHeight={UNIFIED_FLOW_ROW_HEIGHT_PX}
-            {...CONVERSATION_LIST_WINDOW}
-            itemContent={(_index, channel) => renderChannelRow(channel)}
-          />
-        ) : (
-          orderedUnifiedFlows.map(renderChannelRow)
-        )
-      ) : (
+      {unifiedDesktop ? (() => {
+        const listPaint = coldStartListPaintPolicy({
+          liveLoaded: rootCatalogPage.loaded,
+          liveCount: orderedUnifiedFlows.length,
+          hasHeldRows: paintedChannels.confirmed,
+          heldCount: orderedUnifiedFlows.length,
+          cachedCount: orderedUnifiedFlows.length,
+          loadingOrAuthPending: loading || rootCatalogPage.loading,
+          skeletonDelayElapsed: showChannelSkeleton,
+          virtualScrollRootReady: Boolean(listScrollRoot),
+          directRowLimit: 15,
+        });
+        if (listPaint.renderMode === "virtual_list" && listScrollRoot) {
+          return (
+            <Virtuoso
+              ref={unifiedVirtuosoRef}
+              customScrollParent={listScrollRoot}
+              data={orderedUnifiedFlows}
+              computeItemKey={(_index, channel) => channel.id}
+              fixedItemHeight={UNIFIED_FLOW_ROW_HEIGHT_PX}
+              {...CONVERSATION_LIST_WINDOW}
+              itemContent={(_index, channel) => renderChannelRow(channel)}
+            />
+          );
+        }
+        const directRows = listPaint.renderMode === "direct_first_screen"
+          ? orderedUnifiedFlows.slice(0, 24)
+          : orderedUnifiedFlows;
+        return directRows.map(renderChannelRow);
+      })() : (
         <VirtualChannelSections
           scrollRoot={listScrollRoot}
           scrollToChannelRef={scrollToConversationRef}
@@ -1134,12 +1153,16 @@ export function channelListSections(
 }
 
 /** A conversation list as its sections: each one's heading, then its rows. */
-function ChannelSectionRows({ channels, row }: {
+function ChannelSectionRows({
+  channels,
+  pinnedChannelIds = NO_PINNED_CHANNEL_IDS,
+  row,
+}: {
   channels: readonly ChannelSnapshot[];
+  pinnedChannelIds?: ReadonlySet<string>;
   row: (channel: ChannelSnapshot) => ReactNode;
 }) {
-  // The cold-start paint has no pins yet; they arrive with the signed-in shell.
-  return channelListSections(channels, NO_PINNED_CHANNEL_IDS).map((section) => (
+  return channelListSections(channels, pinnedChannelIds).map((section) => (
     <Fragment key={section.label}>
       <ListSectionHeading label={section.label} count={section.count} mark={section.mark} />
       {section.channels.map(row)}
@@ -1195,8 +1218,38 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
     };
     return () => { scrollToChannelRef.current = null; };
   }, [scrollRoot, scrollToChannelRef]);
-  const useDirectRows = channels.length <= 40;
-  if (!useDirectRows && !scrollRoot) return null;
+  const sectionPaint = coldStartListPaintPolicy({
+    liveLoaded: true,
+    liveCount: channels.length,
+    hasHeldRows: false,
+    heldCount: 0,
+    cachedCount: 0,
+    loadingOrAuthPending: false,
+    skeletonDelayElapsed: false,
+    virtualScrollRootReady: Boolean(scrollRoot),
+    directRowLimit: 40,
+  });
+  if (sectionPaint.renderMode === "none") return null;
+  if (sectionPaint.renderMode === "direct_first_screen") {
+    let remaining = 24;
+    return sections.map((section) => {
+      if (remaining <= 0) return null;
+      const slice = section.channels.slice(0, remaining);
+      remaining -= slice.length;
+      return (
+        <Fragment key={section.label}>
+          <ListSectionHeading label={section.label} count={section.count} mark={section.mark}
+            action={markAllDoneAction(section, onMarkDone, markAllArmed, setMarkAllArmed)} />
+          <div role="list">
+            {slice.map((channel) => (
+              <div key={channel.id} role="listitem" data-direct-channel-row-id={channel.id}>{row(channel)}</div>
+            ))}
+          </div>
+        </Fragment>
+      );
+    });
+  }
+  const useDirectRows = sectionPaint.renderMode === "direct_rows";
   return sections.map((section) => (
     <Fragment key={section.label}>
       <ListSectionHeading label={section.label} count={section.count} mark={section.mark}
@@ -1260,9 +1313,60 @@ export function StartupShell({
      when the shell lands. The server cannot read it: the first frame uses the
      default and the stored width replaces it before the hydrated paint. */
   const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
+  const [startupMirrorMeta, setStartupMirrorMeta] = useState<{
+    spaceId: string | null;
+    pinnedChannelIds: ReadonlySet<string>;
+    readCounts: Record<string, number>;
+  }>({ spaceId: null, pinnedChannelIds: NO_PINNED_CHANNEL_IDS, readCounts: {} });
   useLayoutEffect(() => {
     setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
+    const lastUserId = ProductTailCacheStore.lastCatalogUserId();
+    if (!lastUserId) return;
+    const spaceId = readWorkingSpaceCache(lastUserId);
+    const cachedPins = readCachedPinRecord(lastUserId, spaceId);
+    const readCounts = readChannelReadCounts(lastUserId);
+    setStartupMirrorMeta({
+      spaceId,
+      pinnedChannelIds: cachedPins?.pinnedChannelIds.length ? new Set(cachedPins.pinnedChannelIds) : NO_PINNED_CHANNEL_IDS,
+      readCounts,
+    });
   }, []);
+  const scopedChannels = useMemo(() => {
+    if (!startupMirrorMeta.spaceId) return channels;
+    const matching = channels.filter((channel) => channel.spaceId === startupMirrorMeta.spaceId);
+    return matching.length > 0 ? matching : channels;
+  }, [channels, startupMirrorMeta.spaceId]);
+  const desktopOrderedChannels = useMemo(
+    () => orderUnifiedDesktopFlowChannels({
+      channels: scopedChannels,
+      pinnedChannelIds: startupMirrorMeta.pinnedChannelIds,
+    }).orderedChannels,
+    [scopedChannels, startupMirrorMeta.pinnedChannelIds],
+  );
+  const mobileVisibleChannels = useMemo(
+    () => partitionChannelsForFlowList({
+      channels: scopedChannels,
+      pinnedChannelIds: startupMirrorMeta.pinnedChannelIds,
+      selectedChannelId: null,
+      readCounts: startupMirrorMeta.readCounts,
+      readCountsBaselineReady: true,
+      expanded: false,
+      maxRecentQuiet: MOBILE_FLOW_RECENT_VISIBLE,
+    }).visibleChannels,
+    [scopedChannels, startupMirrorMeta.pinnedChannelIds, startupMirrorMeta.readCounts],
+  );
+  const skeletonDelayElapsed = useEmptySurfaceSkeleton(scopedChannels.length === 0);
+  const startupListPaint = coldStartListPaintPolicy({
+    liveLoaded: false,
+    liveCount: 0,
+    hasHeldRows: false,
+    heldCount: 0,
+    cachedCount: scopedChannels.length,
+    loadingOrAuthPending: true,
+    skeletonDelayElapsed,
+    virtualScrollRootReady: false,
+    directRowLimit: 40,
+  });
   if (isExtensionCompanion()) {
     return (
       <div
@@ -1277,9 +1381,20 @@ export function StartupShell({
     );
   }
   const inert = () => {};
-  const rows = (row: (channel: ChannelSnapshot) => ReactNode) => channels.length > 0
-    ? <ChannelSectionRows channels={channels} row={row} />
-    : <ChannelListSkeleton />;
+  const desktopRows = (row: (channel: ChannelSnapshot) => ReactNode) => (
+    startupListPaint.source === "cached"
+      ? desktopOrderedChannels.slice(0, 32).map(row)
+      : startupListPaint.showSkeleton
+        ? <ChannelListSkeleton unifiedDesktop rows={4} />
+        : null
+  );
+  const mobileRows = (row: (channel: ChannelSnapshot) => ReactNode) => (
+    startupListPaint.source === "cached"
+      ? <ChannelSectionRows channels={mobileVisibleChannels} pinnedChannelIds={startupMirrorMeta.pinnedChannelIds} row={row} />
+      : startupListPaint.showSkeleton
+        ? <ChannelListSkeleton />
+        : null
+  );
   const hidesDesktopSidebar = SPLIT_TOOL_VIEWS.includes(view);
   const isToolLayout = view !== "messages" && view !== "pages";
   const dockView = dockTabOf(view);
@@ -1336,13 +1451,14 @@ export function StartupShell({
               </div>
               <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
                 <div className="app-material-scroll-content pointer-events-none min-h-full py-2 text-[15px] md:pt-0">
-                  {rows((channel) => (
+                  {desktopRows((channel) => (
                     <ChannelNavItem
                       key={channel.id}
                       channel={channel}
                       events={NO_EVENTS}
                       active={false}
-                      isPinnedRoot={false}
+                      unifiedDesktop
+                      isPinnedRoot={startupMirrorMeta.pinnedChannelIds.has(channel.id)}
                       onSelect={inert}
                       onTogglePinned={inert}
                       onOpenContextMenu={inert}
@@ -1367,7 +1483,7 @@ export function StartupShell({
                 <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
                   <div className="app-material-scroll-content min-h-full shrink-0">
                     <div className="app-mobile-chat-list pointer-events-none">
-                      {rows((channel) => (
+                      {mobileRows((channel) => (
                         <MobileChannelChatRow
                           key={channel.id}
                           displayChannel={channel}

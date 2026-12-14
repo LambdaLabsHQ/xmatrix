@@ -42,6 +42,7 @@ export interface ChannelHistoryReadContext {
   ) => void;
   subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
+  getKnownHistoryHead?: (channelId: string) => number | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
   fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2]) => Promise<ChannelHistoryPage>;
@@ -79,7 +80,7 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead, getKnownHistoryHead,
     beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
@@ -200,13 +201,18 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         const current = historyBook.get(channelId);
         return Boolean(current?.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
       };
+      const isBehindKnownHead = (): boolean => {
+        const knownHead = getKnownHistoryHead?.(channelId) ?? 0;
+        if (knownHead <= 0) return false;
+        return latestSequence(held()) < knownHead;
+      };
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
         hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
-        hasPaintedWindow: !isSparseTail() && held().length > 0,
+        hasPaintedWindow: !isSparseTail() && !isBehindKnownHead() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
       if (readPlan === "skip_already_fresh") return true;

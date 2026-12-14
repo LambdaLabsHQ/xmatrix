@@ -2606,6 +2606,102 @@ test "region window render: top spacer conservation and per-block reveal isolati
 }
 
 ///|
+test "flow_opening_region_gate: atomic reveal invariants for stale tail, sparse tail, target seek, frame-0 measure, and handover" {
+  // Window readiness checks
+  assert_eq(@core.flow_opening_window_incomplete(120, 100, false, false, false, false, false), true)
+  assert_eq(@core.flow_opening_window_incomplete(100, 100, true, false, false, false, false), true)
+  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, false, false, false), true)
+  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, true, false, false), false)
+  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, false, true, false), false)
+  assert_eq(@core.flow_opening_window_incomplete(120, 100, true, true, false, false, true), false)
+
+  // Viewport readiness checks
+  assert_eq(@core.flow_opening_viewport_incomplete(true, false, false, true, true, true, false), false)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, true, false, false, false, false, false), true)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, false, true, false, false, false, false), true)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, true, false, false, false), true)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, true, false, false), true)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, false, true, false), true)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, false, false, false), false)
+  assert_eq(@core.flow_opening_viewport_incomplete(false, false, false, false, false, true, true), false)
+
+  // Phase gate: already open / empty / skipped bypasses overlay
+  let empty = @core.flow_opening_region_gate(false, false, false, true, true)
+  assert_eq(empty.phase, 2)
+  assert_eq(empty.mount_virtual_list, false)
+  let open_rows = @core.flow_opening_region_gate(true, false, true, false, false)
+  assert_eq(open_rows.phase, 2)
+  assert_eq(open_rows.mount_virtual_list, true)
+  assert_eq(open_rows.hide_virtual_list, false)
+
+  // Incomplete window or viewport MUST hold hidden and NOT mount Virtuoso
+  let hold_window = @core.flow_opening_region_gate(true, false, false, true, false)
+  assert_eq(hold_window.phase, 0)
+  assert_eq(hold_window.hide_opening_tail, true)
+  assert_eq(hold_window.show_opening_skeleton, true)
+  assert_eq(hold_window.mount_virtual_list, false)
+  assert_eq(hold_window.freeze_opening_anchor, false)
+
+  let hold_viewport = @core.flow_opening_region_gate(true, false, false, false, true)
+  assert_eq(hold_viewport.phase, 0)
+  assert_eq(hold_viewport.mount_virtual_list, false)
+
+  // Complete window & viewport enters exclusive RevealHandover
+  let reveal = @core.flow_opening_region_gate(true, false, false, false, false)
+  assert_eq(reveal.phase, 1)
+  assert_eq(reveal.hide_opening_tail, false)
+  assert_eq(reveal.mount_virtual_list, true)
+  assert_eq(reveal.hide_virtual_list, true)
+  assert_eq(reveal.freeze_opening_anchor, true)
+}
+
+///|
+test "cold_start_list_paint_policy: zero frame-0 skeleton flash, zero blank virtual frame, monotonic live takeover" {
+  // Frame 0 while cache is resolving: wait silently, never flash skeleton
+  let wait0 = @core.cold_start_list_paint_policy(false, 0, false, 0, 0, true, false, false, 40)
+  assert_eq(wait0.source, 4)
+  assert_eq(wait0.show_skeleton, false)
+  assert_eq(wait0.render_mode, 0)
+
+  // After skeleton delay with still no cache: show skeleton
+  let skel = @core.cold_start_list_paint_policy(false, 0, false, 0, 0, true, true, false, 40)
+  assert_eq(skel.source, 5)
+  assert_eq(skel.show_skeleton, true)
+
+  // Cached large list BEFORE scrollRoot attaches: DirectFirstScreen (2), NEVER None (0)!
+  let cached_large = @core.cold_start_list_paint_policy(false, 0, false, 0, 80, true, true, false, 40)
+  assert_eq(cached_large.source, 2)
+  assert_eq(cached_large.render_mode, 2)
+  assert_eq(cached_large.show_skeleton, false)
+
+  // Once scrollRoot attaches: VirtualList (3)
+  let cached_virt = @core.cold_start_list_paint_policy(false, 0, false, 0, 80, true, true, true, 40)
+  assert_eq(cached_virt.source, 2)
+  assert_eq(cached_virt.render_mode, 3)
+
+  // Held rows during Space refresh
+  let held = @core.cold_start_list_paint_policy(false, 0, true, 12, 80, true, true, true, 40)
+  assert_eq(held.source, 1)
+  assert_eq(held.render_mode, 1)
+  assert_eq(held.confirmed, true)
+
+  let held_empty = @core.cold_start_list_paint_policy(false, 0, true, 0, 80, true, true, true, 40)
+  assert_eq(held_empty.source, 3)
+  assert_eq(held_empty.render_mode, 0)
+
+  // Authoritative live rows take over monotonically
+  let live = @core.cold_start_list_paint_policy(true, 10, true, 12, 80, false, true, true, 40)
+  assert_eq(live.source, 0)
+  assert_eq(live.render_mode, 1)
+  assert_eq(live.confirmed, true)
+
+  let live_empty = @core.cold_start_list_paint_policy(true, 0, true, 12, 80, false, true, true, 40)
+  assert_eq(live_empty.source, 3)
+  assert_eq(live_empty.render_mode, 0)
+  assert_eq(live_empty.show_skeleton, false)
+}
+
+///|
 test "comment_crystallize_transition: fail-closed status, peer/auto launch conservation, and self mode" {
   let already_resolving = @core.comment_crystallize_transition(1, true, 0, true, false, true)
   assert_eq(already_resolving.allowed, false)

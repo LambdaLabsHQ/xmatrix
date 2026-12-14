@@ -126,6 +126,8 @@ pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> In
 
 pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
+pub fn cold_start_list_paint_policy(Bool, Int32, Bool, Int32, Int32, Bool, Bool, Bool, Int32) -> ColdStartListPaintDecision
+
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
 pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool) -> Int32
@@ -245,6 +247,12 @@ pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
 pub fn flow_block_selection_splice_bounds(Int32, Int32, Int32, Int32) -> FlowSelectionSpliceBounds
 
 pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
+
+pub fn flow_opening_region_gate(Bool, Bool, Bool, Bool, Bool) -> FlowOpeningRegionDecision
+
+pub fn flow_opening_viewport_incomplete(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn flow_opening_window_incomplete(Int32, Int32, Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
@@ -726,6 +734,13 @@ pub(all) struct ClampedObservedTime {
   observed_ms : Int64
 }
 
+pub(all) struct ColdStartListPaintDecision {
+  source : Int32
+  render_mode : Int32
+  show_skeleton : Bool
+  confirmed : Bool
+}
+
 pub(all) struct CommentAnchorSpanChoice {
   source_kind : Int32
   match_index : Int32
@@ -878,6 +893,16 @@ pub struct FlowCrossBlockDeletePlan {
   keep_last : Bool
   caret_in_first : Bool
   caret_offset : Int32
+}
+
+pub(all) struct FlowOpeningRegionDecision {
+  phase : Int32
+  show_opening_tail : Bool
+  hide_opening_tail : Bool
+  show_opening_skeleton : Bool
+  mount_virtual_list : Bool
+  hide_virtual_list : Bool
+  freeze_opening_anchor : Bool
 }
 
 pub struct FlowSelectionSpliceBounds {

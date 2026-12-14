@@ -3,7 +3,7 @@ import type { AuthUser } from "@/lib/auth-context";
 import { useQuery } from "@tanstack/react-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { fetchWorkingSpace, readWorkingSpaceCache, writeWorkingSpaceCache } from "./workspace-shell-modules";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 
 export interface WorkingSpaceSyncContext {
   persistedWorkingSpaceRef: RefObject<string | null>;
@@ -13,7 +13,7 @@ export interface WorkingSpaceSyncContext {
   user: AuthUser | null;
 }
 
-/** The Space this reader last worked in: the device's copy at once, the Hub's when it answers. */
+/** The Space this reader last worked in: the device's copy before first paint, the Hub's when it answers. */
 export function useWorkingSpaceSync(ctx: WorkingSpaceSyncContext) {
   const {
     persistedWorkingSpaceRef, setWorkingSpaceId, setWorkingSpaceLoaded, token, user,
@@ -26,13 +26,18 @@ export function useWorkingSpaceSync(ctx: WorkingSpaceSyncContext) {
     enabled: Boolean(token && user?.id),
     staleTime: 30_000,
   });
-  useEffect(() => {
+  // Hydrate the device's working Space synchronously before the first painted
+  // frame so the signed-in list never flashes all Spaces before filtering.
+  useLayoutEffect(() => {
     if (!user?.id) return;
     const cached = readWorkingSpaceCache(user.id);
     if (cached) {
-      setWorkingSpaceId(cached);
-      persistedWorkingSpaceRef.current = cached;
+      setWorkingSpaceId((current) => current ?? cached);
+      if (!persistedWorkingSpaceRef.current) persistedWorkingSpaceRef.current = cached;
     }
+  }, [persistedWorkingSpaceRef, setWorkingSpaceId, user?.id]);
+  useEffect(() => {
+    if (!user?.id) return;
     if (workingSpaceQuery.data) {
       setWorkingSpaceId(workingSpaceQuery.data);
       persistedWorkingSpaceRef.current = workingSpaceQuery.data;

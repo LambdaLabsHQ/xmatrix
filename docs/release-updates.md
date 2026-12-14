@@ -1,5 +1,21 @@
 # Release Updates
 
+## Unreleased — atomic Flow opening and zero-flash cold-start list
+
+Opening a Flow no longer flashes an outdated cached tail, sparse socket
+preview, or wrong scroll anchor before switching to the latest content.
+A formally verified opening gate holds stale, sparse, untargeted, or
+unmeasured openings behind the skeleton until the authoritative window,
+target row, and visible sidecar layout are ready, then reveals the screen
+in one pass without early virtual-list bleed-through. Hover and mobile
+pointer-down preloads now refresh behind-head tails and open bundles
+immediately, and behind-head switches skip the 900 ms socket grace window.
+Cold-starting the app hydrates the active Space's cached list and pinned
+order synchronously before first paint with the same filtering, pinning,
+and sorting as the signed-in view, avoiding skeleton flashes and list
+reordering. Web only. To roll back, revert this change and ship a verified
+Web beta.
+
 ## Unreleased — steadier Flow and Memory scrolling
 
 Flow and Memory rows now reserve the same space before and after they
