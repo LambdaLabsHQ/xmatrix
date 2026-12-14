@@ -9,7 +9,6 @@ import {
   type StandbyCollaboratorState,
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { actionClass } from "@/components/ui/action-tone";
 import { statusChipClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
@@ -226,10 +225,11 @@ export function DraftStandbyCollaboratorSection({
           <button
             type="button"
             onClick={onConnectAgent}
-            className={actionClass({ variant: "primary", size: "sm" }, "mt-2.5 w-full justify-center")}
+            className="mt-2 -ml-1.5 inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[12px] font-semibold text-foreground transition-colors hover:bg-foreground/[0.06]"
           >
             <Sparkles className="size-3.5" aria-hidden="true" />
             {locale === "zh" ? "接入我的 Agent" : "Bring your agents in"}
+            <ArrowRight className="size-3 text-muted-foreground" aria-hidden="true" />
           </button>
         )}
       </div>

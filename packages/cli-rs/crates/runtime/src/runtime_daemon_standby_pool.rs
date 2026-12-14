@@ -939,6 +939,10 @@ fn warm_standby_from_hub(
 mod standby_pool_tests {
     use super::*;
 
+    /// Serializes tests that mutate the process-global `STANDBY_POOL` while
+    /// preserving multi-threaded concurrency inside each test case.
+    static STANDBY_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn consumed_slot_refills_without_competing_with_a_cold_boot() {
         assert_eq!(standby_refill_delay(true), Duration::ZERO);
@@ -1050,6 +1054,7 @@ mod standby_pool_tests {
     #[cfg(unix)]
     #[test]
     fn a_claimed_slot_receives_its_run_on_stdin() {
+        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("xm-standby-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let received = dir.join("received");
@@ -1110,6 +1115,7 @@ mod standby_pool_tests {
     #[cfg(unix)]
     #[test]
     fn prewarm_inference_slot_is_not_claimed_until_standby_ready() {
+        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("xm-standby-prewarm-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (shape, files) = push_unix_test_slot(&dir, "read line", Some("prewarm-test"), true);
@@ -1139,6 +1145,7 @@ mod standby_pool_tests {
 
     #[test]
     fn warm_standby_applies_harness_defaults_and_access_args() {
+        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let harness = xmatrix_cli_core::machine_daemon_connection::AgentHarnessSpec {
             id: "claude".into(),
             agent_type: "claude".into(),
@@ -1235,6 +1242,7 @@ mod standby_pool_tests {
 
     #[test]
     fn concurrent_reservations_deduplicate_same_shape_and_enforce_pool_limit() {
+        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut cmd = acp_command("run:1", "channel-a");
         cmd.env("XMATRIX_AGENT_NAME", "concurrent-dedupe-test");
         let shape = StandbyShape::of(&cmd).expect("acp shape");
