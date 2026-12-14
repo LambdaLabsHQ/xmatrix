@@ -1382,6 +1382,38 @@ export class PostgresPageRepository {
     });
   }
 
+  /**
+   * Batch-reads lightweight `{ pageId, title, headRevision }` summaries for a
+   * bounded set of pages in one `readInSpace` session without loading full page
+   * bodies. Unreadable or missing pages are silently omitted (fail-closed).
+   */
+  async readSummaries(input: {
+    requestId: string;
+    spaceId: string;
+    pageIds: readonly string[];
+    principal: PagePrincipal;
+  }): Promise<{ summaries: Array<{ pageId: string; title: string; headRevision: number }> }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const requestId = bounded(input.requestId, "requestId");
+    const uniqueIds = [...new Set(input.pageIds.map((id) => bounded(id, "pageId")))];
+    if (uniqueIds.length === 0) return { summaries: [] };
+    const requested = new Set(uniqueIds);
+    return this.readInSpace(requestId, "page.read_summaries", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const tree = await this.accessibleTree(tx, spaceId, actor, uniqueIds, uniqueIds);
+      const summaries: Array<{ pageId: string; title: string; headRevision: number }> = [];
+      for (const row of tree) {
+        if (!requested.has(row.page_id)) continue;
+        summaries.push({
+          pageId: row.page_id,
+          title: row.title ?? "Untitled",
+          headRevision: Number(row.head_revision),
+        });
+      }
+      return { summaries };
+    });
+  }
+
   async read(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     revision?: number; conversationId?: string; blockId?: string;
     skipImplicitLink?: boolean; cursorScope?: PageCursorTrailScope }): Promise<{

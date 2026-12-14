@@ -155,12 +155,18 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
   /** Zero-based row to center, or null for an ordinary tail opening. */
   focusIndex: number | null;
+  /** Keeps the preview invisible while measuring or awaiting full-viewport history fill. */
+  hidden?: boolean;
+  /** Prevents premature handover to the virtual list while filling the opening viewport. */
+  holdSettle?: boolean;
+  /** Changes whenever the set of rendered opening rows changes, triggering synchronous re-measurement before paint. */
+  measureKey?: string;
   header: ReactNode;
   footer?: ReactNode;
   footerClassName: string;
@@ -176,13 +182,14 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
   const contentRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
+  const measureNowRef = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
     const footerNode = footerRef.current;
-    const list = scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
-    if (!viewport || !content || !footerNode || !list) {
+    const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
+    if (!viewport || !content || !footerNode || (!holdSettle && !list)) {
       onSettled();
       return;
     }
@@ -233,6 +240,23 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
       onMeasured(current);
       return true;
     };
+    measureNowRef.current = () => {
+      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      measureAgain();
+    };
+    if (holdSettle || !list) {
+      const holdSizes = new ResizeObserver(() => {
+        viewport.style.height = `${scrollRoot.clientHeight}px`;
+        measureAgain();
+      });
+      for (const element of [content, footerNode, scrollRoot]) {
+        holdSizes.observe(element, { box: "border-box" });
+      }
+      return () => {
+        measureNowRef.current = null;
+        holdSizes.disconnect();
+      };
+    }
 
     /* The list has settled once a whole frame passes in which nothing it lays
        out changed. Its measurements reach the page a task after it takes
@@ -399,6 +423,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
     });
     resize.observe(scrollRoot);
     return () => {
+      measureNowRef.current = null;
       settled = true;
       cancelAnimationFrame(alreadyLandedFrame1);
       cancelAnimationFrame(alreadyLandedFrame2);
@@ -418,12 +443,22 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, he
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [focusIndex, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [focusIndex, holdSettle, onListLanded, onMeasured, onSettled, scrollRoot]);
+
+  useLayoutEffect(() => {
+    measureNowRef.current?.();
+  }, [measureKey]);
 
   return (
     // Not a div: the stylesheet pads the scroll root's div children, and the
     // virtual list draws over that padding, so the tail must not have it.
-    <section className="app-message-timeline-opening-tail sticky top-0 z-[1] block h-0">
+    <section
+      data-opening-hidden={hidden ? "true" : undefined}
+      className={cn(
+        "app-message-timeline-opening-tail sticky top-0 z-[1] block h-0",
+        hidden && "invisible pointer-events-none",
+      )}
+    >
       <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden", focusIndex === null && "justify-end")}>
         <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>
           {includesHeader && <div ref={headerRef}>{header}</div>}

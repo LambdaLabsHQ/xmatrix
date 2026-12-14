@@ -113,24 +113,24 @@ test("scrolling upward automatically loads the complete older history", async ({
   // The virtualizer's own prefetch viewport must request before the reader
   // hits the exact scroll boundary. That keeps the interaction responsive on
   // desktop wheels and mobile swipe momentum alike.
-  await loadOlderHistoryPage(page, 47, 160);
+  await loadOlderHistoryPage(page, 17, 160);
   await expect.poll(() => timeline.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 
   await timeline.evaluate((element) => element.scrollTo({ top: 0 }));
   await expect(page.locator(".app-message-timeline").getByText("Message 1.", { exact: false })).toBeVisible();
   const cursors = await requestedHistoryCursors(page);
-  expect(cursors).toContain(47);
-  expect(cursors.filter((sequence) => sequence === 47)).toHaveLength(1);
+  expect(cursors).toContain(17);
+  expect(cursors.filter((sequence) => sequence === 17)).toHaveLength(1);
 });
 
 test("a short timeline keeps loading older pages through its managed boundary", async ({ page }) => {
-  const shortHistory = HISTORY.slice(0, 11);
+  const shortHistory = HISTORY.slice(0, 41);
 
   await page.setViewportSize({ width: 1280, height: 2_000 });
   await openGeneralChannelWithPagedHistory(page, shortHistory);
 
   const timeline = page.locator(".app-message-timeline");
-  await expect(page.locator(".app-message-timeline").getByText("Message 11.", { exact: false })).toBeVisible();
+  await expect(page.locator(".app-message-timeline").getByText("Message 41.", { exact: false })).toBeVisible();
   await conversationOpened(page);
   await loadOlderHistoryPage(page, 2);
   await timeline.evaluate((element) => element.scrollTo({ top: 0 }));
@@ -155,7 +155,7 @@ test("a reader resting near the top loads older history once eligibility arrives
         type: "channel_history",
         channelId: frame.channelId,
         requestId: frame.requestId,
-        messages: HISTORY.slice(46),
+        messages: HISTORY.slice(16),
         hasMore: false,
       });
     }
@@ -164,7 +164,7 @@ test("a reader resting near the top loads older history once eligibility arrives
   await fixtureRule(page, {
     id: "channel-general-history-initial",
     pattern: "**/api/xmatrix/channels/channel-general/history**",
-    responder: { kind: "static", json: { messages: HISTORY.slice(46), hasMore: false } },
+    responder: { kind: "static", json: { messages: HISTORY.slice(16), hasMore: false } },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
     waitUntil: "domcontentloaded",
@@ -186,14 +186,14 @@ test("a reader resting near the top loads older history once eligibility arrives
     type: "channel_history",
     channelId: E2E_CHANNEL.id,
     requestId: focusRequestId,
-    messages: HISTORY.slice(46),
+    messages: HISTORY.slice(16),
     hasMore: true,
   });
 
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(47))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(17))
     .toBe(true);
-  await expect(timeline.getByText("Message 46.", { exact: false })).toBeVisible();
+  await expect(timeline.getByText("Message 16.", { exact: false })).toBeVisible();
 });
 
 test.describe("mobile channel history", () => {
