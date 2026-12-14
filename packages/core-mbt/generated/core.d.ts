@@ -392,6 +392,22 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
 
+export function decide_channel_frame(required_head: MoonBit.Int64,
+                                     required_revision: MoonBit.Int64,
+                                     has_history: MoonBit.Bool,
+                                     head: MoonBit.Int64,
+                                     revision: MoonBit.Int64,
+                                     dependencies: MoonBit.Int,
+                                     same_opening: MoonBit.Bool,
+                                     viewport_ready: MoonBit.Bool,
+                                     layout_pending: MoonBit.Bool,
+                                     already_revealed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_frame_dependency_step(previous: MoonBit.Int,
+                                              covered: MoonBit.Bool,
+                                              required: MoonBit.Int64,
+                                              received: MoonBit.Int64): MoonBit.Int;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,
