@@ -72,6 +72,62 @@ function normalizeDomSpaces(text: string): string {
 }
 
 /**
+ * Returns true iff `target` belongs directly to this editor's own editable DOM
+ * surface (`dom`) rather than to a nested non-editable widget decoration
+ * (`.ProseMirror-widget`, `contenteditable="false"`, `[data-inline-comment-slot]`,
+ * `[data-flow-embed-slot-key]`, `[data-memory-embed="true"]`), a nested editable
+ * root (e.g. an embedded Memory editor), or a nested form control (`<textarea>`,
+ * `<input>`, `<select>`).
+ *
+ * Native capture-phase listeners attached directly to `view.dom` fire BEFORE
+ * ProseMirror's `Decoration.widget` `stopEvent` hook. Without this ownership
+ * boundary, IME composition, `beforeinput` (including `historyUndo`/`historyRedo`),
+ * `keydown`, and `blur` events originating inside an inline comment `<textarea>`
+ * or embedded editor leak straight into the enclosing block's TCB input bridge.
+ */
+export function isTargetOwnedByEditorDom(
+  dom: HTMLElement,
+  target: EventTarget | null | undefined,
+  options?: { readonly allowTaskCheckbox?: boolean },
+): boolean {
+  if (!target || target === dom) return true;
+  const targetNode = target as Partial<Node> & Partial<HTMLElement>;
+  if (typeof targetNode.nodeType !== "number") return false;
+  if (typeof dom.contains === "function" && !dom.contains(target as Node)) return false;
+
+  let cur: (Partial<Node> & Partial<HTMLElement>) | null = targetNode;
+  while (cur && cur !== dom) {
+    if (cur.nodeType === 1) {
+      const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : "";
+      if (tag === "TEXTAREA" || tag === "SELECT") return false;
+      const isDirectTaskCheckbox =
+        cur === targetNode
+        && options?.allowTaskCheckbox === true
+        && tag === "INPUT"
+        && (cur as unknown as HTMLInputElement).type === "checkbox";
+      if (tag === "INPUT" && !isDirectTaskCheckbox) return false;
+      if (!isDirectTaskCheckbox) {
+        const ce = typeof cur.getAttribute === "function"
+          ? cur.getAttribute("contenteditable")
+          : cur.contentEditable;
+        if (ce === "false" || ce === "true" || ce === "") return false;
+      }
+      if (
+        cur.classList?.contains?.("ProseMirror-widget")
+        || cur.classList?.contains?.("ProseMirror")
+        || cur.hasAttribute?.("data-inline-comment-slot")
+        || cur.hasAttribute?.("data-flow-embed-slot-key")
+        || cur.getAttribute?.("data-memory-embed") === "true"
+      ) {
+        return false;
+      }
+    }
+    cur = (cur.parentNode as (Partial<Node> & Partial<HTMLElement>) | null) ?? null;
+  }
+  return cur === dom;
+}
+
+/**
  * Reads editable text content from a ProseMirror root while excluding
  * non-editable decoration widgets (`contenteditable="false"` / `.ProseMirror-widget`)
  * so browser-inserted trailing NBSPs and decoration labels never trigger false
@@ -87,7 +143,14 @@ export function readEditableDomText(dom: HTMLElement): string {
     }
     if (node.nodeType === 1) {
       const el = node as HTMLElement;
-      if (el.getAttribute?.("contenteditable") === "false" || el.classList?.contains?.("ProseMirror-widget")) {
+      if (
+        el.getAttribute?.("contenteditable") === "false"
+        || el.classList?.contains?.("ProseMirror-widget")
+        || el.classList?.contains?.("ProseMirror")
+        || el.hasAttribute?.("data-inline-comment-slot")
+        || el.hasAttribute?.("data-flow-embed-slot-key")
+        || el.getAttribute?.("data-memory-embed") === "true"
+      ) {
         return;
       }
       for (let child: ChildNode | null = el.firstChild; child; child = child.nextSibling) {
@@ -556,10 +619,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
 
   const onBeforeInput = (event: Event) => {
     if (!event.isTrusted) return;
-    beforeInputConsumedInTurn = false;
-    const ie = event as InputEvent;
     const view = activeView;
     const liveView = view && !view.isDestroyed ? view : null;
+    if (liveView && !isTargetOwnedByEditorDom(liveView.dom, event.target)) return;
+    beforeInputConsumedInTurn = false;
+    const ie = event as InputEvent;
     const range = liveView
       ? resolveBeforeInputProseMirrorRange(liveView, ie)
       : { from: 1, to: 1, hasExplicitRange: false };
@@ -586,13 +650,23 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     schedulePendingClear(captured);
   };
 
-  const onBlurResetDictation = () => {
+  const onBlurResetDictation = (event: Event) => {
+    if (activeView && !activeView.isDestroyed && !isTargetOwnedByEditorDom(activeView.dom, event.target)) return;
     activeDictationSpan = null;
     endDictationOnTurnComplete = false;
   };
 
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    if (
+      activeView
+      && !activeView.isDestroyed
+      && !isTargetOwnedByEditorDom(activeView.dom, event.target, {
+        allowTaskCheckbox: event.type === "click",
+      })
+    ) {
+      return;
+    }
     if (event.type === "click") {
       const target = event.target;
       if (!(target instanceof HTMLInputElement && target.type === "checkbox")) return;
@@ -697,8 +771,8 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     },
     props: {
       handleDOMEvents: {
-        keydown(_view, event) {
-          if (event.isTrusted) {
+        keydown(view, event) {
+          if (event.isTrusted && isTargetOwnedByEditorDom(view.dom, event.target)) {
             trustedSyncEventDepth += 1;
             setTimeout(() => {
               trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
@@ -1330,6 +1404,7 @@ export function attachTcbDomInputEnvelope(
   }
 
   const onCompositionStart = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     if (e.isTrusted) {
       lastImeSessionTxToken = nextDomTxToken++;
     }
@@ -1347,6 +1422,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onCompositionUpdate = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_update";
@@ -1363,6 +1439,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onCompositionEnd = (e: CompositionEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_end";
@@ -1398,6 +1475,7 @@ export function attachTcbDomInputEnvelope(
   }
 
   const onBeforeInput = (e: InputEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     textInputToken = null;
     const authText = callbacks.readAuthoritativeText();
     const domText = readEditableDomText(dom);
@@ -1506,6 +1584,7 @@ export function attachTcbDomInputEnvelope(
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (!e.isTrusted) return;
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     // Any trusted shortcut (e.g. Mod-z Undo, Mod-Shift-z Redo, Backspace, Delete) invalidates any stale insert envelope.
     if (e.metaKey || e.ctrlKey || e.key === "Backspace" || e.key === "Delete" || e.key === "Escape") {
       lastTrustedEnvelope = null;
@@ -1530,7 +1609,7 @@ export function attachTcbDomInputEnvelope(
   const onDocumentPointerDown = (e: PointerEvent) => {
     if (!e.isTrusted) return;
     const target = e.target as Node | null;
-    if (target && !dom.contains(target)) {
+    if (target && !isTargetOwnedByEditorDom(dom, target)) {
       const g = reduceImeEnvelope(imeState, {
         kind: "user_focus_leave_gesture",
         isTrusted: true,
@@ -1544,6 +1623,7 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onBlur = (e: FocusEvent) => {
+    if (!isTargetOwnedByEditorDom(dom, e.target)) return;
     const sel = currentSelectionOffsets();
     const res = reduceImeEnvelope(imeState, {
       kind: "blur",

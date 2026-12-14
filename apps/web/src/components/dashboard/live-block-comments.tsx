@@ -173,6 +173,7 @@ export function useLiveBlockComments(
       const mountKey = anchor.stableKey ?? anchor.commentMessageId;
       const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
+      element.contentEditable = "false";
       element.className = INLINE_COMMENT_SLOT_CLASS_NAME;
       return { anchor, element };
     });
