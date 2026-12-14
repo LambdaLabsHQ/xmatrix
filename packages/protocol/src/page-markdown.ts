@@ -1279,6 +1279,84 @@ export function pageMediaReferences(markdown: string): string[] {
 }
 
 /**
+ * The link scheme of a non-inline file attachment held in the Space's private
+ * storage (`xmatrix:page-file/<sha-256>.<extension>`). Always served with
+ * `Content-Disposition: attachment` and never rendered as inline markup.
+ */
+export const PAGE_FILE_SCHEME = "xmatrix:page-file/";
+
+export interface PageFileAttachment {
+  /** `<sha-256>.<extension>`, what the reference ends with. */
+  file: string;
+  contentHash: string;
+  mimeType: string;
+}
+
+/** Safe downloadable attachment extensions; never HTML, SVG, or script types. */
+export const PAGE_FILE_TYPES: Readonly<Record<string, string>> = Object.freeze({
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  zip: "application/zip",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  weba: "audio/webm",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  bin: "application/octet-stream",
+});
+
+const PAGE_FILE_PATTERN = /^([0-9a-f]{64})\.([a-z0-9]{2,5})$/u;
+const PAGE_FILE_REFERENCE = /xmatrix:page-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+
+/** The downloadable file a `<sha-256>.<extension>` name refers to; null when unsupported. */
+export function pageFileEntry(file: string): PageFileAttachment | null {
+  const match = PAGE_FILE_PATTERN.exec(file);
+  const extension = match?.[2];
+  if (!match || !extension || !Object.hasOwn(PAGE_FILE_TYPES, extension)) return null;
+  return { file, contentHash: match[1]!, mimeType: PAGE_FILE_TYPES[extension]! };
+}
+
+/** The downloadable file a page reference (`xmatrix:page-file/…`) names; null otherwise. */
+export function parsePageFile(src: string): PageFileAttachment | null {
+  return src.startsWith(PAGE_FILE_SCHEME) ? pageFileEntry(src.slice(PAGE_FILE_SCHEME.length)) : null;
+}
+
+/** The `xmatrix:page-file/` reference for a file attachment; falls back to `.bin` for unknown safe binary extensions. */
+export function pageFileReference(contentHash: string, mimeType: string, filename = ""): string | null {
+  if (!/^[0-9a-f]{64}$/u.test(contentHash)) return null;
+  const extFromName = /\.([a-z0-9]{2,5})$/iu.exec(filename.trim())?.[1]?.toLowerCase();
+  if (extFromName && Object.hasOwn(PAGE_FILE_TYPES, extFromName)) {
+    return `${PAGE_FILE_SCHEME}${contentHash}.${extFromName}`;
+  }
+  const extFromMime = extensionForMediaType(mimeType);
+  if (extFromMime && Object.hasOwn(PAGE_FILE_TYPES, extFromMime)) {
+    return `${PAGE_FILE_SCHEME}${contentHash}.${extFromMime}`;
+  }
+  const bare = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  for (const [ext, type] of Object.entries(PAGE_FILE_TYPES)) {
+    if (type === bare) return `${PAGE_FILE_SCHEME}${contentHash}.${ext}`;
+  }
+  return `${PAGE_FILE_SCHEME}${contentHash}.bin`;
+}
+
+/** Each downloadable file (`<sha-256>.<extension>`) the page's text references. */
+export function pageFileReferences(markdown: string): string[] {
+  return [...new Set([...markdown.matchAll(PAGE_FILE_REFERENCE)].map((match) => match[1]!))]
+    .filter((file) => pageFileEntry(file) !== null);
+}
+
+/**
  * The content reference that keeps a pasted file as the page's media: one per
  * page and file, so pasting the same file again reuses it.
  */
