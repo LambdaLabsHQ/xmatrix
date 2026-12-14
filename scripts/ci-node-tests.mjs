@@ -78,6 +78,7 @@ const pureContractFiles = Object.freeze([
   "scripts/turbo-cache.test.mjs",
   "scripts/unidirectional-ifc-redteam.test.mjs",
   "scripts/verify-production-deployment-receipt.test.mjs",
+  "scripts/web-postdeploy-smoke.test.mjs",
   "scripts/web-release-handoff.test.mjs",
   "scripts/workflow-source.test.mjs",
   "scripts/wrangler-d1-readback.test.mjs",

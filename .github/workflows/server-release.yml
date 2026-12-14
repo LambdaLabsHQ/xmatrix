@@ -938,16 +938,8 @@ jobs:
             sleep "$((attempt * 2))"
           done
 
-      - name: Verify live production Web build identity
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 20); do
-            build_id="$(curl -fsS --max-time 10 "$XMATRIX_APP_ORIGIN/api/web-build" | node -pe 'JSON.parse(fs.readFileSync(0,"utf8")).buildId' || true)"
-            if [ "$build_id" = "$XMATRIX_DEPLOY_SHA" ]; then exit 0; fi
-            sleep 1
-          done
-          echo "$XMATRIX_APP_ORIGIN did not expose build $XMATRIX_DEPLOY_SHA" >&2
-          exit 1
+      - name: Verify live production Web build identity, workspace and assets
+        run: node scripts/web-postdeploy-smoke.mjs "$XMATRIX_APP_ORIGIN" "$XMATRIX_DEPLOY_SHA"
 
       - name: Verify production login preflight remains reachable
         run: curl -fsS --max-time 15 "$XMATRIX_HUB_ORIGIN/api/auth/get-session" > /dev/null

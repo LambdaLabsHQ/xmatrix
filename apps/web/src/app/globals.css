@@ -3385,10 +3385,14 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 }
 
 @keyframes invocation-spin { to { transform: rotate(360deg); } }
-/* Calm breathing cadence for a paused live collaborative caret. */
+/* A CSS iteration boundary wakes the renderer for every visible caret.
+   Keep the same 525ms easing segments and group four breaths per iteration. */
+@theme static {
+  --animate-app-caret-breathe: app-caret-breathe 4.2s ease-in-out infinite;
+}
 @keyframes app-caret-breathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.28; }
+  0%, 25%, 50%, 75%, 100% { opacity: 1; }
+  12.5%, 37.5%, 62.5%, 87.5% { opacity: 0.28; }
 }
 
 @keyframes app-composer-attach-in {
