@@ -11,6 +11,7 @@ import {
   assertRuntimeAccessSnapshot,
   capacityLevel,
   operationalOptions,
+  readOperationalSnapshot,
 } from "../scripts/substrate.mjs";
 import { checkedInMigrationRelations } from "../scripts/migration-relations.mjs";
 import { connectionString, integration } from "./postgres-database.fixture.mjs";
@@ -35,6 +36,52 @@ integration("the replayed migrations name exactly the relations a migrated datab
     assert.deepEqual(await read("tables"), [...expected.tables].sort());
     assert.deepEqual(await read("views"), [...expected.views].sort());
   } finally {
+    await client.end();
+  }
+});
+
+integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tuples without count(*) scans", async () => {
+  const client = new Client({ connectionString });
+  await client.connect();
+  const executedSql = [];
+  const spy = {
+    query(sql, values) {
+      executedSql.push(typeof sql === "string" ? sql : sql.text);
+      return client.query(sql, values);
+    },
+  };
+  await client.query("BEGIN");
+  try {
+    await client.query(
+      `INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at)
+       VALUES ('shard-0', 'active', 'shared-single-node-v1', clock_timestamp(), clock_timestamp())
+       ON CONFLICT (shard_id) DO NOTHING`,
+    );
+    await client.query(
+      `INSERT INTO control.postgres_local_identity (singleton, shard_id, created_at)
+       VALUES (true, 'shard-0', clock_timestamp())
+       ON CONFLICT (singleton) DO NOTHING`,
+    );
+    const shards = (await client.query("SELECT shard_id, capacity_class FROM control.postgres_shards ORDER BY shard_id")).rows;
+    const local = (await client.query("SELECT shard_id FROM control.postgres_local_identity WHERE singleton = true")).rows[0];
+    assert.ok(local?.shard_id, "expected local shard identity");
+    const snap = await readOperationalSnapshot(spy, {
+      shardId: local.shard_id,
+      fleetShardIds: shards.map((row) => row.shard_id).sort(),
+      capacityClass: shards[0].capacity_class,
+    }, { expectedRelations: expected });
+    assert.equal(snap.localShardId, local.shard_id);
+    assert.equal(Object.keys(snap.factCounts).length, OPERATIONAL_FACT_TABLES.length);
+    assert.equal(Object.keys(snap.authCounts).length, AUTH_OBSERVATION_TABLES.length);
+    for (const sql of executedSql) {
+      assert.doesNotMatch(sql, /\bcount\s*\(\s*\*\s*\)/iu, "readOperationalSnapshot must not full-scan tables with count(*)");
+    }
+    assert.ok(
+      executedSql.some((sql) => /pg_stat_get_live_tuples/u.test(sql)),
+      "readOperationalSnapshot should use pg_stat_get_live_tuples",
+    );
+  } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
     await client.end();
   }
 });

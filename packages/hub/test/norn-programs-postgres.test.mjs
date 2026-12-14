@@ -522,10 +522,12 @@ integration("outside-event obligations persist, page boundedly, recover through 
     assert.deepEqual(afterBackoff.eventDeliveries.map(row => row.programId), ["prog-b", "prog-c"],
       "a deferred failing program does not starve later programs");
 
-    // Deliver prog-b atomically; replaying deliverEvent after a lost response is an idempotent no-op.
+    // Deliver prog-b atomically; replaying deliverEvent after a lost response is an idempotent no-op,
+    // even if ledger.seenEvents was compacted away, because data.norn_event_deliveries holds the permanent key.
     const step = nornStep(undefined, { id: "evt-1", streams: payload.streams, what: payload.what });
     await programs.deliverEvent({ ...scope("prog-b"), eventId: "evt-1" }, step);
-    await programs.deliverEvent({ ...scope("prog-b"), eventId: "evt-1" }, step);
+    await sql("UPDATE data.norn_programs SET ledger_json = ledger_json - 'seenEvents' WHERE program_id='prog-b'");
+    assert.equal(await programs.deliverEvent({ ...scope("prog-b"), eventId: "evt-1" }, step), undefined);
     const deliveriesForB = (await programs.channelWork(scope())).deliveries.filter(d => d.programId === "prog-b");
     assert.equal(deliveriesForB.length, 1, "replayed commit records the event once");
 

@@ -1358,6 +1358,50 @@ export function nornPasses(code: Code, ledger: Ledger, now: number, each: (pass:
  * the requests nobody works on any more, then the program from the top.
  * Requests this host cannot deliver end at once, so the program reads why.
  */
+/** Retain 24h of CloudEvent dedup keys (capped at 2,048) in `ledger.seenEvents`; permanent per-program dedup lives in `data.norn_event_deliveries`. */
+export const NORN_SEEN_EVENTS_TTL_MS = 24 * 60 * 60 * 1_000;
+export const NORN_SEEN_EVENTS_MAX_KEYS = 2_048;
+
+/**
+ * Prunes expired and excess entries from `ledger.seenEvents` in place so
+ * long-running event programs do not bloat `data.norn_programs.ledger_json`.
+ * Permanent per-program deduplication is enforced by `data.norn_event_deliveries`.
+ */
+export function compactNornSeenEvents(
+  ledger: Ledger,
+  nowMs: number,
+  options: { ttlMs?: number; maxKeys?: number } = {},
+): number {
+  const seen = ledger.seenEvents;
+  if (!seen) return 0;
+  const entries = Object.entries(seen);
+  if (entries.length === 0) {
+    delete ledger.seenEvents;
+    return 0;
+  }
+  const ttlMs = Math.max(0, options.ttlMs ?? NORN_SEEN_EVENTS_TTL_MS);
+  const maxKeys = Math.max(0, Math.trunc(options.maxKeys ?? NORN_SEEN_EVENTS_MAX_KEYS));
+  const cutoff = nowMs - ttlMs;
+  const kept: Array<[string, number]> = [];
+  for (const [key, at] of entries) {
+    if (typeof at === "number" && Number.isFinite(at) && at >= cutoff) {
+      kept.push([key, at]);
+    }
+  }
+  if (kept.length > maxKeys) {
+    kept.sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    kept.length = maxKeys;
+  }
+  const dropped = entries.length - kept.length;
+  if (dropped === 0) return 0;
+  if (kept.length === 0) {
+    delete ledger.seenEvents;
+  } else {
+    ledger.seenEvents = Object.fromEntries(kept);
+  }
+  return dropped;
+}
+
 export function nornStep(act?: NornAct,
   /** An outside event and the streams it matches in this program (legacy text or CloudEvents 1.0.2). */
   occurred?: { id: string; streams: readonly NornStream[]; what: string; cloudEvent?: CloudEventInput },
@@ -1757,6 +1801,7 @@ export function nornStep(act?: NornAct,
         }
       }
     }
+    compactNornSeenEvents(ledger, now);
     const write: NornProgramWrite = { ledger, state: status, nextDueMs: ledger.ended ? null : nextDue,
       ...(drainingRemaining ? { stopReason: state.stopReason } : {}),
       // Only external participant requests that were or will be delivered are indexed; internal `spawn` handles are settled by the evaluator.
