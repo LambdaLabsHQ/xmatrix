@@ -4,6 +4,7 @@ import { DOCUMENT_EDITOR_PLACEHOLDER_CLASS } from "@/components/document/documen
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
+import type { TaskCheckboxEdit } from "./task-checkbox-edit";
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
 import { createPortal, flushSync } from "react-dom";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
@@ -219,6 +220,7 @@ export interface LiveBlockEditorProps {
   ) => Promise<ChannelAttachment | null>;
   readonly onBodyChange?: (body: string) => void;
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
+  readonly onTaskEdit?: (edit: TaskCheckboxEdit) => void;
   readonly onCommit: (body: string, meta: LiveBlockCommitMeta) =>
     void | string | null | LiveBlockOpeningReceipt | Promise<void | string | null | LiveBlockOpeningReceipt>;
   /**
@@ -1077,7 +1079,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     readonly caret?: LiveBlockCaretTarget;
   } | null>(null);
   const promotedForDraft = promoted && promoted.draftId === props.draftId ? promoted : null;
-  if (!promotedForDraft && canUseRestingLiveBlockSurface(props)) {
+  if (!promotedForDraft && props.onTaskEdit && canUseRestingLiveBlockSurface(props)) {
     return (
       <RestingLiveBlockSurface
         draftId={props.draftId}
@@ -1086,7 +1088,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ariaLabel={props.ariaLabel}
         className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}
         collaborativeCursor={props.collaborativeCursor}
-        onCommit={props.onCommit}
+        onTaskEdit={props.onTaskEdit}
         onOpenInternalAppLink={props.onOpenInternalAppLink}
         onPromote={(caret) => {
           flushSync(() => {
