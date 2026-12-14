@@ -1,5 +1,5 @@
 import { forwardXMatrixRequest, proxyXMatrixRequest } from "@/lib/xmatrix-proxy";
-import { ROUTES, type Method, type Params, type RouteSpec, type RouteTarget } from "./routes";
+import { ROUTES, type Method, type Params, type RouteSpec, type RouteTarget } from "@/lib/xmatrix-proxy-routes";
 
 type CompiledSegment = { kind: "static"; value: string } | { kind: "param"; name: string } | { kind: "rest" };
 type CompiledRoute = { segments: CompiledSegment[]; methods: RouteSpec[1]; target?: RouteTarget };

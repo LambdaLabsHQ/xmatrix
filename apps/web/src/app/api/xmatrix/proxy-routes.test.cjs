@@ -13,7 +13,7 @@ const loadTs = (filePath, mocks) => loadTypeScriptModule(filePath, {
 
 const handlersMod = loadTs(path.resolve(__dirname, "../../../lib/xmatrix-proxy-handlers.ts"), {});
 
-const registry = loadTs(path.join(__dirname, "[...path]", "routes.ts"), {
+const registry = loadTs(path.join(__dirname, "../../../lib/xmatrix-proxy-routes.ts"), {
   "@xmatrix/protocol": protocol,
   "@xmatrix/protocol/relay-v2/message-attachment": attachmentProto,
   "@/lib/xmatrix-proxy-handlers": handlersMod,
@@ -22,7 +22,7 @@ const registry = loadTs(path.join(__dirname, "[...path]", "routes.ts"), {
 function loadRoute(proxy) {
   const handlers = handlersMod.createHubRouteHandlers(proxy);
   return loadTs(path.join(__dirname, "[...path]", "route.ts"), {
-    "./routes": registry,
+    "@/lib/xmatrix-proxy-routes": registry,
     "@/lib/xmatrix-proxy": {
       proxyXMatrixRequest: proxy,
       ...handlers,
