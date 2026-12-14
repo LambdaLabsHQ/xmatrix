@@ -31,6 +31,15 @@ async function webWorkerFixture(prefix, openNextSource) {
   await mkdir(`${dir}/.open-next`);
   await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
+  // These static checks also run before a protocol build. Mount the actual
+  // dependency in the isolated fixture without pulling in the rest of the app.
+  const pkg = `${dir}/node_modules/@xmatrix/protocol`;
+  await mkdir(pkg, { recursive: true });
+  await writeFile(`${pkg}/package.json`, JSON.stringify({ type: "module", exports: { "./hub-transport": "./hub-transport.js" } }));
+  const transport = await readFile(new URL("../packages/protocol/src/hub-transport.ts", import.meta.url), "utf8");
+  await writeFile(`${pkg}/hub-transport.js`, ts.transpileModule(transport, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText);
   const workerModules = [
     "worker.mjs",
     "site-host.mjs",

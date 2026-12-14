@@ -14,7 +14,7 @@ import {
   readOperationalSnapshot,
 } from "../scripts/substrate.mjs";
 import { checkedInMigrationRelations } from "../scripts/migration-relations.mjs";
-import { connectionString, integration } from "./postgres-database.fixture.mjs";
+import { connectionString, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 const options = {
   shardId: "shard-0",
@@ -41,8 +41,10 @@ integration("the replayed migrations name exactly the relations a migrated datab
 });
 
 integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tuples without count(*) scans", async () => {
-  const client = new Client({ connectionString });
-  await client.connect();
+  // A whole-fleet snapshot cannot share a database with fixtures that add
+  // shards of different capacity classes during the observation.
+  const isolated = await isolatedPostgres("snapshot");
+  const { client } = isolated;
   const executedSql = [];
   const spy = {
     query(sql, values) {
@@ -50,27 +52,18 @@ integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tu
       return client.query(sql, values);
     },
   };
-  await client.query("BEGIN");
   try {
     await client.query(
       `INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at)
-       VALUES ('shard-0', 'active', 'shared-single-node-v1', clock_timestamp(), clock_timestamp())
-       ON CONFLICT (shard_id) DO NOTHING`,
+       VALUES ($1, 'active', $2, clock_timestamp(), clock_timestamp())`,
+      [options.shardId, options.capacityClass],
     );
     await client.query(
       `INSERT INTO control.postgres_local_identity (singleton, shard_id, created_at)
-       VALUES (true, 'shard-0', clock_timestamp())
-       ON CONFLICT (singleton) DO NOTHING`,
+       VALUES (true, $1, clock_timestamp())`, [options.shardId],
     );
-    const shards = (await client.query("SELECT shard_id, capacity_class FROM control.postgres_shards ORDER BY shard_id")).rows;
-    const local = (await client.query("SELECT shard_id FROM control.postgres_local_identity WHERE singleton = true")).rows[0];
-    assert.ok(local?.shard_id, "expected local shard identity");
-    const snap = await readOperationalSnapshot(spy, {
-      shardId: local.shard_id,
-      fleetShardIds: shards.map((row) => row.shard_id).sort(),
-      capacityClass: shards[0].capacity_class,
-    }, { expectedRelations: expected });
-    assert.equal(snap.localShardId, local.shard_id);
+    const snap = await readOperationalSnapshot(spy, options, { expectedRelations: expected });
+    assert.equal(snap.localShardId, options.shardId);
     assert.equal(Object.keys(snap.factCounts).length, OPERATIONAL_FACT_TABLES.length);
     assert.equal(Object.keys(snap.authCounts).length, AUTH_OBSERVATION_TABLES.length);
     for (const sql of executedSql) {
@@ -81,8 +74,7 @@ integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tu
       "readOperationalSnapshot should use pg_stat_get_live_tuples",
     );
   } finally {
-    await client.query("ROLLBACK").catch(() => undefined);
-    await client.end();
+    await isolated.close();
   }
 });
 

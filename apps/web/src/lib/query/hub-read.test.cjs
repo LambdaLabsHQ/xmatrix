@@ -124,8 +124,13 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   assert.deepEqual(await read(), { pages: ["from the Web"] });
   assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
 
-  // 9. POST tickets travel over /_hub with JSON body and fall back to Web on 401.
+  // 9. A different page needs its own admission before sending a ticket.
   freshWindow();
+  requests.length = 0;
+  await read();
+  assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
   edge = () => Response.json({ protocol: "ticket" }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } });
   const posted = [];
   serve(t, async (url, init) => {
@@ -143,4 +148,84 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   assert.deepEqual(posted.map((request) => [request.url, request.method, request.type]), [
     ["/_hub/api/spaces/s1/pages/p1/live", "POST", "application/json"],
     ["/api/xmatrix/spaces/s1/pages/p1/live", "POST", "application/json"]]);
+});
+
+test("ordinary JSON, raw and Query reads take the same admitted path without moving writes or session work", async (t) => {
+  freshWindow();
+  const { xmatrixApiRequest, xmatrixRawResponse, xmatrixQueryRawResponse } = require("./api-client.ts");
+  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
+  const token = "token-1";
+  const headers = { Authorization: "Bearer token-1" };
+  const requests = serve(t, () => Response.json({}, { headers: { "x-xmatrix-edge-hub-proxy": "1" } }));
+  await xmatrixApiRequest({ url: "/api/xmatrix/channels/c1/settings-cards/m1?sequence=4", token });
+  await xmatrixRawResponse("/api/xmatrix/messages/search?query=hi%20there&spaceId=s", { headers });
+  await xmatrixQueryRawResponse("/api/xmatrix/machines/m1/resource-history?range=hour", { headers });
+  await xmatrixApiRequest({ url: "/api/xmatrix/me", token });
+  await xmatrixApiRequest({ url: "/api/xmatrix/agent-environments/query", method: "POST", token, body: {} });
+  assert.deepEqual(requests.map((r) => r.url), [
+    "/_hub/api/channels/c1/settings-cards/m1?sequence=4",
+    "/_hub/api/messages/search?query=hi%20there&spaceId=s",
+    "/_hub/api/machines/m1/resource-history?range=hour",
+    "/_hub/api/auth/me",
+    "/_hub/api/agent-environments/query",
+  ]);
+  for (const request of requests) {
+    assert.equal(request.credentials, "omit");
+    assert.equal(request.headers.get("authorization"), headers.Authorization);
+    assert.equal(request.headers.get("x-xmatrix-client-version"), identity.version);
+  }
+
+  requests.length = 0;
+  await xmatrixApiRequest({ url: "/api/xmatrix/channels/c1/settings-cards/m1", method: "PUT", token, body: {} });
+  await xmatrixRawResponse("/api/xmatrix/agent-environments/commands", { method: "POST", headers });
+  await xmatrixApiRequest({ url: "/api/secret-requests/fulfill", method: "POST", token, body: {} });
+  await xmatrixRawResponse("/api/xmatrix/native-session", { headers });
+  await xmatrixRawResponse("/api/xmatrix/spaces");
+  await xmatrixRawResponse("https://example.org/api/xmatrix/spaces", { headers });
+  await xmatrixRawResponse("/api/xmatrix/spaces/s1/pages/p1/unknown", { headers });
+  assert.deepEqual(requests.map((r) => r.url), [
+    "/api/xmatrix/channels/c1/settings-cards/m1", "/api/xmatrix/agent-environments/commands", "/api/secret-requests/fulfill",
+    "/api/xmatrix/native-session", "/api/xmatrix/spaces", "https://example.org/api/xmatrix/spaces",
+    "/api/xmatrix/spaces/s1/pages/p1/unknown",
+  ]);
+});
+
+test("each edge command is sent once if its response is lost, including ordinary message appends", async (t) => {
+  freshWindow();
+  const { xmatrixRawResponse } = require("./api-client.ts");
+  const { HUB_TRANSPORT_ROUTES } = require("@xmatrix/protocol/hub-transport");
+  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
+  const requests = serve(t, () => { throw new TypeError("connection lost"); });
+  for (const [method, transport, pattern] of HUB_TRANSPORT_ROUTES) {
+    if (transport !== "command") continue;
+    const path = pattern.replace(/:\w+/gu, "id");
+    requests.length = 0;
+    await assert.rejects(xmatrixRawResponse(`/api/xmatrix/${path}`, {
+      method, body: "{}", headers: { authorization: "Bearer token", "content-type": "application/json" },
+    }), { code: "network_error" });
+    assert.deepEqual(requests.map((r) => r.url), [`/_hub/api/${path}`]);
+  }
+});
+
+test("a stale bearer can renew via cookies without an extra failed edge hop or a fallback loop", async (t) => {
+  freshWindow();
+  const { xmatrixApiRequest } = require("./api-client.ts");
+  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
+  serve(t, () => Response.json(evaluateClientCompatibility(identity)));
+  await admitAppCompatibility(identity);
+  const events = [];
+  window.dispatchEvent = (e) => events.push(e.type);
+  const requests = serve(t, (url) => url.startsWith("/_hub/")
+    ? new Response(null, { status: 401, headers: { "x-xmatrix-edge-hub-proxy": "1" } })
+    : Response.json({ ok: true }));
+  const url = "/api/xmatrix/channels/page?spaceId=s";
+  const expired = `a.${Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url")}.c`;
+  assert.deepEqual(await xmatrixApiRequest({ url, token: expired }), { ok: true });
+  assert.deepEqual(await xmatrixApiRequest({ url, token: "opaque" }), { ok: true });
+  assert.deepEqual(requests.map((r) => r.url), [url, "/_hub/api/channels/page?spaceId=s", url]);
+  assert.deepEqual(events, ["xmatrix:auth-token-rejected", "xmatrix:auth-token-rejected"]);
 });
