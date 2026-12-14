@@ -5,6 +5,12 @@ import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } fro
 import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
+import {
+  decideHubHopError,
+  decideHubHopResponse,
+  decideHubRenewalOutcome,
+  planHubTransportAttempt,
+} from "./hub-transport-policy";
 
 function parseHubOrigin(configured: string): string {
   try {
@@ -35,6 +41,11 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
 // Remember an unmounted Worker (e.g. local next dev) only for this page load.
 const unavailableEdgeHubProxyWindows = new WeakSet<object>();
 
+function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
+  if (signal?.reason !== undefined) return signal.reason;
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
 /**
  * One transport for JSON, raw and explicit Hub requests. A fallback calls
  * the network directly so it can never be upgraded again. Request objects
@@ -53,28 +64,45 @@ export async function fetchWithHubTransport(
     return { ...init, headers: nextHeaders };
   };
   const web = () => send(input, webInit(token));
-  if (typeof window === "undefined" || typeof input !== "string" || (init.body != null && typeof init.body !== "string")) return web();
-  const path = explicitHubPath ?? webProxyHubPath(input);
-  if (!path?.startsWith("/api/")) return web();
+  const hasWindow = typeof window !== "undefined";
+  const isStringInput = typeof input === "string";
+  const path = isStringInput ? (explicitHubPath ?? webProxyHubPath(input)) : undefined;
   const method = init.method?.toUpperCase() ?? "GET";
-  const transport = hubTransport(method, path.split("?", 1)[0]);
-  if (!transport || transport === "stream" || (transport === "direct" && method !== "GET")) return web();
-  if (!token) return web();
-  const direct = directHubRequest(token);
-  if (!direct) return web();
+  const transport = path?.startsWith("/api/") ? hubTransport(method, path.split("?", 1)[0]) : undefined;
+  const direct = hasWindow && token ? directHubRequest(token) : null;
+  const isExtension = hasWindow && extensionEmbedParent() !== null;
+  const plan = planHubTransportAttempt({
+    hasWindow,
+    isStringInput,
+    hasNonStringBody: init.body != null && typeof init.body !== "string",
+    hasApiPath: Boolean(path?.startsWith("/api/")),
+    method,
+    transport,
+    hasToken: Boolean(token),
+    admitted: direct !== null,
+    isExtension,
+    edgeAvailable: hasWindow && !unavailableEdgeHubProxyWindows.has(window),
+    tokenExpired: Boolean(token && accessTokenNeedsRefresh(token, undefined, 1)),
+  });
+  if (plan.mode === "web" || !direct || !token || !path) return web();
 
-  const extension = extensionEmbedParent() !== null;
+  const attemptTokenRenewal = async (forceRefresh: boolean): Promise<boolean> => {
+    const renewed = await renewLiveSessionToken(token!, { forceRefresh }, init.signal);
+    const outcome = decideHubRenewalOutcome(init.signal?.aborted ? "aborted" : renewed ? "renewed" : "failed");
+    if (outcome === "abort") throw renewalAbortError(init.signal);
+    if (outcome === "proceed" && renewed) {
+      token = renewed;
+      return true;
+    }
+    return false;
+  };
+
   // An already expired JWT cannot make a successful edge hop. Ask AuthProvider
   // for a single-flight renewal so concurrent waking requests stay on /_hub;
   // if unavailable, signal renewal while the original Web route uses its cookies.
-  if (!extension && accessTokenNeedsRefresh(token, undefined, 1)) {
-    const renewed = await renewLiveSessionToken(token, { forceRefresh: false }, init.signal);
-    if (renewed) {
-      token = renewed;
-    } else {
-      noteRejectedToken(401, true);
-      return web();
-    }
+  if (plan.preRenew && !(await attemptTokenRenewal(false))) {
+    noteRejectedToken(401, true);
+    return web();
   }
   const buildHop = (currentToken: string): RequestInit => {
     const hopHeaders = new Headers(init.headers);
@@ -84,33 +112,39 @@ export async function fetchWithHubTransport(
     // the CORS preflight when connecting to the Hub origin.
     return { ...init, headers: hopHeaders, credentials: "omit", cache: "default" };
   };
-  const edge = !extension && transport !== "direct" && !unavailableEdgeHubProxyWindows.has(window);
-  const origins = edge ? [EDGE_HUB_PROXY_PREFIX, direct.origin] : [direct.origin];
   let renewedAfter401 = false;
-  for (const origin of origins) {
-    for (;;) {
+  for (const hop of plan.hops) {
+    const origin = hop === "edge" ? EDGE_HUB_PROXY_PREFIX : direct.origin;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       let response: Response;
       try {
         response = await send(`${origin}${path}`, buildHop(token));
       } catch (cause) {
-        if (init.signal?.aborted || transport === "command" || (cause instanceof DOMException && cause.name === "AbortError")) throw cause;
+        const aborted = Boolean(init.signal?.aborted) || (cause instanceof DOMException && cause.name === "AbortError");
+        if (decideHubHopError({ transport: plan.transport, aborted }) === "rethrow") throw cause;
         break;
       }
-      if (response.status === 401 && !extension && !renewedAfter401) {
-        const renewed = await renewLiveSessionToken(token, { forceRefresh: true }, init.signal);
-        if (renewed) {
-          token = renewed;
+      const decision = decideHubHopResponse({
+        hop,
+        status: response.status,
+        hasEdgeProxyMarker: response.headers.get(EDGE_HUB_PROXY_HEADER) === "1",
+        isExtension,
+        renewedAfter401,
+      });
+      if (decision.outcome === "retry_after_401_renewal") {
+        if (await attemptTokenRenewal(true)) {
           renewedAfter401 = true;
           continue;
         }
-      }
-      if (response.status === 401 || response.status === 426) {
-        // Keep the session owner informed even when cookie renewal succeeds.
-        noteRejectedToken(response.status, true);
+        noteRejectedToken(401, true);
         return web();
       }
-      if (origin === EDGE_HUB_PROXY_PREFIX && response.headers.get(EDGE_HUB_PROXY_HEADER) !== "1"
-        && (response.status === 404 || response.status === 405)) {
+      if (decision.outcome === "fallback_web_and_notify") {
+        // Keep the session owner informed even when cookie renewal succeeds.
+        noteRejectedToken(decision.status, true);
+        return web();
+      }
+      if (decision.outcome === "disable_edge_and_next_hop") {
         unavailableEdgeHubProxyWindows.add(window);
         break;
       }
