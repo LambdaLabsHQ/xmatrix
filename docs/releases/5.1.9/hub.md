@@ -1,0 +1,1 @@
+New Channels, page and message discussions, and selections shared from the Chrome extension now use the same rules for choosing an Agent. When you leave the choice to xMatrix, it considers response speed and available capacity.
