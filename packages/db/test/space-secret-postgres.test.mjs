@@ -4,6 +4,36 @@ import { connectionString, spaceSecretFixture } from "./space-secret-postgres.fi
 
 const integration = connectionString || process.env.XMATRIX_REQUIRE_POSTGRES_TEST === "true" ? test : test.skip;
 
+integration("card status needs at most one directory trip and one fenced read, including missing secrets", async () => {
+  const sessions = [];
+  const f = await spaceSecretFixture({ sessionObserver: summary => sessions.push(summary) });
+  try {
+    const card = { runId: f.ids.run, channelId: f.ids.channel, userId: f.ids.admin };
+    const single = { ...card, secretRef: "inventory" };
+    const boundedRead = async (read) => {
+      sessions.length = 0;
+      const status = await read();
+      const trips = sessions.reduce((total, s) => total + s.roundTrips, 0);
+      assert.ok(trips > 0 && trips <= 2, `expected at most two database round trips, got ${trips}`);
+      return status;
+    };
+    assert.deepEqual(await boundedRead(() => f.secret.requestStatus(single)),
+      { saved: false, readable: false, canApprove: true });
+    assert.deepEqual(await boundedRead(() => f.secret.accessStatus({ ...card, secretRefs: ["missing"] })),
+      { secrets: [], canApprove: true });
+    const { secret } = await f.secret.put({ spaceId: f.ids.space, userId: f.ids.admin,
+      secretRef: "inventory", value: "test-value" });
+    assert.deepEqual(await boundedRead(() => f.secret.requestStatus({ ...single, userId: f.ids.owner })),
+      { saved: true, readable: false, canApprove: false, secret });
+    await assert.rejects(f.secret.requestStatus({ ...single, userId: "outsider" }), { code: "forbidden" });
+    await assert.rejects(f.secret.accessStatus({ ...card, runId: "other", secretRefs: ["inventory"] }),
+      { code: "run_not_found" });
+    await f.secret.approve(single);
+    assert.deepEqual(await boundedRead(() => f.secret.requestStatus(single)),
+      { saved: true, readable: true, canApprove: true, secret });
+  } finally { await f.close(); }
+});
+
 integration("a live Run reads an auto secret when it asks; an ask secret after an admin approves that Run", async () => {
   const f = await spaceSecretFixture();
   try {

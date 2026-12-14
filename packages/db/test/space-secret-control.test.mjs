@@ -52,9 +52,13 @@ function database({ secrets = [], approvals = [], roles = { "owner-1": "member",
         env_name: query.values[2], description: query.values[3], access: query.values[4],
         created_by_user_id: query.values[8], created_at: at, updated_at: at }];
       case "space_placement_resolve_v1": return [activePlacementRow(query.values[0], { planClass: "default" })];
-      case "channel_space_directory_resolve_v2": return [{ channel_id: query.values[0], space_id: "space-1",
+      case "channel_space_directory_resolve_placed_v1": return [{ channel_id: query.values[0], space_id: "space-1",
+        placement_space_id: "space-1", placement_shard_id: "shard-0", placement_placement_epoch: 1,
+        placement_state: "active", placement_target_shard_id: null, placement_plan_class: "default",
         shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
       case "space_secret_run_channel_v1": return [{}];
+      case "space_secret_card_status_v1": return secrets.filter(row => query.values[5].includes(row.secret_ref))
+        .map(row => ({ ...row, role: roles[query.values[3]], readable: true }));
       default: return [];
     }
   };

@@ -24,6 +24,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   { method: "GET", path: /^\/api\/auth\/me$/u },
   { method: "GET", path: /^\/api\/spaces$/u },
   { method: "GET", path: /^\/api\/channels\/page$/u },
+  { method: "POST", path: /^\/api\/secret-requests\/status$/u },
   { method: "POST", path: /^\/api\/channels\/resolve$/u },
   { method: "POST", path: /^\/api\/channels\/open$/u },
   { method: "POST", path: /^\/api\/channels\/tails$/u },
