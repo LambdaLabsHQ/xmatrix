@@ -3,7 +3,7 @@ import test from "node:test";
 import { Hono } from "hono";
 import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
-import { extractBundleWindowTargets } from "../src/channel-open-bundle.ts";
+import { extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
@@ -321,7 +321,7 @@ function makeFoldMockDb(rowsByChannel) {
       const desc = filtered.slice().reverse().slice(0, limitPlusOne);
       return desc.map((r) => ({ ...r, history_head_sequence: headSeq }));
     }
-    if (q.name === "message_history_batch_tails_v1") {
+    if (q.name === "message_history_batch_tails_v2") {
       const requestedIds = q.values[3];
       const perChannelLimit = q.values[4];
       batchQueries.push({ channelIds: [...requestedIds], limit: perChannelLimit });
@@ -577,4 +577,64 @@ test("extractBundleWindowTargets prioritizes newest tail messages and inline Mem
   // Newest tail inline Memory targets must come first so document/summary caps keep Frame-0 refs.
   assert.equal(targets.inlineEmbedPageIds[0], "11111111-1111-1111-1111-000000000119");
   assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
+});
+
+test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves has_page_edits=false", async () => {
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
+  const principal = { kind: "user", id: "u1" };
+  const agentRow = await encodeSqlMessageRow({
+    channelId: "ch-no-edits", messageId: "msg-agent-1", seq: 1, body: "Status report without memory edits",
+  });
+  const agentRowEdited = await encodeSqlMessageRow({
+    channelId: "ch-has-edits", messageId: "msg-agent-2", seq: 1, body: "Status report with memory edits",
+  });
+  const query = async (q) => {
+    if (q.name === "space_placement_resolve_v1") {
+      return [{
+        space_id: "sp-1", shard_id: "shard-0", placement_epoch: 1, state: "active",
+        plan_class: "standard", fencing_token: "fence-1", target_shard_id: null, updated_at: "2026-12-14T14:00:00.000Z",
+      }];
+    }
+    if (q.name === "message_history_batch_tails_v2") {
+      return [{
+        principal_authorized: true,
+        tails: [
+          { channel_id: "ch-no-edits", content_revision: 1, history_head_sequence: 1, has_page_edits: false, raw_rows: [agentRow] },
+          { channel_id: "ch-has-edits", content_revision: 1, history_head_sequence: 1, has_page_edits: true, raw_rows: [agentRowEdited] },
+        ],
+      }];
+    }
+    return [];
+  };
+  const mockDb = {
+    cacheMode: "disabled",
+    query,
+    transaction: async (_ctx, run) => run({ query }),
+    openSession: () => ({ cacheMode: "disabled", query, transaction: async (_c, r) => r({ query }), close: async () => {} }),
+  };
+
+  const batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1",
+    channelIds: ["ch-no-edits", "ch-has-edits"],
+    limit: 25,
+    principal,
+  }, { database: mockDb });
+
+  const noEditsTail = batch.tails.find((t) => t.channelId === "ch-no-edits");
+  const hasEditsTail = batch.tails.find((t) => t.channelId === "ch-has-edits");
+  assert.deepEqual(noEditsTail?.pageEdits, {
+    spaceId: "sp-1",
+    messageIds: ["msg-agent-1"],
+    edits: [],
+  });
+  assert.equal(hasEditsTail?.pageEdits, undefined);
+});
+
+test("readBatchTailPageSummaries skips DB entirely when no tail message contains a page reference", async () => {
+  const result = await readBatchTailPageSummaries({}, {
+    spaceId: "sp-1",
+    actorUserId: "u1",
+    tails: [{ messages: [{ messageId: "m1", body: "Plain status text with no refs" }] }],
+  });
+  assert.equal(result, undefined);
 });

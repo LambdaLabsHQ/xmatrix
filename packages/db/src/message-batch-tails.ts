@@ -30,12 +30,14 @@ export interface BatchChannelHistoryTail {
   hasMore: boolean;
   contentRevision: number;
   historyHeadSequence: number;
+  hasPageEdits?: boolean;
 }
 
 interface RawBatchTailRow {
   channel_id: string;
   content_revision: string | number;
   history_head_sequence: string | number;
+  has_page_edits?: boolean;
   raw_rows: MessageRow[] | null;
 }
 
@@ -117,7 +119,7 @@ export async function readBatchChannelHistoryTails(
     statement: "single_read",
     placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
   }, (transaction) => transaction.query<BatchTailsEnvelope>({
-    name: "message_history_batch_tails_v1",
+    name: "message_history_batch_tails_v2",
     text: `WITH batch_input AS (
         SELECT $1::text AS space_id, $2::text AS principal_id, $3::text AS principal_kind,
           $4::text[] AS requested_channel_ids, $5::integer AS per_channel_limit
@@ -138,6 +140,9 @@ export async function readBatchChannelHistoryTails(
           COALESCE((SELECT hm.timeline_sequence FROM data.messages hm
             WHERE hm.space_id = t.space_id AND hm.channel_id = t.channel_id
             ORDER BY hm.timeline_sequence DESC LIMIT 1), 0) AS history_head_sequence,
+          EXISTS (SELECT 1 FROM data.page_links pl
+            WHERE pl.space_id = t.space_id AND pl.conversation_id = t.channel_id AND pl.source = 'edit')
+            AS has_page_edits,
           COALESCE((SELECT jsonb_agg(to_jsonb(page_row) ORDER BY page_row.eff_pos ASC, page_row.message_id ASC)
             FROM (
               SELECT ${SELECT_TAIL_COLUMNS},
@@ -172,6 +177,7 @@ export async function readBatchChannelHistoryTails(
       hasMore,
       contentRevision: Number(row.content_revision ?? 0),
       historyHeadSequence: Number(row.history_head_sequence ?? 0),
+      ...(typeof row.has_page_edits === "boolean" ? { hasPageEdits: row.has_page_edits } : {}),
     });
   }
   return { tails };
