@@ -866,15 +866,15 @@ for (const { device, context } of VIEWPORT_TARGETS) {
     test("prewarmed switch into short folded channels (88, 91, 99, and 100 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
-        { id: "warm-cap-88", firstPageProse: 12, callCount: 88, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-91", firstPageProse: 9, callCount: 91, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-99", firstPageProse: 1, callCount: 99, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-99-mid-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 600, olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-99-late-tail", firstPageProse: 1, callCount: 99, tailDelayMs: 950, olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-99-older-no-rev", firstPageProse: 1, callCount: 99, tailDelayMs: 950, olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: undefined as number | undefined },
-        { id: "warm-cap-99-rev-bump-450", firstPageProse: 1, callCount: 99, tailDelayMs: 600, olderDelayMs: 100, tailContentRevision: 2, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-99-rev-bump-900", firstPageProse: 1, callCount: 99, tailDelayMs: 950, olderDelayMs: 100, tailContentRevision: 2, olderContentRevision: 1 as number | undefined },
-        { id: "warm-cap-100", firstPageProse: 0, callCount: 100, tailDelayMs: 40, olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-88", firstPageProse: 12, callCount: 88, deferTail: false as false | "handover" | "post-open", olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-91", firstPageProse: 9, callCount: 91, deferTail: false as false | "handover" | "post-open", olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-99", firstPageProse: 1, callCount: 99, deferTail: false as false | "handover" | "post-open", olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-99-mid-tail", firstPageProse: 1, callCount: 99, deferTail: "handover" as false | "handover" | "post-open", olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-99-late-tail", firstPageProse: 1, callCount: 99, deferTail: "post-open" as false | "handover" | "post-open", olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-99-older-no-rev", firstPageProse: 1, callCount: 99, deferTail: "post-open" as false | "handover" | "post-open", olderDelayMs: 100, tailContentRevision: 1, olderContentRevision: undefined as number | undefined },
+        { id: "warm-cap-99-rev-bump-450", firstPageProse: 1, callCount: 99, deferTail: "handover" as false | "handover" | "post-open", olderDelayMs: 100, tailContentRevision: 2, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-99-rev-bump-900", firstPageProse: 1, callCount: 99, deferTail: "post-open" as false | "handover" | "post-open", olderDelayMs: 100, tailContentRevision: 2, olderContentRevision: 1 as number | undefined },
+        { id: "warm-cap-100", firstPageProse: 0, callCount: 100, deferTail: false as false | "handover" | "post-open", olderDelayMs: 350, tailContentRevision: 1, olderContentRevision: 1 as number | undefined },
       ]) {
         const channelId = `channel-${scenario.id}`;
         const channelName = `health-${scenario.callCount}`;
@@ -931,39 +931,47 @@ for (const { device, context } of VIEWPORT_TARGETS) {
                 : msg
             ))
           : firstPage;
+        const tailJson = {
+          messages: tailMessages,
+          hasMore: true,
+          historyHeadSequence: totalCount,
+          contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision },
+        };
         await fixtureRule(page, {
           id: `${scenario.id}-health-tail`,
           pattern: `**/api/xmatrix/channels/${channelId}/history**`,
-          responder: {
-            kind: "static",
-            delayMs: scenario.tailDelayMs,
-            json: {
-              messages: tailMessages,
-              hasMore: true,
-              historyHeadSequence: totalCount,
-              contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision },
-            },
-          },
+          responder: scenario.deferTail
+            ? { kind: "deferred", json: tailJson }
+            : { kind: "static", delayMs: 40, json: tailJson },
         });
         await fixtureRule(page, {
           id: `${scenario.id}-health-older`,
           pattern: new RegExp(`/api/xmatrix/channels/${channelId}/history\\?.*(?:beforePosition|beforeSequence)=`, "u"),
           responder: {
-            kind: "sequence",
+            kind: "static",
             delayMs: scenario.olderDelayMs,
-            responses: [
-              {
-                json: {
-                  messages: remainingPage,
-                  hasMore: false,
-                  historyHeadSequence: totalCount,
-                  ...(scenario.olderContentRevision !== undefined
-                    ? { contentAuthority: { protocolVersion: 1, contentRevision: scenario.olderContentRevision } }
-                    : {}),
-                },
-              },
-              { json: { messages: [], hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision } } },
-            ],
+            json: {
+              messages: remainingPage,
+              hasMore: false,
+              historyHeadSequence: totalCount,
+              ...(scenario.olderContentRevision !== undefined
+                ? { contentAuthority: { protocolVersion: 1, contentRevision: scenario.olderContentRevision } }
+                : {}),
+            },
+          },
+        });
+        await fixtureRule(page, {
+          id: `${scenario.id}-health-start-check`,
+          pattern: new RegExp(`/api/xmatrix/channels/${channelId}/history\\?.*beforeMessageId=prose-1(?:&|$)`, "u"),
+          responder: {
+            kind: "static",
+            delayMs: scenario.olderDelayMs,
+            json: {
+              messages: [],
+              hasMore: false,
+              historyHeadSequence: totalCount,
+              contentAuthority: { protocolVersion: 1, contentRevision: scenario.tailContentRevision },
+            },
           },
         });
         if (device === "desktop") {
@@ -983,21 +991,23 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         }
         await expect(page.locator('[id="message:prose-1"]')).toBeVisible();
         await expect(page.getByText(`${scenario.callCount} calls`)).toBeVisible();
+        if (scenario.deferTail === "handover") {
+          await releaseFixture(page, `${scenario.id}-health-tail`);
+        }
         await conversationOpened(page);
-        if (scenario.tailDelayMs > scenario.olderDelayMs) {
-          // Wait past the slower tail refresh (and any version-change verification)
-          // before checking frames and request count.
-          const countStartChecks = async () => {
-            const olderReqs = await fixtureRequests(page, `${scenario.id}-health-older`);
-            return olderReqs.filter((url) => new URL(url, "http://e2e.test").searchParams.get("beforeMessageId") === "prose-1").length;
-          };
+        if (scenario.deferTail === "post-open") {
+          await releaseFixture(page, `${scenario.id}-health-tail`);
+        }
+        if (scenario.deferTail) {
+          const countStartChecks = async () => (await fixtureRequests(page, `${scenario.id}-health-start-check`)).length;
           if (scenario.tailContentRevision > 1 || scenario.olderContentRevision === undefined) {
             if (scenario.tailContentRevision > 1) {
               await expect(page.getByText("Short prose 13 updated.")).toBeVisible();
             }
             await expect.poll(countStartChecks).toBeGreaterThanOrEqual(1);
           } else {
-            await page.waitForTimeout(scenario.tailDelayMs - scenario.olderDelayMs + 250);
+            await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-health-tail`)).length).toBeGreaterThan(0);
+            await waitForStableFrames(page);
             expect(await countStartChecks()).toBe(0);
           }
         }
