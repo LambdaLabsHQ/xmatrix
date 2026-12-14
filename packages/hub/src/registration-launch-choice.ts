@@ -545,6 +545,72 @@ function firstResponder(eligible: RegistrationLaunchCandidate[],
   return fastest(responders);
 }
 
+export interface StandbyCollaboratorChoice {
+  candidate: RegistrationLaunchCandidate;
+  model?: string;
+  useRuntimeDefaultModel?: true;
+  preferredModel?: string;
+  effort?: string;
+}
+
+/**
+ * Ranks eligible online Space candidates in the exact same order as
+ * `firstResponder`, returning each candidate with its default `(model, effort)`
+ * pair so the Collaborators rail and first-message launch agree 1:1.
+ */
+export function rankStandbyCollaborators(
+  candidates: readonly RegistrationLaunchCandidate[],
+  now = Date.now(),
+): StandbyCollaboratorChoice[] {
+  const tags = {} as AutoLaunchTags;
+  const eligible = candidates.filter(candidate =>
+    !refusedAgentHarness(candidate.key.harness)
+    && candidate.autoAssign !== false
+    && candidate.uninstalled !== true
+    && candidate.signedOut !== true
+    && (usesRuntimeDefaults(candidate, tags) || modelPairs(candidate, tags).length > 0),
+  );
+  const modelExhausted = (candidate: RegistrationLaunchCandidate, option: Pick<ModelPair, "model">) => {
+    const row = catalogRow(candidate, option);
+    return providerQuotaExhausted(candidate, now, row, "automatic");
+  };
+  const runsDefault = (candidate: RegistrationLaunchCandidate) =>
+    usesRuntimeDefaults(candidate, tags) && !modelExhausted(candidate, runtimeDefaultPair(tags));
+  const pairs = (candidate: RegistrationLaunchCandidate) =>
+    modelPairs(candidate, tags).filter(option => !modelExhausted(candidate, option));
+  const usable = eligible.filter(candidate => runsDefault(candidate) || pairs(candidate).length > 0);
+  if (!usable.length) return [];
+
+  type Responder = RegistrationLaunchCandidate & { pair: ModelPair; replyMs?: number };
+  const ranked: StandbyCollaboratorChoice[] = [];
+  const remaining = [...usable];
+  while (remaining.length > 0) {
+    const best = firstResponder(
+      remaining,
+      candidate => [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)],
+      now,
+    ) as Responder;
+    const { pair } = best;
+    const preferred = pair.native && best.supportsNativeModel ? catalogRow(best, pair)?.model : undefined;
+    const model = pair.native ? preferred : (pair.model || undefined);
+    ranked.push({
+      candidate: best,
+      ...(model ? { model } : {}),
+      ...(pair.native ? { useRuntimeDefaultModel: true as const } : {}),
+      ...(preferred ? { preferredModel: preferred } : {}),
+      ...(pair.effort ? { effort: pair.effort } : {}),
+    });
+    const idx = remaining.findIndex(item =>
+      item.key.ownerUserId === best.key.ownerUserId
+      && item.key.machineId === best.key.machineId
+      && item.key.harness === best.key.harness,
+    );
+    if (idx >= 0) remaining.splice(idx, 1);
+    else break;
+  }
+  return ranked;
+}
+
 /** A choice question's answer; the evaluator has already checked each against its question. */
 function choiceAnswer(answer: RoutingAnswer | undefined): RoutingChoice {
   if (!answer || !("choice" in answer)) throw new Error("Missing routing choice");
@@ -558,7 +624,7 @@ export const START_INTENT_DECLINED = "start_intent_declined";
  * runs the work is a whole registered key offering all of them. */
 export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContext?: (sourceSequence: number) => Promise<Record<string, unknown>>): RegistrationLaunchChooser {
   return async ({ message, sourceSequence, tags, candidates, blocked: blockedRegistrations, managedWorkspace, managedOnly, summon,
-    automaticHarness, askToStart, preferFastReply, onHarness, eligibilityOnly }) => {
+    automaticHarness, askToStart, preferFastReply, preferredCollaborator, onHarness, eligibilityOnly }) => {
     // A summon that names its harness reaches a billing-refused account (#1630).
     // Whether a model is used up is `routingQuotaVerdict`: a named summon
     // ignores billing holds, and provider windows still count.
@@ -720,7 +786,14 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     // selected registration.
     if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
         workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
-      const best = firstResponder(eligible, candidate =>
+      const preferredPool = preferredCollaborator
+        ? eligible.filter(candidate =>
+            candidate.key.ownerUserId === preferredCollaborator.ownerUserId
+            && candidate.key.machineId === preferredCollaborator.machineId
+            && candidate.key.harness === preferredCollaborator.harness)
+        : [];
+      const pool = preferredPool.length > 0 ? preferredPool : eligible;
+      const best = firstResponder(pool, candidate =>
         [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)], now);
       const { pair } = best;
       // Name the known default in the declaration when the runtime supports

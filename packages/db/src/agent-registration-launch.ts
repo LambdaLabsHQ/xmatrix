@@ -57,6 +57,7 @@ import {
   type LaunchMachineBlock,
   type LaunchParameterEvidence,
   type SpaceLaunchPreviewSelection,
+  type ChannelStandbyCollaboratorHint,
   type AgentRegistrationLaunch, utf8ByteLength, hasControlCharacter,
   currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY, MACHINE_TEXT_TASK_CAPABILITY,
 } from "@xmatrix/protocol";
@@ -137,6 +138,7 @@ interface LaunchRequest {
 
 export interface RegistrationLaunchCandidate {
   key: SpaceAgentRegistrationKey;
+  displayName?: string;
   description: string;
   models: string[];
   modelCatalog?: RoutingModelOption[];
@@ -291,6 +293,8 @@ export type RegistrationLaunchChooser = (input: {
   askToStart?: true;
   /** A settled Human question on a Chrome selection, determined by the Hub. */
   preferFastReply?: true;
+  /** Explicit standby collaborator shown in the new Flow's Collaborators panel. */
+  preferredCollaborator?: ChannelStandbyCollaboratorHint;
   /** Told the harness as soon as Jev has read it, before the rest is chosen. */
   onHarness?: (harness: string) => Promise<void>;
   /** Only the deterministic eligibility checks run: a refusal throws as for a
@@ -1639,6 +1643,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * writing durable decision evidence. */
   async previewLaunch(input: {
     actorUserId: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean; sourceSequence?: number; preferFastReply?: true;
+    preferredCollaborator?: ChannelStandbyCollaboratorHint;
   }, choose: RegistrationLaunchChooser): Promise<SpaceLaunchPreviewSelection> {
     const tags = input.tags ?? {};
     const repositoryCatalog = repositoryCatalogRead(() =>
@@ -1666,6 +1671,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       automaticHarness: !tags.harness,
       ...(input.askToStart ? { askToStart: true as const } : {}),
       ...(input.preferFastReply ? { preferFastReply: true } : {}),
+      ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
     });
     const matched = candidates.find(candidate => sameAgentRegistration(candidate.key, selected.key));
     const machine = boundMachine(selected.key.machineId, matched?.machineName);
@@ -1720,6 +1726,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return offered;
   }
 
+  /** Online Space registrations eligible to sit on standby in a new Flow. */
+  async standbyCandidates(): Promise<RegistrationLaunchCandidate[]> {
+    const { offered } = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun: true, preferFastReply: true });
+    return offered;
+  }
+
   /** `checkoutAtRun`: the summon names no repository or directory, so every
    * environment whose daemon checks out repositories itself starts in its
    * managed directory and the chooser offers no repository. The GitHub list is
@@ -1735,7 +1747,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const eager = deferred ? undefined : catalog?.();
     const rows = await this.database.transaction({ requestId: `registration-candidates:${target.harness ?? "auto"}`,
       operation: "registration.launch.candidates", placement: this.placement, statement: "single_read" }, tx => tx.query({
-      name: "registration_launch_candidates_v4", text: `SELECT r.owner_user_id,r.machine_id,r.harness,r.configuration_json,
+      name: "registration_launch_candidates_v5", text: `SELECT r.owner_user_id,r.machine_id,r.harness,r.display_name,r.configuration_json,
         a.grant_limits,a.policy_limits,p.description AS profile_description FROM data.space_agent_registrations r
         JOIN data.space_members m ON m.space_id=r.space_id AND m.user_id=r.owner_user_id
         JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
@@ -1775,6 +1787,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (!workspaceReferences.length && !target.managedWorkspace) return [];
       return [{ key: parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id,
         machineId: row.machine_id, harness: row.harness }),
+        ...(typeof row.display_name === "string" && row.display_name.trim() ? { displayName: row.display_name.trim() } : {}),
         // The Space's profile of the harness is the one description routing reads.
         description: typeof row.profile_description === "string" ? row.profile_description : "",
         models: models ?? [], workspaceReferences }];

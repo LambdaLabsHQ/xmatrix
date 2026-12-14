@@ -1361,8 +1361,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
             face={localCursorIdentity.face}
             hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
             editable
-            // A name flag above an empty insertion would cover the previous line.
-            hideFlag={Boolean(selectionBar?.hideLocalCursorFlag || (props.mode === "insert" && !props.startsConversation && isEmptyDoc))}
+            // A name flag above an empty insertion would cover the previous line
+            // or clutter an untouched New flow canvas before the author starts typing.
+            hideFlag={Boolean(selectionBar?.hideLocalCursorFlag || (props.mode === "insert" && isEmptyDoc))}
             typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
             idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
           />
