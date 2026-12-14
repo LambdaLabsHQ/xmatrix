@@ -1320,7 +1320,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // server's fold scan cap (e.g. >100 consecutive connector calls) and still has
   // older history, keep the opening skeleton until older prose lands so a single
   // folded `100 calls` row never paints alone above a blank viewport.
-  const MAX_OPENING_FOLD_FILL_PASSES = 4;
+  const MAX_OPENING_FOLD_FILL_PASSES = 6;
   const foldOnlyOpeningWindow =
     !inPageMargin
     && !draftChannelMode
@@ -2042,7 +2042,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       !hasTimelineRows ||
       !timelineScrollRoot ||
       timelineUserGestureRef.current ||
-      !wasNearBottomRef.current
+      !wasNearBottomRef.current ||
+      openingFoldFillExhaustedChannelId === channel?.id
     ) return;
     if (autoFillStateRef.current.channelId !== channel?.id) {
       autoFillStateRef.current = { channelId: channel?.id, count: 0 };
@@ -2087,6 +2088,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     olderLoadFailed,
     olderLoading,
     opening,
+    openingFoldFillExhaustedChannelId,
     rows.length,
     settling,
     stableOnAutoFillOlder,

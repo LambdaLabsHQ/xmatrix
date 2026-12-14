@@ -84,6 +84,7 @@ const foldHistoryMessage = (id: string, n: number, body: string) => ({
 });
 
 type FoldToggleSample = {
+  missing?: boolean;
   top: number;
   proseTop: number | null;
   text: string;
@@ -98,14 +99,20 @@ async function observeFoldToggle(page: Page, proseId: string) {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
       const toggle = document.querySelector<HTMLElement>('[data-testid="connector-calls-fold-toggle"]');
-      if (!toggle || getComputedStyle(toggle).visibility === "hidden" || toggle.getBoundingClientRect().height <= 0) return;
+      const visible = Boolean(toggle && getComputedStyle(toggle).visibility !== "hidden" && toggle.getBoundingClientRect().height > 0);
+      if (!visible) {
+        if (samples.length > 0 && samples.length < 3000) {
+          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, scrollTop: 0 });
+        }
+        return;
+      }
       const proseEl = document.getElementById(`message:${targetProseId}`);
-      const scroller = toggle.closest<HTMLElement>(".app-message-timeline");
+      const scroller = toggle!.closest<HTMLElement>(".app-message-timeline");
       if (samples.length < 3000) {
         samples.push({
-          top: toggle.getBoundingClientRect().top,
+          top: toggle!.getBoundingClientRect().top,
           proseTop: proseEl?.querySelector<HTMLElement>('[data-message-row-content="true"]')?.getBoundingClientRect().top ?? null,
-          text: toggle.textContent ?? "",
+          text: toggle!.textContent ?? "",
           hasProse: Boolean(proseEl),
           spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
           scrollTop: scroller?.scrollTop ?? 0,
@@ -604,6 +611,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(samples[0]?.hasProse).toBe(true);
       expect(samples[0]?.text).toContain("104 calls");
       expect(samples[0]?.spacer).toBe(0);
+      expect(samples.every((s) => !s.missing)).toBe(true);
       expect(Math.max(...samples.map((s) => Math.abs(s.top - samples[0]!.top)))).toBeLessThanOrEqual(1);
     });
 
@@ -655,6 +663,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(frames.length).toBeGreaterThan(2);
       const initialTop = frames[0]!.top;
       const initialProseTop = frames[0]!.proseTop!;
+      expect(frames.every((f) => !f.missing)).toBe(true);
       expect(Math.max(...frames.map((f) => Math.abs(f.top - initialTop)))).toBeLessThanOrEqual(1);
       expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - initialProseTop)))).toBeLessThanOrEqual(1);
     });
@@ -671,17 +680,22 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await conversationOpened(page);
       await expect(page.getByText("100 calls")).toBeVisible();
 
-      // Case B: 4 consecutive fold-only older passes still have hasMore:true -> releases at cap cleanly.
-      await setupFoldOpenSequence(page, "fold-only-cap-open", 250, [
-        foldHistoryPage(makeCallBatch(201, 50), true),
-        foldHistoryPage(makeCallBatch(161, 40), true),
-        foldHistoryPage(makeCallBatch(121, 40), true),
-        foldHistoryPage(makeCallBatch(81, 40), true),
-        foldHistoryPage(makeCallBatch(41, 40), true),
-      ], 30);
+      // Case B: 6 consecutive fold-only older passes still have hasMore:true -> releases at cap cleanly without post-cap auto-fill churn.
+      await setupFoldOpenSequence(page, "fold-only-cap-open", 350, [
+        foldHistoryPage(makeCallBatch(301, 50), true),
+        foldHistoryPage(makeCallBatch(261, 40), true),
+        foldHistoryPage(makeCallBatch(221, 40), true),
+        foldHistoryPage(makeCallBatch(181, 40), true),
+        foldHistoryPage(makeCallBatch(141, 40), true),
+        foldHistoryPage(makeCallBatch(101, 40), true),
+        foldHistoryPage(makeCallBatch(61, 40), true),
+      ], 20);
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       await conversationOpened(page);
-      await expect(page.getByText("210 calls")).toBeVisible();
+      await expect(page.getByText("290 calls")).toBeVisible();
+      await waitForStableFrames(page);
+      // Still 290 calls after settle: post-cap auto-fill does not churn or unmount the revealed fold row.
+      await expect(page.getByText("290 calls")).toBeVisible();
     });
 
     if (device === "mobile") {
