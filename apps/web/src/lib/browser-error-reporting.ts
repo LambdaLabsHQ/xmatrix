@@ -13,6 +13,7 @@ import {
   rejectionEventFacts,
   screenFailureEventFacts,
 } from "./error-noise";
+import { XMatrixApiError, xmatrixApiRequest } from "./query/api-client";
 import { currentWebBuildId, currentWebRelease } from "./web-release-meta";
 
 export { isSignedInAppRoute };
@@ -63,30 +64,22 @@ function isVersionedStaticAsset(script: unknown): boolean {
 }
 
 async function defaultCheckLiveBuild(currentBuildId: string): Promise<LiveBuildCheckResult> {
-  if (typeof fetch !== "function") return { status: "current" };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LIVE_BUILD_CHECK_TIMEOUT_MS);
-  let response: Response;
   try {
-    response = await fetch("/api/web-build", {
-      cache: "no-store",
-      credentials: "same-origin",
+    const payload = await xmatrixApiRequest<{ buildId?: unknown }>({
+      url: "/api/web-build",
       signal: controller.signal,
     });
-  } catch {
-    clearTimeout(timer);
-    return { status: "network_error" };
-  }
-  try {
-    if (!response.ok) {
-      return { status: "http_error", httpStatus: response.status };
-    }
-    const payload = await response.json() as { buildId?: unknown } | null;
     const latest = typeof payload?.buildId === "string" ? payload.buildId.trim() : "";
     if (latest && latest !== currentBuildId) return { status: "stale" };
     return { status: "current" };
-  } catch {
-    return { status: "current" };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { status: "current" };
+    if (error instanceof XMatrixApiError && error.status >= 100 && error.status <= 599) {
+      return { status: "http_error", httpStatus: error.status };
+    }
+    return { status: "network_error" };
   } finally {
     clearTimeout(timer);
   }

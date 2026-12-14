@@ -542,30 +542,34 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
     exception: { values: [{ type: captured.error.name, value: "should-be-replaced-by-code" }] },
   });
 
-  // 1. Stale build drops /_next/static/ chunk/css errors and caches stale confirmation; non-static script still reports.
-  {
+  const setup = async (overrides) => {
     const target = createFakeEventTarget();
     const sentry = createFakeSentry();
+    const reporting = createSignedInReporting({
+      isEnabled: () => true,
+      origin: () => "https://beta.xmatrix.page",
+      isOnline: () => true,
+      target,
+      scheduleIdle: () => {},
+      loadSentry: async () => sentry.module,
+      ...overrides,
+    });
+    reporting.init();
+    await reporting.ensureBrowserSentry();
+    return { target, sentry };
+  };
+
+  // 1. Stale build drops /_next/static/ chunk/css errors and caches stale confirmation; non-static script still reports.
+  {
     let checkCalls = 0;
-    const reporting = createBrowserErrorReporting({
-      dsn: "https://key@o1.ingest.us.sentry.io/2",
+    const { target, sentry } = await setup({
       release: () => "xmatrix-v5.1.7-beta.18",
       buildId: () => "old-build-id",
       checkLiveBuild: async () => {
         checkCalls += 1;
         return { status: "stale" };
       },
-      isSignedInRoute: () => true,
-      isEnabled: () => true,
-      maySendNow: async () => true,
-      origin: () => "https://beta.xmatrix.page",
-      isOnline: () => true,
-      target,
-      scheduleIdle: () => {},
-      loadSentry: async () => sentry.module,
     });
-    reporting.init();
-    await reporting.ensureBrowserSentry();
 
     target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/old-1234.js" } }, true);
     target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/_next/static/css/old-5678.css" } }, true);
@@ -594,26 +598,13 @@ test("ResourceLoadError suppresses stale-build /_next/static/ 404s, pagehide abo
 
   // 2. Live build keeps /_next/static/ resource errors with buildCheck=current; HTTP 5xx attaches buildCheckStatus; network drop drops.
   {
-    const target = createFakeEventTarget();
-    const sentry = createFakeSentry();
     let clock = 200_000;
     let nextResult = { status: "current" };
-    const reporting = createBrowserErrorReporting({
-      dsn: "https://key@o1.ingest.us.sentry.io/2",
+    const { target, sentry } = await setup({
       buildId: () => "live-build-id",
       checkLiveBuild: async () => nextResult,
-      isSignedInRoute: () => true,
-      isEnabled: () => true,
-      maySendNow: async () => true,
       now: () => clock,
-      origin: () => "https://beta.xmatrix.page",
-      isOnline: () => true,
-      target,
-      scheduleIdle: () => {},
-      loadSentry: async () => sentry.module,
     });
-    reporting.init();
-    await reporting.ensureBrowserSentry();
 
     target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/_next/static/chunks/live-1.js" } }, true);
     const keptCurrent = await sentry.state.initOptions.beforeSend(
