@@ -163,8 +163,11 @@ export class PostgresContentRepository {
       "cached_authority_forbidden", 500, "Content authority requires uncached PostgreSQL",
     );
     text(shardId, "shardId");
-    this.spaces = new WritableSpacePlacements(database, () =>
-      new ContentControlError("space_placement_unavailable", 503, "Space placement is unavailable", true));
+    this.spaces = new WritableSpacePlacements(
+      database,
+      () => new ContentControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
+      () => new ContentControlError("not_found", 404, "Content scope is unavailable"),
+    );
     this.channelDirectory = new PostgresChannelSpaceDirectory(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
   }

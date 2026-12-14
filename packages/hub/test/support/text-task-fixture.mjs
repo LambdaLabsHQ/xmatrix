@@ -15,7 +15,8 @@ export function textTaskImports(database, { targets, commands, issue = () => {},
   const dbModule = targets ? {
     ...xmatrixDb,
     PostgresSpacePlacementDirectory: class {
-      async resolve(_context, spaceId) { return { state: "active", spaceId, shardId: "shard-0", placementEpoch: 1 }; }
+      async find(_context, spaceId) { return { state: "active", spaceId, shardId: "shard-0", placementEpoch: 1, targetShardId: null }; }
+      resolve(context, spaceId) { return this.find(context, spaceId); }
     },
     PostgresRegistrationLaunchRepository: class {
       constructor(_database, _directory, placement) { this.spaceId = placement.spaceId; }

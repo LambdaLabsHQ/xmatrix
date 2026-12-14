@@ -1,8 +1,8 @@
 import type { QueryResultRow } from "pg";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import type { AuthorityDatabase } from "./contracts.js";
-import { BillingControlError, commitBillingMutation } from "./billing-control.js";
-import { WritableSpacePlacements } from "./placement.js";
+import { BillingControlError, billingWritableSpacePlacements, commitBillingMutation } from "./billing-control.js";
+import type { WritableSpacePlacements } from "./placement.js";
 import { commandFields } from "./command-fields.js";
 
 const { text } = commandFields(field => new BillingControlError(
@@ -23,8 +23,7 @@ export class PostgresCreditPackRepository {
     if (database.cacheMode !== "disabled") throw new BillingControlError(
       "cached_authority_forbidden", 500, "Credit purchases require uncached PostgreSQL");
     text(shardId, "shardId");
-    this.spaces = new WritableSpacePlacements(database, () => new BillingControlError(
-      "space_placement_unavailable", 503, "Space placement is unavailable", true));
+    this.spaces = billingWritableSpacePlacements(database);
   }
 
   async create(input: { requestId: string; commandId: string; spaceId: string; actorUserId: string }) {
