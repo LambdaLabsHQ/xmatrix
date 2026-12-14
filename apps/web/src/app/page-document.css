@@ -36,7 +36,11 @@
   border-radius: 10px;
   background: color-mix(in oklch, var(--foreground) 4.5%, transparent);
   padding: 0.75em 1em;
+  max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
   white-space: pre;
   position: relative;
 }
@@ -273,7 +277,14 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
 }
 .page-document tr:last-child > td { border-bottom: 0; }
 /* Public Markdown pages: scrolling is the wrapper's; the table stays a table. */
-.page-document .page-table-scroll { max-width: 100%; min-width: 0; overflow-x: auto; }
+.page-document .page-table-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
 .page-document .page-table-scroll > table { display: table; width: 100%; min-width: max-content; overflow: visible; }
 .page-document .page-table-scroll > table > :is(thead, tbody) { display: revert; }
 :is(.page-document, .app-live-block-editor) .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
@@ -325,7 +336,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
    gutters, wrapped list items with air between them, and headings that sit
    closer to their own section than to the one above. */
 @media (max-width: 767px) {
-  .page-document { font-size: 16px; line-height: 1.65; }
+  .page-document { font-size: 16px; line-height: 1.65; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   .page-document > :where(:not(:first-child)) { margin-top: 8px; }
   .page-document :is(h1, h2, h3, h4, h5, h6) + :where(p, ul, ol, pre, blockquote, table, hr, h1, h2, h3, h4, h5, h6, figure, section, .page-table-scroll, .page-media, .page-github-file-doc) { margin-top: 0.4em; }
   .page-document h1 { font-size: 1.6em; margin-top: 1.4em; }
@@ -770,8 +781,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .page-github-file-note { color: var(--muted-foreground); font-size: 0.9em; }
 .page-github-file-code {
   margin: 4px 0;
+  max-width: 100%;
   white-space: pre;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.85em;
 }

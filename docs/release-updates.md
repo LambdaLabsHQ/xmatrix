@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: lock mobile Memory scrolling and dragging strictly to vertical
+
+Fixes horizontal/diagonal touch dragging across mobile Memory views on Web (including iOS and Android WebViews): (1) locks `.app-mobile-page-article` (`pages-view.tsx`, `globals.css`), phone `PageOverviewView` (`page-overview.tsx`), `PageMigrationReview`, and `PageDetailsDrawer` (`page-details-drawer.tsx`) with `overflow-x: hidden`, `overscroll-behavior-x: none`, `overscroll-behavior-y: contain`, and `touch-action: pan-y`, and constrains `.page-document` on phones (`min-width: 0; max-width: 100%; overflow-wrap: anywhere`) while preserving self-contained horizontal scrolling on code blocks (`pre`, `.page-github-file-code`) and wide tables (`.page-table-scroll`, `.message-table-scroll`); (2) removes the redundant nested `overflow-y-auto` wrapper inside phone `PageTreePanel` (`page-tree-panel.tsx`), skips binding desktop mouse row-drag handlers on phone layout, and aligns `.app-mobile-page-list` / `.app-page-row` vertical-only scroll and touch-action rules with Flow's `.app-mobile-chat-list` / `.app-mobile-chat-row` (`globals.css`, `workspace-channel-sidebar.tsx`). Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: drop mobile conversation grey head band for one solid paper
 
 Removes the deeper grey `--app-mobile-head-paper` band on mobile conversation top bars and Summary so the head shares the same solid `--app-panel-paper` as the message stream (Daniel 2026-12-10 screenshot: 偏灰头带 → 纯色); updates the mobile Summary Playwright assertion and design-spec rule. Web only. Recovery is a CI-validated beta reverting this change.
