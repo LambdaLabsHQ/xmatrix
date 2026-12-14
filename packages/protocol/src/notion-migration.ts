@@ -94,8 +94,7 @@ export interface NotionMigrationTreePlan {
 }
 
 const HEX_32 = /^[0-9a-f]{32}$/iu;
-const TRAILING_NOTION_ID = /^(.*?)(?:\s+|[-_])([0-9a-f]{32})$/iu;
-const NOTION_URL_ID = /https?:\/\/(?:www\.)?(?:notion\.so|notion\.site|app\.notion\.com)\/[^\s)#?]*?([0-9a-f]{32})(?:[?#][^\s)]*)?/iu;
+const HEX_32_RUN = /[0-9a-f]{32}/iu;
 
 /** Normalizes a 32-hex Notion ID (with or without dashes) into canonical dashed lowercase UUID. */
 export function normalizeNotionId(raw: string): string | null {
@@ -105,10 +104,32 @@ export function normalizeNotionId(raw: string): string | null {
   return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
 }
 
+function isNotionHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "notion.so" ||
+    host === "www.notion.so" ||
+    host === "notion.site" ||
+    host === "www.notion.site" ||
+    host.endsWith(".notion.site") ||
+    host === "app.notion.com" ||
+    host === "www.app.notion.com"
+  );
+}
+
 /** Extracts a Notion UUID from a `notion.so` / `notion.site` URL if present. */
 export function extractNotionIdFromUrl(url: string): string | null {
-  const match = NOTION_URL_ID.exec(url.trim());
-  return match?.[1] ? normalizeNotionId(match[1]) : null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !isNotionHost(parsed.hostname)) {
+    return null;
+  }
+  const match = HEX_32_RUN.exec(parsed.pathname);
+  return match?.[0] ? normalizeNotionId(match[0]) : null;
 }
 
 async function deterministicUuidV5(seed: string): Promise<string> {
@@ -133,12 +154,15 @@ export function notionMigrationSpaceId(ownerUserId: string, importKey: string): 
 /** Strips Notion's trailing 32-hex export suffix from a filename or directory segment. */
 export function stripNotionIdSuffix(rawSegment: string): { title: string; notionId: string | null } {
   const trimmed = rawSegment.trim();
-  const match = TRAILING_NOTION_ID.exec(trimmed);
-  if (match && match[2]) {
-    const notionId = normalizeNotionId(match[2]);
-    if (notionId) {
-      const cleanedTitle = match[1]!.trim();
-      return { title: cleanedTitle || "Untitled", notionId };
+  if (trimmed.length > 32) {
+    const tail = trimmed.slice(-32);
+    const sep = trimmed[trimmed.length - 33]!;
+    if ((sep === "-" || sep === "_" || /\s/u.test(sep)) && HEX_32.test(tail)) {
+      const notionId = normalizeNotionId(tail);
+      if (notionId) {
+        const cleanedTitle = trimmed.slice(0, -33).trim();
+        return { title: cleanedTitle || "Untitled", notionId };
+      }
     }
   }
   const pure = normalizeNotionId(trimmed);
@@ -340,7 +364,7 @@ export function parseCsvRows(input: string): string[][] {
 }
 
 function escapeTableCell(value: string): string {
-  return value.replace(/\r?\n/gu, "<br>").replace(/\|/gu, "\\|").trim();
+  return value.replace(/\r?\n/gu, "<br>").replace(/[\\|]/gu, "\\$&").trim();
 }
 
 /** Converts a Notion database CSV into a GFM Markdown table, optionally linking rows to child pages. */
@@ -481,7 +505,83 @@ export interface NotionLinkRewriteContext {
   } | null;
 }
 
-const MARKDOWN_LINK_OR_IMAGE = /(!?)\[([^\]]*)\]\(([^)\n]+)\)/gu;
+function stripOptionalLinkTitle(trimmedTarget: string): string {
+  for (let i = 1; i < trimmedTarget.length; i += 1) {
+    if (trimmedTarget[i] === '"' && /\s/u.test(trimmedTarget[i - 1]!)) {
+      return trimmedTarget.slice(0, i).trimEnd();
+    }
+  }
+  return trimmedTarget;
+}
+
+function rewriteMarkdownLinksInSegment(
+  segment: string,
+  onMatch: (full: string, label: string, rawTarget: string) => string,
+): string {
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  while (i < segment.length) {
+    if (segment[i] !== "[") {
+      i += 1;
+      continue;
+    }
+    const closeBracket = segment.indexOf("]", i + 1);
+    if (closeBracket < 0) break;
+    const innerOpen = segment.indexOf("[", i + 1);
+    if (innerOpen >= 0 && innerOpen < closeBracket) {
+      i = innerOpen;
+      continue;
+    }
+    if (segment[closeBracket + 1] !== "(") {
+      i = closeBracket + 1;
+      continue;
+    }
+    const closeParen = segment.indexOf(")", closeBracket + 2);
+    if (closeParen < 0) break;
+    const newlineInTarget = segment.indexOf("\n", closeBracket + 2);
+    if (newlineInTarget >= 0 && newlineInTarget < closeParen) {
+      i = newlineInTarget + 1;
+      continue;
+    }
+    if (closeParen === closeBracket + 2) {
+      i = closeParen + 1;
+      continue;
+    }
+    const start = i > cursor && segment[i - 1] === "!" ? i - 1 : i;
+    const full = segment.slice(start, closeParen + 1);
+    const label = segment.slice(i + 1, closeBracket);
+    const rawTarget = segment.slice(closeBracket + 2, closeParen);
+    out += segment.slice(cursor, start);
+    out += onMatch(full, label, rawTarget);
+    cursor = closeParen + 1;
+    i = cursor;
+  }
+  return cursor === 0 ? segment : out + segment.slice(cursor);
+}
+
+function rewriteOutsideInlineCode(line: string, rewriteSegment: (segment: string) => string): string {
+  if (!line.includes("`")) return rewriteSegment(line);
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < line.length && line[tickEnd] === "`") tickEnd += 1;
+    const fence = line.slice(i, tickEnd);
+    const close = line.indexOf(fence, tickEnd);
+    if (close < 0) break;
+    out += rewriteSegment(line.slice(cursor, i));
+    out += line.slice(i, close + fence.length);
+    cursor = close + fence.length;
+    i = cursor;
+  }
+  return out + rewriteSegment(line.slice(cursor));
+}
 
 /**
  * Rewrites internal Notion links (relative `.md`/`.csv` paths and `notion.so` URLs) into native
@@ -497,10 +597,9 @@ export function rewriteNotionMarkdownLinks(
   let rewrittenLinks = 0;
 
   const rewriteSegment = (segment: string): string =>
-    segment.replace(MARKDOWN_LINK_OR_IMAGE, (full, _bang: string, label: string, rawTarget: string) => {
+    rewriteMarkdownLinksInSegment(segment, (full, label, rawTarget) => {
       const trimmedTarget = rawTarget.trim().replace(/^<|>$/gu, "");
-      const [withoutTitle] = trimmedTarget.split(/\s+"/u, 1);
-      const target = (withoutTitle ?? trimmedTarget).trim();
+      const target = stripOptionalLinkTitle(trimmedTarget).trim();
       if (!target || target.startsWith("#") || target.startsWith("mailto:") || target.startsWith("xmatrix:")) {
         return full;
       }
@@ -562,9 +661,8 @@ export function rewriteNotionMarkdownLinks(
   const fence = { active: false, marker: "" };
   const out = lines.map((line) => {
     if (updateFenceState(line.trim(), fence) || fence.active) return line;
-    // Split on inline code spans so we never rewrite links inside `code`.
-    const parts = line.split(/(`+[^`]*`+)/gu);
-    return parts.map((part, idx) => (idx % 2 === 1 ? part : rewriteSegment(part))).join("");
+    // Skip rewriting links inside inline `code` spans linearly.
+    return rewriteOutsideInlineCode(line, rewriteSegment);
   });
 
   return {

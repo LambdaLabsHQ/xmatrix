@@ -4,6 +4,7 @@ import {
   allocateBalancedPagePositions,
   cleanNotionExportMarkdown,
   csvToMarkdownTable,
+  extractNotionIdFromUrl,
   notionBlocksToMarkdown,
   notionDatabaseToMarkdown,
   notionMigratedPageId,
@@ -290,4 +291,44 @@ test("allocateBalancedPagePositions allocates 5,000 siblings in one batch and 50
   }
   assert.equal(new Set(multi).size, 5_000);
   assert.ok(Math.max(...multi.map((p) => p.length)) <= 20);
+});
+
+test("Notion Markdown cell escaping escapes backslashes alongside pipes and parsers stay O(n) on adversarial inputs", () => {
+  const csvMd = csvToMarkdownTable('Path,Pattern\n"C:\\tmp\\","foo\\|bar|baz"\n');
+  assert.match(csvMd.markdown, /\| C:\\\\tmp\\\\ \| foo\\\\\\\|bar\\\|baz \|/u);
+
+  const apiDbMd = notionDatabaseToMarkdown(
+    { object: "database", properties: { Path: { type: "title" }, Pattern: { type: "rich_text" } } },
+    [
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        properties: {
+          Path: { type: "title", title: [{ plain_text: "C:\\tmp\\" }] },
+          Pattern: { type: "rich_text", rich_text: [{ plain_text: "foo\\|bar|baz" }] },
+        },
+      },
+    ],
+    new Map(),
+  );
+  assert.match(apiDbMd, /\| C:\\\\tmp\\\\ \| foo\\\\\\\|bar\\\|baz \|/u);
+
+  assert.equal(
+    extractNotionIdFromUrl("https://team.notion.site/Spec-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d?pvs=4"),
+    "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+  );
+
+  const start = performance.now();
+  assert.equal(extractNotionIdFromUrl("http://notion.so/".repeat(2_000)), null);
+  assert.deepEqual(stripNotionIdSuffix(`${"\t".repeat(25_000)}x`), { title: "x", notionId: null });
+  const emptyCtx = {
+    currentPath: "Root/Doc.md",
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+  };
+  const brackets = "[\\".repeat(5_000);
+  const parens = "[]((".repeat(5_000);
+  assert.equal(rewriteNotionMarkdownLinks(brackets, emptyCtx).markdown, brackets);
+  assert.equal(rewriteNotionMarkdownLinks(parens, emptyCtx).markdown, parens);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 300, `expected linear Notion migration parsing, took ${elapsedMs.toFixed(1)}ms`);
 });

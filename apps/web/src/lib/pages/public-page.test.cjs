@@ -112,7 +112,16 @@ test("public page Open in App preserves hashes and read-only outline resolves du
   const {
     appendHashToHref,
     resolvePublicDocumentHashTarget,
+    safeOpenInAppHref,
   } = require("../../app/(en)/p/[spaceId]/[pageId]/public-page-outline.tsx");
+
+  assert.equal(safeOpenInAppHref("/app/s-1/pages?page=p-1"), "/app/s-1/pages?page=p-1");
+  assert.equal(safeOpenInAppHref("https://xmatrix.sh/app/s-1/pages?page=p-1"), "https://xmatrix.sh/app/s-1/pages?page=p-1");
+  assert.equal(safeOpenInAppHref("javascript:alert(1)"), "/app");
+  assert.equal(safeOpenInAppHref("data:text/html,<script>alert(1)</script>"), "/app");
+  assert.equal(safeOpenInAppHref("//evil.example/app"), "/app");
+  assert.equal(safeOpenInAppHref("/\\evil.example/app"), "/app");
+  assert.equal(appendHashToHref("javascript:alert(1)", "#section:overview"), "/app#section:overview");
 
   assert.equal(
     appendHashToHref("https://xmatrix.sh/app/s-1/pages?page=p-1", "#section:overview~2"),
