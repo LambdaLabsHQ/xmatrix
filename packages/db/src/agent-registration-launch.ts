@@ -1728,7 +1728,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   /** Online Space registrations eligible to sit on standby in a new Flow. */
   async standbyCandidates(): Promise<RegistrationLaunchCandidate[]> {
-    const { offered } = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun: true, preferFastReply: true });
+    const { offered } = await this.candidatesFor({
+      managedWorkspace: true,
+      checkoutAtRun: true,
+      preferFastReply: true,
+      onlineOnly: true,
+    });
     return offered;
   }
 
@@ -1738,7 +1743,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * then read only when some environment still needs one chosen at launch. */
   private async candidatesFor(target: { harness?: string; harnesses?: readonly string[]; ownerUserId?: string;
     machineId?: string; managedWorkspace?: boolean; checkoutAtRun?: boolean; textTask?: boolean; preferFastReply?: true;
-    requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
+    onlineOnly?: true; requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[];
       /** Nothing was offered, and every registration that was seen was offline. */
       offlineOnly: boolean }> {
@@ -1769,7 +1774,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private async candidatesFromRows(target: { harness?: string; machineId?: string; managedWorkspace?: boolean;
-    textTask?: boolean; preferFastReply?: true; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
+    textTask?: boolean; preferFastReply?: true; onlineOnly?: true; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
     repositoryCatalog: RegistrationRepositoryCatalog | undefined): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean;
       /** An environment no daemon route served: with the repository list it might have been offered. */
@@ -2029,7 +2034,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (workspaces.length > 100) throw new RegistrationAccessError("registration_workspaces_limit", 409);
       const daemons = daemonsByMachine.get(machineKey) ?? [];
       const online = daemons.filter(row => row.status === "online");
-      const reconnecting = online.length || target.textTask ? [] : daemons.filter(row => row.reconnecting === true);
+      const reconnecting = online.length || target.textTask || target.onlineOnly
+        ? []
+        : daemons.filter(row => row.reconnecting === true);
       const offline = () => {
         const machineName = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : "";
         blocked.push({ machineId: candidate.key.machineId, ...(machineName ? { machineName } : {}), reason: "daemon_offline" });
