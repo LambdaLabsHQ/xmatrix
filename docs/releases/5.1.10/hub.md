@@ -1,0 +1,2 @@
+- If an Agent reaches a usage limit, xMatrix temporarily avoids other Agents that share the same quota. When an automated request retries with `@auto`, it prefers an available setup that has not already failed on that request.
+- New replies to inline comments stay with the original discussion after a refresh.

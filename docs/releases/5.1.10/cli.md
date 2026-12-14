@@ -1,0 +1,2 @@
+- If an Agent reports an error without sending a reply, the CLI now reports the failure. This also covers automated requests that require a reply but finish without any output.
+- An Agent can still stay silent while you are drafting a message.
