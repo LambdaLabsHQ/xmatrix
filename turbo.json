@@ -47,7 +47,8 @@
     },
     "@xmatrix/web#test:ci": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!e2e/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
+      "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
     "@xmatrix/web#check:ci": {
@@ -100,7 +101,8 @@
     },
     "@xmatrix/web#test": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!e2e/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
+      "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     }
   }

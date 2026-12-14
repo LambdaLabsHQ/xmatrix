@@ -380,3 +380,59 @@ test("scopes pnpm-lock.yaml hashing per workspace and fails closed on global or 
   assert.deepEqual(afterOverride.uncachedFiles, files);
   assert.deepEqual(afterOverride.cachedFiles, []);
 });
+
+test("resolves package-local @/ aliases and keeps skipOpaqueIo tests fail-closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/src/components/dashboard/typescript-require.cjs": "const fs = require('node:fs'); exports.install = () => fs.readFileSync;\n",
+    "apps/web/src/lib/alpha.ts": "export const alpha = 1;\n",
+    "apps/web/src/lib/ui/index.tsx": "export const ui = 1;\n",
+    "apps/web/src/lib/consumer.ts": "import { alpha } from '@/lib/alpha';\nimport { ui } from '@/lib/ui';\nexport const v = alpha + ui;\n",
+    "apps/web/src/lib/unrelated.ts": "export const u = 1;\n",
+    "apps/web/src/lib/pure.test.cjs": "require('../components/dashboard/typescript-require.cjs').install();\nconst { v } = require('./consumer.ts');\nconsole.log(v);\n",
+    "apps/web/src/lib/fs-reader.test.cjs": "const fs = require('node:fs');\nfs.readFileSync('docs/guide/foo.md', 'utf8');\n",
+    "apps/web/src/lib/eval-ts.test.cjs": "const { evalTypeScriptModule } = require('../components/dashboard/typescript-require.cjs');\nevalTypeScriptModule('export const x = 1;');\n",
+    "apps/web/src/lib/dyn-req.test.cjs": "const target = './unrelated.ts';\nrequire(target);\n",
+  });
+  const files = [
+    "apps/web/src/lib/pure.test.cjs",
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ];
+  const opts = {
+    rootDir: root,
+    scope: "web-unit",
+    files,
+    skipOpaqueIo: true,
+    ignoreOpaqueFiles: ["apps/web/src/components/dashboard/typescript-require.cjs"],
+    env,
+  };
+
+  const first = partitionCachedTests(opts);
+  assert.deepEqual(first.uncacheableFiles, [
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ]);
+  first.recordPassed();
+
+  // Pure test replays from cache while opaque-IO tests always re-run.
+  const second = partitionCachedTests(opts);
+  assert.deepEqual(second.cachedFiles, ["apps/web/src/lib/pure.test.cjs"]);
+  assert.deepEqual(second.uncachedFiles, [
+    "apps/web/src/lib/fs-reader.test.cjs",
+    "apps/web/src/lib/eval-ts.test.cjs",
+    "apps/web/src/lib/dyn-req.test.cjs",
+  ]);
+
+  // Editing an unrelated file keeps pure.test.cjs cached.
+  await writeFile(path.join(root, "apps/web/src/lib/unrelated.ts"), "export const u = 2;\n");
+  assert.deepEqual(partitionCachedTests(opts).cachedFiles, ["apps/web/src/lib/pure.test.cjs"]);
+
+  // Editing an @/-aliased TSX barrel dependency invalidates pure.test.cjs.
+  await writeFile(path.join(root, "apps/web/src/lib/ui/index.tsx"), "export const ui = 2;\n");
+  const afterAliasEdit = partitionCachedTests(opts);
+  assert.deepEqual(afterAliasEdit.cachedFiles, []);
+  assert.deepEqual(afterAliasEdit.uncachedFiles, files);
+});
