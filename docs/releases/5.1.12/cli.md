@@ -1,0 +1,3 @@
+- xMatrix now shows Cursor as signed out when its CLI reports “Not logged in.” It also recognizes the current device sign-in prompts from Kimi Code and Kilo.
+- On Windows, the daemon checks more installation locations for tools such as Grok Build, Qoder CLI, jcode and TraeCode CLI. It also gives slower tools more time to report their version.
+- On macOS and Linux, new OpenCode installations use the version 2 installer. Removing OpenCode or Qoder CLI also clears leftover launchers that could make the tool appear installed.
