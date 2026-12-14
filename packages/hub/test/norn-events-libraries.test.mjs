@@ -631,24 +631,19 @@ test("compactNornSeenEvents evicts expired keys and caps retained entries determ
   assert.equal(ledger.seenEvents, undefined);
 
   // Verify nornStep compacts stale seenEvents automatically when committing a pass.
-  const source = `
-    open Std
-    type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
-    let runs: Events.kind<workflowRun> = Events.kind("github", "workflow_run.completed")
-    Events.events(runs, ~source="LambdaLabsHQ/xmatrix")->filterMap(_ => None)
-      ->forEach(_ => ask(@alice, "hi")->wait)
-  `;
-  const prog = makeProgram(source);
-  const init = prog.step();
-  const wfStreams = init.write.waits.filter(eventsStream("github", "workflow_run.completed", "LambdaLabsHQ/xmatrix"));
-  assert.equal(wfStreams.length, 1);
-  const later = prog.state.nowMs + NORN_SEEN_EVENTS_TTL_MS + 60_000;
+  const prog = makeProgram([
+    "open Std",
+    'let ev = Events.events(Events.kind("github", "workflow_run.completed"), ~source="LambdaLabsHQ/xmatrix")',
+    'ev->filterMap(_ => None)->forEach(_ => ask(@alice, "hi")->wait)',
+  ].join("\n"));
+  const streams = prog.step().write.waits.filter(eventsStream("github", "workflow_run.completed", "LambdaLabsHQ/xmatrix"));
+  assert.equal(streams.length, 1);
   prog.state.ledger.seenEvents = {
     "github:workflow_run.completed:LambdaLabsHQ/xmatrix:stale-1": prog.state.nowMs,
     "github:workflow_run.completed:LambdaLabsHQ/xmatrix:stale-2": prog.state.nowMs + 100,
   };
-  prog.state.nowMs = later;
-  prog.step(undefined, workflowRunEvent(wfStreams, "fresh-1", { workflow: "CI", branch: "main" }));
+  prog.state.nowMs += NORN_SEEN_EVENTS_TTL_MS + 60_000;
+  prog.step(undefined, workflowRunEvent(streams, "fresh-1", { workflow: "CI", branch: "main" }));
   assert.deepEqual(Object.keys(prog.state.ledger.seenEvents ?? {}), [
     "github:workflow_run.completed:LambdaLabsHQ/xmatrix:fresh-1",
   ]);

@@ -50,10 +50,21 @@ integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tu
       return client.query(sql, values);
     },
   };
+  await client.query("BEGIN");
   try {
+    await client.query(
+      `INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at)
+       VALUES ('shard-0', 'active', 'shared-single-node-v1', clock_timestamp(), clock_timestamp())
+       ON CONFLICT (shard_id) DO NOTHING`,
+    );
+    await client.query(
+      `INSERT INTO control.postgres_local_identity (singleton, shard_id, created_at)
+       VALUES (true, 'shard-0', clock_timestamp())
+       ON CONFLICT (singleton) DO NOTHING`,
+    );
     const shards = (await client.query("SELECT shard_id, capacity_class FROM control.postgres_shards ORDER BY shard_id")).rows;
     const local = (await client.query("SELECT shard_id FROM control.postgres_local_identity WHERE singleton = true")).rows[0];
-    assert.ok(local?.shard_id, "expected seeded local shard identity");
+    assert.ok(local?.shard_id, "expected local shard identity");
     const snap = await readOperationalSnapshot(spy, {
       shardId: local.shard_id,
       fleetShardIds: shards.map((row) => row.shard_id).sort(),
@@ -70,6 +81,7 @@ integration("readOperationalSnapshot reads table counts from pg_stat_get_live_tu
       "readOperationalSnapshot should use pg_stat_get_live_tuples",
     );
   } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
     await client.end();
   }
 });
