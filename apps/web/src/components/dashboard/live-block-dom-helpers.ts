@@ -289,6 +289,128 @@ export function captureReadCaretAnchor(
   return { offset, anchorViewportTop };
 }
 
+const DIFF_ELIDED_SELECTOR = "[data-testid='memory-diff-elided-toggle']";
+const DIFF_NON_LIVE_SELECTOR = "del, [data-testid='memory-diff-elided-toggle'], [data-testid='memory-diff-collapse-context']";
+
+function pruneFragmentBeforeLastElided(doc: Document, fragment: DocumentFragment): boolean {
+  const elided = fragment.querySelectorAll(DIFF_ELIDED_SELECTOR);
+  if (elided.length === 0) return false;
+  const last = elided[elided.length - 1]!;
+  const range = doc.createRange();
+  range.selectNodeContents(fragment);
+  range.setEndAfter(last);
+  range.deleteContents();
+  return true;
+}
+
+function pruneFragmentFromFirstElided(doc: Document, fragment: DocumentFragment): void {
+  const first = fragment.querySelector(DIFF_ELIDED_SELECTOR);
+  if (!first) return;
+  const range = doc.createRange();
+  range.selectNodeContents(fragment);
+  range.setStartBefore(first);
+  range.deleteContents();
+}
+
+function readLiveDiffFragmentText(fragment: DocumentFragment): string {
+  for (const node of fragment.querySelectorAll(DIFF_NON_LIVE_SELECTOR)) {
+    node.remove();
+  }
+  return readProseFragment(fragment, "offset");
+}
+
+/**
+ * Resolves a `(beforeText, afterText)` caret split extracted from a rich diff block
+ * (which may omit earlier unchanged context behind a `…` elided toggle) to an exact
+ * UTF-16 offset in `markdown`.
+ */
+export function resolveDiffCaretOffsetInMarkdown(
+  markdown: string,
+  rangeStart: number,
+  rangeEnd: number,
+  beforeText: string,
+  afterText: string,
+  options?: { readonly elidedBefore?: boolean },
+): number {
+  const start = Math.max(0, Math.min(rangeStart, markdown.length));
+  const end = Math.max(start, Math.min(rangeEnd, markdown.length));
+  if (!options?.elidedBefore) {
+    return resolveMarkdownCaretOffsetInSlice(markdown, start, end, beforeText, afterText);
+  }
+  const slice = markdown.slice(start, end);
+  const beforeTail = beforeText.slice(-24);
+  const afterHead = afterText.slice(0, 24);
+  const combined = beforeTail + afterHead;
+  if (combined.length > 0) {
+    const idx = slice.indexOf(combined);
+    if (idx >= 0) return start + idx + beforeTail.length;
+  }
+  const anchors = [
+    beforeText.slice(0, 24),
+    beforeText.slice(-16),
+    afterText.slice(0, 24),
+  ].map((s) => s.trim()).filter((s) => s.length >= 2);
+  for (const anchor of anchors) {
+    const idx = slice.indexOf(anchor);
+    if (idx >= 0) {
+      if (anchor === afterText.slice(0, 24).trim() && beforeText.trim().length === 0) {
+        return start + idx;
+      }
+      return resolveMarkdownCaretOffsetInSlice(markdown, start + idx, end, beforeText, afterText);
+    }
+  }
+  return resolveMarkdownCaretOffsetInSlice(markdown, start, end, beforeText, afterText);
+}
+
+/**
+ * Resolves a pointer press/click inside a live `MemoryRichDiffBlock` into an exact
+ * Markdown UTF-16 offset in `markdown`, stripping `<del>` runs and elided `…` toggles
+ * so clicking anywhere on updated Memory diff prose lands directly on the clicked character.
+ */
+export function captureDiffReadCaretAnchor(
+  diffBlock: HTMLElement,
+  markdown: string,
+  clientX: number,
+  clientY: number,
+  blockRange?: { readonly start: number; readonly end: number } | null,
+): CapturedReadCaretAnchor | null {
+  if (!markdown) return null;
+  const doc = diffBlock.ownerDocument;
+  if (!doc) return null;
+  const hit = caretPositionAtPoint(doc, clientX, clientY);
+  if (!hit || !diffBlock.contains(hit.node) || isInsideExcludedProseOverlay(hit.node, diffBlock)) {
+    return null;
+  }
+  const anchorViewportTop = measureCaretViewportTop(doc, hit.node, hit.offset, clientY);
+  const el = hit.node.nodeType === Node.ELEMENT_NODE ? (hit.node as Element) : hit.node.parentElement;
+  const cell = el?.closest<HTMLElement>("td, th") ?? null;
+  const scopeEl = cell && diffBlock.contains(cell) ? cell : diffBlock;
+  try {
+    const beforeRange = doc.createRange();
+    beforeRange.selectNodeContents(scopeEl);
+    beforeRange.setEnd(hit.node, hit.offset);
+    const afterRange = doc.createRange();
+    afterRange.selectNodeContents(scopeEl);
+    afterRange.setStart(hit.node, hit.offset);
+
+    const beforeFrag = beforeRange.cloneContents();
+    const afterFrag = afterRange.cloneContents();
+    const elidedBefore = pruneFragmentBeforeLastElided(doc, beforeFrag);
+    pruneFragmentFromFirstElided(doc, afterFrag);
+
+    const before = readLiveDiffFragmentText(beforeFrag);
+    const after = readLiveDiffFragmentText(afterFrag);
+    const rangeStart = blockRange ? blockRange.start : 0;
+    const rangeEnd = blockRange ? blockRange.end : markdown.length;
+    const offset = resolveDiffCaretOffsetInMarkdown(markdown, rangeStart, rangeEnd, before, after, {
+      elidedBefore: elidedBefore || Boolean(cell),
+    });
+    return { offset, anchorViewportTop };
+  } catch {
+    return null;
+  }
+}
+
 export interface PointerDownEditIntent {
   readonly targetKey: string;
   readonly anchor: CapturedReadCaretAnchor | null;
@@ -397,6 +519,12 @@ export function resolveClickEditCaretTarget(
   markdown: string,
   clientX: number,
   clientY: number,
+  captureAnchor: (
+    container: HTMLElement,
+    markdown: string,
+    clientX: number,
+    clientY: number,
+  ) => CapturedReadCaretAnchor | null = captureReadCaretAnchor,
 ): ClickEditCaretResolution {
   const pointerIntent = consumePointerDownEditIntent(expectedTargetKey, clientX, clientY, container.ownerDocument);
   if (pointerIntent.status === "cross_target" || pointerIntent.status === "moved") {
@@ -404,7 +532,7 @@ export function resolveClickEditCaretTarget(
   }
   const resolvedAnchor = pointerIntent.status === "matched"
     ? pointerIntent.anchor
-    : captureReadCaretAnchor(container, markdown, clientX, clientY);
+    : captureAnchor(container, markdown, clientX, clientY);
   if (resolvedAnchor) {
     return {
       action: "open",
