@@ -1,7 +1,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { channelsToWarmHistory, warmedHistoryWindow, HISTORY_WARMUP_RETRY_MS } = require("./channel-history-warmup.ts");
+const {
+  channelsToWarmHistory,
+  isCachedHistoryStaleForChannel,
+  warmedHistoryWindow,
+  HISTORY_WARMUP_RETRY_MS,
+} = require("./channel-history-warmup.ts");
 
 const channel = (id, spaceId = "space-a", head = 5) => ({ id, spaceId, historyHeadSequence: head });
 
@@ -80,4 +85,35 @@ test("a newer head is a new read, however recent the last one", () => {
     now,
     lastAttemptAt: (id, head) => (readAt[id] !== undefined && readAt[id] >= head ? now - 1 : undefined),
   }), ["b", "c"]);
+});
+
+test("isCachedHistoryStaleForChannel detects sequence lag, contentRevision lag, and missing revision while keeping fresh caches immediate", () => {
+  const rows = [{ sequence: 56 }];
+  const rev1Channel = { historyHeadSequence: 56, contentAuthority: { contentRevision: 1 } };
+  const rev2Channel = { historyHeadSequence: 56, contentAuthority: { contentRevision: 2 } };
+  const seq57Channel = { historyHeadSequence: 57, contentAuthority: { contentRevision: 1 } };
+  assert.equal(isCachedHistoryStaleForChannel({ messages: [], historyHeadSequence: 0 }, rev1Channel), true);
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1, historyHeadSequence: 57 }, seq57Channel), false);
+  // Fresh prewarm window matches head and contentRevision -> immediate 0-RTT open.
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1 }, rev1Channel), false);
+  // Head sequence advanced -> stale.
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1 }, seq57Channel), true);
+  // Content revision advanced (e.g. edited message) -> stale even with same sequence.
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows, contentRevision: 1 }, rev2Channel), true);
+  // Missing window contentRevision cannot prove it matches a known catalog revision -> stale.
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows }, rev1Channel), true);
+  // Catalog without contentAuthority only compares sequence.
+  assert.equal(isCachedHistoryStaleForChannel({ messages: rows }, { historyHeadSequence: 56 }), false);
+});
+
+test("channelsToWarmHistory re-queues a Channel when contentRevision advances at the same head", () => {
+  const channels = [
+    { id: "a", spaceId: "space-a", historyHeadSequence: 10, contentAuthority: { contentRevision: 2 } },
+    { id: "b", spaceId: "space-a", historyHeadSequence: 10, contentAuthority: { contentRevision: 1 } },
+  ];
+  const cachedRev = { a: 1, b: 1 };
+  assert.deepEqual(batch({
+    channels,
+    hasCurrentHistory: (id, _head, rev) => cachedRev[id] >= (rev ?? 0),
+  }), [{ id: "a", head: 10, contentRevision: 2 }]);
 });

@@ -47,7 +47,7 @@ function installWindowStubs() {
   };
 }
 
-function makeReadHarness({ fetchChannelHistoryQuery, initialMessages = [row("ch-1", 1, "v1")] }) {
+function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessages = [row("ch-1", 1, "v1")] }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
     historyBook.set("ch-1", initialMessages, false);
@@ -69,7 +69,8 @@ function makeReadHarness({ fetchChannelHistoryQuery, initialMessages = [row("ch-
     },
     getAuthoritativeHistoryHead: () => 1,
     beginHistoryTailRead: () => () => {},
-    enteredChannelIdRef: { current: "ch-1" },
+    enteredChannelIdRef: { current: catalogHead ? "previous" : "ch-1" },
+    getCatalogChannel: () => ({ historyHeadSequence: catalogHead }),
     fetchChannelHistoryQuery,
     historyBook,
     historyChannelIdRef: { current: "ch-1" },
@@ -84,7 +85,7 @@ function makeReadHarness({ fetchChannelHistoryQuery, initialMessages = [row("ch-
     preloadChannelHistory: () => {},
     productTailCacheGapRef: { current: new Map() },
     productTailCacheHydratedStampsRef: { current: new Map() },
-    queryClient: {},
+    queryClient: { removeQueries() {} },
     queueChannelTimelineScroll: () => {},
     relaySocketLive: () => false,
     selectedChannelCreating: false,
@@ -204,6 +205,28 @@ test("incremental catch-up that detects contentRevision drift rebuilds atomicall
     harness.cleanup?.();
   } finally {
     clearChannelContentRevision("ch-1");
+    restore();
+  }
+});
+
+test("entering a catalog-stale window rebuilds its prefix despite a confirmed incremental watermark", async () => {
+  const restore = installWindowStubs();
+  const requests = [];
+  const full = [row("ch-1", 1), row("ch-1", 2)];
+  const harness = makeReadHarness({
+    catalogHead: 2,
+    fetchChannelHistoryQuery: async (_token, _channelId, opts) => {
+      requests.push(opts);
+      return { messages: opts.afterSequence ? full.slice(1) : full, hasMore: false, contentRevision: 1 };
+    },
+  });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].afterSequence, undefined);
+    assert.deepEqual(harness.historyBook.messages("ch-1"), full);
+  } finally {
+    harness.cleanup?.();
     restore();
   }
 });

@@ -247,4 +247,33 @@ test("resolveDocumentOpeningAnchor lands on non-tail open Redex or active cursor
     }),
     { index: "LAST", align: "end", useTailOpening: true },
   );
+
+  // 8. A sidebar preview target superseded by newer appended tail rows opens at LAST,
+  // while a mid-document insert (higher sequence) or mid-document edit (newer editedAt) still focuses directly.
+  const timedRows = [
+    row("m-1", { sequence: 1, sentAt: "2026-12-05T18:00:00.000Z" }),
+    row("m-2", { sequence: 2, sentAt: "2026-12-05T18:01:00.000Z" }),
+    row("m-3", { sequence: 3, sentAt: "2026-12-05T18:02:00.000Z" }),
+  ];
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({ rows: timedRows, openRedexes: [], targetRowIndex: 1, targetSource: "preview" }),
+    { index: "LAST", align: "end", useTailOpening: true },
+  );
+  const editedMidRows = [
+    row("m-1", { sequence: 1, sentAt: "2026-12-05T18:00:00.000Z", editedAt: "2026-12-05T18:05:00.000Z" }),
+    row("m-2", { sequence: 2, sentAt: "2026-12-05T18:01:00.000Z" }),
+  ];
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({ rows: editedMidRows, openRedexes: [], targetRowIndex: 0, targetSource: "preview" }),
+    { index: 0, align: "center", useTailOpening: false },
+  );
+  const insertedMidRows = [
+    row("m-1", { sequence: 1, sentAt: "2026-12-05T18:00:00.000Z" }),
+    row("m-4", { sequence: 4, sentAt: "2026-12-05T18:04:00.000Z" }),
+    row("m-2", { sequence: 2, sentAt: "2026-12-05T18:01:00.000Z" }),
+  ];
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({ rows: insertedMidRows, openRedexes: [], targetRowIndex: 1, targetSource: "preview" }),
+    { index: 1, align: "center", useTailOpening: false },
+  );
 });
