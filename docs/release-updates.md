@@ -24,6 +24,10 @@ Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the
 
 Removes the extra `pt-3.5` author-switch / tail-slot gap in Channel documents so consecutive blocks (same-author, cross-author Human/Agent turns, inline/remote insert slots, and the tail `Write, or @agent…` editor and trigger) all use the uniform `8px` `.page-document` paragraph rhythm (`pt-1 pb-0.5` + `.rich-message` `mt-0.5`, with `pt-1.5` and `leading-[1.65]` on the tail trigger and editor placeholder). Web only (desktop, mobile WebViews, and extension). To roll back, revert the change and ship a CI-validated Web beta.
 
+## Unreleased — check browser routes before deployment
+
+The browser and native Web Worker share a proxy registry. CI now checks all registered methods, overlapping route templates and browser request expressions. Google Play catalog, preparation and reconciliation calls reach their existing Hub handlers. Billing redirects, store catalogs and routing decision details pass the current session on reads. Purchase submissions keep the Web proxy. No data migration is required. To recover, revert the change and release a CI-validated Hub and Web beta.
+
 ## Unreleased — faster workspace requests
 
 Settings cards, machine history, searches, message sends and other eligible requests now use the same-origin Hub path automatically. The browser skips an unnecessary round trip with an expired token. The Web proxy also routes block placements and saved reply recovery to their Hub handlers. Flow only requests placed blocks when the Channel’s Space advertises support. Session, admin and secret submission paths keep their Web handling. A shared transport definition and tests against the Web registry guard additions. The Web Worker bundles that definition directly from source when deploying a prebuilt Web app. Roll back by reverting and releasing a CI-validated Hub and Web beta.

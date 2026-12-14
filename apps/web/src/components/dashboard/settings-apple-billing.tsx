@@ -1,5 +1,6 @@
 "use client";
 
+import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { useCallback } from "react";
 import type { ApplePurchaseTransaction } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -9,10 +10,11 @@ import { StoreBillingFrame, useStoreCatalog, useStoreSection, useStorePurchaseRe
 type Product = { id: string; interval: "month" | "year"; displayName: string; displayPrice: string };
 
 export function AppleSpaceBillingSection({ userId, space }: { userId: string; space: { id: string; name: string } | null }) {
-  const { bridge, billing, base, spaceId, refreshBilling, busy, message, setMessage, run } = useStoreSection(userId, space, "apple");
+  const { bridge, billing, token, spaceId, refreshBilling, busy, message, setMessage, run } = useStoreSection(userId, space);
+  const base = WEB_PROXY_ROUTES.space_billing_apple(spaceId ?? "");
   const available = Boolean(bridge?.applePurchase && bridge.appleProducts && bridge.applePurchases && bridge.appleFinish);
-  const products = useStoreCatalog<Product>(`${base}|${available}`, base && available ? async () => {
-    const catalog = await xmatrixApiRequest<{ products: { id: string; interval: "month" | "year" }[] }>({ url: base });
+  const products = useStoreCatalog<Product>(`${base}|${available}`, spaceId && available ? async () => {
+    const catalog = await xmatrixApiRequest<{ products: { id: string; interval: "month" | "year" }[] }>({ url: base, token });
     const loaded = await bridge!.appleProducts!(catalog.products.map((product) => product.id));
     return catalog.products.flatMap((product) => {
       const apple = loaded.find((item) => item.id === product.id);
@@ -39,7 +41,7 @@ export function AppleSpaceBillingSection({ userId, space }: { userId: string; sp
       try { await reconcile(transaction); } catch { /* Another Space's binding is never moved. */ }
     }
   }, [bridge, products, reconcile]);
-  useStorePurchaseRecovery(Boolean(base && products.length && billing?.canManage), recover);
+  useStorePurchaseRecovery(Boolean(spaceId && products.length && billing?.canManage), recover);
 
   function purchase(product: Product) {
     if (busy || !space) return;

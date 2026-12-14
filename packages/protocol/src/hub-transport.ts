@@ -68,6 +68,7 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["GET", "read", "spaces/:spaceId/launch-targets"],
   ["GET", "read", "spaces/:spaceId/billing"],
   ["GET", "read", "spaces/:spaceId/billing/apple"],
+  ["GET", "read", "spaces/:spaceId/billing/google-play"],
   ["GET", "read", "spaces/:spaceId/app-connections"],
   ["GET", "read", "spaces/:spaceId/app-connections/cloudflare/logins"],
   ["GET", "read", "spaces/:spaceId/app-connections/dingtalk/install"],
@@ -182,7 +183,7 @@ for (const [method, transport, path] of HUB_TRANSPORT_ROUTES) {
   byFamily.set(key, bucket);
 }
 
-function matches(segment: string, actual: string): boolean {
+export function matchesHubTransportSegment(segment: string, actual: string): boolean {
   if (!segment.startsWith(":")) return segment === actual;
   if (segment === ":positive") return /^[1-9][0-9]*$/u.test(actual);
   if (segment === ":number") return /^[0-9]+$/u.test(actual);
@@ -193,7 +194,7 @@ function matchingRoutes(pathname: string): Candidate[] {
   if (!pathname.startsWith("/api/")) return [];
   const parts = pathname.slice(5).split("/");
   const candidates = byFamily.get(`${parts[0]}/${parts.length}`);
-  return candidates?.filter((route) => route.parts.every((segment, i) => matches(segment, parts[i]))) ?? [];
+  return candidates?.filter((route) => route.parts.every((segment, i) => matchesHubTransportSegment(segment, parts[i]))) ?? [];
 }
 
 export function hubTransport(method: string, pathname: string): Transport | undefined {
