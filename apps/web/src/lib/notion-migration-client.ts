@@ -45,6 +45,7 @@ export type NotionSyncBatchResponse = NotionSyncPagesResponse;
 
 export interface NotionMigrationFailure {
   readonly key: string;
+  readonly sourceKey?: string;
   readonly title: string;
   readonly error: string;
 }
@@ -117,6 +118,8 @@ export interface NotionMigrationTargetConfig {
   readonly wrapInRootTitle?: string;
   readonly accessMode: NotionMigrationAccessMode;
   readonly onDuplicate: NotionMigrationConflictPolicy;
+  /** Failed page sourceKeys from a prior attempt to repair (if still unmodified at revision 1) on Retry. */
+  readonly repairSourceKeys?: ReadonlySet<string>;
 }
 
 export async function discoverAllNotionItems(input: {
@@ -390,7 +393,12 @@ export async function runNotionExportMigration(input: {
         attachmentFailed = true;
         const reason = error instanceof Error ? error.message : "upload error";
         warnings.push(`Page "${node.title}" attachment "${asset.path}" failed: ${reason}`);
-        failed.push({ key: `${node.sourceKey}:${asset.path}`, title: node.title, error: `Attachment "${asset.path}" failed: ${reason}` });
+        failed.push({
+          key: `${node.sourceKey}:${asset.path}`,
+          sourceKey: node.sourceKey,
+          title: node.title,
+          error: `Attachment "${asset.path}" failed: ${reason}`,
+        });
       }
     }
 
@@ -409,6 +417,7 @@ export async function runNotionExportMigration(input: {
       body: finalPass.markdown,
       sourceKind: node.sourceKind,
       ...(attachmentFailed ? { preserveExisting: true } : {}),
+      ...(!attachmentFailed && input.target.repairSourceKeys?.has(node.sourceKey) ? { repairUnmodified: true } : {}),
     });
   }
 
@@ -473,7 +482,7 @@ export async function runNotionExportMigration(input: {
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Batch import failed";
       for (const item of batch) {
-        failed.push({ key: item.sourceKey, title: item.title, error: msg });
+        failed.push({ key: item.sourceKey, sourceKey: item.sourceKey, title: item.title, error: msg });
       }
     }
     processed += batch.length;
@@ -628,6 +637,7 @@ export async function runNotionApiMigration(input: {
             kind: entry.kind,
             parentSourceKey: entry.parentSourceKey,
             titleHint: entry.title,
+            ...(input.target.repairSourceKeys?.has(`notion:${entry.notionId}`) ? { repairUnmodified: true } : {}),
           })),
         },
       });
@@ -639,7 +649,7 @@ export async function runNotionApiMigration(input: {
       mediaUploaded += res.mediaUploaded;
       warnings.push(...res.warnings);
       for (const f of res.failed) {
-        failed.push({ key: `notion:${f.notionId}`, title: f.title, error: f.error });
+        failed.push({ key: `notion:${f.notionId}`, sourceKey: `notion:${f.notionId}`, title: f.title, error: f.error });
       }
 
       // Enqueue any child pages, child databases, or database rows discovered during traversal!
@@ -663,7 +673,7 @@ export async function runNotionApiMigration(input: {
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Sync batch failed";
       for (const entry of batchItems) {
-        failed.push({ key: `notion:${entry.notionId}`, title: entry.title, error: msg });
+        failed.push({ key: `notion:${entry.notionId}`, sourceKey: `notion:${entry.notionId}`, title: entry.title, error: msg });
       }
     }
 

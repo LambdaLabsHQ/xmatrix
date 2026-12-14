@@ -142,6 +142,9 @@ export function NotionMigrationPanel({
     if (!retrySameKey && progress?.phase === "done" && progress.failed.length === 0) {
       resetSessionKey();
     }
+    const repairSourceKeys = retrySameKey && progress?.failed.length
+      ? new Set(progress.failed.map((f) => f.sourceKey).filter((k): k is string => Boolean(k)))
+      : undefined;
     const targetConfig = {
       mode: targetMode,
       spaceName: targetMode === "new_space" ? (newSpaceName.trim() || zipPreview?.workspaceName || discovered?.workspaceName || "Notion Workspace") : undefined,
@@ -151,6 +154,7 @@ export function NotionMigrationPanel({
       wrapInRootTitle: targetMode === "existing_space" && wrapInRootTitle.trim() ? wrapInRootTitle.trim() : undefined,
       accessMode: targetMode === "existing_space" ? accessMode : "open",
       onDuplicate,
+      ...(repairSourceKeys && repairSourceKeys.size > 0 ? { repairSourceKeys } : {}),
     };
 
     const controller = new AbortController();

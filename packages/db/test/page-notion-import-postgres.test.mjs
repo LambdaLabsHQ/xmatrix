@@ -142,7 +142,30 @@ integration("PostgresPageRepository.importNotionPages enforces budget, same-titl
       pageId: updated.pages[0].pageId,
       principal: owner,
     });
-    assert.match(readAfterPreserve.body, /Updated Notion roadmap v2\./u);
+    assert.match(readAfterPreserve.page.body, /Updated Notion roadmap v2\./u);
+
+    // 5c. repairUnmodified repairs an unmodified r1 page under onDuplicate=skip, while preserving r2+ human-edited pages
+    const repairUnmodifiedOk = await repo.importNotionPages({
+      requestId: "req-repair-r1",
+      spaceId: ids.spaceId,
+      principal: owner,
+      onDuplicate: "skip",
+      pages: [
+        { sourceKey: "notion:db-tasks", parentSourceKey: "notion:roadmap", title: "Tasks", body: "Repaired with attachment xmatrix:page-file/a.pdf", repairUnmodified: true },
+        { sourceKey: "notion:roadmap", parentSourceKey: null, title: "Roadmap", body: "Should NOT overwrite r2", repairUnmodified: true },
+      ],
+    });
+    assert.equal(repairUnmodifiedOk.updated, 1);
+    assert.equal(repairUnmodifiedOk.skipped, 1);
+    assert.equal(repairUnmodifiedOk.pages[0].headRevision, 2);
+    assert.equal(repairUnmodifiedOk.pages[1].headRevision, 2);
+    const readRepaired = await repo.read({
+      requestId: "req-read-repaired",
+      spaceId: ids.spaceId,
+      pageId: repairUnmodifiedOk.pages[0].pageId,
+      principal: owner,
+    });
+    assert.match(readRepaired.page.body, /xmatrix:page-file\/a\.pdf/u);
 
     // 6. Import 650 database rows under ONE parent across 7 batches (exceeds old ~595 sequential ceiling!)
     for (let batch = 0; batch < 7; batch++) {

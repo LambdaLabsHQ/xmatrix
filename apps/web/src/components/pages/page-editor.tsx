@@ -64,7 +64,7 @@ import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
 import {
-  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
+  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, resolvePageFileDownloadHref, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
 } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
 import type { PageCommentComposerContext, PageCommentText } from "./page-comment-box";
@@ -1200,6 +1200,18 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           event.preventDefault();
           // A drag across a link selects its words; only a click or tap opens it.
           if (event.button !== 0 || !current.dom.ownerDocument.getSelection()?.isCollapsed) return true;
+          const pageFile = resolvePageFileDownloadHref(anchor.getAttribute("href") ?? "", media.current.url, anchor.textContent);
+          if (pageFile) {
+            const downloadLink = current.dom.ownerDocument.createElement("a");
+            downloadLink.href = pageFile.href;
+            downloadLink.download = pageFile.filename;
+            downloadLink.rel = "noreferrer";
+            downloadLink.style.display = "none";
+            current.dom.ownerDocument.body.appendChild(downloadLink);
+            downloadLink.click();
+            downloadLink.remove();
+            return true;
+          }
           if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
           if (onOpenInternalLinkRef.current?.(anchor.href)) return true;
           window.open(anchor.href, "_blank", "noopener,noreferrer");

@@ -24,6 +24,8 @@ export interface NotionMigrationPageInput {
   readonly sourceKind?: NotionMigrationSourceKind;
   /** When true, keep an already-imported page's body & revision untouched even under `onDuplicate: "update"`. */
   readonly preserveExisting?: boolean;
+  /** When true on a retry, repair an already-imported page under `onDuplicate: "skip"` only if it is still at revision 1 (unmodified by humans). */
+  readonly repairUnmodified?: boolean;
 }
 
 export interface NotionMigrationBatchPageResult {

@@ -1025,10 +1025,143 @@ pub fn build_export_page_maps(
     (by_path, by_notion_id, row_pages_by_db)
 }
 
+#[derive(Debug, Clone)]
+pub struct DiscoveredNotionItemInput {
+    pub id: String,
+    pub kind: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderedNotionItem {
+    pub id: String,
+    pub kind: String,
+    pub parent_source_key: Option<String>,
+    pub title: String,
+}
+
+/// Topologically orders discovered Notion API items so every parent appears strictly
+/// before its children (breaking cycles and promoting orphans whose parent is outside
+/// the discovered set to top-level `None`).
+pub fn order_discovered_notion_items(
+    items: Vec<DiscoveredNotionItemInput>,
+) -> Vec<OrderedNotionItem> {
+    let mut index_by_id: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index_by_id.entry(item.id.clone()).or_insert(idx);
+    }
+
+    let mut visited: Vec<u8> = vec![0; items.len()]; // 0 = unvisited, 1 = visiting, 2 = done
+    let mut ordered: Vec<OrderedNotionItem> = Vec::with_capacity(items.len());
+
+    fn visit(
+        idx: usize,
+        items: &[DiscoveredNotionItemInput],
+        index_by_id: &HashMap<String, usize>,
+        visited: &mut [u8],
+        ordered: &mut Vec<OrderedNotionItem>,
+    ) {
+        if visited[idx] == 2 {
+            return;
+        }
+        visited[idx] = 1;
+        let item = &items[idx];
+        let mut effective_parent_key: Option<String> = None;
+        if let Some(ref pid) = item.parent_id
+            && let Some(&parent_idx) = index_by_id.get(pid)
+            && parent_idx != idx
+        {
+            if visited[parent_idx] == 0 {
+                visit(parent_idx, items, index_by_id, visited, ordered);
+                effective_parent_key = Some(format!("notion:{pid}"));
+            } else if visited[parent_idx] == 2 {
+                effective_parent_key = Some(format!("notion:{pid}"));
+            }
+            // If visited[parent_idx] == 1, this edge closes a cycle; break it by promoting to None.
+        }
+        visited[idx] = 2;
+        ordered.push(OrderedNotionItem {
+            id: item.id.clone(),
+            kind: item.kind.clone(),
+            parent_source_key: effective_parent_key,
+            title: item.title.clone(),
+        });
+    }
+
+    for idx in 0..items.len() {
+        if visited[idx] == 0 {
+            visit(idx, &items, &index_by_id, &mut visited, &mut ordered);
+        }
+    }
+    ordered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn orders_discovered_items_parents_before_children_and_breaks_cycles() {
+        let items = vec![
+            DiscoveredNotionItemInput {
+                id: "child-1".to_string(),
+                kind: "page".to_string(),
+                parent_id: Some("parent-1".to_string()),
+                title: "Weekly notes".to_string(),
+            },
+            DiscoveredNotionItemInput {
+                id: "grandchild-1".to_string(),
+                kind: "page".to_string(),
+                parent_id: Some("child-1".to_string()),
+                title: "Action items".to_string(),
+            },
+            DiscoveredNotionItemInput {
+                id: "parent-1".to_string(),
+                kind: "page".to_string(),
+                parent_id: Some("missing-workspace-parent".to_string()),
+                title: "项目总览".to_string(),
+            },
+            DiscoveredNotionItemInput {
+                id: "cyc-a".to_string(),
+                kind: "page".to_string(),
+                parent_id: Some("cyc-b".to_string()),
+                title: "Cycle A".to_string(),
+            },
+            DiscoveredNotionItemInput {
+                id: "cyc-b".to_string(),
+                kind: "page".to_string(),
+                parent_id: Some("cyc-a".to_string()),
+                title: "Cycle B".to_string(),
+            },
+        ];
+
+        let ordered = order_discovered_notion_items(items);
+        let pos: HashMap<&str, usize> = ordered
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item.id.as_str(), i))
+            .collect();
+        assert_eq!(ordered.len(), 5);
+        assert!(pos["parent-1"] < pos["child-1"]);
+        assert!(pos["child-1"] < pos["grandchild-1"]);
+        assert_eq!(ordered[pos["parent-1"]].parent_source_key, None);
+        assert_eq!(
+            ordered[pos["child-1"]].parent_source_key.as_deref(),
+            Some("notion:parent-1")
+        );
+        assert_eq!(
+            ordered[pos["grandchild-1"]].parent_source_key.as_deref(),
+            Some("notion:child-1")
+        );
+        for item in &ordered {
+            if let Some(ref pkey) = item.parent_source_key {
+                let pid = pkey.strip_prefix("notion:").unwrap();
+                assert!(pos[pid] < pos[item.id.as_str()]);
+            }
+        }
+    }
 
     #[test]
     fn loads_nested_split_zip_with_chinese_paths_and_csv_dedup() {

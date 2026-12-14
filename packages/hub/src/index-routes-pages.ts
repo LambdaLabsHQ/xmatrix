@@ -272,7 +272,10 @@ async function pageFileResponse(c: Context<{ Bindings: Env }>, input: { spaceId:
   const key = immutableContentObjectKey(spaceVisibilityScope(input.spaceId), entry.contentHash);
   const { object, ranged } = await readR2Object(bucket, key, c.req.raw.headers);
   if (!object) return notFound();
-  const rawName = (c.req.query("name") ?? entry.file).replace(/[\r\n"/\\]/gu, "_").trim().slice(0, 180) || entry.file;
+  const baseName = (c.req.query("name") ?? entry.file).replace(/[\r\n"/\\]/gu, "_").trim().slice(0, 180) || entry.file;
+  const dotIndex = entry.file.lastIndexOf(".");
+  const dotExt = dotIndex >= 0 ? entry.file.slice(dotIndex) : "";
+  const rawName = dotExt && !baseName.toLowerCase().endsWith(dotExt) ? `${baseName}${dotExt}` : baseName;
   const asciiName = rawName.replace(/[^\x20-\x7e]/gu, "_") || entry.file;
   const encodedName = encodeURIComponent(rawName);
   return r2ObjectResponse(object, ranged, new Headers({

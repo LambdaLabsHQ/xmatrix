@@ -362,6 +362,7 @@ export interface SyncNotionPagesInput {
     readonly kind: "page" | "database";
     readonly parentSourceKey: string | null;
     readonly titleHint?: string;
+    readonly repairUnmodified?: boolean;
   }[];
 }
 
@@ -552,6 +553,7 @@ export async function syncNotionPagesBatch(
         body: combinedBody,
         sourceKind: "page",
         ...(attachmentFailed ? { preserveExisting: true } : {}),
+        ...(!attachmentFailed && item.repairUnmodified ? { repairUnmodified: true } : {}),
       });
     } catch (error) {
       const reason = error instanceof ProviderRequestError

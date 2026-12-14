@@ -446,16 +446,22 @@ async fn cmd_migrate_notion(
         effective_parent = Some(protocol::notion_migrated_page_id(&prepared.space.id, &wk));
     }
 
-    // BFS queue traversing search results + any discovered child_page / child_database / database rows.
-    let mut queue: Vec<(String, String, Option<String>, String)> = discovered_items
+    // Topologically order search results (parents strictly before children) before starting
+    // the BFS queue that also traverses discovered child_page / child_database / database rows.
+    let ordered_initial = slack_migrate::notion::order_discovered_notion_items(
+        discovered_items
+            .into_iter()
+            .map(|i| slack_migrate::notion::DiscoveredNotionItemInput {
+                id: i.id,
+                kind: i.kind,
+                parent_id: i.parent_id,
+                title: i.title,
+            })
+            .collect(),
+    );
+    let mut queue: Vec<(String, String, Option<String>, String)> = ordered_initial
         .into_iter()
-        .map(|i| {
-            let pkey = i
-                .parent_id
-                .filter(|pid| seen_ids.contains(pid))
-                .map(|pid| format!("notion:{pid}"));
-            (i.id, i.kind, pkey, i.title)
-        })
+        .map(|i| (i.id, i.kind, i.parent_source_key, i.title))
         .collect();
     let mut known: Vec<String> = seen_ids.iter().cloned().collect();
     let mut enqueued = seen_ids;
