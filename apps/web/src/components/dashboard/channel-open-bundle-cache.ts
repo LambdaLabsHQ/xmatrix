@@ -1,3 +1,4 @@
+import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { currentPageDocumentQuery, olderPageHead } from "@/lib/pages/page-document-query";
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -372,7 +373,10 @@ function collectMissingEmbedPageIds(
       if (seen.has(span.pageId) || missing.length >= MAX_FALLBACK_WINDOW_PAGE_PREFETCH) continue;
       seen.add(span.pageId);
       const key = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
-      if (queryClient.getQueryData<PageDocument>(key) === undefined) {
+      const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+        pageReferenceSummaryQueryKey(userId, spaceId, span.pageId),
+      );
+      if (!pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document) {
         missing.push(span.pageId);
       }
     }
@@ -425,7 +429,8 @@ export async function hydrateMissingWindowLayoutDeps(
       // already visible document still needs the baselines before commit.
       const docRequest = queryClient.fetchQuery<PageDocument>({
         ...currentPageDocumentQuery(identity, spaceId, pageId),
-        staleTime: 15_000,
+        // Even a fresh cache entry can be behind the summary in this bundle.
+        staleTime: 0,
         retry: false,
         queryFn: ({ signal: querySignal }) =>
           pageApi.read(spaceId, pageId, token, undefined, querySignal).then((res) => res.page),

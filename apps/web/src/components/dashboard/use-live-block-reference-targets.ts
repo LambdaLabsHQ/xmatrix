@@ -9,6 +9,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
 import { usePageReferenceScope } from "./page-reference-chip";
+import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { channelLabel } from "./reference-complete";
 
 /**
@@ -32,7 +33,7 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: bo
     return cache.subscribe((event) => {
       if (event.type !== "updated" && event.type !== "added") return;
       const key = event.query.queryKey;
-      if (Array.isArray(key) && key.includes("page-reference-summary")) {
+      if (key[2] === userId && key[4] === spaceId && (key[3] === "page-reference-summary" || key[3] === "page-document")) {
         setSummaryVersion((v) => v + 1);
       }
     });
@@ -54,13 +55,17 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: bo
     const readPage = (pageId: string) => userId && spaceId
       ? queryClient.getQueryData<PageDocument>(xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]))
       : undefined;
-    const target = (pageId: string) => readPage(pageId) ?? readSummary(pageId) ?? pagesById.get(pageId);
+    const snapshot = (id: string) => pageReferenceSnapshot(readPage(id), readSummary(id));
+    const target = (pageId: string) => {
+      const { document, summary } = snapshot(pageId);
+      return document ?? summary ?? pagesById.get(pageId);
+    };
     return {
       pageTitle: (pageId) => target(pageId)?.title ?? null,
       pageSectionTitle: (pageId, blockId) => {
-        const doc = readPage(pageId);
+        const { document: doc, summary } = snapshot(pageId);
         return (doc && pageBlocks(doc.body).find((block) => block.id === blockId)?.title.trim())
-          || readSummary(pageId)?.sections?.[blockId] || "Section";
+          || summary?.sections?.[blockId] || "Section";
       },
       pageRevision: mode === "edit"
         ? (pageId) => {
