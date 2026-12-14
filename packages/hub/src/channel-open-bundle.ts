@@ -80,11 +80,10 @@ export function startChannelOpenParallelReads(
     .catch(() => null);
   let cachedPageRepo: PostgresPageRepository | null = null;
   const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
-  const inFlightPageDocs = new Map<string, Promise<PageDocument | null>>();
-  const inFlightPageRevisions = new Map<string, Promise<PageDocument | null>>();
-  const requestPageRevision = (pageId: string, revision: number): Promise<PageDocument | null> => {
-    const key = `${pageId}:${revision}`;
-    let existing = inFlightPageRevisions.get(key);
+  const inFlightPages = new Map<string, Promise<PageDocument | null>>();
+  const requestPage = (pageId: string, revision?: number): Promise<PageDocument | null> => {
+    const key = revision === undefined ? pageId : `${pageId}:${revision}`;
+    let existing = inFlightPages.get(key);
     if (!existing) {
       existing = route.then((resolved) => {
         if (!resolved) return null;
@@ -93,29 +92,16 @@ export function startChannelOpenParallelReads(
           spaceId: resolved.placement.spaceId,
           pageId,
           principal,
-          revision,
+          ...(revision !== undefined ? { revision } : {}),
         }).then((res) => res.page).catch(() => null);
       });
-      inFlightPageRevisions.set(key, existing);
+      inFlightPages.set(key, existing);
     }
     return existing;
   };
-  const requestPageDoc = (pageId: string): Promise<PageDocument | null> => {
-    let existing = inFlightPageDocs.get(pageId);
-    if (!existing) {
-      existing = route.then((resolved) => {
-        if (!resolved) return null;
-        return pageRepo().read({
-          requestId: crypto.randomUUID(),
-          spaceId: resolved.placement.spaceId,
-          pageId,
-          principal,
-        }).then((res) => res.page).catch(() => null);
-      });
-      inFlightPageDocs.set(pageId, existing);
-    }
-    return existing;
-  };
+  const requestPageDoc = (pageId: string): Promise<PageDocument | null> => requestPage(pageId);
+  const requestPageRevision = (pageId: string, revision: number): Promise<PageDocument | null> =>
+    requestPage(pageId, revision);
   if (regionOnly) {
     return {
       route,

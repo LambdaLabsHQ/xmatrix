@@ -41,8 +41,8 @@ test("selectFoldAwareHistoryRows scans past trailing connector calls while keepi
     })),
   ];
 
-  const expanded = selectFoldAwareHistoryRows({
-    pageRows: connectorRowsNewestFirst,
+  const selectTailRows = (pageRows) => selectFoldAwareHistoryRows({
+    pageRows,
     limit: 10,
     scanLimit: 100,
     forward: false,
@@ -50,25 +50,19 @@ test("selectFoldAwareHistoryRows scans past trailing connector calls while keepi
   });
 
   // 20 trailing connector calls count as 1 visible block + 9 prose rows = 10 visible blocks (29 raw rows).
-  assert.equal(expanded.page.length, 29);
-  assert.equal(expanded.page[0].id, "prose-7");
-  assert.equal(expanded.page.at(-1).id, "call-20");
-  assert.equal(expanded.hasMore, true);
+  const expanded = selectTailRows(connectorRowsNewestFirst);
+  assert.deepEqual(
+    [expanded.page.length, expanded.page[0].id, expanded.page.at(-1).id, expanded.hasMore],
+    [29, "prose-7", "call-20", true],
+  );
 
-  const proseRowsNewestFirst = Array.from({ length: 15 }, (_, i) => ({
+  const plain = selectTailRows(Array.from({ length: 15 }, (_, i) => ({
     id: `p-${15 - i}`,
     body: `Prose ${15 - i}`,
     from: agent,
-  }));
-  const plain = selectFoldAwareHistoryRows({
-    pageRows: proseRowsNewestFirst,
-    limit: 10,
-    scanLimit: 100,
-    forward: false,
-    classifyRow: (row) => ({ messageId: row.id, body: row.body, from: row.from }),
-  });
-  assert.equal(plain.page.length, 10);
-  assert.equal(plain.page[0].id, "p-6");
-  assert.equal(plain.page.at(-1).id, "p-15");
-  assert.equal(plain.hasMore, true);
+  })));
+  assert.deepEqual(
+    [plain.page.length, plain.page[0].id, plain.page.at(-1).id, plain.hasMore],
+    [10, "p-6", "p-15", true],
+  );
 });

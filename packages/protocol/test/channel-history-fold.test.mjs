@@ -50,19 +50,18 @@ const prFact = (id) => ({
   },
 });
 
-test("selectFoldAwareHistoryWindow keeps ordinary prose Channels at exact target size with zero bloat", () => {
-  const ordered = Array.from({ length: 30 }, (_, idx) => prose(`p-${idx + 1}`));
-  const result = selectFoldAwareHistoryWindow(ordered, {
-    targetVisibleBlocks: 10,
-    minRawRows: 10,
-    maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
-  });
+const selectTail = (ordered) => selectFoldAwareHistoryWindow(ordered, {
+  targetVisibleBlocks: 10,
+  minRawRows: 10,
+  maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+});
 
-  assert.equal(result.messages.length, 10);
-  assert.equal(result.visibleBlocks, 10);
-  assert.equal(result.hasMoreFromScan, true);
-  assert.equal(result.messages[0].messageId, "p-21");
-  assert.equal(result.messages[9].messageId, "p-30");
+test("selectFoldAwareHistoryWindow keeps ordinary prose Channels at exact target size with zero bloat", () => {
+  const result = selectTail(Array.from({ length: 30 }, (_, idx) => prose(`p-${idx + 1}`)));
+  assert.deepEqual(
+    [result.messages.length, result.visibleBlocks, result.hasMoreFromScan, result.messages[0].messageId, result.messages.at(-1).messageId],
+    [10, 10, true, "p-21", "p-30"],
+  );
 });
 
 test("selectFoldAwareHistoryWindow expands past dense connector calls and PR facts to fill the viewport in one scan", () => {
@@ -76,11 +75,7 @@ test("selectFoldAwareHistoryWindow expands past dense connector calls and PR fac
     ...Array.from({ length: 20 }, (_, idx) => connectorCall(`c2-${idx + 1}`)),
   ];
 
-  const result = selectFoldAwareHistoryWindow(ordered, {
-    targetVisibleBlocks: 10,
-    minRawRows: 10,
-    maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
-  });
+  const result = selectTail(ordered);
 
   // Trailing 20 calls (1) + 2 PR facts (1) + 17 calls (1) + 7 older prose blocks (7) = 10 visible blocks.
   assert.equal(result.visibleBlocks, 10);
@@ -141,15 +136,9 @@ test("classifyFoldableHistoryRow treats standalone connector receipts and work a
 });
 
 test("selectFoldAwareHistoryWindow enforces maxRawRows cap when a channel ends with >100 consecutive connector calls", () => {
-  const ordered = Array.from({ length: 120 }, (_, idx) => connectorCall(`call-${idx + 1}`));
-  const result = selectFoldAwareHistoryWindow(ordered, {
-    targetVisibleBlocks: 10,
-    minRawRows: 10,
-    maxRawRows: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
-  });
-
-  assert.equal(result.messages.length, MAX_FOLD_EXPANDED_HISTORY_LIMIT);
-  assert.equal(result.visibleBlocks, 1);
-  assert.equal(result.hasMoreFromScan, true);
-  assert.equal(result.messages[0].messageId, "call-21");
+  const capped = selectTail(Array.from({ length: 120 }, (_, idx) => connectorCall(`call-${idx + 1}`)));
+  assert.deepEqual(
+    [capped.messages.length, capped.visibleBlocks, capped.hasMoreFromScan, capped.messages[0].messageId],
+    [MAX_FOLD_EXPANDED_HISTORY_LIMIT, 1, true, "call-21"],
+  );
 });
