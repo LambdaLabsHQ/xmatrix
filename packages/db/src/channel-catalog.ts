@@ -695,7 +695,7 @@ export class PostgresChannelCatalogRepository {
     const placement = await this.placements.find({ requestId, operation: `${operation}.placement` }, spaceId);
     if (!placement) throw new ControlError("space_not_found", 404, "Space not found");
     if (placement.state !== "active" || placement.targetShardId !== null) {
-      throw new DatabaseContractError("Space placement is unavailable");
+      throw new ControlError("space_placement_unavailable", 503, "Space placement is unavailable", true);
     }
     const activePlacement = { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
     return callback(singleReadStatements(this.database, {

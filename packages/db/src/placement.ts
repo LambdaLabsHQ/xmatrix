@@ -141,12 +141,16 @@ function placement(row: SpacePlacementRow): SpacePlacement {
 export class WritableSpacePlacements {
   private readonly placements: PostgresSpacePlacementDirectory;
 
-  constructor(private readonly database: AuthorityDatabase, private readonly unavailable: () => Error) {
+  constructor(
+    private readonly database: AuthorityDatabase,
+    private readonly unavailable: () => Error,
+    private readonly notFound?: () => Error,
+  ) {
     this.placements = new PostgresSpacePlacementDirectory(database);
   }
 
   resolve(requestId: string, operation: string, spaceId: string): Promise<SpacePlacement> {
-    return this.placements.resolveWritable({ requestId, operation }, spaceId, this.unavailable);
+    return this.placements.resolveWritable({ requestId, operation }, spaceId, this.unavailable, this.notFound);
   }
 
   /**

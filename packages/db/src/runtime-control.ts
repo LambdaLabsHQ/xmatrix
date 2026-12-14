@@ -634,8 +634,11 @@ export class PostgresRuntimeRepository {
       "cached_authority_forbidden", 500, "Runtime authority requires uncached PostgreSQL");
     this.channelDirectory = new PostgresChannelSpaceDirectory(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
-    this.spaces = new WritableSpacePlacements(database, () => new RuntimeControlError(
-      "space_placement_unavailable", 503, "Space placement is unavailable", true));
+    this.spaces = new WritableSpacePlacements(
+      database,
+      () => new RuntimeControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
+      () => new RuntimeControlError("space_not_found", 404, "Space not found"),
+    );
   }
 
   /** The writable placement of a Channel's Space; `locate` and `operation` name the two lookups. */

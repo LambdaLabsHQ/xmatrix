@@ -24,7 +24,12 @@ export function userPreferenceDatabaseContext(
   value: SpacePlacement,
 ): DatabaseRequestContext {
   if (value.state !== "active" || value.targetShardId !== null) {
-    throw new Error(`Space placement is ${value.state}; user preference access is fenced`);
+    throw new ControlError(
+      "space_placement_unavailable",
+      503,
+      `Space placement is ${value.state}; user preference access is fenced`,
+      true,
+    );
   }
   return Object.freeze({
     requestId,
@@ -55,10 +60,13 @@ export async function postgresUserPreferenceAccess(
   const session = database.openSession();
   try {
     const directory = new PostgresSpacePlacementDirectory(session);
-    const placement = await directory.resolve({
+    const placement = await directory.find({
       requestId: input.requestId,
       operation: "space-placement.resolve",
     }, input.spaceId);
+    if (!placement) {
+      throw new ControlError("space_not_found", 404, "Space not found");
+    }
     return {
       repository: new PostgresUserPreferenceRepository(session),
       context: userPreferenceDatabaseContext(

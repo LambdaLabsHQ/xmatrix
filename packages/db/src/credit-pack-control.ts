@@ -23,8 +23,11 @@ export class PostgresCreditPackRepository {
     if (database.cacheMode !== "disabled") throw new BillingControlError(
       "cached_authority_forbidden", 500, "Credit purchases require uncached PostgreSQL");
     text(shardId, "shardId");
-    this.spaces = new WritableSpacePlacements(database, () => new BillingControlError(
-      "space_placement_unavailable", 503, "Space placement is unavailable", true));
+    this.spaces = new WritableSpacePlacements(
+      database,
+      () => new BillingControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
+      () => new BillingControlError("space_not_found", 404, "Space not found"),
+    );
   }
 
   async create(input: { requestId: string; commandId: string; spaceId: string; actorUserId: string }) {

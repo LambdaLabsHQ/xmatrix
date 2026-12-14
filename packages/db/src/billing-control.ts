@@ -277,8 +277,11 @@ export class PostgresBillingRepository {
       "cached_authority_forbidden", 500, "Billing authority requires uncached PostgreSQL",
     );
     text(shardId, "shardId");
-    this.spaces = new WritableSpacePlacements(database, () =>
-      new BillingControlError("space_placement_unavailable", 503, "Space placement is unavailable", true));
+    this.spaces = new WritableSpacePlacements(
+      database,
+      () => new BillingControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
+      () => new BillingControlError("space_not_found", 404, "Space not found"),
+    );
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
   }
 
