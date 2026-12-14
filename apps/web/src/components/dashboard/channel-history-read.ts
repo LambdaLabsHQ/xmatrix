@@ -33,12 +33,14 @@ export interface ChannelHistoryReadContext {
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => void;
   replaceChannelHistoryWindow?: (
     channelId: string,
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => void;
   subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
@@ -299,6 +301,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            onlinePage.contentRevision ?? null,
           );
         } else {
           applyChannelHistory(
@@ -306,6 +309,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            onlinePage.contentRevision ?? null,
           );
         }
         productTailCacheGapRef.current.delete(channelId);
