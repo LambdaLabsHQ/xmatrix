@@ -71,6 +71,23 @@ test("a Run that holds a Norn program's request is handed on by the program, not
   assert.equal(commands[1].input.residual.appMetadata.xmatrixTurnFailure, true);
 });
 
+test("Cursor ACP -32603 [resource_exhausted] holds the quota pool as usage_limited so Norn @auto retry avoids the exhausted registration", async () => {
+  const { commands, port, session } = harness(undefined, async ({ principal }) => principal.runId === "run-1");
+  session.principal.agentName = "cursor";
+  await port.execute(session, {
+    type: "agent_lifecycle",
+    channelId: "channel",
+    layer: "application",
+    status: "failed",
+    reason: "turn_failed",
+    detail: "Cursor ACP turn failed: Internal error | code=-32603 | [resource_exhausted] Error",
+  });
+  assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message"]);
+  assert.equal(Object.hasOwn(commands[0].input, "billingRefusal"), false);
+  assert.deepEqual(commands[1].input.residual.appMetadata.xmatrixFailureEvidence.usageLimit, {});
+  assert.deepEqual(commands[1].input.residual.appMetadata.xmatrixFailureEvidence.codes, ["-32603", "resource_exhausted"]);
+});
+
 test("a replayed usage-limit signal resolves to the same hold and handoff request id", async () => {
   const first = harness();
   await first.port.execute(first.session, limited);

@@ -330,6 +330,17 @@ async function runPrompt(req) {
     respond(req, { stopReason: "end_turn" });
     return;
   }
+  if (mode === "empty-end-turn") {
+    await sleep(20);
+    respond(req, { stopReason: "end_turn" });
+    return;
+  }
+  if (mode === "empty-end-turn-stderr-error") {
+    process.stderr.write("ConnectError: [resource_exhausted] Error\n");
+    await sleep(30);
+    respond(req, { stopReason: "end_turn" });
+    return;
+  }
   // 1. Subagent call open past threshold must not read as a wait.
   notify({
     sessionUpdate: "tool_call",

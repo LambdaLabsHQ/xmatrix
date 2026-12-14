@@ -203,6 +203,9 @@ export interface RegistrationLaunchCandidate {
   /** Latest one-shot text task that failed on this registration within the
    * breaker window with no newer completed text task; routing ranks it last. */
   textTaskFailedAt?: string;
+  /** When an earlier attempt at this same Norn request broke off on this
+   * registration; automatic `@auto` retry ranks it behind untripped candidates. */
+  priorAttemptFailedAt?: string;
   /** The online daemon route resolved for this candidate, present when
    * `textTaskCandidates` evaluates one-shot text-task eligibility. */
   daemon?: { id: string; email: string; hostId: string };
@@ -309,6 +312,14 @@ function boundMachine(machineId: string, machineName: string | undefined): { id:
   const presented = machineName ? machineMentionValue(machineId, machineName) : undefined;
   const name = presented && presented !== machineId && !presented.startsWith("machine:") ? presented : undefined;
   return { id: machineId, ...(name ? { name } : {}) };
+}
+
+/** A Norn delivery message ID for a hand-on retry (`norn:<requestRef>:<epoch>`, epoch >= 1). */
+function parseNornRetrySourceMessageId(sourceMessageId: string): { requestRef: string; epoch: number } | undefined {
+  const match = /^norn:([^:]+):([1-9]\d*)$/u.exec(sourceMessageId);
+  if (!match) return undefined;
+  const epoch = Number(match[2]);
+  return Number.isSafeInteger(epoch) && epoch >= 1 ? { requestRef: match[1]!, epoch } : undefined;
 }
 
 const text = (value: string, maximum = 300) => {
@@ -1155,7 +1166,22 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           }
         }
         const listed = await this.candidatesFor({ ...target, managedWorkspace, checkoutAtRun: managedWorkspace }, repositoryCatalog);
-        const candidates = listed.offered;
+        const automaticHarness = selection.target.kind === "auto" && !options.tags.harness;
+        const nornRetry = automaticHarness ? parseNornRetrySourceMessageId(sourceMessageId) : undefined;
+        const priorFailures = nornRetry && listed.offered.length > 1
+          ? await this.nornPriorAttemptFailures({
+            requestId: `${commandId}:${selectionIndex}`,
+            channelId,
+            requestRef: nornRetry.requestRef,
+            sourceMessageId,
+          })
+          : undefined;
+        const candidates = priorFailures?.size
+          ? listed.offered.map(candidate => {
+            const failedAt = priorFailures.get(`${candidate.key.ownerUserId}\0${candidate.key.machineId}\0${candidate.key.harness}`);
+            return failedAt ? { ...candidate, priorAttemptFailedAt: failedAt } : candidate;
+          })
+          : listed.offered;
         if (!candidates.length) {
           const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked)
             : launchRefusal("registration_not_found", options.tags.machine, listed.blocked);
@@ -1169,7 +1195,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         try {
           selected = await choose({ message: input.body, sourceSequence: source.sourceSequence, candidates, managedWorkspace,
             ...(managedOnly ? { managedOnly } : {}), blocked: listed.blocked,
-            tags: options.tags, automaticHarness: selection.target.kind === "auto" && !options.tags.harness,
+            tags: options.tags, automaticHarness,
             summon: { text: summonText(selection), start: selection.start, end: options.end } });
         }
         catch (error) {
@@ -1454,6 +1480,26 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** Every authorized registration this input may run on, or the refusal that says which requirement left none. */
+  private async nornPriorAttemptFailures(input: {
+    requestId: string; channelId: string; requestRef: string; sourceMessageId: string;
+  }): Promise<Map<string, string>> {
+    const rows = await this.database.transaction({ requestId: `${input.requestId}:norn-prior`.slice(0, 200),
+      operation: "registration.launch.norn-prior-attempts", placement: this.placement, statement: "single_read" }, tx => tx.query({
+      name: "registration_launch_norn_prior_attempts_v1",
+      text: `SELECT r.owner_user_id,r.machine_id,r.harness,max(launch.created_at) AS failed_at
+        FROM data.agent_launches launch
+        JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
+        WHERE launch.space_id=$1 AND launch.channel_id=$2
+          AND starts_with(launch.trigger_id,$3) AND launch.trigger_id<>$4
+          AND r.space_id=$1
+        GROUP BY r.owner_user_id,r.machine_id,r.harness
+        LIMIT 20`,
+      values: [this.placement.spaceId, input.channelId, `norn:${input.requestRef}:`, input.sourceMessageId], maxRows: 20 }));
+    return new Map(rows
+      .filter(row => row.failed_at !== null && row.failed_at !== undefined)
+      .map(row => [`${row.owner_user_id}\0${row.machine_id}\0${row.harness}`, new Date(row.failed_at as string | Date).toISOString()]));
+  }
+
   private async inputCandidates(input: { excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
     tags?: AutoLaunchTags; requiredCapabilities?: readonly string[] }, actorUserId: string,
     excluded: SpaceAgentRegistrationKey | undefined) {

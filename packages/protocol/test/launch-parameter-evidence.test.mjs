@@ -112,12 +112,16 @@ test('v10 keeps per-harness fit and the joint placement, and rejects malformed o
   assert.equal(parsed.placement.ranking[0].described, undefined, 'older decisions did not record it');
   const described = structuredClone(input);
   described.placement.ranking[0].described = false;
-  assert.equal(parseLaunchParameterEvidence(described).placement.ranking[0].described, false);
+  described.placement.ranking[1].priorAttemptFailedAt = '2026-12-10T01:00:10.311Z';
+  const parsedDescribed = parseLaunchParameterEvidence(described);
+  assert.equal(parsedDescribed.placement.ranking[0].described, false);
+  assert.equal(parsedDescribed.placement.ranking[1].priorAttemptFailedAt, '2026-12-10T01:00:10.311Z');
   assert.doesNotMatch(JSON.stringify(parsed), /private/);
   for (const change of [e => e.fit.scores.codex.score = 4, e => e.fit.scores.codex.probabilities = { 4: 1 },
     e => e.fit.scores['Not A Harness'] = { score: 1, probabilities: {} }, e => e.fit.inputDigest = 'bad',
     e => e.placement.profile = 'greedy', e => e.placement.ranking = [], e => e.placement.ranking[0].fit = 1.5,
-    e => e.placement.ranking[0].frontier = 'yes', e => e.placement.ranking[0].described = 'yes', e => e.placement.ranking[0].machineId = '',
+    e => e.placement.ranking[0].frontier = 'yes', e => e.placement.ranking[0].described = 'yes',
+    e => e.placement.ranking[0].priorAttemptFailedAt = 'not-a-timestamp', e => e.placement.ranking[0].machineId = '',
     e => e.placement.ranking = Array.from({ length: 9 }, () => e.placement.ranking[0])]) {
     const malformed = structuredClone(input); change(malformed);
     assert.equal(parseLaunchParameterEvidence(malformed), undefined);

@@ -757,7 +757,7 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
   const answering = ["", "", fence(request.text),
     ...(request.about === null ? [] : ["", "About:", fence(request.about)]),
     ...(request.context === null ? [] : ["", "Given:", fence(request.context)]),
-    ...(to.handedOn ? ["", "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not do again what is done."] : []),
+    ...(to.handedOn ? ["", "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not redo completed external side effects or edits, and note that results of prior `--private` connector calls appear as `[hidden — private call]` to a new Instance — re-run those read-only queries yourself as needed."] : []),
     ...delegationLines(request, to.delegation ?? null, "agent"),
     "", "The request is from a program. xMatrix posts your answer in this conversation under your name and gives it to the program.",
     // Agents that work for one another alone keep the conversation to their answers; where a person takes part, they follow the work here.
