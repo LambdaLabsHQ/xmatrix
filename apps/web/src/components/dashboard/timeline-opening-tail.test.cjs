@@ -217,3 +217,33 @@ test("moving a focused editor restores only a displaced native selection and kee
     assert.deepEqual(calls, displaced ? [[anchor, 5, focus, 1]] : []);
   }
 });
+
+test("read selection survives the row move without taking focus or restoring another row's selection", () => {
+  const first = { id: "first" };
+  const last = { id: "last" };
+  const outside = { id: "outside" };
+  const oldSlot = {};
+  for (const [anchor, focus, restore] of [[last, first, true], [first, first, false], [outside, first, false]]) {
+    const calls = [];
+    const selection = {
+      anchorNode: anchor, anchorOffset: 1, focusNode: focus, focusOffset: 1, isCollapsed: anchor === focus,
+      setBaseAndExtent(...args) { calls.push(args); },
+    };
+    const ownerDocument = { activeElement: outside, getSelection: () => selection };
+    const host = {
+      ownerDocument, parentElement: oldSlot, isConnected: true,
+      contains: (node) => node === first || node === last,
+      querySelectorAll: () => [],
+    };
+    const slot = {
+      isConnected: true, ownerDocument,
+      moveBefore(node) {
+        node.parentElement = slot;
+        Object.assign(selection, { anchorNode: oldSlot, focusNode: oldSlot, isCollapsed: true });
+      },
+    };
+    adoptTimelineRowHost(slot, host);
+    assert.deepEqual(calls, restore ? [[last, 1, first, 1]] : []);
+    assert.equal(ownerDocument.activeElement, outside);
+  }
+});

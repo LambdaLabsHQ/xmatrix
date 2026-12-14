@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — keep selected Flow text as a channel opens
+
+Readers can select text across an inline comment on the first screen and
+open the comment menu after the message moves into the scrolling list.
+The selected quote still contains just the prose. To roll back, revert
+the selection change and ship a verified Web beta.
+
 ## Unreleased — keep the caret in the clicked Flow table cell
 
 Typing into a table while a channel opens stays in the clicked cell when
