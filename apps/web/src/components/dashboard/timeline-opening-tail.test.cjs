@@ -184,3 +184,36 @@ test("adoptTimelineRowHost marks reparenting attribute across appendChild blur a
   assert.deepEqual(events, ["append:reparenting=true", "focus:reparenting=true", "range:2-5"]);
   assert.equal(attrs.has(TIMELINE_HOST_REPARENTING_ATTR), false);
 });
+
+test("moving a focused editor restores only a displaced native selection and keeps its direction", () => {
+  const anchor = { id: "end" };
+  const focus = { id: "start" };
+  const active = {
+    isContentEditable: true,
+    contains(node) { return node === anchor || node === focus; },
+    composerField: {
+      selectionStart: 1,
+      selectionEnd: 9,
+      setSelectionRange() { assert.fail("must not dispatch a composer transaction"); },
+    },
+  };
+  for (const displaced of [true, false]) {
+    const calls = [];
+    const selection = {
+      anchorNode: anchor, anchorOffset: 5, focusNode: focus, focusOffset: 1,
+      setBaseAndExtent(...args) { calls.push(args); },
+    };
+    const ownerDocument = { activeElement: active, getSelection: () => selection };
+    const { host } = createFocusedHostStub(active, ownerDocument);
+    const slot = {
+      isConnected: true,
+      ownerDocument,
+      moveBefore(node) {
+        node.parentElement = slot;
+        if (displaced) Object.assign(selection, { anchorNode: slot, anchorOffset: 0, focusNode: slot, focusOffset: 0 });
+      },
+    };
+    adoptTimelineRowHost(slot, host);
+    assert.deepEqual(calls, displaced ? [[anchor, 5, focus, 1]] : []);
+  }
+});
