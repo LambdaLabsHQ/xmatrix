@@ -8,6 +8,16 @@ Opening an older edit keeps its historical text in the diff. Late responses
 from another Flow can fill history without replacing a newer live page.
 Web only. To roll back, revert this change and release a verified Web beta.
 
+## Unreleased — keep the first readable Flow screen in place
+
+Opening a Flow waits for visible Memory sections, reference titles and edit
+cards to settle together. Offscreen page reads can finish in the background.
+The scrolling list keeps each row's measured height on its first mount, so
+a tall first row no longer pushes shorter messages out of view. The Virtuoso
+patch preserves the initial index origin when the list has no prior data.
+Web only. To roll back, revert the change including the patch and lockfile
+and publish a verified Web beta.
+
 ## Unreleased — keep the caret in the clicked Flow table cell
 
 Typing into a table while a channel opens stays in the clicked cell when

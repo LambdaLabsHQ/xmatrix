@@ -1642,7 +1642,10 @@ export const MessageRow = memo(function MessageRow({
     && !(displayBody.includes("\n\n") && existingInstanceMentionScanner().test(displayBody))
     && !continuationInvocations?.length
     && !(displayBody.startsWith("https://") && directMediaLink(displayBody))
-    && !(displayBody.includes("channel:") || (displayBody.includes("page:") && !memoryEmbeds?.length && !pageEdits?.length && !linkedMemory))
+    // Receiving an inline Memory window must not switch the surrounding prose
+    // to a different chip renderer. Its portal survives explicit editing.
+    && !displayBody.includes("channel:")
+    && !displayBody.includes("page:")
     && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
     && !carriesNornBlock(displayBody),
   );

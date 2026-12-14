@@ -157,6 +157,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       bodies: results.map((result) => result.data?.body),
       latestPage: results[revisions.indexOf(latestRevision)]?.data ?? null,
       failed: results.some((result) => result.isError),
+      loading: results.some((result) => result.isLoading),
     }),
   });
   const { failed, latestPage } = read;
@@ -215,6 +216,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   }, [documentSessionPool, glimpses?.length, latestPage?.body, pageDocumentKey, queryClient]);
   // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
+  if (!failed && read.loading) return <span hidden data-flow-layout-pending />;
   if (failed || !glimpses?.length) return null;
   const sections = [...new Set(glimpses.map((glimpse) => glimpse.section))];
   const named = sections.filter(Boolean);

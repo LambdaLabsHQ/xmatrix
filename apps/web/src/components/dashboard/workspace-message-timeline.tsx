@@ -257,6 +257,7 @@ interface TimelineVirtuosoContext {
 }
 interface OpeningRowMeasure {
   listKey: string;
+  layoutPending: boolean;
   rowHeights: ReadonlyMap<string, number>;
   headerHeight: number;
   footerHeight: number;
@@ -1175,7 +1176,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return ids;
   }, [rows]);
-  const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
+  const { loadingMemoryTrail, inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
     channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
   });
 
@@ -1368,6 +1369,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingRows = rows.slice(openingStart, openingStart + count);
   }
   const openingIncludesHeader = openingStart === 0;
+  const holdingOpeningLayout = opening && !inPageMargin && openingMeasure?.listKey === timelineListKey && openingMeasure.layoutPending;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
   if (openingHostsRef.current.key !== timelineListKey) openingHostsRef.current = { key: timelineListKey, hosts: new Map() };
@@ -1402,6 +1404,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     setOpeningMeasure((prev) => ({
       listKey: timelineListKey,
+      layoutPending: measure.layoutPending,
       headerHeight: measure.headerHeight,
       footerHeight: measure.footerHeight,
       rowHeights: prev?.listKey === timelineListKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
@@ -2168,8 +2171,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
-    return spaceId && token ? { spaceId, token, onOpenPage } : null;
-  }, [space?.id, channel?.spaceId, token, onOpenPage]);
+    return spaceId && token ? { spaceId, token, onOpenPage, loadingMemoryTrail } : null;
+  }, [space?.id, channel?.spaceId, token, onOpenPage, loadingMemoryTrail]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
   const coEditBaselineCache = useMemo(
@@ -3905,6 +3908,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
                     focusIndex={focusIndex}
+                    holdSettle={holdingOpeningLayout}
                     header={timelineHeader}
                     footer={
                       tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer ? (
@@ -3932,7 +3936,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     })}
                   </TimelineOpeningTail>
                 )}
-                {(hasTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
+                {(hasTimelineContent || keepListForTailHandover) && !holdingOpeningLayout && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
@@ -3946,6 +3950,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                   />
                 )}
               </div>
+              {!draftChannelMode && !hasSuppressedTailBlock && holdingOpeningLayout && (
+                <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
+                  <MessageTimelineSkeleton
+                    messageCount={catalogChannel?.messageCount}
+                    compactLayout={compactLayout}
+                    reserveDesktopTail={showDesktopTailTrigger}
+                  />
+                </div>
+              )}
               {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
                 <nav
                   aria-label="Below view"
