@@ -1,0 +1,2 @@
+- Run `xmatrix update` on each machine where you use the standalone CLI to get the update fixes.
+- This release updates the Web app and CLI. Desktop stays at 5.1.7, and the iOS and Android apps stay at 5.1.5.
