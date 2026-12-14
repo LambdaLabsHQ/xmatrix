@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  BillingControlError,
+  ControlError,
   DatabaseContractError,
+  PostgresBillingRepository,
+  PostgresChannelCatalogRepository,
   PostgresChannelSpaceDirectory,
+  PostgresCreditPackRepository,
   PostgresSpacePlacementDirectory,
 } from "../dist/index.js";
+import { WritableSpacePlacements } from "../dist/placement.js";
 import { activePlacementRow, recordingDatabase } from "./recording-database.fixture.mjs";
 
 function database(rows, cacheMode = "disabled") {
@@ -184,4 +190,46 @@ test("Channel directory resolves many routes in one single read and omits unrout
   await assert.rejects(foreign.resolveMany(context, ["channel-1"]), /directory identity differs/u);
   await assert.rejects(directory.resolveMany(context,
     Array.from({ length: 513 }, (_, index) => `channel-${index}`)), /read is too large/u);
+});
+
+test("missing or moving Space placements return typed domain errors instead of DatabaseContractError (XMATRIX-HUB-AF)", async () => {
+  const missing = database([]);
+  const moving = database([{
+    space_id: "space-1", shard_id: "shard-0", placement_epoch: "3",
+    state: "moving", target_shard_id: "shard-1", plan_class: "free",
+  }]);
+
+  const customNotFound = new ControlError("space_not_found", 404, "Space not found");
+  const customUnavailable = new ControlError("space_placement_unavailable", 503, "Space placement is unavailable", true);
+  await assert.rejects(
+    new WritableSpacePlacements(missing, () => customUnavailable, () => customNotFound)
+      .resolve("req-1", "test.missing", "space-missing"),
+    (error) => error === customNotFound,
+  );
+  await assert.rejects(
+    new WritableSpacePlacements(moving, () => customUnavailable, () => customNotFound)
+      .resolve("req-2", "test.moving", "space-1"),
+    (error) => error === customUnavailable,
+  );
+
+  await assert.rejects(
+    new PostgresBillingRepository(missing, "shard-0").readSpaceBilling({
+      requestId: "req-3", spaceId: "space-missing", actorUserId: "user-1",
+    }),
+    (error) => error instanceof BillingControlError && error.code === "space_not_found" && error.status === 404,
+  );
+  await assert.rejects(
+    new PostgresCreditPackRepository(missing, "shard-0", { credits: { packCredits: 100 } }).create({
+      requestId: "req-4", commandId: "cmd-4", spaceId: "space-missing", actorUserId: "user-1",
+    }),
+    (error) => error instanceof BillingControlError && error.code === "space_not_found" && error.status === 404,
+  );
+  await assert.rejects(
+    new PostgresChannelCatalogRepository(moving).page({
+      requestId: "req-5", spaceId: "space-1", principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", query: "", limit: 50,
+    }),
+    (error) => error instanceof ControlError && error.code === "space_placement_unavailable" &&
+      error.status === 503 && error.retryable === true,
+  );
 });

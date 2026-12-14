@@ -35,9 +35,12 @@ async function withPlacedRegistrations<T>(env: RegistrationEnv, spaceId: string,
     applicationName: "xmatrix-hub-registration", ...TIMEOUTS });
   const session = (databases.database ?? fleet!.database).openSession();
   try {
-    const placement = await new PostgresSpacePlacementDirectory(session).resolve({
+    const placement = await new PostgresSpacePlacementDirectory(session).find({
       requestId, operation: "registration.placement" }, spaceId);
-    if (placement.state !== "active") throw new RegistrationAccessError("registration_placement_unavailable", 503);
+    if (!placement) throw new RegistrationAccessError("registration_not_found", 404);
+    if (placement.state !== "active" || placement.targetShardId !== null) {
+      throw new RegistrationAccessError("registration_placement_unavailable", 503);
+    }
     return await work(session, placement,
       () => databases.directoryDatabase ?? databases.database ?? fleet!.directoryDatabase);
   } finally { await session.close(); }

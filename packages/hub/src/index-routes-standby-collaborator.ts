@@ -109,11 +109,11 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
     const shouldWarm = rawBody?.warm !== false;
 
     const { database, directory } = runtimePlacement(c.env);
-    const placement = await new PostgresSpacePlacementDirectory(directory).resolve(
+    const placement = await new PostgresSpacePlacementDirectory(directory).find(
       { requestId: `standby-placement:${crypto.randomUUID()}`, operation: "standby.placement" },
       spaceId,
     );
-    if (placement.state !== "active" || placement.spaceId !== spaceId) {
+    if (!placement || placement.state !== "active" || placement.targetShardId !== null || placement.spaceId !== spaceId) {
       return c.json({ collaborator: null, candidates: [] } satisfies SpaceStandbyCollaboratorResponse, 200, NO_STORE);
     }
 
