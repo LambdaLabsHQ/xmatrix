@@ -1,6 +1,5 @@
 import type {
   AgentInstanceCommandMode,
-  AgentInvocationTarget,
   AppConnectorCompletionDynamicSource,
   AppConnectorCompletionOption,
   CommandCompletionArgumentSchema,
@@ -55,7 +54,8 @@ export type MentionAppConnector = {
 export type MentionCandidate = {
   launchTags?: import("@xmatrix/protocol").AutoLaunchTags;
   launchField?: import("@xmatrix/protocol").AutoLaunchField;
-  invocationTarget?: AgentInvocationTarget;
+  /** Canonical harness id for summonable Agent rows (capability or `@harness/machine` pick). */
+  summonHarness?: string;
   id: string;
   name: string;
   kind: "agent" | "user" | "app" | "service" | "launch";

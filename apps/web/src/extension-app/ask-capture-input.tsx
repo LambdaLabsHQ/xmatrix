@@ -1,13 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentInvocationSelection, SerializedSpace } from "@xmatrix/protocol";
+import type { SerializedSpace } from "@xmatrix/protocol";
 import { ComposerInputAuthority } from "@/components/dashboard/composer-input";
 import {
   composerSendDraft,
-  invocationSelectionsEnvelope,
-  isAgentBinding,
-  selectComposerInvocation,
   selectComposerReference,
   updateComposerInvocationDraft,
   type ComposerInvocationDraft,
@@ -66,20 +63,13 @@ export function AskCaptureInput({
     setInvocationDraft((current) => updateComposerInvocationDraft(current, next));
   }, []);
 
-  const handleInvocationSelect = useCallback((nextText: string, selected: AgentInvocationSelection, label?: string) => {
-    setDraft(nextText);
-    setInvocationDraft((current) => selectComposerInvocation(current, nextText, selected, label));
-  }, []);
-
   const handleReferenceSelect = useCallback((nextText: string, selected: ComposerReferenceBinding) => {
     setDraft(nextText);
     setInvocationDraft((current) => selectComposerReference(current, nextText, selected));
   }, []);
 
   const referenceRanges = useMemo(
-    () => (invocationDraft?.bindings ?? [])
-      .filter((binding): binding is ComposerReferenceBinding => !isAgentBinding(binding))
-      .map(({ start, end, text }) => ({ start, end, text })),
+    () => (invocationDraft?.bindings ?? []).map(({ start, end, text }) => ({ start, end, text })),
     [invocationDraft],
   );
 
@@ -96,18 +86,14 @@ export function AskCaptureInput({
     setSending(true);
     try {
       const prepared = composerSendDraft(invocationDraft, draft);
-      const invocationSelections = prepared.selections.length > 0 && space?.id
-        ? await invocationSelectionsEnvelope(prepared.body, prepared.selections, space.id)
-        : undefined;
       await onSend({
         body: prepared.body,
         attachments: [],
-        ...(invocationSelections ? { invocationSelections } : {}),
       });
     } finally {
       setSending(false);
     }
-  }, [draft, invocationDraft, onSend, sending, space?.id]);
+  }, [draft, invocationDraft, onSend, sending]);
 
   return (
     <div className="flex w-full flex-col gap-1.5">
@@ -124,7 +110,6 @@ export function AskCaptureInput({
         panelPlacement={panelPlacement}
         draft={draft}
         onDraftChange={handleDraftChange}
-        onInvocationSelect={handleInvocationSelect}
         onReferenceSelect={handleReferenceSelect}
         referenceRanges={referenceRanges}
         channel={null}

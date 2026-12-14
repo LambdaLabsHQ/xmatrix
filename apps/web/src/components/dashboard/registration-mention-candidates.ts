@@ -1,10 +1,14 @@
-import { harnessProfileSummary, type AgentCapabilitySummary } from "@xmatrix/protocol";
+import { harnessProfileSummary, machineMentionValue, type AgentCapabilitySummary } from "@xmatrix/protocol";
 import { machineLabelText, ownerLabelText } from "./agent-identity-format";
 import type { MentionCandidate } from "./mention-complete";
 import { registrationStatus } from "./my-agents-registrations";
 
-/** Capability entries are unique by harness. A location is an explicit second
- * choice, never a legacy Profile selected by its label. */
+/**
+ * Capability entries are unique by harness (`@codex`). An explicit location pick
+ * (`@codex/mac`) writes canonical declarative text (`@codex machine:MacBook`, or
+ * `machine:<machineId>` if two enabled locations share the same machine name) so
+ * the message body itself is the single source of truth — no out-of-band offset sidecar.
+ */
 export function registrationMentionCandidates(existing: readonly MentionCandidate[],
   capabilities: readonly AgentCapabilitySummary[], query: string): MentionCandidate[] {
   const slash = query.indexOf("/");
@@ -12,17 +16,26 @@ export function registrationMentionCandidates(existing: readonly MentionCandidat
     const group = capabilities.find(item => item.harness.toLowerCase() === query.slice(0, slash).toLowerCase());
     if (group) {
       const filter = query.slice(slash + 1).toLocaleLowerCase();
-      return group.locations.filter(location => location.state === "enabled" && location.routingReady &&
-        `${location.ownerName} ${location.machineName} ${location.displayName}`.toLocaleLowerCase().includes(filter))
+      const eligible = group.locations.filter(location => location.state === "enabled" && location.routingReady);
+      const spokenCounts = new Map<string, number>();
+      for (const location of eligible) {
+        const spoken = machineMentionValue(location.key.machineId, location.machineName);
+        spokenCounts.set(spoken, (spokenCounts.get(spoken) ?? 0) + 1);
+      }
+      return eligible
+        .filter(location => `${location.ownerName} ${location.machineName} ${location.displayName}`.toLocaleLowerCase().includes(filter))
         .map(location => {
           const offline = location.live?.machine.online === false;
           const name = `${ownerLabelText(location.ownerName)} · ${machineLabelText(location.machineName)}`;
+          const spoken = machineMentionValue(location.key.machineId, location.machineName);
+          const machine = (spokenCounts.get(spoken) ?? 0) > 1 ? location.key.machineId : spoken;
           // A harness row and its locations show that harness's face.
           return { id: `registration-location:${JSON.stringify(location.key)}`,
             name, kind: "agent" as const, status: "offline" as const,
             mention: group.harness, completionSuffix: " " as const, description: offline ? "Offline" : location.displayName,
             ...(offline ? { unavailable: "Offline" } : {}), face: { kind: "agent" as const, name, harness: group.harness },
-            invocationTarget: { kind: "registration" as const, key: location.key } };
+            summonHarness: group.harness,
+            launchTags: { harness: group.harness, machine } };
         });
     }
   }
@@ -44,7 +57,7 @@ export function registrationMentionCandidates(existing: readonly MentionCandidat
       // The row says what the Space wrote the harness is good at, and nothing in its place.
       ...(profile ? { description: profile } : {}),
       profileInvite: !profile && group.locations.some(location => location.canDescribe === true),
-      invocationTarget: { kind: "capability", harness: group.harness },
+      summonHarness: group.harness,
       // Not ready, the row says why in place of what it is good at.
       ...(ready ? {} : { description: blocked?.label ?? "Not ready", profileInvite: false }) };
   }),

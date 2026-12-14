@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
 import { createPortal, flushSync } from "react-dom";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
-import { type AgentInvocationSelection, type ChannelAttachment, type ChannelSnapshot, type FaceOf, type PageProgramStatus, type SerializedSpace, type SerializedWorkspace } from "@xmatrix/protocol";
+import { type ChannelAttachment, type ChannelSnapshot, type FaceOf, type PageProgramStatus, type SerializedSpace, type SerializedWorkspace } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { ImagePlus, Paperclip, X } from "lucide-react";
 import { toggleMark } from "prosemirror-commands";
@@ -41,7 +41,7 @@ import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
 import { type ComposerField } from "./composer-editor";
-import { isAgentBinding, selectComposerInvocation, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
+import { updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
 import { faceIdentityKey, MentionChipFace } from "./mention-chip-face";
@@ -100,7 +100,6 @@ export interface LiveBlockCommitMeta {
   readonly baseBody?: string;
   /** Pre-edit baseline from the last notifying commit, preserved across silent saves. */
   readonly diffPreviousBody?: string;
-  readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
   /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
@@ -823,7 +822,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     },
   };
   const applyExternalDraftRef = useRef<
-    (next: string, nextCursor?: number, base?: string, selected?: { readonly start: number; readonly end: number; readonly text: string }) => TextblockCompletionApplyResult | null
+    (next: string, nextCursor?: number, base?: string) => TextblockCompletionApplyResult | null
   >(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
@@ -924,10 +923,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     ),
     [completionEnabled, props.mode, hasMentionToken, liveChannel, instanceTargetScope],
   );
-  const referenceRanges = useMemo(
-    () => picks?.bindings.filter((binding) => !isAgentBinding(binding)),
-    [picks],
-  );
+  const referenceRanges = picks?.bindings;
   const currentUserIdentityId = user ? `user:${user.id}` : undefined;
   const activeInvocationBlockId = boundBlockIdState ?? (props.mode === "edit" ? (props.blockId ?? null) : null);
   const invocationScope = useChannelBlockInvocationScope(activeInvocationBlockId, draftText, localLandedAt);
@@ -981,15 +977,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       if (!applied) return;
       updateCompletionDraft(applied.blockText, applied.allowSlash);
       updatePicks(updateComposerInvocationDraft(picksRef.current, applied.fullMarkdown));
-      setDraftText(applied.fullMarkdown);
-    },
-    onInvocationSelect: (next, selected, label) => {
-      const applied = applyExternalDraftRef.current(next, undefined, completionDraft.text, selected);
-      if (!applied) return;
-      updateCompletionDraft(applied.blockText, applied.allowSlash);
-      updatePicks(applied.selectedMdSpan
-        ? selectComposerInvocation(picksRef.current, applied.fullMarkdown, { ...selected, ...applied.selectedMdSpan }, label)
-        : updateComposerInvocationDraft(picksRef.current, applied.fullMarkdown));
       setDraftText(applied.fullMarkdown);
     },
     channel: liveChannel,
@@ -1126,7 +1113,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef, syncedCollabSelectionsRef,
     propsRef, syncedExternalCursorsRef, syncedExternalBodyRef, syncExternalBodyRef,
     lastAppliedFocusSeedRef, focusEditorAtRef, completion, resumeAutoCommitRef, setMentionIndex,
-    filteredMentions, picks, user, wrapRef, fileInputRef, uploadFilesRef, editorHostWrapRef,
+    filteredMentions, user, wrapRef, fileInputRef, uploadFilesRef, editorHostWrapRef,
     isEmptyDoc, hostRef, commentPortals, tableToolbarPos, syncSelectionBarRef, linkDraft, selectionBar,
     setLinkDraft, setSelectionBar, editorActive, localCursorSyncRef, attachedFiles, inlineImageIds,
     pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, attachMenuRef, attachMenuOpen,
@@ -1240,11 +1227,6 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     setMentionIndex((index) => (filteredMentions.length === 0 ? 0 : Math.min(index, filteredMentions.length - 1)));
   }, [filteredMentions.length, setMentionIndex]);
 
-  const selectedAgents = useMemo(
-    () => picks?.bindings.filter(isAgentBinding) ?? [],
-    [picks],
-  );
-
   const localCursorIdentity = useMemo(() => {
     const displayName = user?.name?.trim()
       || user?.email?.split("@")[0]?.trim()
@@ -1264,15 +1246,6 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
       data-live-block-editor-wrap={props.mode}
       onClick={(event) => event.stopPropagation()}
     >
-      {selectedAgents.length > 0 && (
-        <div aria-label="Selected Agents" className="sr-only">
-          {selectedAgents.map((binding) => (
-            <span key={`${binding.start}:${binding.end}`}>
-              {binding.label ?? binding.text}
-            </span>
-          ))}
-        </div>
-      )}
       {(props.onUploadFile || props.onUploadImage) && (
         <input
           ref={fileInputRef}

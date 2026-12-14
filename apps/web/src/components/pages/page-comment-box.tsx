@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { ArrowUp } from "lucide-react";
-import type { AgentInvocationSelection, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
+import type { SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import type { MentionLocalContext } from "@/components/dashboard/mention-complete";
 import { useViewerCommentFace } from "@/components/ui/comment-thread-primitives";
@@ -24,7 +24,7 @@ export interface PageCommentComposerContext {
 }
 
 /** A comment as sent from the Page in-place comment box. */
-export interface PageCommentText { body: string; selections: AgentInvocationSelection[] }
+export interface PageCommentText { body: string }
 
 /**
  * Pure in-place lightweight comment box opened by *Comment* on a selected Page passage.
@@ -75,7 +75,7 @@ export function PageCommentBox({
   const submit = () => {
     const typed = text.trim();
     if (!typed) return onClose();
-    onSend({ body: typed, selections: [] });
+    onSend({ body: typed });
   };
 
   return (

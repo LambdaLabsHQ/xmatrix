@@ -4,7 +4,6 @@ import { createContext, memo, useCallback, useEffect, useRef, useState } from "r
 import { liveInsertCommitStart } from "@xmatrix/core-mbt";
 import type {
   AgentInvocationQueryPage,
-  AgentInvocationSelection,
   ChannelAttachment,
   FaceOf,
   SerializedAgentInvocationRejection,
@@ -19,7 +18,6 @@ import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import { DetailBlock } from "./workspace-admin-views";
-import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
@@ -45,7 +43,6 @@ export interface InlineBlockCommitInput {
   readonly afterMessageId?: string;
   readonly underMessageId?: string;
   readonly replyTarget?: TimelineItem | null;
-  readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
   /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
@@ -55,27 +52,25 @@ export interface InlineBlockCommitInput {
   readonly silentPending?: boolean;
 }
 
-/** Builds a canonical first-message `ComposerSendSnapshot` synchronously when no async selection envelope is needed. */
+/** Builds a canonical first-message `ComposerSendSnapshot` synchronously. */
 export function buildNewConversationSendSnapshotSync(input: {
   readonly channelId: string;
   readonly body: string;
   readonly attachments: readonly ChannelAttachment[];
-  readonly selections?: readonly AgentInvocationSelection[];
   readonly launch?: boolean;
 }): {
   readonly snapshot: ComposerSendSnapshot;
-  readonly normalizedSelections: readonly AgentInvocationSelection[];
 } {
   const attachments = [...input.attachments];
   const normalized = attachments.length > 0 && input.body.includes("](attachment:")
     ? sentPictures(
-        { body: input.body, selections: input.selections ? [...input.selections] : [] },
+        { body: input.body, selections: [] },
         (ref) => {
           const at = attachments.findIndex((item) => item.id === ref);
           return at < 0 ? undefined : at + 1;
         },
       )
-    : { body: input.body, selections: input.selections ? [...input.selections] : [] };
+    : { body: input.body };
   return {
     snapshot: {
       body: normalized.body,
@@ -84,26 +79,6 @@ export function buildNewConversationSendSnapshotSync(input: {
       attachments,
       ...(input.launch === false ? { launch: false } : {}),
     },
-    normalizedSelections: normalized.selections,
-  };
-}
-
-/** Builds a canonical first-message `ComposerSendSnapshot` for a newly created conversation. */
-export async function prepareNewConversationSendSnapshot(input: {
-  readonly channelId: string;
-  readonly spaceId: string | null | undefined;
-  readonly body: string;
-  readonly attachments: readonly ChannelAttachment[];
-  readonly selections?: readonly AgentInvocationSelection[];
-  readonly launch?: boolean;
-}): Promise<ComposerSendSnapshot> {
-  const { snapshot, normalizedSelections } = buildNewConversationSendSnapshotSync(input);
-  const invocationSelections = normalizedSelections.length && input.spaceId
-    ? await invocationSelectionsEnvelope(snapshot.body, normalizedSelections, input.spaceId)
-    : undefined;
-  return {
-    ...snapshot,
-    ...(invocationSelections ? { invocationSelections } : {}),
   };
 }
 
@@ -298,7 +273,6 @@ export function buildBoundEditOptions(meta: {
   readonly baseBody?: string;
   readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
-  readonly selections?: AgentInvocationSelection[];
   readonly recoveryOpIds?: readonly string[];
 }) {
   return {
@@ -306,7 +280,6 @@ export function buildBoundEditOptions(meta: {
     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
     ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
-    ...(meta.selections?.length ? { selections: meta.selections } : {}),
     ...(meta.recoveryOpIds?.length ? { recoveryOpIds: meta.recoveryOpIds } : {}),
   };
 }
@@ -314,12 +287,11 @@ export function buildBoundEditOptions(meta: {
 /** Builds an `InlineBlockCommitInput` from a `LiveBlockEditor` commit callback and placement context. */
 export function buildInlineBlockCommitInput(
   body: string,
-  meta: Pick<InlineBlockCommitInput, "selections" | "attachments" | "launch">,
-  extra?: Omit<InlineBlockCommitInput, "body" | "selections" | "attachments" | "launch">,
+  meta: Pick<InlineBlockCommitInput, "attachments" | "launch">,
+  extra?: Omit<InlineBlockCommitInput, "body" | "attachments" | "launch">,
 ): InlineBlockCommitInput {
   return {
     body,
-    selections: meta.selections,
     attachments: meta.attachments,
     ...(meta.launch === false ? { launch: false } : {}),
     ...extra,

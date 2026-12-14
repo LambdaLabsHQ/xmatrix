@@ -11,7 +11,7 @@ import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
 import { type ComposerField } from "./composer-editor";
-import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
+import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { sentPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
 import { createLiveBlockWriteLoop, planLiveBlockCommit, questionPauseMs, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
@@ -574,12 +574,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     keepOpen = false,
   ) => {
     const trimmed = rawMd.trim();
-    const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "", selections: [] };
+    const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "" };
     const meta: LiveBlockCommitMeta = {
       reason,
       notifyAgents,
       ...(keepOpen ? { keepOpen } : {}),
-      ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     return { body: sent.body, meta };
@@ -765,13 +764,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return currentMarkdown();
   };
 
-  const clearCommittedAgentPicks = () => {
-    const current = picksRef.current;
-    if (!current?.bindings.some(isAgentBinding)) return;
-    const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
-    updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
-  };
-
   let openingCommitNeedsRetry = false;
   const rollbackFailedCommit = (
     error: unknown,
@@ -924,13 +916,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     };
 
     // Single-writer per-block Y.Doc CRDT flush path: once CRDT is active, ALL edits
-    // (prose, #channel/[[page]] references, attachments, and @agent selections) flow
-    // strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
-    const hasExplicitSelections = !holdsCommands && Boolean(picksRef.current?.bindings.some(isAgentBinding));
-    const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
-    const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
+    // (prose, #channel/[[page]] references, attachments, and declarative `@` summons)
+    // flow strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
+    const hasReferenceBindings = Boolean(picksRef.current?.bindings.length);
     const canAttachViaCrdt = attachments.length === 0 || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
-    if (isCrdtActive() && canAttachViaCrdt && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+    if (isCrdtActive() && canAttachViaCrdt) {
       if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
         if (shouldCloseAfter || shouldSettlePersistentAfter) dismissAndClose();
         return false;
@@ -943,7 +933,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         flushMd = refreshedPlan.action === "commit" ? refreshedPlan.body : canonicalDocMd;
       }
       const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
-        if (!holdsCommands) clearCommittedAgentPicks();
         if (shouldCloseAfter) {
           flushedBeforeDestroy = true;
           dismissed = true;
@@ -969,7 +958,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         else if (deferEditNotify) scheduleEditNotifySettle();
         return undefined;
       };
-      if (attachments.length === 0 && !hasExplicitSelections) {
+      if (attachments.length === 0) {
         const sent = crdtSession!.flush({
           notifyAgents,
           reason: flushReason,
@@ -987,32 +976,25 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         const prevBaseline = baselineMarkdown;
         const prevDirty = hasUserDocChange;
         const prevPicks = picksRef.current;
-        const attachmentPlaceMap = attachments.length > 0 ? buildAttachmentPlaceMap(attachments).placeById : null;
+        const attachmentPlaceMap = buildAttachmentPlaceMap(attachments).placeById;
         const { body: builtBody, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
-        const wireBody = attachments.length > 0 ? normalizeAttachmentRefs(builtBody, attachments) : builtBody;
-        const selectedTargets = meta.selections ?? [];
+        const wireBody = normalizeAttachmentRefs(builtBody, attachments);
         recordCommandLanding(flushMd);
         landBaseline(flushMd);
         hasUserDocChange = holdsCommands;
         setCommitError(null);
         return (async () => {
           try {
-            if (attachments.length > 0) {
-              await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
-              recordCommittedAttachments(
-                attachments,
-                attachmentPlaceMap,
-                liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
-              );
-            }
-            const invocationSelections = hasExplicitSelections && selectionSpaceId && selectedTargets.length > 0
-              ? await invocationSelectionsEnvelope(wireBody, selectedTargets, selectionSpaceId)
-              : undefined;
+            await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
+            recordCommittedAttachments(
+              attachments,
+              attachmentPlaceMap,
+              liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+            );
             if (!dismissed && isCrdtActive()) {
               const sent = crdtSession!.flush({
                 notifyAgents,
                 reason: flushReason,
-                ...(invocationSelections !== undefined ? { invocationSelections } : {}),
               });
               if (sent) {
                 await finalizeCrdtFlush(wireBody, meta);
@@ -1021,7 +1003,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
             }
             if (view.isDestroyed) return;
             // XMATRIX-WEB-1F / WEB-1E: a dropped live CRDT socket while uploading attachments
-            // or preparing selections is a retryable connection problem, not a client defect.
+            // is a retryable connection problem, not a client defect.
             throw new UserFacingProblem("The live editing connection dropped before saving. Try again.", true);
           } catch (error: unknown) {
             rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks, prevLocalLandedAt);
@@ -1054,16 +1036,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     const rawBuilt = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
     const builtBody = consumedStagedLead ? `${consumedStagedLead}${rawBuilt.body}` : rawBuilt.body;
-    const meta: LiveBlockCommitMeta = consumedStagedLead && rawBuilt.meta.selections?.length
-      ? {
-          ...rawBuilt.meta,
-          selections: rawBuilt.meta.selections.map((sel) => ({
-            ...sel,
-            start: sel.start + consumedStagedLead!.length,
-            end: sel.end + consumedStagedLead!.length,
-          })),
-        }
-      : rawBuilt.meta;
+    const meta: LiveBlockCommitMeta = rawBuilt.meta;
     const attachmentPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert) && attachments.length > 0
       ? buildAttachmentPlaceMap(attachments).placeById
       : null;
@@ -1139,9 +1112,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           hasLocalHttpCommit = true;
           hasReceivedPostCommitSync = false;
         }
-        if (!holdsCommands && (!opening || currentMarkdown().trim() === opening.body.trim())) {
-          clearCommittedAgentPicks();
-        }
         if (activeBoundId) return;
         const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
         const queuedCloseClean = writeLoop.hasQueuedClose()
@@ -1198,7 +1168,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     const sent = plan.body.trim()
       ? composerSendDraft(snapshot.picks, plan.body.trim())
-      : { body: "", selections: [] };
+      : { body: "" };
     const wireBody = normalizeAttachmentRefs(sent.body, remainingAttachments);
     if (!wireBody.trim() && remainingAttachments.length === 0) return;
     const notifyAgents = !plan.diff.hasIncomplete && !plan.holdsCommands;
@@ -1207,7 +1177,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       notifyAgents,
       baseBody: lastConfirmedServerBody,
       ...(notifyAgents && lastNotifiedServerBody !== wireBody ? { diffPreviousBody: lastNotifiedServerBody } : {}),
-      ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
       ...(remainingAttachments.length > 0 ? { attachments: remainingAttachments } : {}),
     };
     if (propsRef.current.mode === "insert" && propsRef.current.onEditBoundBlock) {

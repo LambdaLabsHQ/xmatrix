@@ -4,7 +4,6 @@ import {
   isAutoLaunchSummonText,
   pageReferenceToken,
   selectPageDiscussionResolver as selectPageDiscussionResolverProtocol,
-  type AgentInvocationSelection,
   type PageCommentReplySummary,
 } from "@xmatrix/protocol";
 
@@ -26,13 +25,11 @@ export function commentTaker<Agent extends CommentTaker>(onPage: readonly Agent[
 /**
  * Address the existing Instance in its own conversation. Without one, continue the section's editing
  * conversation when known. Only an explicit new Agent, or a comment with neither destination, starts work
- * in a new discussion. An Agent picked from the box's `@` list (`selections`, measured against `text`), and an
- * `@auto` or condition summon, ask for a new one: such a comment goes as written, with its picks.
+ * in a new discussion.
  */
 export function commentBody<Agent extends CommentTaker>(text: string, agents: readonly string[], taker?: Agent,
-  live: readonly Agent[] = [], conversationId?: string, selections: readonly AgentInvocationSelection[] = []):
-  { body: string; selections?: AgentInvocationSelection[]; taker?: Agent; conversationId?: string } {
-  if (selections.length) return { body: text, selections: [...selections] };
+  live: readonly Agent[] = [], conversationId?: string):
+  { body: string; taker?: Agent; conversationId?: string } {
   for (const match of text.matchAll(MENTION)) {
     const name = match[2]!.toLowerCase();
     const start = match.index! + match[1]!.length;
