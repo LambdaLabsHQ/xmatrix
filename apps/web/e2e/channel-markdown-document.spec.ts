@@ -33,7 +33,7 @@ const DOCUMENT_SAMPLE_BODY = [
   "- [ ] **Step 1**: keep `page-document.css` and `workspace-shell-formatters.tsx` inline inside task items",
 ].join("\n");
 
-test("channel markdown aligns headings, paper tables, inline code, rules and checkboxes with Pages", async ({ page }) => {
+async function openSingleMessageChannel(page: Page, messageId: string, body: string) {
   await page.setViewportSize({ width: 1280, height: 860 });
   const channel = {
     ...E2E_CHANNEL,
@@ -41,16 +41,18 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
     lastMessageSequence: 1,
     updatedAt: E2E_NOW,
   };
-  const history = [{
-    messageId: "message-document-parity",
+  await openGeneralChannelWithHistory(page, channel, [{
+    messageId,
     channelId: E2E_CHANNEL.id,
     sequence: 1,
-    body: DOCUMENT_SAMPLE_BODY,
+    body,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
-  }];
+  }]);
+}
 
-  await openGeneralChannelWithHistory(page, channel, history);
+test("channel markdown aligns headings, paper tables, inline code, rules and checkboxes with Pages", async ({ page }) => {
+  await openSingleMessageChannel(page, "message-document-parity", DOCUMENT_SAMPLE_BODY);
   const prose = page.locator(".app-message-row .rich-message").first();
   await expect(prose.getByRole("heading", { level: 1, name: "Channel Document Parity" })).toBeVisible();
 
@@ -358,4 +360,51 @@ test.describe("mobile 390 document channel", () => {
     await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   });
+});
+
+const MERMAID_XYCHART_BODY = [
+  "Pricing curve preview:",
+  "",
+  "```mermaid",
+  "xychart-beta",
+  '    title "单函数自然饱和曲线：加价率 (%) vs 上游折扣"',
+  '    x-axis ["0.001折", "0.01折", "0.1折", "0.5折", "1折", "3折", "5折", "8折"]',
+  '    y-axis "加价率 (%)" 0 --> 105',
+  '    line "单函数曲线 (min=5%, max=100%, k=3.5, cap=95%)" [73.8, 68.2, 60.4, 52.1, 45.0, 31.2, 20.5, 9.4]',
+  '    line "现行固定 +42%" [42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0]',
+  "```",
+  "",
+  "```mermaid",
+  "graph TD",
+  "    A[Invalid -->",
+  "```",
+].join("\n");
+
+test("channel renders mermaid xychart-beta diagrams with Diagram/Code toggle and clean syntax-error fallback", async ({ page }) => {
+  await openSingleMessageChannel(page, "message-mermaid-diagrams", MERMAID_XYCHART_BODY);
+  const cards = page.locator('.app-message-row .message-code-block[data-mermaid="true"]');
+  await expect(cards).toHaveCount(2);
+
+  // 1. Valid xychart-beta renders an SVG diagram inside the warm-paper card.
+  const chartCard = cards.first();
+  const canvas = chartCard.locator('[data-mermaid-canvas="true"]');
+  await expect(canvas).toHaveAttribute("data-mermaid-state", "ready", { timeout: 15_000 });
+  const svg = canvas.locator("svg");
+  await expect(svg).toBeVisible();
+  const svgBox = await svg.boundingBox();
+  expect(svgBox?.width ?? 0).toBeGreaterThan(200);
+  expect(svgBox?.height ?? 0).toBeGreaterThan(120);
+
+  // 2. Code / Diagram toggle reveals source and switches back to rendered SVG.
+  await chartCard.getByRole("button", { name: "View Mermaid source" }).click();
+  await expect(chartCard.locator("pre code")).toContainText("xychart-beta");
+  await expect(canvas).toBeHidden();
+  await chartCard.getByRole("button", { name: "Show rendered diagram" }).click();
+  await expect(svg).toBeVisible();
+
+  // 3. Broken Mermaid syntax falls back cleanly to raw source without leaking error SVGs to document.body.
+  const brokenCard = cards.nth(1);
+  await expect(brokenCard).toContainText("Could not render Mermaid diagram");
+  await expect(brokenCard.locator("pre code")).toContainText("A[Invalid -->");
+  await expect(page.locator("body > [id^='dxm-mmd'], body > [id^='xm-mmd'], body > svg[aria-roledescription='error']")).toHaveCount(0);
 });

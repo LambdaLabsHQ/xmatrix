@@ -30,13 +30,16 @@ import {
   Braces,
   Check,
   ChevronDown,
+  Code2,
   Copy,
+  Eye,
   FileCode2,
   FileText,
   Globe,
   Link2,
   MessageSquare,
   Terminal,
+  Workflow,
   WrapText,
 } from "lucide-react";
 import { openWebPageLink } from "@/lib/extension-embed";
@@ -79,6 +82,7 @@ import {
   CODE_BLOCK_HEADER_CLASS,
   CODE_BLOCK_LANGUAGE_CLASS,
   CODE_BLOCK_LINE_COUNT_CLASS,
+  CODE_BLOCK_MODE_BUTTON_CLASS,
   CODE_BLOCK_PRE_BASE_CLASS,
   CODE_BLOCK_PRE_PADDING_NORMAL,
   CODE_BLOCK_PRE_PADDING_TRACE,
@@ -90,6 +94,8 @@ import {
   shouldCollapseLongCode,
 } from "../document/code-block-frame";
 import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
+import { MermaidDiagram } from "../document/mermaid-diagram";
+import { isMermaidLanguage } from "../document/mermaid-renderer";
 import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
 import {
   ATTRIBUTED_QUOTE_BODY_CLASS,
@@ -117,7 +123,7 @@ export interface PageHastRenderOptions {
 }
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
-const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
+const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, diagram: Workflow, source: FileCode2 };
 const ATTRIBUTED_QUOTE_ICONS: Record<AttributedQuoteSourceKind, typeof Globe> = {
   web: Globe,
   page: FileText,
@@ -173,6 +179,9 @@ function MarkdownCodeBlock({
   const [codeCopied, setCodeCopied] = useState(false);
   const [wrapped, setWrapped] = useState(() => Boolean(foldStore?.wrappedCodeBlocks.has(foldKey)));
   const [expanded, setExpanded] = useState(() => Boolean(foldStore?.expandedCodeBlocks.has(foldKey)));
+  const [showMermaidSource, setShowMermaidSource] = useState(
+    () => Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)),
+  );
 
   useEffect(() => {
     if (!codeCopied) return;
@@ -207,13 +216,26 @@ function MarkdownCodeBlock({
     });
   }
 
+  function toggleMermaidSource() {
+    setShowMermaidSource((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.sourceViewMermaidBlocks.add(foldKey);
+        else foldStore.sourceViewMermaidBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
   const highlighted = useHighlightedCode(text, language);
   const programExec = useMessageProgramExecution(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
   const hasTrace = Boolean(programExec?.program.trace?.length);
+  const isMermaid = !hasTrace && isMermaidLanguage(language);
+  const showDiagram = isMermaid && !showMermaidSource;
   const lineCount = countCodeLines(text);
-  const isCollapsibleLong = !hasTrace && lineCount > LONG_CODE_LINE_THRESHOLD;
-  const isCollapsedLong = shouldCollapseLongCode({
+  const isCollapsibleLong = !hasTrace && !showDiagram && lineCount > LONG_CODE_LINE_THRESHOLD;
+  const isCollapsedLong = !showDiagram && shouldCollapseLongCode({
     lineCount,
     hasTrace,
     userExpanded: expanded,
@@ -225,17 +247,47 @@ function MarkdownCodeBlock({
     : traceStamp?.tone === "waiting"
       ? "border-primary/25 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary"
       : "border-foreground/[0.08] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,var(--background)))] text-muted-foreground";
+  const codeBody = (
+    <div className={isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : undefined}>
+      <pre
+        className={`${CODE_BLOCK_PRE_BASE_CLASS} ${hasTrace ? CODE_BLOCK_PRE_PADDING_TRACE : CODE_BLOCK_PRE_PADDING_NORMAL}`}
+        tabIndex={0}
+      >
+        {hasTrace && programExec ? (
+          <NornTracedCodeBlock
+            text={text}
+            highlighted={highlighted}
+            program={programExec.program}
+            channelId={programExec.channelId}
+            token={programExec.token}
+            userId={programExec.userId}
+            ownedNornCards={programExec.ownedNornCards}
+            renderProgramText={programExec.render}
+            onProgramMutated={programExec.onProgramMutated}
+          />
+        ) : highlighted === null ? (
+          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`}>{text}</code>
+        ) : (
+          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
+        )}
+      </pre>
+      {isCollapsedLong ? (
+        <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} />
+      ) : null}
+    </div>
+  );
   return (
     <>
       <div
         {...passageProps}
         className={`${CODE_BLOCK_CARD_BASE_CLASS} ${programFlow ? CODE_BLOCK_CARD_PROGRAM_RADIUS : CODE_BLOCK_CARD_STANDALONE_RADIUS}`}
         data-language={language || undefined}
+        data-mermaid={isMermaid ? "true" : undefined}
       >
         <div className={CODE_BLOCK_HEADER_CLASS}>
           <div className="flex min-w-0 items-center gap-2">
             <MarkdownCodeLanguage language={language} />
-            {!hasTrace && lineCount >= 12 ? (
+            {!hasTrace && !showDiagram && lineCount >= 12 ? (
               <span className={CODE_BLOCK_LINE_COUNT_CLASS}>
                 {lineCount} lines
               </span>
@@ -261,7 +313,20 @@ function MarkdownCodeBlock({
             onClick={(event) => event.stopPropagation()}
             className="flex shrink-0 items-center gap-0.5"
           >
-            {!hasTrace ? (
+            {isMermaid ? (
+              <button
+                type="button"
+                title={showMermaidSource ? "Show rendered diagram" : "View Mermaid source"}
+                aria-label={showMermaidSource ? "Show rendered diagram" : "View Mermaid source"}
+                aria-pressed={showMermaidSource}
+                onClick={toggleMermaidSource}
+                className={CODE_BLOCK_MODE_BUTTON_CLASS}
+              >
+                {showMermaidSource ? <Eye className="size-3.5" /> : <Code2 className="size-3.5" />}
+                <span>{showMermaidSource ? "Diagram" : "Code"}</span>
+              </button>
+            ) : null}
+            {!hasTrace && !showDiagram ? (
               <button
                 type="button"
                 title={wrapped ? "Disable line wrap" : "Wrap long lines"}
@@ -291,33 +356,11 @@ function MarkdownCodeBlock({
             </button>
           </div>
         </div>
-        <div className={isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : undefined}>
-          <pre
-            className={`${CODE_BLOCK_PRE_BASE_CLASS} ${hasTrace ? CODE_BLOCK_PRE_PADDING_TRACE : CODE_BLOCK_PRE_PADDING_NORMAL}`}
-            tabIndex={0}
-          >
-            {hasTrace && programExec ? (
-              <NornTracedCodeBlock
-                text={text}
-                highlighted={highlighted}
-                program={programExec.program}
-                channelId={programExec.channelId}
-                token={programExec.token}
-                userId={programExec.userId}
-                ownedNornCards={programExec.ownedNornCards}
-                renderProgramText={programExec.render}
-                onProgramMutated={programExec.onProgramMutated}
-              />
-            ) : highlighted === null ? (
-              <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`}>{text}</code>
-            ) : (
-              <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
-            )}
-          </pre>
-          {isCollapsedLong ? (
-            <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} />
-          ) : null}
-        </div>
+        {showDiagram ? (
+          <MermaidDiagram source={text} fallbackCode={codeBody} />
+        ) : (
+          codeBody
+        )}
         {isCollapsibleLong ? (
           <button
             type="button"

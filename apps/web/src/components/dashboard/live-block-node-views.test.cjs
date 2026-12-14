@@ -7,9 +7,11 @@ const {
   liveBlockCodeBlockView,
   liveBlockImageView,
   liveBlockTableView,
+  pageMermaidCodeBlockView,
   restoreTableScrollOffsets,
   toggleMarkdownTaskCheckbox,
 } = require("./live-block-node-views.ts");
+const { createDocumentBlockFoldStore } = require("../document/block-fold-store.ts");
 const { isInlineEditBypassTarget } = require("./live-block-dom-helpers.ts");
 
 test("markdownToPageDoc splits CJK punctuation off bare autolinks identically to read view", () => {
@@ -66,6 +68,9 @@ function withMockDocument(run) {
       this.children = [];
       this.attributes = new Map();
       this.textContent = "";
+      this.hidden = false;
+      this.parentNode = null;
+      this.listeners = new Map();
       this.style = {
         values: new Map(),
         setProperty(k, v) { this.values.set(k, v); this[k] = v; },
@@ -73,10 +78,20 @@ function withMockDocument(run) {
       };
     }
     append(...nodes) {
-      this.children.push(...nodes);
+      for (const node of nodes) {
+        if (node && typeof node === "object") node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+    insertBefore(node, ref) {
+      if (node && typeof node === "object") node.parentNode = this;
+      const idx = this.children.indexOf(ref);
+      if (idx >= 0) this.children.splice(idx, 0, node);
+      else this.children.push(node);
     }
     replaceChildren(...nodes) {
-      this.children = [...nodes];
+      this.children = [];
+      this.append(...nodes);
     }
     setAttribute(name, value) {
       this.attributes.set(name, String(value));
@@ -87,26 +102,39 @@ function withMockDocument(run) {
     removeAttribute(name) {
       this.attributes.delete(name);
     }
-    remove() {}
-    addEventListener() {}
+    remove() {
+      if (this.parentNode) {
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+    }
+    addEventListener(type, listener) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+    click() {
+      for (const listener of this.listeners.get("click") ?? []) {
+        listener({ preventDefault() {}, stopPropagation() {} });
+      }
+    }
+    contains(target) {
+      if (target === this) return true;
+      return this.children.some((child) => child && typeof child.contains === "function" && child.contains(target));
+    }
   }
   class MockVideoElement extends MockElement {
     constructor() {
       super("video");
       this.pausedCount = 0;
       this.loadCount = 0;
-      this.listeners = new Map();
     }
     pause() { this.pausedCount += 1; }
     load() { this.loadCount += 1; }
     removeAttribute(name) {
       super.removeAttribute(name);
       if (name === "src") delete this.src;
-    }
-    addEventListener(type, listener) {
-      const list = this.listeners.get(type) ?? [];
-      list.push(listener);
-      this.listeners.set(type, list);
     }
     dispatchEvent(type) {
       for (const listener of this.listeners.get(type) ?? []) listener();
@@ -422,5 +450,59 @@ test("liveBlockImageView keeps the exact same <img> element mounted across pendi
     assert.equal(view.dom.children[0], openBtn, "open button must remain mounted across commit place rewrite");
     assert.equal(view.dom.children[0].children[0], img, "<img> must remain the exact same DOM node across commit");
     assert.equal(openBtn.dataset.lightboxOrigin, "1");
+  });
+});
+
+test("liveBlockCodeBlockView renders mermaid blocks in diagram mode by default, toggles to code mode, and persists in DocumentBlockFoldStore", () => {
+  withMockDocument(() => {
+    const foldStore = createDocumentBlockFoldStore();
+    const createView = liveBlockCodeBlockView(() => foldStore);
+    const type = { name: "code_block" };
+    const source = "xychart-beta\n  x-axis [a, b]\n  line [1, 2]";
+
+    const view = createView({ type, attrs: { language: "mermaid" }, textContent: source });
+    assert.equal(view.dom.dataset.language, "mermaid");
+    assert.equal(view.dom.dataset.languageLabel, "Mermaid");
+    assert.equal(view.dom.dataset.mermaid, "true");
+
+    const canvas = view.dom.children.find((child) => child.dataset?.mermaidCanvas === "true");
+    assert.ok(canvas, "expected mermaid canvas in diagram mode");
+    const header = view.dom.children[0];
+    const modeBtn = header.children[1].children[0];
+    assert.equal(modeBtn.hidden, false);
+
+    modeBtn.click();
+    assert.equal(foldStore.sourceViewMermaidBlocks.size, 1);
+    assert.equal(canvas.hidden, true);
+    assert.equal(modeBtn.getAttribute("aria-pressed"), "true");
+
+    modeBtn.click();
+    assert.equal(foldStore.sourceViewMermaidBlocks.size, 0);
+
+    const emptyView = createView({ type, attrs: { language: "mermaid" }, textContent: "" });
+    const emptyHeader = emptyView.dom.children[0];
+    const emptyModeBtn = emptyHeader.children[1].children[0];
+    assert.equal(emptyModeBtn.getAttribute("aria-pressed"), "true");
+
+    view.destroy();
+    emptyView.destroy();
+  });
+});
+
+test("pageMermaidCodeBlockView keeps non-mermaid blocks plain <pre><code> and upgrades mermaid fences", () => {
+  withMockDocument(() => {
+    const createView = pageMermaidCodeBlockView();
+    const type = { name: "code_block" };
+
+    const tsView = createView({ type, attrs: { language: "ts" }, textContent: "const x = 1;" }, {}, () => 0);
+    assert.equal(tsView.dom.tagName, "PRE");
+    assert.equal(tsView.dom.dataset.language, "ts");
+    assert.equal(tsView.update({ type, attrs: { language: "mermaid" }, textContent: "graph TD\nA-->B" }), false);
+
+    const mmdView = createView({ type, attrs: { language: "mermaid" }, textContent: "graph TD\nA-->B" }, {}, () => 0);
+    assert.equal(mmdView.dom.tagName, "DIV");
+    assert.equal(mmdView.dom.dataset.mermaid, "true");
+    assert.equal(mmdView.update({ type, attrs: { language: "ts" }, textContent: "const x = 1;" }), false);
+    mmdView.destroy();
   });
 });

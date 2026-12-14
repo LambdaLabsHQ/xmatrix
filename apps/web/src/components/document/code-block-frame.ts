@@ -7,7 +7,7 @@
  */
 import { channelEditCodeBlockCollapsed } from "@xmatrix/core-mbt";
 
-export type CodeLanguageKind = "terminal" | "data" | "source";
+export type CodeLanguageKind = "terminal" | "data" | "diagram" | "source";
 
 export const LONG_CODE_LINE_THRESHOLD = 26;
 
@@ -35,6 +35,15 @@ export const CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS =
 
 export const CODE_BLOCK_COPY_BUTTON_CLASS =
   "message-code-copy inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[5px]! px-1.5 text-[11px] font-medium text-muted-foreground/85 transition hover:bg-foreground/[0.07] hover:text-foreground";
+
+export const CODE_BLOCK_MODE_BUTTON_CLASS =
+  "message-code-mode inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[5px]! px-1.5 text-[11px] font-medium text-muted-foreground/85 transition hover:bg-foreground/[0.07] hover:text-foreground";
+
+export const CODE_BLOCK_MERMAID_CANVAS_CLASS =
+  "message-mermaid-canvas flex w-full min-w-0 justify-center overflow-x-auto px-4 py-4 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent] [&_svg]:block [&_svg]:h-auto [&_svg]:max-w-full";
+
+export const CODE_BLOCK_MERMAID_ERROR_CLASS =
+  "flex items-center gap-1.5 px-3.5 pt-2.5 pb-0.5 text-[11.5px] font-medium text-destructive/90";
 
 export const CODE_BLOCK_COLLAPSED_WRAP_CLASS = "relative max-h-[26rem] overflow-hidden";
 
@@ -119,6 +128,11 @@ const LANG_ICON_PATHS: Record<CodeLanguageKind, readonly string[]> = {
     "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1",
     "M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1",
   ],
+  diagram: [
+    "M3 5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+    "M7 11v4a2 2 0 0 0 2 2h4",
+    "M13 15a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2Z",
+  ],
   source: [
     "M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4",
     "M14 2v4a2 2 0 0 0 2 2h4",
@@ -126,6 +140,12 @@ const LANG_ICON_PATHS: Record<CodeLanguageKind, readonly string[]> = {
     "m9 18 3-3-3-3",
   ],
 };
+
+const CODE_ICON_PATHS = ["m16 18 6-6-6-6", "m8 6-6 6 6 6"];
+const EYE_ICON_PATHS = [
+  "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
+];
+const EYE_ICON_CIRCLE = { cx: "12", cy: "12", r: "3" } as const;
 
 const WRAP_ICON_PATHS = [
   "M3 6h18",
@@ -147,6 +167,7 @@ export interface CodeBlockHeaderDomRefs {
   readonly iconSlot: HTMLSpanElement;
   readonly labelSpan: HTMLSpanElement;
   readonly lineCountSpan: HTMLSpanElement;
+  readonly modeButton: HTMLButtonElement;
   readonly wrapButton: HTMLButtonElement;
   readonly copyButton: HTMLButtonElement;
   lastKind?: CodeLanguageKind;
@@ -157,6 +178,7 @@ export function createCodeBlockHeaderDom(
   handlers: {
     readonly onToggleWrap: () => void;
     readonly onCopy: () => void;
+    readonly onToggleMode?: () => void;
   },
 ): CodeBlockHeaderDomRefs {
   const header = doc.createElement("div");
@@ -183,6 +205,20 @@ export function createCodeBlockHeaderDom(
 
   const right = doc.createElement("div");
   right.className = "flex shrink-0 items-center gap-0.5";
+
+  const modeButton = doc.createElement("button");
+  modeButton.type = "button";
+  modeButton.className = CODE_BLOCK_MODE_BUTTON_CLASS;
+  modeButton.hidden = true;
+  modeButton.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  modeButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    handlers.onToggleMode?.();
+  });
 
   const wrapButton = doc.createElement("button");
   wrapButton.type = "button";
@@ -217,10 +253,28 @@ export function createCodeBlockHeaderDom(
     handlers.onCopy();
   });
 
-  right.append(wrapButton, copyButton);
+  right.append(modeButton, wrapButton, copyButton);
   header.append(left, right);
 
-  return { header, iconSlot, labelSpan, lineCountSpan, wrapButton, copyButton };
+  return { header, iconSlot, labelSpan, lineCountSpan, modeButton, wrapButton, copyButton };
+}
+
+export function syncMermaidModeButtonDom(
+  modeButton: HTMLButtonElement,
+  showSource: boolean,
+): void {
+  const doc = modeButton.ownerDocument ?? document;
+  const modeLabel = showSource ? "Diagram" : "Code";
+  const modeTitle = showSource ? "Show rendered diagram" : "View Mermaid source";
+  modeButton.title = modeTitle;
+  modeButton.setAttribute("aria-label", modeTitle);
+  modeButton.setAttribute("aria-pressed", showSource ? "true" : "false");
+  const modeIcon = showSource
+    ? buildDocumentIconSvg(doc, "size-3.5", EYE_ICON_PATHS, { circle: EYE_ICON_CIRCLE })
+    : buildDocumentIconSvg(doc, "size-3.5", CODE_ICON_PATHS);
+  const modeText = doc.createElement("span");
+  modeText.textContent = modeLabel;
+  modeButton.replaceChildren(modeIcon, modeText);
 }
 
 export function syncCodeBlockHeaderDom(
@@ -232,6 +286,8 @@ export function syncCodeBlockHeaderDom(
     readonly lineCount: number;
     readonly wrapped: boolean;
     readonly copied: boolean;
+    readonly isMermaid?: boolean;
+    readonly showMermaidSource?: boolean;
   },
 ): void {
   const doc = refs.header.ownerDocument ?? document;
@@ -242,13 +298,23 @@ export function syncCodeBlockHeaderDom(
     refs.lastKind = state.kind;
   }
   refs.labelSpan.textContent = state.language ? state.displayName : "Code";
-  if (state.lineCount >= 12) {
+  const showingDiagram = Boolean(state.isMermaid && !state.showMermaidSource);
+  if (!showingDiagram && state.lineCount >= 12) {
     refs.lineCountSpan.hidden = false;
     refs.lineCountSpan.textContent = `${state.lineCount} lines`;
   } else {
     refs.lineCountSpan.hidden = true;
     refs.lineCountSpan.textContent = "";
   }
+
+  if (state.isMermaid) {
+    refs.modeButton.hidden = false;
+    syncMermaidModeButtonDom(refs.modeButton, Boolean(state.showMermaidSource));
+  } else {
+    refs.modeButton.hidden = true;
+  }
+
+  refs.wrapButton.hidden = showingDiagram;
   refs.wrapButton.className = `${CODE_BLOCK_WRAP_BUTTON_BASE_CLASS} ${
     state.wrapped ? CODE_BLOCK_WRAP_BUTTON_ACTIVE_CLASS : CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS
   }`;
@@ -261,7 +327,7 @@ export function syncCodeBlockHeaderDom(
   if (state.copied) {
     const checkSvg = buildDocumentIconSvg(
       doc,
-      "size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]",
+      "size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))]",
       CHECK_ICON_PATHS,
     );
     const copiedLabel = doc.createElement("span");
