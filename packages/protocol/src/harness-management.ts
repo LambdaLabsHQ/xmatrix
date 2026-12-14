@@ -1,5 +1,5 @@
 import { plainRecord as record } from "./plain-record.js";
-import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
+import { hasControlCharacter, postgresJsonText, replaceControlCharacters, sliceCodeUnitsSafe } from "./field-validation.js";
 
 /** Upstream recipes are documentation data. Executing one requires owner approval. */
 export interface HarnessCommand {
@@ -149,7 +149,8 @@ const LOGIN_DETAIL_RAW_MAX = 2048;
 function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok: false } {
   if (value === undefined) return { ok: true };
   if (typeof value !== "string" || value.length > LOGIN_DETAIL_RAW_MAX) return { ok: false };
-  const detail = replaceControlCharacters(value, " ").replace(/\s+/gu, " ").trim().slice(0, LOGIN_DETAIL_MAX);
+  const line = replaceControlCharacters(value, " ").replace(/\s+/gu, " ").trim();
+  const detail = sliceCodeUnitsSafe(postgresJsonText(line), LOGIN_DETAIL_MAX);
   return { ok: true, ...(detail ? { detail } : {}) };
 }
 
