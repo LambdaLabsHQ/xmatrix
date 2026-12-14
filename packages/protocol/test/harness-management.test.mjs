@@ -187,6 +187,35 @@ test("a remote sign-in carries a pasted code only on login_finish and answers wi
       undefined,
     );
   }
+  // Multiline or tabbed refusal text from a daemon's ACP readiness probe is normalized to one line
+  // instead of dropping the whole machine's harness inventory; non-string or oversized values still fail closed.
+  assert.equal(
+    parseHarnessInventory({
+      ...inventory,
+      items: [{ ...inventory.items[0], login: "signed_out", loginDetail: "Please sign in\n\tRun `gemini`.\r\n" }],
+    })?.items[0].loginDetail,
+    "Please sign in Run `gemini`.",
+  );
+  assert.equal(
+    parseHarnessInventory({
+      ...inventory,
+      items: [{ ...inventory.items[0], login: "signed_out", loginDetail: " \n\t " }],
+    })?.items[0].loginDetail,
+    undefined,
+  );
+  assert.equal(
+    parseHarnessInventory({
+      ...inventory,
+      items: [{ ...inventory.items[0], login: "signed_out", loginDetail: "x".repeat(400) }],
+    })?.items[0].loginDetail?.length,
+    300,
+  );
+  for (const badDetail of [123, "x".repeat(2049)]) {
+    assert.equal(
+      parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_out", loginDetail: badDetail }] }),
+      undefined,
+    );
+  }
 });
 
 test("sign-in is offered exactly for presets with an official headless sign-in", () => {
