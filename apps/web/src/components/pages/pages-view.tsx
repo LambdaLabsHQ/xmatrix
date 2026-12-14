@@ -272,7 +272,9 @@ function PagesView({
   const migration = usePageMigration(spaceId ?? "", token, canMigrate && Boolean(spaceId));
 
   const effectiveSelectedPageId = selectedPageId === "new" ? null : selectedPageId;
-  const pageId = effectiveSelectedPageId ?? (phone ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
+  // Applying a migration populates the tree before the reader closes the
+  // report. Selecting the first new page now would unmount that report.
+  const pageId = effectiveSelectedPageId ?? (phone || reviewing === spaceId ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
   const page = pages.find((item) => item.pageId === pageId) ?? null;
 
   const [session, setSession] = useState<PageLiveSession | null>(null);
