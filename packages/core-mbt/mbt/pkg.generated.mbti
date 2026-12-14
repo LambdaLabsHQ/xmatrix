@@ -126,6 +126,8 @@ pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> In
 
 pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
+pub fn channel_frame_dependency_step(Int32, Bool, Int64, Int64) -> Int32
+
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
 pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool) -> Int32
@@ -207,6 +209,8 @@ pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
 pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
 pub fn daemon_spawn_outcome(Bool, Bool, Bool, Bool) -> DaemonSpawnOutcome
+
+pub fn decide_channel_frame(Int64, Int64, Bool, Int64, Int64, Int32, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
