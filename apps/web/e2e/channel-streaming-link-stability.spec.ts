@@ -141,31 +141,49 @@ async function waitFrames(page: Page, count = 4) {
   );
 }
 
-test("393px channel without collaborative cursors keeps 0px frame-by-frame drift while a streaming link closes", async ({ page }) => {
-  const space = quietChannelSpace(3);
+async function verifyZeroDriftStreamingLinkClose(
+  page: Page,
+  options: {
+    readonly earlierCount: number;
+    readonly splitOpenAndUrl: boolean;
+    readonly label: string;
+  },
+) {
+  const { earlierCount, splitOpenAndUrl, label } = options;
+  const routeSeq = earlierCount + 1;
+  const nextSeq = earlierCount + 2;
+  const tailSeq = earlierCount + 3;
+  const routeId = `msg-route-${routeSeq}`;
+  const nextId = `msg-route-${nextSeq}`;
+  const tailId = `msg-route-${tailSeq}`;
+  const space = quietChannelSpace(tailSeq);
+  const earlier = earlierCount > 0
+    ? channelHistory(earlierCount, "hist", (i) => `前期讨论记录第 ${i} 条，确认路线细节。`)
+    : [];
   const history = [
+    ...earlier,
     {
-      messageId: "msg-route-1",
+      messageId: routeId,
       channelId: E2E_CHANNEL.id,
-      sequence: 1,
+      sequence: routeSeq,
       entityVersion: 1,
       body: ROUTE_BLOCK_BEFORE,
       sentAt: E2E_NOW,
       from: E2E_USER_SENDER,
     },
     {
-      messageId: "msg-route-2",
+      messageId: nextId,
       channelId: E2E_CHANNEL.id,
-      sequence: 2,
+      sequence: nextSeq,
       entityVersion: 1,
       body: NEXT_BLOCK_TEXT,
       sentAt: E2E_NOW,
       from: E2E_USER_SENDER,
     },
     {
-      messageId: "msg-route-3",
+      messageId: tailId,
       channelId: E2E_CHANNEL.id,
-      sequence: 3,
+      sequence: tailSeq,
       entityVersion: 1,
       body: TAIL_BLOCK_TEXT,
       sentAt: E2E_NOW,
@@ -173,54 +191,66 @@ test("393px channel without collaborative cursors keeps 0px frame-by-frame drift
     },
   ];
   const send = await openWorkingAgentsSpace(page, space, history, TAIL_BLOCK_TEXT);
-  const routeRow = page.locator('[data-timeline-row-id="message:msg-route-1"]');
-  const nextRow = page.locator('[data-timeline-row-id="message:msg-route-2"]');
+  const routeRow = page.locator(`[data-timeline-row-id="message:${routeId}"]`);
+  const nextRow = page.locator(`[data-timeline-row-id="message:${nextId}"]`);
   await expect(nextRow).toContainText(NEXT_BLOCK_TEXT);
   await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(0);
   await expect(page.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
-  await waitFrames(page, 4);
-  await startFrameDriftMonitor(page, "message:msg-route-1", "message:msg-route-2");
+  await waitFrames(page, 6);
+  await startFrameDriftMonitor(page, `message:${routeId}`, `message:${nextId}`);
 
-  // Frame 1: `[步行地图](` arrives — immediately renders pending title with 0px shift.
-  send({
-    type: "channel_block_state",
-    channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-1",
-    entityVersion: 1,
-    liveRev: 1,
-    status: "streaming",
-    body: ROUTE_LINK_OPEN,
-  });
   const pending = routeRow.locator('[data-streaming-link="pending"]');
-  await expect(pending).toHaveText("步行地图");
-  await expect(routeRow.locator("a")).toHaveCount(0);
-  await waitFrames(page, 4);
+  let liveRev = 1;
+  if (splitOpenAndUrl) {
+    send({
+      type: "channel_block_state",
+      channelId: E2E_CHANNEL.id,
+      blockId: routeId,
+      entityVersion: 1,
+      liveRev,
+      status: "streaming",
+      body: ROUTE_LINK_OPEN,
+    });
+    await expect(pending).toHaveText("步行地图");
+    await expect(routeRow.locator("a")).toHaveCount(0);
+    await waitFrames(page, 4);
 
-  // Frame 2: long URL streams in without `)` — must stay pending with 0px shift and no raw URL.
-  send({
-    type: "channel_block_state",
-    channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-1",
-    entityVersion: 1,
-    liveRev: 2,
-    baseLiveRev: 1,
-    status: "streaming",
-    append: ROUTE_LINK_PARTIAL_URL,
-  });
+    liveRev += 1;
+    send({
+      type: "channel_block_state",
+      channelId: E2E_CHANNEL.id,
+      blockId: routeId,
+      entityVersion: 1,
+      liveRev,
+      baseLiveRev: liveRev - 1,
+      status: "streaming",
+      append: ROUTE_LINK_PARTIAL_URL,
+    });
+  } else {
+    send({
+      type: "channel_block_state",
+      channelId: E2E_CHANNEL.id,
+      blockId: routeId,
+      entityVersion: 1,
+      liveRev,
+      status: "streaming",
+      body: `${ROUTE_LINK_OPEN}${ROUTE_LINK_PARTIAL_URL}`,
+    });
+  }
   await expect(pending).toHaveText("步行地图");
   await expect(routeRow).not.toContainText("example.org");
   await expect(routeRow.locator("a")).toHaveCount(0);
   await waitFrames(page, 4);
 
-  // Frame 3: closing `)` arrives — becomes clickable `<a>` with 0px shift.
+  liveRev += 1;
   send({
     type: "channel_block_state",
     channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-1",
+    blockId: routeId,
     entityVersion: 1,
-    liveRev: 3,
-    baseLiveRev: 2,
+    liveRev,
+    baseLiveRev: liveRev - 1,
     status: "streaming",
     append: ")",
   });
@@ -229,11 +259,10 @@ test("393px channel without collaborative cursors keeps 0px frame-by-frame drift
   await expect(pending).toHaveCount(0);
   await waitFrames(page, 4);
 
-  // Frame 4: block persists — clickable link remains and paragraphs stay at 0px shift.
   send({
     type: "channel_block_state",
     channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-1",
+    blockId: routeId,
     entityVersion: 2,
     liveRev: 0,
     status: "persisted",
@@ -243,9 +272,9 @@ test("393px channel without collaborative cursors keeps 0px frame-by-frame drift
     type: "channel_message_updated",
     channelId: E2E_CHANNEL.id,
     message: {
-      messageId: "msg-route-1",
+      messageId: routeId,
       channelId: E2E_CHANNEL.id,
-      sequence: 1,
+      sequence: routeSeq,
       entityVersion: 2,
       body: ROUTE_LINK_CLOSED,
       sentAt: E2E_NOW,
@@ -259,108 +288,25 @@ test("393px channel without collaborative cursors keeps 0px frame-by-frame drift
 
   const drift = await stopFrameDriftMonitor(page);
   expect(drift.frames).toBeGreaterThan(5);
-  expect(drift.maxUpperDelta, `upper paragraph drifted ${drift.maxUpperDelta}px`).toBeLessThanOrEqual(0.5);
-  expect(drift.maxLowerDelta, `lower paragraph drifted ${drift.maxLowerDelta}px`).toBeLessThanOrEqual(0.5);
-  expect(drift.maxScrollDelta, `scrollTop drifted ${drift.maxScrollDelta}px`).toBeLessThanOrEqual(1);
+  expect(drift.maxUpperDelta, `${label} upper line drifted ${drift.maxUpperDelta}px`).toBeLessThanOrEqual(0.5);
+  expect(drift.maxLowerDelta, `${label} lower line drifted ${drift.maxLowerDelta}px`).toBeLessThanOrEqual(0.5);
+  expect(drift.maxScrollDelta, `${label} scrollTop drifted ${drift.maxScrollDelta}px`).toBeLessThanOrEqual(1);
+}
+
+test("393px channel without collaborative cursors keeps 0px frame-by-frame drift while a streaming link closes", async ({ page }) => {
+  await verifyZeroDriftStreamingLinkClose(page, {
+    earlierCount: 0,
+    splitOpenAndUrl: true,
+    label: "short-channel",
+  });
 });
 
 test("40-message sticky-bottom 393px channel without cursors has 0px scroll and prose jump across streaming link close", async ({ page }) => {
-  const space = quietChannelSpace(40);
-  const earlier = channelHistory(37, "hist", (i) => `前期讨论记录第 ${i} 条，确认路线细节。`);
-  const history = [
-    ...earlier,
-    {
-      messageId: "msg-route-38",
-      channelId: E2E_CHANNEL.id,
-      sequence: 38,
-      entityVersion: 1,
-      body: ROUTE_BLOCK_BEFORE,
-      sentAt: E2E_NOW,
-      from: E2E_USER_SENDER,
-    },
-    {
-      messageId: "msg-route-39",
-      channelId: E2E_CHANNEL.id,
-      sequence: 39,
-      entityVersion: 1,
-      body: NEXT_BLOCK_TEXT,
-      sentAt: E2E_NOW,
-      from: E2E_USER_SENDER,
-    },
-    {
-      messageId: "msg-route-40",
-      channelId: E2E_CHANNEL.id,
-      sequence: 40,
-      entityVersion: 1,
-      body: TAIL_BLOCK_TEXT,
-      sentAt: E2E_NOW,
-      from: E2E_USER_SENDER,
-    },
-  ];
-  const send = await openWorkingAgentsSpace(page, space, history, TAIL_BLOCK_TEXT);
-  const routeRow = page.locator('[data-timeline-row-id="message:msg-route-38"]');
-  const nextRow = page.locator('[data-timeline-row-id="message:msg-route-39"]');
-  await expect(nextRow).toContainText(NEXT_BLOCK_TEXT);
-  await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(0);
-
-  await waitFrames(page, 6);
-  await startFrameDriftMonitor(page, "message:msg-route-38", "message:msg-route-39");
-
-  send({
-    type: "channel_block_state",
-    channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-38",
-    entityVersion: 1,
-    liveRev: 1,
-    status: "streaming",
-    body: `${ROUTE_LINK_OPEN}${ROUTE_LINK_PARTIAL_URL}`,
+  await verifyZeroDriftStreamingLinkClose(page, {
+    earlierCount: 37,
+    splitOpenAndUrl: false,
+    label: "sticky-bottom",
   });
-  await expect(routeRow.locator('[data-streaming-link="pending"]')).toHaveText("步行地图");
-  await waitFrames(page, 4);
-
-  send({
-    type: "channel_block_state",
-    channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-38",
-    entityVersion: 1,
-    liveRev: 2,
-    baseLiveRev: 1,
-    status: "streaming",
-    append: ")",
-  });
-  await expect(routeRow.locator('a[href="https://example.org/riverside/walk/sunset"]')).toHaveText("步行地图");
-  await waitFrames(page, 4);
-
-  send({
-    type: "channel_block_state",
-    channelId: E2E_CHANNEL.id,
-    blockId: "msg-route-38",
-    entityVersion: 2,
-    liveRev: 0,
-    status: "persisted",
-    body: ROUTE_LINK_CLOSED,
-  });
-  send({
-    type: "channel_message_updated",
-    channelId: E2E_CHANNEL.id,
-    message: {
-      messageId: "msg-route-38",
-      channelId: E2E_CHANNEL.id,
-      sequence: 38,
-      entityVersion: 2,
-      body: ROUTE_LINK_CLOSED,
-      sentAt: E2E_NOW,
-      editedAt: E2E_NOW,
-      from: E2E_USER_SENDER,
-    },
-  });
-  await waitFrames(page, 6);
-
-  const drift = await stopFrameDriftMonitor(page);
-  expect(drift.frames).toBeGreaterThan(5);
-  expect(drift.maxUpperDelta, `sticky-bottom upper line drifted ${drift.maxUpperDelta}px`).toBeLessThanOrEqual(0.5);
-  expect(drift.maxLowerDelta, `sticky-bottom lower line drifted ${drift.maxLowerDelta}px`).toBeLessThanOrEqual(0.5);
-  expect(drift.maxScrollDelta, `sticky-bottom scrollTop drifted ${drift.maxScrollDelta}px`).toBeLessThanOrEqual(1);
 });
 
 test("unclosed streaming link restores raw verbatim Markdown once the block commits without a closing parenthesis", async ({ page }) => {

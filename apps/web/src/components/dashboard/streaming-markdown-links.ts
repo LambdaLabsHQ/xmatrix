@@ -9,6 +9,7 @@
  */
 
 import { STREAMING_PENDING_LINK_HREF } from "./page-doc-hast";
+import { isClosingFence } from "./streaming-markdown-blocks";
 
 export { STREAMING_PENDING_LINK_HREF };
 
@@ -25,17 +26,12 @@ function isAsciiPunct(ch: string): boolean {
   return ch.length === 1 && ASCII_PUNCT_RE.test(ch);
 }
 
-function isClosingFenceLine(line: string, fenceChar: string, fenceLen: number): boolean {
-  let i = 0;
-  while (i < line.length && i < 3 && line.charCodeAt(i) === 32) i += 1;
-  let count = 0;
-  while (i + count < line.length && line[i + count] === fenceChar) count += 1;
-  if (count < fenceLen) return false;
-  for (let j = i + count; j < line.length; j += 1) {
-    const code = line.charCodeAt(j);
-    if (code !== 32 && code !== 9) return false;
+function isFollowedByBlankLine(text: string, newlineIdx: number): boolean {
+  let j = newlineIdx + 1;
+  while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9 || text.charCodeAt(j) === 13)) {
+    j += 1;
   }
-  return true;
+  return j < text.length && text.charCodeAt(j) === 10;
 }
 
 function findLineEnd(text: string, from: number): number {
@@ -58,11 +54,7 @@ function findInlineCodeSpanEnd(text: string, start: number, tickLen: number): nu
   while (i < text.length) {
     const ch = text.charCodeAt(i);
     if (ch === 10 /* \n */) {
-      let j = i + 1;
-      while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9 || text.charCodeAt(j) === 13)) {
-        j += 1;
-      }
-      if (j < text.length && text.charCodeAt(j) === 10) return -1;
+      if (isFollowedByBlankLine(text, i)) return -1;
       i += 1;
       continue;
     }
@@ -102,11 +94,7 @@ function findMatchingCloseBracket(text: string, openBracket: number): number {
       continue;
     }
     if (ch === "\n") {
-      let j = i + 1;
-      while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9 || text.charCodeAt(j) === 13)) {
-        j += 1;
-      }
-      if (j < text.length && text.charCodeAt(j) === 10) return -1;
+      if (isFollowedByBlankLine(text, i)) return -1;
       i += 1;
       continue;
     }
@@ -177,7 +165,7 @@ export function stabilizeStreamingMarkdownLinks(markdown: string): StabilizedStr
         : markdown.slice(i, lineEnd);
 
       if (fenceChar) {
-        if (isClosingFenceLine(rawLine, fenceChar, fenceLen)) {
+        if (isClosingFence(rawLine, fenceChar, fenceLen)) {
           fenceChar = "";
           fenceLen = 0;
         }
