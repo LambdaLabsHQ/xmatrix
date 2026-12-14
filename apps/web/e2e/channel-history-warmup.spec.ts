@@ -5,6 +5,7 @@ import {
   E2E_NOW,
   E2E_SPACE,
   E2E_USER_SENDER,
+  conversationOpened,
   fixtureJson,
   fixtureRequests,
   fixtureRule,
@@ -36,29 +37,51 @@ const CHANNEL = {
   updatedAt: E2E_NOW,
 };
 
-test("tapping a read-ahead Channel paints before its open read returns", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
-  await fixtureJson(page, WARM_HISTORY_RULE, "**/api/xmatrix/channels/channel-general/history**", {
-    messages: HISTORY.slice(-10),
-    hasMore: true,
-    historyHeadSequence: MESSAGE_COUNT,
-  });
-  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
-  const channelList = page.locator(".app-mobile-channel-list-pane");
-  await expect(channelList).toBeVisible();
-  await expect.poll(async () => (await fixtureRequests(page, WARM_HISTORY_RULE)).length).toBe(1);
+for (const shape of ["full viewport", "complete short history", "partial short history"] as const) {
+  test(`tapping a read-ahead Channel reveals a complete screen (${shape})`, async ({ page }) => {
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+    const complete = shape === "complete short history";
+    const tail = complete ? HISTORY : HISTORY.slice(-10);
+    const messages = shape === "full viewport"
+      ? tail.map((row) => ({ ...row, body: row.body + " The rest of a long message.".repeat(12) }))
+      : tail;
+    await fixtureJson(page, WARM_HISTORY_RULE, "**/api/xmatrix/channels/channel-general/history**", {
+      messages, hasMore: !complete, historyHeadSequence: MESSAGE_COUNT,
+    });
+    await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+    const channelList = page.locator(".app-mobile-channel-list-pane");
+    await expect(channelList).toBeVisible();
+    await expect.poll(async () => (await fixtureRequests(page, WARM_HISTORY_RULE)).length).toBe(1);
 
-  // Every read from here on is held, so only the read-ahead page can paint.
-  await fixtureRule(page, {
-    id: OPEN_HISTORY_RULE,
-    pattern: "**/api/xmatrix/channels/channel-general/history**",
-    responder: { kind: "deferred", json: { messages: [], hasMore: false, historyHeadSequence: MESSAGE_COUNT } },
+    // Hold every subsequent read. A viewport of cached rows or a complete
+    // short document should already be readable. An incomplete one must wait.
+    await fixtureRule(page, {
+      id: OPEN_HISTORY_RULE,
+      pattern: "**/api/xmatrix/channels/channel-general/history**",
+      responder: { kind: "deferred", json: {
+        messages: HISTORY.slice(0, MESSAGE_COUNT - tail.length), hasMore: false, historyHeadSequence: MESSAGE_COUNT,
+      } },
+    });
+    await channelList.getByText("general", { exact: true }).first().tap();
+    const last = page.locator(`[id="message:message-warm-${MESSAGE_COUNT}"]`);
+    if (shape === "partial short history") {
+      await expect.poll(async () => (await fixtureRequests(page, OPEN_HISTORY_RULE)).length).toBeGreaterThan(0);
+      await expect(last).toBeAttached();
+      await expect(last).toBeHidden();
+      await expect(page.getByRole("status", { name: /Loading history/ })).toBeVisible();
+      await releaseFixture(page, OPEN_HISTORY_RULE);
+    }
+    await expect(last).toBeVisible();
+    await expect(last).toBeInViewport();
+    await conversationOpened(page);
+    await expect(last).toContainText(`Warm message ${MESSAGE_COUNT}.`);
+    if (shape === "partial short history") {
+      await expect(page.locator('[id="message:message-warm-1"]')).toBeInViewport();
+    } else {
+      await releaseFixture(page, OPEN_HISTORY_RULE);
+    }
   });
-  await channelList.getByText("general", { exact: true }).first().tap();
-  await expect(page.locator(".app-message-row").last()).toContainText(`Warm message ${MESSAGE_COUNT}.`);
-  await expect(page.getByText("Loading message history…")).toHaveCount(0);
-  await releaseFixture(page, OPEN_HISTORY_RULE);
-});
+}
 
 for (const returnToList of [false, true]) {
   test(`read-ahead skips a waiting Channel that is ${returnToList ? "already cached" : "now open"}`, async ({ page }) => {
