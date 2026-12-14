@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { extractParagraphGitHubFiles } = require("./flow-github-file-embed.tsx");
 const { messageUrlTransform } = require("./inline-pictures.tsx");
