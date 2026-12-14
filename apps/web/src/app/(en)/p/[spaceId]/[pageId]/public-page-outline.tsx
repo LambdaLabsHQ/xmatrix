@@ -12,12 +12,36 @@ import {
 
 type Heading = { element: HTMLElement; text: string; level: number };
 
+/** Ensures `Open in App` only ever navigates to same-origin relative paths or http(s) URLs. */
+export function safeOpenInAppHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    try {
+      const parsed = new URL(trimmed, "https://xmatrix.local");
+      if (parsed.origin === "https://xmatrix.local") {
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch {
+      return "/app";
+    }
+    return "/app";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+  } catch {
+    return "/app";
+  }
+  return "/app";
+}
+
 /** Appends a browser `#hash` fragment to a base URL without duplicating an existing fragment. */
 export function appendHashToHref(baseHref: string, hash: string): string {
-  if (!hash || hash === "#") return baseHref;
+  const safeBase = safeOpenInAppHref(baseHref);
+  if (!hash || hash === "#") return safeBase;
   const normalized = hash.startsWith("#") ? hash : `#${hash}`;
-  const hashIndex = baseHref.indexOf("#");
-  return hashIndex >= 0 ? `${baseHref.slice(0, hashIndex)}${normalized}` : `${baseHref}${normalized}`;
+  const hashIndex = safeBase.indexOf("#");
+  return hashIndex >= 0 ? `${safeBase.slice(0, hashIndex)}${normalized}` : `${safeBase}${normalized}`;
 }
 
 /**
@@ -107,15 +131,16 @@ export function resolvePublicDocumentHashTarget<T extends { readonly text: strin
 
 /** Client-hydrated `Open in App` link that preserves the current browser `#hash` fragment. */
 export function OpenInAppLink({ href, className }: { readonly href: string; readonly className: string }) {
-  const [resolvedHref, setResolvedHref] = useState(href);
+  const safeBaseHref = safeOpenInAppHref(href);
+  const [resolvedHref, setResolvedHref] = useState(safeBaseHref);
   useEffect(() => {
-    const sync = () => setResolvedHref(appendHashToHref(href, window.location.hash));
+    const sync = () => setResolvedHref(appendHashToHref(safeBaseHref, window.location.hash));
     sync();
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
-  }, [href]);
+  }, [safeBaseHref]);
   return (
-    <a href={resolvedHref} className={className}>
+    <a href={safeOpenInAppHref(resolvedHref)} className={className}>
       Open in App
     </a>
   );
