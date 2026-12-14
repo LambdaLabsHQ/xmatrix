@@ -630,24 +630,14 @@ function Surface() {
   // 0ms Enter expand (Item 1 & Item 5): immediately expand the card on Frame 0 and let the
   // pre-warmed real App run its own deterministic `beginConversation` + `sendNewConversationMessage`.
   // When the side panel is already open, send straight to the side panel and hide the minimal 1-line bar.
-  const sendInitial = async ({ body: question, invocationSelections: picked, launch }: ComposerSendSnapshot) => {
+  const sendInitial = async ({ body: question, launch }: ComposerSendSnapshot) => {
     if (!context?.passage || sending.current) return;
     sending.current = true;
     setProblem(null);
     const measuredBoxHeight = frame.current?.querySelector<HTMLElement>(".app-composer-box")?.getBoundingClientRect().height;
     setMorphStartHeight(measuredBoxHeight && measuredBoxHeight > 30 ? Math.round(measuredBoxHeight) : 52);
 
-    let body: string;
-    let invocationSelections: ComposerSendSnapshot["invocationSelections"];
-    try {
-      const built = await askMessage(context.passage, question, picked, effectiveSpace?.id ?? null);
-      body = built.body;
-      invocationSelections = built.invocationSelections;
-    } catch (error) {
-      sending.current = false;
-      setProblem(error instanceof Error ? error.message : String(error));
-      return;
-    }
+    const { body } = askMessage(context.passage, question);
 
     const makeId = (prefix: string) => (
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -667,7 +657,6 @@ function Surface() {
       sending.current = false;
       void ask("askSend", {
         body,
-        ...(invocationSelections ? { invocationSelections } : {}),
         ...(launch === false ? { launch: false } : {}),
         ...(targetThread ? {
           channelId: targetThread.channelId,
@@ -703,7 +692,6 @@ function Surface() {
       sending.current = false;
       void ask("askSend", {
         body,
-        ...(invocationSelections ? { invocationSelections } : {}),
         ...(launch === false ? { launch: false } : {}),
         channelId: joined.channelId,
         spaceId: joined.spaceId,
@@ -739,7 +727,6 @@ function Surface() {
       },
       body,
       ...(launch === false ? { launch: false } : {}),
-      ...(invocationSelections ? { invocationSelections } : {}),
       metadata: pageMeta,
       ...(appMentions.length > 0 ? { appMentions } : {}),
       title,
@@ -765,7 +752,6 @@ function Surface() {
       href: context.passage.href,
       label: context.passage.label,
       ...(launch === false ? { launch: false } : {}),
-      invocationSelections,
     });
     setWarmApp(true);
     setExpandingFromAsk(true);

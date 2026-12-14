@@ -10,9 +10,7 @@ import {
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
 import {
-  isAgentBinding,
   updateComposerInvocationDraft,
-  type ComposerInvocationBinding,
   type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
@@ -1588,28 +1586,18 @@ export function planReferenceBindingRewrites(
   const matchedRefs: ReferenceBindingRewrite[] = [];
   let cursor = 0;
   let canonical = "";
-  const shiftedAgentBindings: ComposerInvocationBinding[] = [];
 
   for (const binding of aligned.bindings) {
     if (binding.start < cursor || markdown.slice(binding.start, binding.end) !== binding.text) continue;
     canonical += markdown.slice(cursor, binding.start);
     cursor = binding.end;
-    if (isAgentBinding(binding)) {
-      shiftedAgentBindings.push({
-        ...structuredClone(binding),
-        start: canonical.length,
-        end: canonical.length + binding.text.length,
-      });
-      canonical += binding.text;
-    } else {
-      matchedRefs.push({
-        start: binding.start,
-        end: binding.end,
-        text: binding.text,
-        reference: binding.reference,
-      });
-      canonical += binding.reference;
-    }
+    matchedRefs.push({
+      start: binding.start,
+      end: binding.end,
+      text: binding.text,
+      reference: binding.reference,
+    });
+    canonical += binding.reference;
   }
   canonical += markdown.slice(cursor);
 
@@ -1619,9 +1607,7 @@ export function planReferenceBindingRewrites(
   return {
     rewritesDescending: [...matchedRefs].sort((a, b) => b.start - a.start),
     canonicalMarkdown: canonical,
-    nextDraft: shiftedAgentBindings.length > 0
-      ? { body: canonical, bindings: shiftedAgentBindings }
-      : undefined,
+    nextDraft: undefined,
   };
 }
 

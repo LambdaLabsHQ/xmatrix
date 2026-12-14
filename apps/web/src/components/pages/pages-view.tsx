@@ -4,7 +4,7 @@ import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
   resolveChannelSectionAddress, sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES,
-  type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel,
+  type ChannelSnapshot, type FaceOf, type LiveChannel,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
@@ -237,7 +237,6 @@ function PagesView({
     spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string; restricted: boolean;
     anchor?: PageLinkAnchor; firstMessage?: string; quote?: DiscussionQuote; open?: boolean; coWrite?: boolean;
     autoName?: boolean;
-    firstSelections?: AgentInvocationSelection[];
     planned?: (conversationId: string) => void;
     sent?: (messageId: string | null) => void;
     existing?: ChannelSnapshot;
@@ -1087,7 +1086,7 @@ function PagesView({
     harness: string,
     blockId: string | null,
     summon?: PageSummon,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => Promise<void>) | null>(null);
   const callInstanceRef = useRef<((instance: PageInstance, blockId: string | null, summon: PageSummon) => Promise<void>) | null>(null);
   const { summons, add: addSummon, update: updateSummon } = usePageSummons(spaceId);
@@ -1240,7 +1239,7 @@ function PagesView({
   const startDiscussion = (
     blockId: string,
     anchor?: Parameters<NonNullable<PageSectionActions["discuss"]>>[1],
-    said?: { body: string; selections: AgentInvocationSelection[]; existing?: ChannelSnapshot },
+    said?: { body: string; existing?: ChannelSnapshot },
   ) => {
     if (!page) return;
     const title = blocks.find((b) => b.id === blockId)?.title;
@@ -1253,12 +1252,12 @@ function PagesView({
         source: "manual", createdAt: now, lastSeenAt: now, anchor: anchor ?? null }]);
     };
     const quote = anchor ? discussionQuote(anchor.quote, { label: place, href: blockLink(blockId) }, true) : undefined;
-    const first = said && (quote ? quotedMessage(quote, said) : said);
+    const first = said && (quote ? quotedMessage(quote, { body: said.body, selections: [] }) : said);
     void onDiscuss({
       spaceId, pageId: page.pageId, blockId,
       name: !anchor ? place : first?.body !== undefined ? automaticConversationName(first.body) : discussionTitle(anchor.quote),
       restricted, planned, ...(anchor ? { anchor } : {}),
-      ...(first ? { firstMessage: first.body, open: false, ...(first.selections.length ? { firstSelections: first.selections } : {}) } : quote ? { quote } : {}),
+      ...(first ? { firstMessage: first.body, open: false } : quote ? { quote } : {}),
       ...(said?.existing ? { existing: said.existing } : {}),
     })
       .then(() => links.refetch(), (cause: Error) => setNotice(cause.message))
@@ -1492,7 +1491,7 @@ function PagesView({
     harness: string,
     blockId: string | null,
     summon?: PageSummon,
-    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+    options?: { mentionText?: string },
   ) => {
     if (!page || startingWriter.current) {
       if (summon) updateSummon(summon.id, { failure: "Another Agent was still being called. Mention it again." });
@@ -1509,13 +1508,9 @@ function PagesView({
       const mentionToken = options?.mentionText?.trim() || `@${harness}`;
       const firstMessage = summon ? `${mentionToken} ${pageReferenceToken(writing, blockId)}`
         : `@${harness} You're co-writing ${where} with me live. The page sends you what changed as I write, and you answer there, in the page; nothing to do here until it does.`;
-      const firstSelections = summon && options?.selection
-        ? [{ ...options.selection, start: 0, end: mentionToken.length, text: mentionToken }]
-        : undefined;
       const conversationId = await onDiscuss({
         spaceId, pageId: writing, blockId: blockId ?? "", restricted,
         name: `Co-writing ${section ? `${page.title} › ${section}` : page.title}`, firstMessage, open: false, coWrite: true,
-        ...(firstSelections ? { firstSelections } : {}),
         ...(summon ? {
           planned: (id: string) => updateSummon(summon.id, { conversationId: id }),
           sent: (messageId: string | null) => updateSummon(summon.id, messageId ? { messageId } : { failure: "The call was not sent. Its conversation can send it again." }),

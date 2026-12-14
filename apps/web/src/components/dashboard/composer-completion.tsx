@@ -24,8 +24,8 @@ import {
 import {
   WEB_PROXY_ROUTES,
   faceInitials,
+  formatAutoLaunchMention,
   pageBlocks,
-  type AgentInvocationSelection,
   type AppConnectorCompletionResponse,
   type LiveChannel,
   type SerializedSpace,
@@ -130,7 +130,8 @@ export type ComposerContextFields = {
   /** Authoritative landed body for live-block editors: summons already landed here never passively reopen Condition continuation. */
   landedDraft?: string;
   onDraftChange: (value: string, cursor?: number) => void;
-  onInvocationSelect?: (value: string, selection: AgentInvocationSelection, label?: string) => void;
+  /** Fires when a Page editor picks an Agent summon from the `@` menu so it can open a co-writing call. */
+  onSummonSelect?: (value: string, summon: { start: number; text: string; harness: string }) => void;
   /** Keeps a picked channel or page shown by name; without it the draft holds the id token itself. */
   onReferenceSelect?: (value: string, binding: ComposerReferenceBinding) => void;
   channel: LiveChannel | null;
@@ -292,7 +293,7 @@ export function useComposerCompletion({
   draft,
   landedDraft,
   onDraftChange,
-  onInvocationSelect,
+  onSummonSelect,
   onReferenceSelect,
   channel,
   space,
@@ -453,12 +454,12 @@ export function useComposerCompletion({
   const registrationMentionCompletion = useMemo(() => {
     // No `@` under the caret means no completion at all: an inactive "target"
     // result must not become a list of every harness.
-    if (!onInvocationSelect || referenceCompletion.stage !== "target" || !referenceCompletion.active ||
+    if (referenceCompletion.stage !== "target" || !referenceCompletion.active ||
         !registrationCatalog.data?.capabilities?.length) return referenceCompletion;
     return { ...referenceCompletion, candidates: registrationMentionCandidates(
       referenceCompletion.candidates, registrationCatalog.data.capabilities,
       referenceCompletion.active?.query ?? "") };
-  }, [referenceCompletion, onInvocationSelect, registrationCatalog.data]);
+  }, [referenceCompletion, registrationCatalog.data]);
   // Derive suggestions from the summon adjacent to the caret, never the first one.
   // A fresh `@` (`typingSummon`) always starts a new summon rather than continuing an earlier one.
   const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
@@ -494,7 +495,7 @@ export function useComposerCompletion({
     const choices = [...(fieldCompletion ? launchFieldCandidates : filterLaunchCandidates)((bodySummon ? allChoices.filter(item =>
       item.id !== "launch:auto" || typingSummon) : summonStartCandidates(allChoices)).filter(item =>
       bodySummon || !item.launchTags?.harness ||
-      !registrationMentionCompletion.candidates.some(candidate => candidate.invocationTarget &&
+      !registrationMentionCompletion.candidates.some(candidate => candidate.summonHarness &&
         (candidate.mention || candidate.name).toLowerCase() === item.launchTags!.harness)), query),
     // A fresh `@` may open with a condition: `@Lap` offers `@machine:Laptop`.
     ...(!bodySummon && typingSummon ? summonConditionCandidates(allChoices, query) : [])];
@@ -795,16 +796,25 @@ export function useComposerCompletion({
     if (candidate.unavailable) return;
     if (candidate.launchTags && activeMention) {
       const next = completeLaunchFragment(draft, activeMention, candidate.launchTags);
-      pickedLaunch(next.value, next.cursor, () => onDraftChange(next.value));
+      if (candidate.summonHarness && onSummonSelect) {
+        const text = formatAutoLaunchMention(candidate.launchTags, true);
+        const found = next.value.indexOf(text, activeMention.start);
+        pickedLaunch(next.value, next.cursor, () => onSummonSelect(next.value, {
+          start: found >= 0 ? found : activeMention.start,
+          text,
+          harness: candidate.summonHarness!,
+        }));
+      } else {
+        pickedLaunch(next.value, next.cursor, () => onDraftChange(next.value));
+      }
       return;
     }
     const next = completeMention(draft, cursor, candidate);
     setDismissedCompletion(null);
-    if (candidate.invocationTarget && activeMention && onInvocationSelect) {
+    if (candidate.summonHarness && activeMention && onSummonSelect) {
       const text = `@${candidate.mention || candidate.name}`;
       const start = next.mentionStart ?? activeMention.start;
-      onInvocationSelect(next.value, { start, end: start + text.length,
-        text, target: candidate.invocationTarget }, candidate.name);
+      onSummonSelect(next.value, { start, text, harness: candidate.summonHarness });
     } else onDraftChange(next.value);
     setCursor(next.cursor);
     focusAndSelect(next.value, next.cursor);
@@ -1223,12 +1233,12 @@ export function useComposerCompletion({
                     const isSummonableAgent =
                       candidate.kind === "agent" &&
                       !candidate.action &&
-                      (candidate.completionSuffix === ":" || Boolean(candidate.invocationTarget || candidate.launchTags));
+                      (candidate.completionSuffix === ":" || Boolean(candidate.summonHarness || candidate.launchTags));
                     const detail = candidate.description ||
                       (candidate.mention && candidate.mention !== candidate.name ? `@${candidate.mention}` : "");
                     // Only a harness nobody has described, shown to someone who may describe it.
-                    const profileHarness = onEditHarnessProfile && candidate.invocationTarget?.kind === "capability" &&
-                      candidate.profileInvite ? candidate.invocationTarget.harness : null;
+                    const profileHarness = onEditHarnessProfile && candidate.summonHarness && !candidate.launchTags &&
+                      candidate.profileInvite ? candidate.summonHarness : null;
                     // A condition naming a harness wears that harness's face.
                     const launchHarness = candidate.launchField === "harness" ? candidate.launchTags?.harness : undefined;
                     const interruptsBusyInstance =

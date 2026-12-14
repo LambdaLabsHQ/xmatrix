@@ -711,14 +711,13 @@ test("OS window blur keeps inline editor open for voice dictation while in-page 
   }
 });
 
-test("planReferenceBindingRewrites produces descending in-doc rewrites and shifts surviving @agent selections", () => {
+test("planReferenceBindingRewrites produces descending in-doc rewrites and clears consumed reference bindings", () => {
   const { planReferenceBindingRewrites } = require("./live-block-editor-helpers.ts");
-  const { selectComposerInvocation, selectComposerReference } = require("./composer-invocation-bindings.ts");
+  const { selectComposerReference } = require("./composer-invocation-bindings.ts");
 
   const body = "注意。#xmatrix 频道输入丢失排查 和 [[实时文档哲学]] 请 @claude 一起看";
   const chanToken = "#xmatrix 频道输入丢失排查";
   const pageToken = "[[实时文档哲学]]";
-  const agentToken = "@claude";
   let draft = selectComposerReference(undefined, body, {
     start: body.indexOf(chanToken),
     end: body.indexOf(chanToken) + chanToken.length,
@@ -731,12 +730,6 @@ test("planReferenceBindingRewrites produces descending in-doc rewrites and shift
     text: pageToken,
     reference: "page:b9323189-d819-444b-ba62-626d01a1a74d",
   });
-  draft = selectComposerInvocation(draft, body, {
-    start: body.indexOf(agentToken),
-    end: body.indexOf(agentToken) + agentToken.length,
-    text: agentToken,
-    target: { kind: "registration", registrationId: "reg-claude", harness: "claude", machineId: "m-1" },
-  });
 
   const planned = planReferenceBindingRewrites(body, draft);
   assert.equal(planned.rewritesDescending.length, 2);
@@ -745,9 +738,7 @@ test("planReferenceBindingRewrites produces descending in-doc rewrites and shift
     planned.canonicalMarkdown,
     "注意。channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 和 page:b9323189-d819-444b-ba62-626d01a1a74d 请 @claude 一起看",
   );
-  assert.equal(planned.nextDraft?.bindings.length, 1);
-  const shifted = planned.nextDraft.bindings[0];
-  assert.equal(planned.canonicalMarkdown.slice(shifted.start, shifted.end), "@claude");
+  assert.equal(planned.nextDraft, undefined);
 });
 
 test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bound-block edits", () => {
