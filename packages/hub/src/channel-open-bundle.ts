@@ -1,7 +1,12 @@
 import { PostgresPageRepository, type PostgresMessagePlacement } from "@xmatrix/db";
 import {
+  hasOperationalAgentInvocation,
+  MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageBlocks,
+  parseAgentStopInvocation,
+  parseAutoLaunchMentions,
+  type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
   type ChannelMessage,
   type ChannelOpenBundle,
@@ -42,6 +47,8 @@ export interface ChannelOpenParallelReads {
   readonly memoryCursorTrail: Promise<readonly PageCursorTrailEntry[] | undefined>;
   readonly linkedPages: Promise<readonly PageLink[] | undefined>;
   readonly outline?: Promise<{ entries: unknown[] } | undefined>;
+  readonly requestPageDoc: (pageId: string) => Promise<PageDocument | null>;
+  readonly requestPageRevision: (pageId: string, revision: number) => Promise<PageDocument | null>;
 }
 
 function createPageRepository(env: Env): PostgresPageRepository {
@@ -71,6 +78,30 @@ export function startChannelOpenParallelReads(
   const principal = { kind: "user" as const, id: actorUserId };
   const route = postgresCachedMessageRoute(env, channelId, `channel-open-route:${crypto.randomUUID()}`)
     .catch(() => null);
+  let cachedPageRepo: PostgresPageRepository | null = null;
+  const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
+  const inFlightPages = new Map<string, Promise<PageDocument | null>>();
+  const requestPage = (pageId: string, revision?: number): Promise<PageDocument | null> => {
+    const key = revision === undefined ? pageId : `${pageId}:${revision}`;
+    let existing = inFlightPages.get(key);
+    if (!existing) {
+      existing = route.then((resolved) => {
+        if (!resolved) return null;
+        return pageRepo().read({
+          requestId: crypto.randomUUID(),
+          spaceId: resolved.placement.spaceId,
+          pageId,
+          principal,
+          ...(revision !== undefined ? { revision } : {}),
+        }).then((res) => res.page).catch(() => null);
+      });
+      inFlightPages.set(key, existing);
+    }
+    return existing;
+  };
+  const requestPageDoc = (pageId: string): Promise<PageDocument | null> => requestPage(pageId);
+  const requestPageRevision = (pageId: string, revision: number): Promise<PageDocument | null> =>
+    requestPage(pageId, revision);
   if (regionOnly) {
     return {
       route,
@@ -80,6 +111,8 @@ export function startChannelOpenParallelReads(
       connectorActionRequests: Promise.resolve(undefined),
       memoryCursorTrail: Promise.resolve(undefined),
       linkedPages: Promise.resolve(undefined),
+      requestPageDoc,
+      requestPageRevision,
     };
   }
   const evaluationTraces = postgresListChannelEvaluationTraces(env, { channelId, principal })
@@ -116,7 +149,7 @@ export function startChannelOpenParallelReads(
   });
   const memoryCursorTrail = route.then(async (resolved) => {
     if (!resolved) return undefined;
-    return createPageRepository(env)
+    const entries = await pageRepo()
       .conversationCursorTrail({
         requestId: crypto.randomUUID(),
         conversationId: channelId,
@@ -125,10 +158,27 @@ export function startChannelOpenParallelReads(
       })
       .then((res) => res.entries)
       .catch(() => undefined);
+    // Pipeline: immediately pre-fetch full documents and auto-diff baselines for
+    // active Memory cursor trail blocks in parallel with history instead of
+    // waiting for Wave 2/3 barriers.
+    if (entries) {
+      const started = new Set<string>();
+      for (const entry of entries) {
+        if (!entry.blockId.trim() || started.has(entry.pageId)) continue;
+        if (started.size >= MAX_BUNDLE_PAGE_DOCUMENTS) break;
+        started.add(entry.pageId);
+        void requestPageDoc(entry.pageId).then((doc) => {
+          if (doc && doc.headRevision > 1 && (entry.verb === "editing" || doc.revisionInfo?.conversationIds?.includes(channelId))) {
+            void requestPageRevision(entry.pageId, doc.headRevision - 1);
+          }
+        });
+      }
+    }
+    return entries;
   });
   const linkedPages = route.then(async (resolved) => {
     if (!resolved) return undefined;
-    return createPageRepository(env)
+    const links = await pageRepo()
       .links({
         requestId: crypto.randomUUID(),
         spaceId: resolved.placement.spaceId,
@@ -137,6 +187,26 @@ export function startChannelOpenParallelReads(
       })
       .then((res) => res.links)
       .catch(() => undefined);
+    // Pipeline: start reading linked PageDocuments and their auto-diff baselines
+    // as soon as Wave 1 links resolve, overlapping with history and Wave 2.
+    if (links) {
+      let linkedCount = 0;
+      const started = new Set<string>();
+      for (const link of links) {
+        if (linkedCount >= MAX_BUNDLE_LINKED_PAGES) break;
+        if (link.source !== "read" || link.anchor?.quote) {
+          linkedCount += 1;
+          if (started.has(link.pageId)) continue;
+          started.add(link.pageId);
+          void requestPageDoc(link.pageId).then((doc) => {
+            if (doc && doc.headRevision > 1 && doc.revisionInfo?.conversationIds?.includes(channelId)) {
+              void requestPageRevision(link.pageId, doc.headRevision - 1);
+            }
+          });
+        }
+      }
+    }
+    return links;
   });
   const outline = input.includeOutline
     ? channelMessageOutline(env, { channelId, principal })
@@ -152,6 +222,8 @@ export function startChannelOpenParallelReads(
     memoryCursorTrail,
     linkedPages,
     ...(outline ? { outline } : {}),
+    requestPageDoc,
+    requestPageRevision,
   };
 }
 
@@ -165,12 +237,14 @@ function extractBundleWindowTargets(
   actorUserId: string,
 ): {
   readonly launchSourceMessageIds: string[];
+  readonly launchQueryMessageIds: string[];
   readonly agentMessageIds: string[];
   readonly ownedPrivateResultMessageIds: string[];
   readonly inlineEmbedPageIds: string[];
   readonly inlineChipOnlyPageIds: string[];
 } {
   const launchIds: string[] = [];
+  const launchQueryIds: string[] = [];
   const agentIds: string[] = [];
   const privateIds: string[] = [];
   const inlineEmbedIds: string[] = [];
@@ -183,10 +257,22 @@ function extractBundleWindowTargets(
 
   for (const message of messages) {
     const id = typeof message.messageId === "string" ? message.messageId.trim() : "";
+    const body = typeof message.body === "string" ? message.body : "";
     if (id) {
       if (launchIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenLaunch.has(id)) {
         seenLaunch.add(id);
         launchIds.push(id);
+        // Mirror client `isInvocationSource`: only human messages or messages carrying
+        // an operational Agent mention / `@auto` / stop command can have launch records.
+        // All window IDs stay in `launchSourceMessageIds` so client cache coverage hits 100%.
+        const isInvocationCandidate =
+          message.from?.kind === "user"
+          || hasOperationalAgentInvocation(body)
+          || parseAutoLaunchMentions(body).length > 0
+          || parseAgentStopInvocation(body) !== undefined;
+        if (isInvocationCandidate) {
+          launchQueryIds.push(id);
+        }
       }
       if (message.from?.kind === "agent" && agentIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenAgent.has(id)) {
         seenAgent.add(id);
@@ -203,8 +289,8 @@ function extractBundleWindowTargets(
         privateIds.push(id);
       }
     }
-    if (!message.recalledAt && typeof message.body === "string" && message.body.includes("page:")) {
-      for (const span of messageReferenceSpans(message.body)) {
+    if (!message.recalledAt && body.includes("page:")) {
+      for (const span of messageReferenceSpans(body)) {
         if (span.kind !== "page") continue;
         if (span.blockId?.trim()) {
           if (!seenEmbed.has(span.pageId)) {
@@ -220,6 +306,7 @@ function extractBundleWindowTargets(
   }
   return {
     launchSourceMessageIds: launchIds,
+    launchQueryMessageIds: launchQueryIds,
     agentMessageIds: agentIds,
     ownedPrivateResultMessageIds: privateIds,
     inlineEmbedPageIds: inlineEmbedIds,
@@ -282,21 +369,27 @@ export async function finishChannelOpenBundle(
   const pageRepo = createPageRepository(env);
   const {
     launchSourceMessageIds,
+    launchQueryMessageIds,
     agentMessageIds,
     ownedPrivateResultMessageIds,
     inlineEmbedPageIds,
     inlineChipOnlyPageIds,
   } = extractBundleWindowTargets(input.historyMessages, input.actorUserId);
 
-  const launchesPromise = launchSourceMessageIds.length > 0
+  const emptyLaunchesPage: AgentInvocationQueryPage = { launches: [], nextCursor: null };
+  const launchesPromise: Promise<AgentInvocationQueryPage | undefined> = launchQueryMessageIds.length > 0
     ? runtimeRepository(env).queryAgentLaunches({
       requestId: crypto.randomUUID(),
       channelId: input.channelId,
-      sourceMessageIds: launchSourceMessageIds,
+      sourceMessageIds: launchQueryMessageIds,
       actorUserId: input.actorUserId,
       resolvedPlacement: placement,
     }).catch(() => undefined)
-    : Promise.resolve(undefined);
+    : launchSourceMessageIds.length > 0
+      ? Promise.resolve(emptyLaunchesPage)
+      : Promise.resolve(undefined);
+
+  const { requestPageDoc, requestPageRevision } = input.parallelReads;
 
   const pageEditsPromise = agentMessageIds.length > 0
     ? pageRepo.conversationPageEdits({
@@ -305,6 +398,27 @@ export async function finishChannelOpenBundle(
       spaceId: placement.spaceId,
       messageIds: agentMessageIds,
       principal,
+    }).then((result) => {
+      // Pipeline: kick off edited page docs and exact diff revisions the instant
+      // pageEdits resolves instead of waiting for unrelated Wave 1/2 reads.
+      let startedRevs = 0;
+      const startedDocs = new Set<string>();
+      for (const edit of result.edits ?? []) {
+        if (!startedDocs.has(edit.pageId) && startedDocs.size < MAX_BUNDLE_PAGE_DOCUMENTS) {
+          startedDocs.add(edit.pageId);
+          void requestPageDoc(edit.pageId).then((doc) => {
+            if (doc && doc.headRevision > 1) {
+              void requestPageRevision(edit.pageId, doc.headRevision - 1);
+            }
+          });
+        }
+        for (const rev of collectEditRunRevisions(edit)) {
+          if (rev <= 0 || startedRevs >= MAX_BUNDLE_PAGE_REVISIONS) break;
+          startedRevs += 1;
+          void requestPageRevision(edit.pageId, rev);
+        }
+      }
+      return result;
     }).catch(() => undefined)
     : Promise.resolve(undefined);
 
@@ -326,27 +440,14 @@ export async function finishChannelOpenBundle(
       }).catch(() => undefined)
       : Promise.resolve(undefined);
 
-  // Start reading inline `page:<id>#<block>` documents immediately in parallel with Wave 2.
-  const readPageSafe = (pageId: string, revision?: number): Promise<PageDocument | null> =>
-    pageRepo.read({
-      requestId: crypto.randomUUID(),
-      spaceId: placement.spaceId,
-      pageId,
-      principal,
-      ...(revision !== undefined ? { revision } : {}),
-    }).then((res) => res.page).catch(() => null);
-
-  const inFlightPageReads = new Map<string, Promise<PageDocument | null>>();
-  const requestPageDoc = (pageId: string): Promise<PageDocument | null> => {
-    let existing = inFlightPageReads.get(pageId);
-    if (!existing) {
-      existing = readPageSafe(pageId);
-      inFlightPageReads.set(pageId, existing);
-    }
-    return existing;
-  };
+  // Start reading inline `page:<id>#<block>` documents (and their auto-diff baselines)
+  // immediately in parallel with Wave 2.
   for (const pageId of inlineEmbedPageIds.slice(0, MAX_BUNDLE_PAGE_DOCUMENTS)) {
-    void requestPageDoc(pageId);
+    void requestPageDoc(pageId).then((doc) => {
+      if (doc && doc.headRevision > 1 && doc.revisionInfo?.conversationIds?.includes(input.channelId)) {
+        void requestPageRevision(pageId, doc.headRevision - 1);
+      }
+    });
   }
   for (const pageId of inlineChipOnlyPageIds.slice(0, MAX_BUNDLE_PAGE_SUMMARIES)) {
     void requestPageDoc(pageId);
@@ -449,7 +550,7 @@ export async function finishChannelOpenBundle(
   const pageRevisions: Record<string, PageDocument> = {};
   if (revisionTargets.size > 0) {
     const revEntries = await Promise.all(
-      [...revisionTargets.entries()].map(async ([key, target]) => [key, await readPageSafe(target.pageId, target.revision)] as const),
+      [...revisionTargets.entries()].map(async ([key, target]) => [key, await requestPageRevision(target.pageId, target.revision)] as const),
     );
     for (const [key, revDoc] of revEntries) {
       if (revDoc) pageRevisions[key] = revDoc;
@@ -533,15 +634,19 @@ export async function openChannelBootstrap(
         principal,
         ...(input.historyLimit !== undefined ? { limit: input.historyLimit } : {}),
         order: "position",
+        expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
       });
       unchanged = false;
     }
   } else {
+    const effectiveOrder = input.order ?? (input.beforePosition !== undefined ? "position" : undefined);
+    const shouldExpandFolded = effectiveOrder === "position" && input.afterSequence === undefined;
     history = await channelMessageHistory(env, {
       channelId: input.channelId,
       principal,
       ...(input.historyLimit !== undefined ? { limit: input.historyLimit } : {}),
       ...(input.order !== undefined ? { order: input.order } : {}),
+      ...(shouldExpandFolded ? { expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT } : {}),
       ...(input.afterSequence !== undefined ? { afterSequence: input.afterSequence } : {}),
       ...(input.beforePosition !== undefined ? { beforePosition: input.beforePosition } : {}),
       ...(input.beforeMessageId !== undefined ? { beforeMessageId: input.beforeMessageId } : {}),

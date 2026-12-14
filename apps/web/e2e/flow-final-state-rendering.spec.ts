@@ -66,6 +66,103 @@ const messages = [
   message("person", 3, "Old human text."),
 ];
 
+const FOLD_AGENT_FROM = {
+  kind: "agent" as const,
+  identityId: "agent:antigravity",
+  label: "antigravity",
+  instanceId: "ins-8",
+  channelInstanceId: "8",
+  instanceLabel: "antigravity:8",
+  userId: "e2e-user",
+  email: "",
+};
+
+const foldHistoryMessage = (id: string, n: number, body: string) => ({
+  ...message(id, n, body),
+  from: FOLD_AGENT_FROM,
+  position: String(n).padStart(6, "0"),
+});
+
+type FoldToggleSample = {
+  missing?: boolean;
+  top: number;
+  proseTop: number | null;
+  text: string;
+  hasProse: boolean;
+  spacer: number;
+  scrollTop: number;
+};
+
+async function observeFoldToggle(page: Page, proseId: string) {
+  await page.addInitScript((targetProseId: string) => {
+    const samples = ((window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples = []);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      const toggle = document.querySelector<HTMLElement>('[data-testid="connector-calls-fold-toggle"]');
+      const visible = Boolean(toggle && getComputedStyle(toggle).visibility !== "hidden" && toggle.getBoundingClientRect().height > 0);
+      if (!visible) {
+        if (samples.length > 0 && samples.length < 3000) {
+          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, scrollTop: 0 });
+        }
+        return;
+      }
+      const proseEl = document.getElementById(`message:${targetProseId}`);
+      const scroller = toggle!.closest<HTMLElement>(".app-message-timeline");
+      if (samples.length < 3000) {
+        samples.push({
+          top: toggle!.getBoundingClientRect().top,
+          proseTop: proseEl?.querySelector<HTMLElement>('[data-message-row-content="true"]')?.getBoundingClientRect().top ?? null,
+          text: toggle!.textContent ?? "",
+          hasProse: Boolean(proseEl),
+          spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
+          scrollTop: scroller?.scrollTop ?? 0,
+        });
+      }
+    };
+    const tick = () => {
+      channel.port2.postMessage(null);
+      if (samples.length < 3000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, proseId);
+}
+
+const foldHistoryPage = (messages: readonly Record<string, unknown>[], hasMore: boolean) => ({
+  json: { history: { messages, hasMore, contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
+});
+
+async function setupFoldOpenSequence(
+  page: Page,
+  id: string,
+  messageCount: number,
+  responses: ReadonlyArray<{ status?: number; json: unknown }>,
+  delayMs = 80,
+) {
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount, lastMessageSequence: messageCount, updatedAt: E2E_NOW }],
+  });
+  await fixtureRule(page, {
+    id,
+    method: "POST",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "sequence", delayMs, responses },
+  });
+}
+
+async function openFoldAndReadFrames(
+  page: Page,
+  opts: { visibleProseId: string; callsLabel: string },
+): Promise<FoldToggleSample[]> {
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await conversationOpened(page);
+  await expect(page.locator(`[id="message:${opts.visibleProseId}"]`)).toBeVisible();
+  await expect(page.getByText(opts.callsLabel)).toBeVisible();
+  await waitForStableFrames(page);
+  return page.evaluate(() => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples);
+}
+
 type Mark = { x: number; y: number };
 type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; loaded: boolean };
 type Recorder = Window & { flowSamples: (Sample | null)[] };
@@ -491,6 +588,157 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await timeline.evaluate((el) => { el.scrollTop = 0; });
       await waitForStableFrames(page);
       expect(await firstOffset()).toBeCloseTo(24, 0);
+    });
+
+    test("fold-only opening past >100 consecutive calls (single and multi-author) holds skeleton until prose arrives on Frame 0", async ({ page }) => {
+      const otherAgentFrom = { ...FOLD_AGENT_FROM, identityId: "agent:codex", label: "codex", instanceId: "ins-2", channelInstanceId: "2", instanceLabel: "codex:2" };
+      await observeFoldToggle(page, "prose-9");
+      const first100Calls = [
+        ...Array.from({ length: 99 }, (_, idx) =>
+          foldHistoryMessage(`call-${idx + 6}`, 15 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 6}`)),
+        { ...foldHistoryMessage("call-b-1", 114, "@sentry:list_issues:acme/service"), from: otherAgentFrom },
+      ];
+      const olderProseAnd5Calls = [
+        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(
+          `prose-${idx + 1}`, idx + 1,
+          `### Health Report #${idx + 1}\n\nVerified service health, error rates, and database latencies across regions.`,
+        )),
+        ...Array.from({ length: 5 }, (_, idx) =>
+          foldHistoryMessage(`call-${idx + 1}`, 10 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`)),
+      ];
+      await setupFoldOpenSequence(page, "over-cap-fold-open", 114, [
+        foldHistoryPage(first100Calls, true),
+        foldHistoryPage(olderProseAnd5Calls, false),
+      ], 120);
+
+      const samples = await openFoldAndReadFrames(page, { visibleProseId: "prose-9", callsLabel: "104 calls" });
+      const bodies = await fixtureRequestBodies(page, "over-cap-fold-open");
+      expect(bodies.length).toBeGreaterThanOrEqual(2);
+      expect((bodies[1] as { beforePosition?: string } | undefined)?.beforePosition).toBe("000015");
+      expect(samples.length).toBeGreaterThan(2);
+      // Frame 0 MUST already carry prose + full 104-call count together (never `99 calls` + standalone call B above a blank void).
+      expect(samples[0]?.hasProse).toBe(true);
+      expect(samples[0]?.text).toContain("104 calls");
+      expect(samples[0]?.spacer).toBe(0);
+      expect(samples.every((s) => !s.missing)).toBe(true);
+      expect(Math.max(...samples.map((s) => Math.abs(s.top - samples[0]!.top)))).toBeLessThanOrEqual(1);
+    });
+
+    test("fold-expanded initial open renders prose and trailing connector fold together on Frame 0 with zero top spacer", async ({ page }) => {
+      await observeFoldToggle(page, "prose-9");
+      const expandedMessages = [
+        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(
+          `prose-${idx + 1}`,
+          idx + 1,
+          [
+            `### Health Check #${idx + 1}`,
+            `Verified service latency, error budget, and database query plans across all regions with zero regressions.`,
+            `All automated smoke checks passed cleanly after the latest rollout.`,
+          ].join("\n\n"),
+        )),
+        ...Array.from({ length: 37 }, (_, idx) => foldHistoryMessage(
+          `call-${idx + 1}`, 10 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`,
+        )),
+      ];
+      await setupFoldOpenSequence(page, "connector-fold-expanded-open", 46, [
+        foldHistoryPage(expandedMessages, true),
+      ], 80);
+
+      const firstFrames = await openFoldAndReadFrames(page, { visibleProseId: "prose-9", callsLabel: "37 calls" });
+      expect(firstFrames.length).toBeGreaterThan(0);
+      expect(firstFrames[0]?.hasProse).toBe(true);
+      expect(firstFrames[0]?.text).toContain("37 calls");
+      expect(firstFrames[0]?.spacer).toBe(0);
+      expect(Math.max(...firstFrames.map((s) => Math.abs(s.top - firstFrames[0]!.top)))).toBeLessThanOrEqual(1);
+      const openBodies = await fixtureRequestBodies(page, "connector-fold-expanded-open");
+      expect(openBodies.filter((body) => !(body as { beforePosition?: string } | null)?.beforePosition).length).toBe(1);
+    });
+
+    test("under-filled short prose before trailing connector fold absorbs same-author continuation flip with <=1px per-frame drift", async ({ page }) => {
+      await observeFoldToggle(page, "prose-25");
+      const initialPage = [
+        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(`prose-${idx + 25}`, idx + 25, `Short prose ${idx + 25}.`)),
+        ...Array.from({ length: 37 }, (_, idx) => foldHistoryMessage(
+          `call-${idx + 1}`, 34 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`,
+        )),
+      ];
+      const olderPage1 = Array.from({ length: 4 }, (_, idx) => foldHistoryMessage(`prose-${idx + 21}`, idx + 21, `Short prose ${idx + 21}.`));
+      const olderPage2 = Array.from({ length: 20 }, (_, idx) => foldHistoryMessage(
+        `prose-${idx + 1}`, idx + 1, `### Earlier section ${idx + 1}\n\nAdditional context paragraph ${idx + 1} filling above the viewport.`,
+      ));
+      await setupFoldOpenSequence(page, "short-prose-open", 70, [
+        foldHistoryPage(initialPage, true),
+        foldHistoryPage(olderPage1, true),
+        foldHistoryPage(olderPage2, false),
+      ], 120);
+
+      const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-21", callsLabel: "37 calls" });
+      expect(frames.length).toBeGreaterThan(2);
+      const initialTop = frames[0]!.top;
+      const initialProseTop = frames[0]!.proseTop!;
+      expect(frames.every((f) => !f.missing)).toBe(true);
+      expect(Math.max(...frames.map((f) => Math.abs(f.top - initialTop)))).toBeLessThanOrEqual(1);
+      expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - initialProseTop)))).toBeLessThanOrEqual(1);
+    });
+
+    test("fold-only opening releases skeleton cleanly on fetch failure or cap exhaustion instead of hanging", async ({ page }) => {
+      const makeCallBatch = (start: number, count: number) => Array.from({ length: count }, (_, idx) =>
+        foldHistoryMessage(`call-${start + idx}`, start + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${start + idx}`));
+      // Case A: older fetch fails -> immediately reveals the 100 calls already loaded.
+      await setupFoldOpenSequence(page, "fold-only-fail-open", 150, [
+        foldHistoryPage(makeCallBatch(51, 100), true),
+        { status: 500, json: { error: "transient_error" } },
+      ], 40);
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      await expect(page.getByText("100 calls")).toBeVisible();
+
+      // Case B: past cap exhaustion (8 fold-only pages before prose + 5 merged calls),
+      // releasing at cap shows the fold row first (`proseBefore === 0`), and a gentle
+      // wheel nudge / tap to load the 13 long prose rows + 5 merged calls preserves
+      // <= 1px fold-toggle anchor drift and 0 disappearing frames across the merge.
+      const olderCapProse = Array.from({ length: 13 }, (_, idx) =>
+        foldHistoryMessage(
+          `cap-prose-${idx + 1}`,
+          idx + 1,
+          `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
+        ));
+      await observeFoldToggle(page, "cap-prose-13");
+      await setupFoldOpenSequence(page, "fold-only-cap-open", 360, [
+        foldHistoryPage(makeCallBatch(310, 50), true),
+        foldHistoryPage(makeCallBatch(270, 40), true),
+        foldHistoryPage(makeCallBatch(230, 40), true),
+        foldHistoryPage(makeCallBatch(190, 40), true),
+        foldHistoryPage(makeCallBatch(150, 40), true),
+        foldHistoryPage(makeCallBatch(110, 40), true),
+        foldHistoryPage(makeCallBatch(70, 40), true),
+        foldHistoryPage(makeCallBatch(30, 40), true),
+        foldHistoryPage([...olderCapProse, ...makeCallBatch(25, 5)], false),
+      ], 30);
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
+      await waitForStableFrames(page);
+      expect(await page.locator('[id="message:cap-prose-13"]').count()).toBe(0);
+      // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or mobile touch tap.
+      const scroller = page.locator(".app-message-timeline");
+      if (device === "desktop") {
+        await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
+      } else {
+        await scroller.dispatchEvent("touchstart", { bubbles: true });
+        await scroller.dispatchEvent("touchend", { bubbles: true });
+      }
+      await expect(page.locator('[id="message:cap-prose-13"]')).toBeAttached();
+      await expect(page.getByText("335 calls")).toBeVisible();
+      await waitForStableFrames(page);
+      const capFrames = await page.evaluate(
+        () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+      );
+      expect(capFrames.length).toBeGreaterThan(2);
+      expect(capFrames.every((f) => !f.missing)).toBe(true);
+      const capInitialTop = capFrames[0]!.top;
+      const capMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - capInitialTop)));
+      expect(capMaxDrift, `cap initial=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
     });
 
     if (device === "mobile") {
