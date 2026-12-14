@@ -90,6 +90,7 @@ type FoldToggleSample = {
   text: string;
   hasProse: boolean;
   spacer: number;
+  capSpacer: number;
   scrollTop: number;
 };
 
@@ -102,7 +103,7 @@ async function observeFoldToggle(page: Page, proseId: string) {
       const visible = Boolean(toggle && getComputedStyle(toggle).visibility !== "hidden" && toggle.getBoundingClientRect().height > 0);
       if (!visible) {
         if (samples.length > 0 && samples.length < 3000) {
-          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, scrollTop: 0 });
+          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, capSpacer: 0, scrollTop: 0 });
         }
         return;
       }
@@ -115,6 +116,7 @@ async function observeFoldToggle(page: Page, proseId: string) {
           text: toggle!.textContent ?? "",
           hasProse: Boolean(proseEl),
           spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
+          capSpacer: document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0,
           scrollTop: scroller?.scrollTop ?? 0,
         });
       }
@@ -816,6 +818,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(frames.length).toBeGreaterThan(2);
       expect(frames[0]!.hasProse, `${label} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
       expect(frames[0]!.spacer).toBe(0);
+      expect(frames[0]!.capSpacer).toBe(0);
       expect(frames.every((f) => !f.missing)).toBe(true);
       expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
       expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
@@ -970,57 +973,72 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await conversationOpened(page);
       await expect(page.getByText("100 calls")).toBeVisible();
 
-      // Case B: past cap exhaustion (8 fold-only pages before prose + 5 merged calls),
-      // releasing at cap shows the fold row first (`proseBefore === 0`), and a gentle
-      // wheel nudge / tap to load the 13 long prose rows + 5 merged calls preserves
-      // <= 1px fold-toggle anchor drift and 0 disappearing frames across the merge.
-      const olderCapProse = Array.from({ length: 13 }, (_, idx) =>
-        foldHistoryMessage(
-          `cap-prose-${idx + 1}`,
-          idx + 1,
-          `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
-        ));
-      await observeFoldToggle(page, "cap-prose-13");
-      await setupFoldOpenSequence(page, "fold-only-cap-open", 360, [
-        foldHistoryPage(makeCallBatch(310, 50), true),
-        foldHistoryPage(makeCallBatch(270, 40), true),
-        foldHistoryPage(makeCallBatch(230, 40), true),
-        foldHistoryPage(makeCallBatch(190, 40), true),
-        foldHistoryPage(makeCallBatch(150, 40), true),
-        foldHistoryPage(makeCallBatch(110, 40), true),
-        foldHistoryPage(makeCallBatch(70, 40), true),
-        foldHistoryPage(makeCallBatch(30, 40), true),
-        foldHistoryPage([...olderCapProse, ...makeCallBatch(25, 5)], false),
-      ], 30);
-      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-      await conversationOpened(page);
-      await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
-      await waitForStableFrames(page);
-      expect(await page.locator('[id="message:cap-prose-13"]').count()).toBe(0);
-      // Trigger manual older load at scrollTop === 0 via gentle desktop wheel or real mobile touchscreen tap
-      // on the blank top space (which fires touchstart + touchend + synthesized click).
-      const scroller = page.locator(".app-message-timeline");
-      if (device === "desktop") {
-        await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
-      } else {
-        const box = (await scroller.boundingBox())!;
-        await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
+      // Case B & C: past cap exhaustion (8 fold-only pages before prose + 5 merged calls),
+      // cover BOTH 13 long prose rows (overflowing viewport, capSpacer drops to 0) AND
+      // 13 single-line short prose rows (still under viewport, capSpacer shrinks accurately).
+      // Every frame from before the gesture through after prose lands must stay <= 1px drift.
+      for (const variant of [
+        {
+          id: "fold-only-cap-long",
+          targetId: "cap-prose-13",
+          prose: Array.from({ length: 13 }, (_, idx) =>
+            foldHistoryMessage(
+              `cap-prose-${idx + 1}`,
+              idx + 1,
+              `### Report ${idx + 1}\n\nParagraph A for report ${idx + 1} verifying overflow anchor conservation.\n\nParagraph B for report ${idx + 1} ensuring total prose exceeds viewport height.`,
+            )),
+        },
+        {
+          id: "fold-only-cap-short",
+          targetId: "cap-prose-13",
+          prose: Array.from({ length: 13 }, (_, idx) =>
+            foldHistoryMessage(`cap-prose-${idx + 1}`, idx + 1, `Short cap prose ${idx + 1}.`)),
+        },
+        {
+          id: "fold-only-cap-one",
+          targetId: "cap-prose-1",
+          prose: [foldHistoryMessage("cap-prose-1", 1, "Single short cap prose.")],
+        },
+      ]) {
+        await observeFoldToggle(page, variant.targetId);
+        await setupFoldOpenSequence(page, variant.id, 360, [
+          foldHistoryPage(makeCallBatch(310, 50), true),
+          foldHistoryPage(makeCallBatch(270, 40), true),
+          foldHistoryPage(makeCallBatch(230, 40), true),
+          foldHistoryPage(makeCallBatch(190, 40), true),
+          foldHistoryPage(makeCallBatch(150, 40), true),
+          foldHistoryPage(makeCallBatch(110, 40), true),
+          foldHistoryPage(makeCallBatch(70, 40), true),
+          foldHistoryPage(makeCallBatch(30, 40), true),
+          foldHistoryPage([...variant.prose, ...makeCallBatch(25, 5)], false),
+        ], 30);
+        await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+        await conversationOpened(page);
+        await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
+        await waitForStableFrames(page);
+        expect(await page.locator(`[id="message:${variant.targetId}"]`).count()).toBe(0);
+        const scroller = page.locator(".app-message-timeline");
+        if (device === "desktop") {
+          await scroller.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
+        } else {
+          const box = (await scroller.boundingBox())!;
+          await page.touchscreen.tap(box.x + box.width * 0.5, box.y + 120);
+        }
+        await expect(page.locator(`[id="message:${variant.targetId}"]`)).toBeAttached();
+        await expect(page.getByText("335 calls")).toBeVisible();
+        await waitForStableFrames(page);
+        const capFrames = await page.evaluate(
+          () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+        );
+        expect(capFrames.length).toBeGreaterThan(2);
+        expect(capFrames.every((f) => !f.missing)).toBe(true);
+        expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
+        expect(capFrames[0]!.capSpacer).toBeGreaterThan(0);
+        expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
+        const beforeGestureTop = capFrames[0]!.top;
+        const fullGestureMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - beforeGestureTop)));
+        expect(fullGestureMaxDrift, `${variant.id} first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
       }
-      await expect(page.locator('[id="message:cap-prose-13"]')).toBeAttached();
-      await expect(page.getByText("335 calls")).toBeVisible();
-      await waitForStableFrames(page);
-      const capFrames = await page.evaluate(
-        () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
-      );
-      expect(capFrames.length).toBeGreaterThan(2);
-      expect(capFrames.every((f) => !f.missing)).toBe(true);
-      expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
-      // Every frame from before the gesture through after the manual cross-page
-      // merge must keep the fold toggle in place (<= 1px drift, never pushed off-screen).
-      expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
-      const beforeGestureTop = capFrames[0]!.top;
-      const fullGestureMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - beforeGestureTop)));
-      expect(fullGestureMaxDrift, `cap first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
     });
 
     test("editing a middle call inside a folded stretch into prose splits into two distinct fold groups without dropping either side", async ({ page }) => {

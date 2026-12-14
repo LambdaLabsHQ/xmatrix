@@ -865,11 +865,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableFoldKeyRef = useRef<{ channelId?: string; byMemberId: Map<string, string> }>({ byMemberId: new Map() });
   const [openingMinRowCount, setOpeningMinRowCount] = useState<{ listKey: string; count: number }>({ listKey: "", count: 0 });
   const [openingFillHold, setOpeningFillHold] = useState<{ listKey: string; holding: boolean }>({ listKey: "", holding: false });
-  const [capTailSpacer, setCapTailSpacer] = useState<{ listKey: string; heightPx: number; ready: boolean }>({
+  const [capTailSpacer, setCapTailSpacer] = useState<{ listKey: string; heightPx: number; ready: boolean; active: boolean }>({
     listKey: "",
     heightPx: 0,
     ready: false,
+    active: false,
   });
+  const capTailSpacerRef = useRef<HTMLDivElement | null>(null);
   const openingFillRef = useRef<{
     listKey: string;
     rounds: number;
@@ -1430,18 +1432,43 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFillExhausted =
     openingFillRef.current.listKey === timelineListKey && openingFillRef.current.exhausted;
   const capTailSpacerReady = capTailSpacer.listKey === timelineListKey && capTailSpacer.ready;
+  const capTailSpacerActive = capTailSpacer.listKey === timelineListKey && capTailSpacer.active;
   const storedCapTailSpacerPx = capTailSpacer.listKey === timelineListKey ? capTailSpacer.heightPx : 0;
   const capExhaustedNeedsBottomAlign =
     openingFillExhausted && hasOlderMessages && !inPageMargin && openingViewportHeightPx > 0;
   const awaitingCapTailSpacer =
     opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady;
   const allRowsFoldOnly = rows.length > 0 && rows.every(isFoldOnlyTimelineRow);
-  const dropCapTailSpacerOnPrepend =
-    !opening
-    && storedCapTailSpacerPx > 0
-    && !allRowsFoldOnly
-    && rows.reduce((sum, row) => sum + estimateTimelineRowHeight(row), 0) + 120 >= (timelineScrollRoot?.clientHeight ?? 800);
-  const effectiveCapTailSpacerPx = dropCapTailSpacerOnPrepend ? 0 : storedCapTailSpacerPx;
+  const reconcileCapTailSpacer = useCallback(() => {
+    const root = timelineScrollRef.current;
+    const spacerEl = capTailSpacerRef.current;
+    if (!root || !spacerEl) return;
+    const currentSpacer = spacerEl.getBoundingClientRect().height;
+    const list = root.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
+    let contentWithoutSpacer: number;
+    if (
+      list
+      && Number.parseFloat(list.style.paddingTop || "0") < 1
+      && Number.parseFloat(list.style.paddingBottom || "0") < 1
+    ) {
+      const headerEl = list.previousElementSibling as HTMLElement | null;
+      const footerEl = list.nextElementSibling as HTMLElement | null;
+      const headerWithoutSpacer = Math.max(0, (headerEl?.getBoundingClientRect().height ?? 0) - currentSpacer);
+      const footerHeight = footerEl?.getBoundingClientRect().height ?? 0;
+      contentWithoutSpacer = headerWithoutSpacer + list.getBoundingClientRect().height + footerHeight;
+    } else {
+      contentWithoutSpacer = Math.max(0, root.scrollHeight - currentSpacer);
+    }
+    const nextSpacer = Math.max(0, Math.round(root.clientHeight - contentWithoutSpacer));
+    if (Math.abs(nextSpacer - currentSpacer) >= 0.5) {
+      spacerEl.style.height = `${nextSpacer}px`;
+      setCapTailSpacer((prev) => (
+        prev.listKey === timelineListKey && prev.heightPx === nextSpacer
+          ? prev
+          : { listKey: timelineListKey, heightPx: nextSpacer, ready: true, active: prev.active }
+      ));
+    }
+  }, [timelineListKey, timelineScrollRef]);
   const canFillOlderDuringOpening =
     opening
     && !inPageMargin
@@ -1612,7 +1639,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
     setOpeningMinRowCount({ listKey: timelineListKey, count: 0 });
     setOpeningFillHold({ listKey: timelineListKey, holding: false });
-    setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: false });
+    setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: false, active: false });
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
@@ -1693,35 +1720,34 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     if (opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady && openingMeasuredContentPx !== null) {
       const nextHeight = Math.max(0, Math.round(openingViewportHeightPx - openingMeasuredContentPx));
-      setCapTailSpacer({ listKey: timelineListKey, heightPx: nextHeight, ready: true });
+      setCapTailSpacer({ listKey: timelineListKey, heightPx: nextHeight, ready: true, active: nextHeight > 0 });
       return;
     }
-    if (!opening && storedCapTailSpacerPx > 0) {
-      if (dropCapTailSpacerOnPrepend) {
-        setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: true });
-        return;
-      }
-      if (!allRowsFoldOnly && timelineScrollRoot) {
-        const contentWithoutSpacer = Math.max(0, timelineScrollRoot.scrollHeight - storedCapTailSpacerPx);
-        const nextSpacer = Math.max(0, Math.round(timelineScrollRoot.clientHeight - contentWithoutSpacer));
-        if (Math.abs(nextSpacer - storedCapTailSpacerPx) >= 1) {
-          setCapTailSpacer({ listKey: timelineListKey, heightPx: nextSpacer, ready: true });
-        }
-      }
+    if (!opening && capTailSpacerActive) {
+      reconcileCapTailSpacer();
     }
   }, [
-    allRowsFoldOnly,
     capExhaustedNeedsBottomAlign,
+    capTailSpacerActive,
     capTailSpacerReady,
-    dropCapTailSpacerOnPrepend,
     opening,
     openingMeasuredContentPx,
     openingViewportHeightPx,
+    reconcileCapTailSpacer,
     rows.length,
-    storedCapTailSpacerPx,
     timelineListKey,
-    timelineScrollRoot,
   ]);
+
+  useEffect(() => {
+    if (opening || !capTailSpacerActive || !timelineScrollRoot) return;
+    const observer = new ResizeObserver(() => {
+      reconcileCapTailSpacer();
+    });
+    observer.observe(timelineScrollRoot);
+    const list = timelineScrollRoot.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
+    if (list) observer.observe(list);
+    return () => observer.disconnect();
+  }, [capTailSpacerActive, opening, reconcileCapTailSpacer, rows.length, timelineScrollRoot]);
 
   useEffect(() => {
     if (
@@ -2402,15 +2428,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         hostRef={olderSkeletonHostRef}
         onLayoutCommit={handleOlderSkeletonLayoutCommit}
       />
-      {effectiveCapTailSpacerPx > 0 && (
+      {capTailSpacerActive && (
         <div
+          ref={capTailSpacerRef}
           aria-hidden="true"
           data-testid="timeline-cap-tail-spacer"
-          style={{ height: `${effectiveCapTailSpacerPx}px` }}
+          style={{ height: `${storedCapTailSpacerPx}px` }}
         />
       )}
     </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, effectiveCapTailSpacerPx]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, capTailSpacerActive, storedCapTailSpacerPx]);
 
   const handleCursorFlagClick = useStableCallback(
     (
