@@ -1,4 +1,3 @@
 - When no Agent is present, the Web app can request a first reply after you pause for about 450 milliseconds. This removes an extra 1.5-second wait. The time it takes to see a reply still depends on the machine and model.
 - You can select a passage or paste a screenshot before typing. A discussion quote or image alone, a single-character draft, and an unfinished `@` mention won't automatically start an Agent.
 - In a long Channel, choosing a heading in the table of contents keeps that heading near the top of the screen as older messages load.
-- The Web app now uses `hub.xmatrix.page` for API requests and live connections so they can follow the regional route for your network.
