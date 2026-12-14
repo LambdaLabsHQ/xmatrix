@@ -1670,5 +1670,50 @@ integration("launch survives a hostname change with stale Workspace metadata and
       "multi-model preview without authoritative isDefault must not fabricate switched parameterModel",
     );
 
+    // 2026-12-10: When Norn retries a broken-off request (`norn:<ref>:1`) with unnamed `@auto`,
+    // `dispatchFromMessage` must mark the `(owner, machine, harness)` that already launched for
+    // `norn:<ref>:0` with `priorAttemptFailedAt` so `@auto` picks an untripped harness instead.
+    await sql(`UPDATE data.runs SET status='completed';
+      UPDATE data.registration_execution_allocations SET state='released',released_at=COALESCE(released_at,now()),release_reason=COALESCE(release_reason,'process_terminal') WHERE state<>'released'`);
+    const cursorKey = { ...key, harness: "cursor" };
+    await sql(`INSERT INTO data.agent_registrations VALUES ('owner','machine','cursor',1,now(),now());
+      INSERT INTO data.space_agent_registrations VALUES ('space','owner','machine','cursor','Cursor',
+        '{"workspaceReferences":[],"secretReferences":[],"routing":{"schemaVersion":1,"enabled":true,"models":[],"description":"cursor","maxConcurrent":4}}',1,now(),now())`);
+    await access.change({ key: cursorKey, actorUserId: "owner", commandId: "grant-cursor-norn", expectedRevision: 1,
+      state: "active", limits: { workspaces: [], models: [], secrets: [], capabilities: [], maxConcurrent: 4 } });
+    await new PostgresAgentEnvironmentRepository(database).change({
+      key: { ownerUserId: "owner", machineId: "machine", harness: "cursor" },
+      actorUserId: "owner", commandId: "env-cursor-norn", expectedVersion: 0, expectedMachineVersion: 1, machineMaxConcurrent: 4,
+      environment: { schemaVersion: 1, enabled: true, models: [], description: "", availability: "unattended",
+        capabilities: [], launch: { runtime: "cursor-agent", backend: "acp" } },
+    });
+    const nornEpoch0Body = "@auto\n\n**Request** `request:r7zrsj9qt7e`";
+    const nornEpoch0Hash = await digestCanonicalCloneCborV1(nornEpoch0Body);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','norn:r7zrsj9qt7e:0','user','caller',$1,1,1,54,$2,NULL,NULL,NULL)`,
+      [nornEpoch0Hash, { entityVersion: 1, bodyHash: nornEpoch0Hash, targets: [], launch: true }]);
+    await launches.dispatchFromMessage({
+      commandId: "registration-launch:norn:r7zrsj9qt7e:0", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "norn:r7zrsj9qt7e:0", body: nornEpoch0Body,
+    }, async ({ candidates }) => ({
+      key: candidates.find(c => c.key.harness === "cursor").key, model: "", useRuntimeDefaultModel: true,
+    }));
+    const nornEpoch1Body = "@auto\n\n**Request** `request:r7zrsj9qt7e`";
+    const nornEpoch1Hash = await digestCanonicalCloneCborV1(nornEpoch1Body);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','norn:r7zrsj9qt7e:1','user','caller',$1,1,1,55,$2,NULL,NULL,NULL)`,
+      [nornEpoch1Hash, { entityVersion: 1, bodyHash: nornEpoch1Hash, targets: [], launch: true }]);
+    let retryCandidates;
+    await launches.dispatchFromMessage({
+      commandId: "registration-launch:norn:r7zrsj9qt7e:1", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "norn:r7zrsj9qt7e:1", body: nornEpoch1Body,
+    }, async ({ candidates }) => {
+      retryCandidates = candidates;
+      const untripped = candidates.find(c => !c.priorAttemptFailedAt) ?? candidates[0];
+      return { key: untripped.key, model: "", useRuntimeDefaultModel: true };
+    });
+    assert.ok(retryCandidates.find(c => c.key.harness === "cursor")?.priorAttemptFailedAt,
+      "prior epoch registration must carry priorAttemptFailedAt on Norn @auto retry");
+    assert.equal(retryCandidates.find(c => c.key.harness === "codex")?.priorAttemptFailedAt, undefined,
+      "untried harness must remain untripped on Norn @auto retry");
+
   } finally { await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await setup.end(); }
 });

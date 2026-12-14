@@ -537,6 +537,27 @@ fn an_acp_turn_the_agent_ended_unfinished_is_a_failed_turn() {
             "{finished}"
         );
     }
+    assert!(
+        super::acp_turn_incomplete_detail(
+            "Cursor",
+            &serde_json::json!({ "stopReason": "resource_exhausted" })
+        )
+        .is_some_and(|detail| detail.contains("stopReason resource_exhausted"))
+    );
+    assert!(
+        super::acp_turn_incomplete_detail(
+            "Cursor",
+            &serde_json::json!({ "isError": true, "message": "[resource_exhausted] Error" })
+        )
+        .is_some_and(|detail| detail.contains("resource_exhausted"))
+    );
+    assert!(
+        super::acp_turn_incomplete_detail(
+            "Cursor",
+            &serde_json::json!({ "error": { "code": -32603, "message": "[resource_exhausted] Error" } })
+        )
+        .is_some_and(|detail| detail.contains("-32603") && detail.contains("resource_exhausted"))
+    );
 }
 
 #[test]
@@ -545,10 +566,64 @@ fn an_acp_turn_answered_with_the_account_refusal_is_a_failed_turn() {
         super::acp_account_refusal_detail("Cursor", "\nAdd a payment method to continue\n").as_deref(),
         Some("Cursor refused the turn for its account: Add a payment method to continue")
     );
+    assert_eq!(
+        super::acp_account_refusal_detail("Cursor", "[resource_exhausted] Error").as_deref(),
+        Some("Cursor refused the turn for its account: [resource_exhausted] Error")
+    );
     assert!(super::acp_account_refusal_detail("Cursor", "Done: sent the report.").is_none());
     assert!(super::acp_account_refusal_detail("Cursor", "").is_none());
+    assert!(
+        super::acp_account_refusal_detail("Cursor", "⟦doc under:#1 final⟧Hit resource_exhausted earlier.⟦/doc⟧")
+            .is_none()
+    );
     let discussion = format!("The checkout says: add a payment method to continue. {}", "x".repeat(300));
     assert!(super::acp_account_refusal_detail("Cursor", &discussion).is_none());
+}
+
+#[test]
+fn an_empty_acp_turn_fails_on_error_notice_stderr_missing_stop_reason_or_norn_request_but_allows_intentional_live_silence() {
+    let tail = super::StderrTail::default();
+    let end_turn = serde_json::json!({ "stopReason": "end_turn" });
+
+    // Legitimate intentional silence on a non-Norn live human block stays clean.
+    assert!(
+        super::acp_empty_turn_failure_detail("Cursor", &end_turn, false, None, false, false, &tail)
+            .is_none()
+    );
+    // Any activity (output/thought/tool/plan) keeps the turn clean.
+    assert!(
+        super::acp_empty_turn_failure_detail("Cursor", &end_turn, true, Some("warn"), true, true, &tail)
+            .is_none()
+    );
+    // A Norn request that returns end_turn with zero output, thought, or tool calls must fail.
+    assert!(
+        super::acp_empty_turn_failure_detail("Cursor", &end_turn, false, None, false, true, &tail)
+            .is_some_and(|detail| detail.contains("no output or tool calls"))
+    );
+    // Missing stopReason with zero activity must fail.
+    assert!(
+        super::acp_empty_turn_failure_detail("Cursor", &serde_json::json!({}), false, None, false, false, &tail)
+            .is_some_and(|detail| detail.contains("without stopReason or output"))
+    );
+    // Error notice followed by empty end_turn must surface the notice.
+    assert!(
+        super::acp_empty_turn_failure_detail(
+            "Cursor",
+            &end_turn,
+            false,
+            Some("[resource_exhausted] Error"),
+            false,
+            false,
+            &tail,
+        )
+        .is_some_and(|detail| detail.contains("resource_exhausted"))
+    );
+    // New stderr written during an empty end_turn must surface the stderr tail.
+    tail.push("[resource_exhausted] Error");
+    assert!(
+        super::acp_empty_turn_failure_detail("Cursor", &end_turn, false, None, true, false, &tail)
+            .is_some_and(|detail| detail.contains("stderr: [resource_exhausted] Error"))
+    );
 }
 
 #[test]

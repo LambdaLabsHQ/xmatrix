@@ -232,6 +232,7 @@ run(@codex, "Ask @grok launch:force \`\`\` to help", ~about="PR 12")->wait`);
   assert.match(followed, /A person takes part in this program and reads this conversation/u);
   assert.match(followed, /You stay in this conversation afterwards/u);
   assert.match(followed, /An earlier attempt at this request broke off[^\n]*xmatrix channel history/u);
+  assert.match(followed, /`--private`[^\n]*\[hidden — private call\][^\n]*re-run those read-only queries/u);
   // What is left for a person is asked of them on a card, never only said in the answer.
   assert.match(followed, /goes to them as a card before you answer: `xmatrix ask @name …`/u);
   assert.deepEqual(readNornAnswer({ verb: "confirm", form: null }, "Yes").value, { type: "variant", name: "Yes", args: [] });

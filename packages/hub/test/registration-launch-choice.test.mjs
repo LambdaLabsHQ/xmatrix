@@ -959,6 +959,28 @@ test('an environment whose latest summons all ended without a reply goes after e
   assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
 });
 
+test('an environment that already failed an earlier attempt of the same Norn request ranks behind untripped candidates', async () => {
+  const machine = (id, harness, priorAttemptFailedAt) => ({ ...candidates[0],
+    key: { ...candidates[0].key, machineId: id, harness },
+    ...(priorAttemptFailedAt ? { priorAttemptFailedAt } : {}),
+    observations: { evaluatedAt: 'now', outstandingMachineAllocations: 0, outstandingRegistrationAllocations: 0,
+      quota: { remainingPercent: 100, assumed: true } } });
+  const failed = machine('srv', 'cursor', '2026-12-10T01:00:10.311Z');
+  const healthy = machine('srv', 'codex');
+  // Even with higher fit, the registration that broke off on epoch 0 goes behind untripped alternatives.
+  assert.deepEqual(jointRanking([failed, healthy], candidate => candidate === failed ? 1 : 1 / 3).map(item => item.candidate.key.harness),
+    ['codex', 'cursor']);
+  // When no alternative exists, the failed registration can still be retried rather than failing with registration_not_found.
+  assert.equal(jointRanking([failed], () => 1)[0].candidate, failed);
+  const chosen = await registrationLaunchChooser(async input => answer(input))({ message: '@auto', tags: {},
+    automaticHarness: true,
+    candidates: [{ ...candidates[0], ...failed, key: candidates[0].key }, { ...candidates[1], observations: healthy.observations }] });
+  assert.deepEqual(chosen.key, candidates[1].key);
+  assert.equal(chosen.parameterEvidence.placement.ranking[1].priorAttemptFailedAt, '2026-12-10T01:00:10.311Z');
+  const { parseLaunchParameterEvidence } = await import('@xmatrix/protocol');
+  assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
+});
+
 test('every environment on a machine that left the Hub\'s last command unanswered goes after every other', async () => {
   // 2026-11-20: two daemons refused every command for six hours while connected, and `@auto`
   // kept sending work to them: the harness that had just failed there, then the next one.

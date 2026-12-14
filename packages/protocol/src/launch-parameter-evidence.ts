@@ -36,6 +36,9 @@ export interface LaunchPlacementCandidate {
   /** When its machine last left a command the Hub sent it unanswered, having
    * answered none since: every environment on it was ranked after the rest. */
   machineUnansweredAt?: string;
+  /** When an earlier attempt at this same Norn request broke off on this
+   * environment: it was ranked after every environment that had not failed it. */
+  priorAttemptFailedAt?: string;
 }
 
 /** Public decision evidence contains opaque workspace handles, never private directory catalogs. */
@@ -129,7 +132,7 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
       !unit(item.fit, 0, 1) || item.headroom !== undefined && !unit(item.headroom, -1_000, 1) ||
       item.quotaPace !== undefined && !unit(item.quotaPace, 0, 1e12) || typeof item.frontier !== "boolean" || !unit(item.utility, -1_000, 2) ||
       item.described !== undefined && typeof item.described !== "boolean" ||
-      [item.startupFailedAt, item.unansweredAt, item.machineUnansweredAt].some(at => at !== undefined && (typeof at !== "string" ||
+      [item.startupFailedAt, item.unansweredAt, item.machineUnansweredAt, item.priorAttemptFailedAt].some(at => at !== undefined && (typeof at !== "string" ||
         at.length > 40 || !Number.isFinite(Date.parse(at)))) ||
       item.network !== undefined && (!network || !unit(item.networkQuality, 0, 1)) ||
       item.networkQuality !== undefined && !unit(item.networkQuality, 0, 1) ||
@@ -145,6 +148,7 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
       ...(item.startupFailedAt !== undefined ? { startupFailedAt: item.startupFailedAt as string } : {}),
       ...(item.unansweredAt !== undefined ? { unansweredAt: item.unansweredAt as string } : {}),
       ...(item.machineUnansweredAt !== undefined ? { machineUnansweredAt: item.machineUnansweredAt as string } : {}),
+      ...(item.priorAttemptFailedAt !== undefined ? { priorAttemptFailedAt: item.priorAttemptFailedAt as string } : {}),
       ...(network ? { network } : {}),
       ...(item.networkQuality !== undefined ? { networkQuality: item.networkQuality as number } : {}),
       ...(item.startupLatencyMs !== undefined ? { startupLatencyMs: item.startupLatencyMs as number,
