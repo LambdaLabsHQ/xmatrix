@@ -229,5 +229,10 @@ export function landHintDecoration(
     }
 
     return bar;
-  }, { side: 1, key: `land-hint-${kind}-${label}-${at}-${interactive ? locale : "static"}`, ignoreSelection: true });
+  }, {
+    side: 1,
+    key: `land-hint-${kind}-${label}-${at}-${interactive ? locale : "static"}`,
+    ignoreSelection: true,
+    ...(interactive ? { stopEvent: () => true } : {}),
+  });
 }

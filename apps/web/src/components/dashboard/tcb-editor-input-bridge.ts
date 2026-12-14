@@ -28,6 +28,10 @@ import {
 } from "y-prosemirror";
 import { ifcLiveAnchorRebaseMode } from "@xmatrix/core-mbt";
 import {
+  FOREIGN_EDITOR_UI_ATTR,
+  isTargetOwnedByEditorDom,
+} from "@/components/document/editor-foreign-ui";
+import {
   applySemanticInsertWithLedger,
   createInitialIfcDocState,
   createInitialImeEnvelopeState,
@@ -71,61 +75,7 @@ function normalizeDomSpaces(text: string): string {
   return text.replace(/\u00a0/gu, " ");
 }
 
-/**
- * Returns true iff `target` belongs directly to this editor's own editable DOM
- * surface (`dom`) rather than to a nested non-editable widget decoration
- * (`.ProseMirror-widget`, `contenteditable="false"`, `[data-inline-comment-slot]`,
- * `[data-flow-embed-slot-key]`, `[data-memory-embed="true"]`), a nested editable
- * root (e.g. an embedded Memory editor), or a nested form control (`<textarea>`,
- * `<input>`, `<select>`).
- *
- * Native capture-phase listeners attached directly to `view.dom` fire BEFORE
- * ProseMirror's `Decoration.widget` `stopEvent` hook. Without this ownership
- * boundary, IME composition, `beforeinput` (including `historyUndo`/`historyRedo`),
- * `keydown`, and `blur` events originating inside an inline comment `<textarea>`
- * or embedded editor leak straight into the enclosing block's TCB input bridge.
- */
-export function isTargetOwnedByEditorDom(
-  dom: HTMLElement,
-  target: EventTarget | null | undefined,
-  options?: { readonly allowTaskCheckbox?: boolean },
-): boolean {
-  if (!target || target === dom) return true;
-  const targetNode = target as Partial<Node> & Partial<HTMLElement>;
-  if (typeof targetNode.nodeType !== "number") return false;
-  if (typeof dom.contains === "function" && !dom.contains(target as Node)) return false;
-
-  let cur: (Partial<Node> & Partial<HTMLElement>) | null = targetNode;
-  while (cur && cur !== dom) {
-    if (cur.nodeType === 1) {
-      const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : "";
-      if (tag === "TEXTAREA" || tag === "SELECT") return false;
-      const isDirectTaskCheckbox =
-        cur === targetNode
-        && options?.allowTaskCheckbox === true
-        && tag === "INPUT"
-        && (cur as unknown as HTMLInputElement).type === "checkbox";
-      if (tag === "INPUT" && !isDirectTaskCheckbox) return false;
-      if (!isDirectTaskCheckbox) {
-        const ce = typeof cur.getAttribute === "function"
-          ? cur.getAttribute("contenteditable")
-          : cur.contentEditable;
-        if (ce === "false" || ce === "true" || ce === "") return false;
-      }
-      if (
-        cur.classList?.contains?.("ProseMirror-widget")
-        || cur.classList?.contains?.("ProseMirror")
-        || cur.hasAttribute?.("data-inline-comment-slot")
-        || cur.hasAttribute?.("data-flow-embed-slot-key")
-        || cur.getAttribute?.("data-memory-embed") === "true"
-      ) {
-        return false;
-      }
-    }
-    cur = (cur.parentNode as (Partial<Node> & Partial<HTMLElement>) | null) ?? null;
-  }
-  return cur === dom;
-}
+export { isTargetOwnedByEditorDom };
 
 /**
  * Reads editable text content from a ProseMirror root while excluding
@@ -145,11 +95,14 @@ export function readEditableDomText(dom: HTMLElement): string {
       const el = node as HTMLElement;
       if (
         el.getAttribute?.("contenteditable") === "false"
+        || el.getAttribute?.(FOREIGN_EDITOR_UI_ATTR) === "true"
         || el.classList?.contains?.("ProseMirror-widget")
         || el.classList?.contains?.("ProseMirror")
         || el.hasAttribute?.("data-inline-comment-slot")
         || el.hasAttribute?.("data-flow-embed-slot-key")
         || el.getAttribute?.("data-memory-embed") === "true"
+        || el.getAttribute?.("data-testid") === "page-program-open-cards"
+        || el.classList?.contains?.("page-github-file")
       ) {
         return;
       }

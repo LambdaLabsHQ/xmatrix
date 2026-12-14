@@ -1,4 +1,5 @@
 import type { EditorView } from "prosemirror-view";
+import { isElementOwnedByEditorRoot } from "@/components/document/editor-foreign-ui";
 import { editableMarkdownOf, markdownCursorOffsetsOf } from "./live-block-editor-helpers";
 
 /**
@@ -32,12 +33,18 @@ export function lookupLiveBlockEditorView(node: Node | null): {
 
 export function lookupLiveBlockEditorViewInside(container: Element | null): EditorView | null {
   if (!container) return null;
-  const pm = container.matches(".ProseMirror[data-live-block-editor]")
-    ? (container as HTMLElement)
-    : container.querySelector<HTMLElement>(".ProseMirror[data-live-block-editor]");
-  if (!pm) return null;
-  const view = liveBlockViewsByDom.get(pm);
-  return view && !view.isDestroyed ? view : null;
+  if (container.matches(".ProseMirror[data-live-block-editor]")) {
+    const view = liveBlockViewsByDom.get(container as HTMLElement);
+    return view && !view.isDestroyed ? view : null;
+  }
+  const candidates = container.querySelectorAll<HTMLElement>(".ProseMirror[data-live-block-editor]");
+  for (let i = 0; i < candidates.length; i += 1) {
+    const pm = candidates[i]!;
+    if (!isElementOwnedByEditorRoot(container, pm)) continue;
+    const view = liveBlockViewsByDom.get(pm);
+    if (view && !view.isDestroyed) return view;
+  }
+  return null;
 }
 
 /**

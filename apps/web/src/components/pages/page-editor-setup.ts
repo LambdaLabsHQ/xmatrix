@@ -358,7 +358,7 @@ function control(className: string, label: string, run: () => void, content: str
   button.innerHTML = content;
   if (text) button.append(text);
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  button.addEventListener("click", (event) => { event.preventDefault(); run(); });
+  button.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); run(); });
   return button;
 }
 
@@ -423,7 +423,7 @@ function discussionDecorations(state: EditorState, fragment: Y.XmlFragment, disc
       bubble.contentEditable = "false";
       bubble.dataset.link = discussion.linkId;
       return bubble;
-    }, { side: 1, ignoreSelection: true, key: `discussion:${discussion.linkId}:${discussion.name}` }));
+    }, { side: 1, ignoreSelection: true, stopEvent: () => true, key: `discussion:${discussion.linkId}:${discussion.name}` }));
   }
   return DecorationSet.create(state.doc, decorations);
 }
