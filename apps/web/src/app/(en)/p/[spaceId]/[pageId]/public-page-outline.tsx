@@ -12,6 +12,11 @@ import {
 
 type Heading = { element: HTMLElement; text: string; level: number };
 
+/** Percent-encodes HTML/attribute metacharacters so validated hrefs carry no raw `<`, `>`, `"`, or `'`. */
+function encodeHrefMetacharacters(href: string): string {
+  return href.replace(/[<>"']/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 /** Ensures `Open in App` only ever navigates to same-origin relative paths or http(s) URLs. */
 export function safeOpenInAppHref(raw: string): string {
   const trimmed = raw.trim();
@@ -19,7 +24,7 @@ export function safeOpenInAppHref(raw: string): string {
     try {
       const parsed = new URL(trimmed, "https://xmatrix.local");
       if (parsed.origin === "https://xmatrix.local") {
-        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+        return encodeHrefMetacharacters(`${parsed.pathname}${parsed.search}${parsed.hash}`);
       }
     } catch {
       return "/app";
@@ -28,7 +33,9 @@ export function safeOpenInAppHref(raw: string): string {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return encodeHrefMetacharacters(parsed.href);
+    }
   } catch {
     return "/app";
   }
