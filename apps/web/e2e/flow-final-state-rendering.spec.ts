@@ -145,7 +145,7 @@ async function setupFoldOpenSequence(
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
-    channels: [{ ...E2E_CHANNEL, messageCount, lastMessageSequence: messageCount, updatedAt: E2E_NOW }],
+    channels: [{ ...E2E_CHANNEL, messageCount, lastMessageSequence: messageCount, updatedAt: E2E_NOW, contentAuthority: { protocolVersion: 1, contentRevision: 1 } }],
   });
   await fixtureRule(page, {
     id,
@@ -712,7 +712,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
         channels: [
-          { ...E2E_CHANNEL, messageCount: 15, lastMessageSequence: 15, updatedAt: E2E_NOW },
+          { ...E2E_CHANNEL, messageCount: 15, lastMessageSequence: 15, updatedAt: E2E_NOW, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
         ],
       });
       const withPos = (id: string, n: number, body: string) => ({
@@ -1340,7 +1340,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         foldHistoryMessage(`split-call-${idx + 1}`, idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`));
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
-        channels: [{ ...E2E_CHANNEL, messageCount: 8, lastMessageSequence: 8, updatedAt: E2E_NOW }],
+        channels: [{ ...E2E_CHANNEL, messageCount: 8, lastMessageSequence: 8, updatedAt: E2E_NOW, contentAuthority: { protocolVersion: 1, contentRevision: 1 } }],
       });
       await fixtureRule(page, {
         id: "fold-split-open",
@@ -1434,7 +1434,10 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }, { method: "POST" });
       await fixtureJson(page, "ver-fresh-trail", `**/channels/${freshId}/memory-cursor-trail**`, { entries: [] });
       await fixtureJson(page, "ver-fresh-links", `**/page-links?conversationId=${freshId}**`, { links: [] });
-      await fixtureJson(page, "ver-fresh-edits", `**/api/xmatrix/channels/${freshId}/page-edits/query`, { edits: [] }, { method: "POST" });
+      await fixtureJson(page, "ver-fresh-edits", `**/api/xmatrix/channels/${freshId}/page-edits/query`, {
+        edits: [],
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      }, { method: "POST" });
       await fixtureJson(page, "ver-chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
         page: { ...record, pageId: chipPageId, title: "Linked Spec", body: "# Linked Spec" },
       });
@@ -1444,23 +1447,43 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         historyHeadSequence: 1,
         contentAuthority: { protocolVersion: 1, contentRevision: 1 },
       });
-      const serveVersion = (message: typeof msgV1, delayMs: number) =>
-        fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
-          messages: [message],
-          hasMore: false,
-          historyHeadSequence: 1,
-          contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
-        }, { delayMs });
-      await serveVersion(msgV1, 30);
       const editV2 = {
         messageId: "msg-v",
         pageId,
         title: record.title,
         revisions: [{ revision: 2, basedOnRevision: 1, sections: ["Section"] }],
       };
-      await fixtureJson(page, "ver-edits-b", `**/api/xmatrix/channels/${versionedId}/page-edits/query`, {
-        edits: [editV2],
-      }, { delayMs: 80, method: "POST" });
+      const serveVersion = async (message: typeof msgV1, delayMs: number) => {
+        await fixtureJson(page, "ver-open-b", `**/api/xmatrix/channels/${versionedId}/history**`, {
+          messages: [message],
+          hasMore: false,
+          historyHeadSequence: 1,
+          contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
+        }, { delayMs });
+        if (message.entityVersion === 2) {
+          // Exercise out-of-order stale HTTP page-edits response: attempt 1 trails at r1 (empty),
+          // attempt 2 delivers matching r2 edits. Frame 0 must hold until r2 arrives.
+          await fixtureRule(page, {
+            id: "ver-edits-b",
+            pattern: `**/api/xmatrix/channels/${versionedId}/page-edits/query`,
+            method: "POST",
+            responder: {
+              kind: "sequence",
+              delayMs: 40,
+              responses: [
+                { json: { edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
+                { json: { edits: [editV2], contentAuthority: { protocolVersion: 1, contentRevision: 2 } } },
+              ],
+            },
+          });
+        } else {
+          await fixtureJson(page, "ver-edits-b", `**/api/xmatrix/channels/${versionedId}/page-edits/query`, {
+            edits: message.entityVersion > 1 ? [editV2] : [],
+            contentAuthority: { protocolVersion: 1, contentRevision: message.entityVersion },
+          }, { delayMs: 60, method: "POST" });
+        }
+      };
+      await serveVersion(msgV1, 30);
       await fixtureJson(page, "ver-page-rev1", new RegExp(`/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}\\?.*revision=1`, "u"), {
         page: { ...record, revision: 1, headRevision: 2 },
       });
@@ -1544,6 +1567,9 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(frames.length).toBeGreaterThan(0);
         expect(frames.some((f) => f.text.includes(prior.body))).toBe(false);
         expect(frames.every((f) => f.text.includes(current.body) && f.hasEditCard)).toBe(true);
+        if (current.entityVersion === 2) {
+          expect((await fixtureRequests(page, "ver-edits-b")).length).toBe(2);
+        }
       }
     });
 

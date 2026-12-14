@@ -893,20 +893,39 @@ export class PostgresPageRepository {
    * it did; nothing else is said in the conversation. Only pages the reader can open are named.
    */
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
-    principal: PagePrincipal; spaceId?: string }): Promise<{ spaceId: string; edits: PageMessageEdit[] }> {
+    principal: PagePrincipal; spaceId?: string }): Promise<{
+      spaceId: string;
+      edits: PageMessageEdit[];
+      contentAuthority: { protocolVersion: 1; contentRevision: number };
+    }> {
     const messageIds = [...new Set(input.messageIds.map((id) => bounded(id, "messageId")))];
     if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
     return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
-      if (messageIds.length === 0) return { spaceId, edits: [] };
+      // Read the channel content revision BEFORE querying page links/revisions so under
+      // READ COMMITTED the returned revision is always a monotonic lower bound on the
+      // edits snapshot (never claiming a newer revision for an older edits view).
+      const counterRows = await tx.query<QueryResultRow & { content_revision: string | number | null }>({
+        name: "page_conversation_edits_content_revision_v1",
+        text: `SELECT COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
+          WHERE counter.space_id=$1 AND counter.channel_id=$2), 0) AS content_revision`,
+        values: [spaceId, input.conversationId],
+        maxRows: 1,
+      });
+      const rawRevision = Number(counterRows[0]?.content_revision ?? 0);
+      const contentAuthority = {
+        protocolVersion: 1 as const,
+        contentRevision: Number.isSafeInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0,
+      };
+      if (messageIds.length === 0) return { spaceId, edits: [], contentAuthority };
       const edited = new Set((await linkRows(tx, spaceId, null, input.conversationId))
         .filter((link) => link.source === "edit").map((link) => link.page_id));
-      if (edited.size === 0) return { spaceId, edits: [] };
+      if (edited.size === 0) return { spaceId, edits: [], contentAuthority };
       const editedIds = [...edited];
       const tree = new Map((await this.accessibleTree(tx, spaceId, actor, editedIds, editedIds))
         .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
-      if (tree.size === 0) return { spaceId, edits: [] };
+      if (tree.size === 0) return { spaceId, edits: [], contentAuthority };
       const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
         based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
         cursor_anchor_json: unknown }>({
@@ -999,7 +1018,7 @@ export class PostgresPageRepository {
           edit.cursorAnchor = anchor;
         }
       }
-      return { spaceId, edits: [...edits.values()] };
+      return { spaceId, edits: [...edits.values()], contentAuthority };
     });
   }
 

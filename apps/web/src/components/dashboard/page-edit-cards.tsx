@@ -25,7 +25,7 @@ import {
 } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
-import { heldPageMessageEdits } from "./page-message-edits-hold";
+import { fetchVersionedMessagePageEdits, heldPageMessageEdits } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
 export interface PageEditOpening {
@@ -64,14 +64,20 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
       const held = heldPageMessageEdits(previous, messageIds);
       return held ? { ...held, contentRevision: previous?.contentRevision ?? null } : undefined;
     },
-    queryFn: async ({ signal }) => {
-      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
-      if (freshBundled) return freshBundled;
-      const result = await withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
-        hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-        body: { messageIds }, token: token!, signal: attempt }));
-      return { edits: result.edits, contentRevision: expectedRevision ?? null };
-    },
+    queryFn: ({ signal }) => fetchVersionedMessagePageEdits({
+      expectedRevision,
+      signal,
+      readBundled: () => readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision),
+      fetchHttp: () => withAttemptTimeout(15_000, signal, (attempt) =>
+        xmatrixHubRead<{ edits?: PageMessageEdit[]; contentAuthority?: unknown }>({
+          method: "POST",
+          hubPath: HUB_ROUTES.channel_page_edits(channelId!),
+          webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
+          body: { messageIds },
+          token: token!,
+          signal: attempt,
+        })),
+    }),
   });
   const pageEditsByMessage = useMemo(() => {
     if (!query.data?.edits?.length) return NO_EDITS;
