@@ -2280,7 +2280,7 @@ export const MessageRow = memo(function MessageRow({
           proofOpen={proofOpen}
           onToggleProof={proofSummary ? toggleProof : undefined} />
       )}
-      <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
+      <div data-message-row-content="true" className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-5")}>

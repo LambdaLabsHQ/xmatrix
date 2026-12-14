@@ -412,6 +412,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineScrollPositionChange,
     handleTimelineScrollGesture,
     handleTimelineNearTop,
+    handleTimelineLoadOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
@@ -3558,6 +3559,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onScrollPositionChange={handleTimelineScrollPositionChange}
         onScrollGesture={handleTimelineScrollGesture}
         onNearTop={handleTimelineNearTop}
+        onAutoFillOlder={handleTimelineLoadOlder}
         onOpenAgentTrace={openAgentTraceStable}
         onOpenHumanProfile={openTimelineHumanProfile}
         currentUserIdentityId={`user:${user.id}`}
