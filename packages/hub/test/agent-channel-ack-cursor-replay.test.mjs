@@ -317,3 +317,358 @@ test("catch-up routes a Connector receipt to its retained caller after reconnect
     assert.equal(batch.find(frame => frame.type === "channel_history_replay").interruptRequested, false);
   }
 });
+
+function antigravitySession(runExtra = {}) {
+  return {
+    principal: {
+      ownerUserId: "user-1",
+      agentId: "antigravity:1",
+      agentName: "antigravity",
+      runId: "run-1",
+      executionKey: "exec-1",
+      channelId: CHANNEL_ID,
+    },
+    run: { instanceId: "antigravity:1", channelId: CHANNEL_ID, channelInstanceId: "1", ...runExtra },
+  };
+}
+
+function humanEditedBlock(messageId, sequence, body, editedAt, extra = {}) {
+  const daniel = { kind: "user", label: "Daniel", userId: "user-1", email: "d@example.com" };
+  return {
+    messageId,
+    channelId: CHANNEL_ID,
+    sequence,
+    entityVersion: 2,
+    from: daniel,
+    editedBy: daniel,
+    body,
+    sentAt: "2026-12-14T15:00:33.007Z",
+    editedAt,
+    ...extra,
+  };
+}
+
+/**
+ * Production incident (channel 34d1dfa0-36b6-0605-0b91-911b11b1a153, 2026-12-14):
+ * Block #1 was created as an incomplete draft (`1. **OpenNext **`, stamped with
+ * `xmatrixWorkTargetInstanceId: "none"` because zero Agents existed yet),
+ * auto-summon #2 (`xmatrix-summon:#1`) launched `antigravity:1`, and 1 second
+ * later — after launch-context read at #2 but BEFORE `antigravity:1` connected
+ * and called `join_channel` — the author edited #1 to `OpenNext 是什么？`.
+ */
+test("join_channel catches up live-block #1 edited in the launch-to-join gap even when workTarget=none", async () => {
+  const editedBlock1 = humanEditedBlock("m1-live-block", 1, "OpenNext 是什么？", "2026-12-14T15:00:36.112Z", {
+    metadata: { xmatrixWorkTargetInstanceId: "none" },
+  });
+  const readEditedCalls = [];
+  const history = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 3 }),
+    readEditedSince: async (query) => {
+      readEditedCalls.push(query);
+      return [{ message: editedBlock1, notifyAgentsMaxVersion: 2 }];
+    },
+    serializeAgent: () => ({ id: "antigravity:1" }),
+  });
+
+  const batch = await history.join(antigravitySession(), {
+    type: "join_channel",
+    channelId: CHANNEL_ID,
+    historyLimit: 0,
+    afterSequence: 2,
+    afterContentRevision: 2,
+    editedAfter: "2026-12-14T15:00:35.200Z",
+    snapshotFromSequence: 1,
+  });
+
+  assert.equal(readEditedCalls.length, 1);
+  assert.equal(readEditedCalls[0].maxSequence, 2);
+  assert.equal(readEditedCalls[0].editedAfter, "2026-12-14T15:00:25.200Z");
+
+  const updated = batch.filter((frame) => frame.type === "channel_message_updated");
+  const received = batch.filter((frame) => frame.type === "channel_message_received");
+  assert.deepEqual(updated.map((f) => [f.message.messageId, f.message.body]), [["m1-live-block", "OpenNext 是什么？"]]);
+  assert.deepEqual(
+    received.map((f) => [f.message.messageId, f.ackRequired, f.interruptRequested, f.steerAllowed]),
+    [["m1-live-block", true, true, true]],
+  );
+});
+
+test("join_channel skips edit catch-up DB read when contentRevision has not advanced", async () => {
+  let editReads = 0;
+  const history = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 2 }),
+    readEditedSince: async () => { editReads += 1; return []; },
+    serializeAgent: () => ({ id: "agent-1" }),
+  });
+  const batch = await history.join(session("instance-fast"), {
+    type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0,
+    afterSequence: 2, afterContentRevision: 2, editedAfter: "2026-12-14T15:00:35.200Z", snapshotFromSequence: 1,
+  });
+  assert.equal(editReads, 0);
+  assert.deepEqual(batch.map((frame) => frame.type), ["channel_joined"]);
+});
+
+test("join_channel edit catch-up is immune to Worker clock skew via snapshot editedVersions and respects notifyAgents + mentions", async () => {
+  const entries = [
+    // Edited AFTER snapshot, even though editedAt is 5ms earlier than snapshotAt (Worker clock skew).
+    { message: humanEditedBlock("m1", 1, "OpenNext 是什么？", "2026-12-14T15:00:35.195Z"), notifyAgentsMaxVersion: 2 },
+    // Already at v2 in launch snapshot -> must NOT be re-delivered.
+    { message: humanEditedBlock("m2", 2, "already in launch context", "2026-12-14T15:00:34.000Z"), notifyAgentsMaxVersion: 2 },
+    // Silent keepup save only -> passive channel_message_updated without wake.
+    { message: humanEditedBlock("m3", 3, "still typing...", "2026-12-14T15:00:36.000Z"), notifyAgentsMaxVersion: null },
+    // Explicitly addresses peer @codex:2 -> passive update only for @antigravity:1.
+    { message: humanEditedBlock("m4", 4, "@codex:2 check this", "2026-12-14T15:00:36.100Z"), notifyAgentsMaxVersion: 2 },
+    // Explicitly addresses @antigravity:1 -> wakes without steerAllowed (interrupts).
+    { message: humanEditedBlock("m5", 5, "@antigravity:1 prioritize this", "2026-12-14T15:00:36.200Z"), notifyAgentsMaxVersion: 2 },
+    // Originally addressed @antigravity:1, edit newly added @codex:2 -> delta notifyMentionScope restricts wake to @codex:2 only.
+    {
+      message: humanEditedBlock("m6", 6, "@antigravity:1 fix it and @codex:2 review", "2026-12-14T15:00:36.300Z"),
+      notifyAgentsMaxVersion: 2,
+      notifyMentionScope: "@codex:2",
+    },
+    // Self-edit by @antigravity:1 -> skipped completely (no context or wake echo).
+    {
+      message: {
+        ...humanEditedBlock("m7", 7, "my own edit", "2026-12-14T15:00:36.400Z"),
+        editedBy: { kind: "agent", identityId: "agent:antigravity", instanceId: "antigravity:1", label: "antigravity:1" },
+      },
+      notifyAgentsMaxVersion: 2,
+    },
+    // Waking edit v3 followed by silent save v4 -> emits wakeEntityVersion=3 so dedup keys on v3, not v4.
+    {
+      message: humanEditedBlock("m8", 8, "v3 waking + v4 silent", "2026-12-14T15:00:36.500Z", { entityVersion: 4 }),
+      notifyAgentsMaxVersion: 3,
+      notifyMentionScope: "",
+    },
+    // v2 targeted @antigravity:1, then silent v3 rewrote body to @codex:2 -> routing MUST stay pinned to v2's scope (@antigravity:1).
+    {
+      message: humanEditedBlock("m9", 9, "@codex:2 silent rewrite", "2026-12-14T15:00:36.600Z", { entityVersion: 3 }),
+      notifyAgentsMaxVersion: 2,
+      notifyMentionScope: "@antigravity:1",
+    },
+  ];
+  const capturedReadQueries = [];
+  const history = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: 9, ackedSequence: 0, contentRevision: 10 }),
+    readEditedSince: async (query) => {
+      capturedReadQueries.push(query);
+      if (!query.afterEditedAt) {
+        return {
+          entries: entries.slice(0, 5),
+          hasMore: true,
+          nextCursor: { editedAt: "2026-12-14T15:00:36.200Z", sequence: 5 },
+        };
+      }
+      return { entries: entries.slice(5), hasMore: false };
+    },
+    serializeAgent: () => ({ id: "antigravity:1" }),
+  });
+  const batch = await history.join(antigravitySession(), {
+    type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0,
+    afterSequence: 9, afterContentRevision: 5, editedAfter: "2026-12-14T15:00:35.200Z",
+    snapshotFromSequence: 1, editedVersions: { m2: 2 },
+  });
+  assert.equal(capturedReadQueries.length, 2);
+  assert.equal(capturedReadQueries[0].snapshotFromSequence, 1);
+  assert.deepEqual(capturedReadQueries[0].editedVersions, { m2: 2 });
+  assert.equal(capturedReadQueries[1].afterSequence, 5);
+  assert.ok(typeof batch[0].serverTime === "string" && Number.isFinite(Date.parse(batch[0].serverTime)));
+  assert.equal(batch[0].pendingEditCatchupCount, batch.length - 1);
+  assert.deepEqual(
+    batch.filter((f) => f.type === "channel_message_updated").map((f) => f.message.messageId),
+    ["m1", "m3", "m4", "m5", "m6", "m8", "m9"],
+  );
+  assert.deepEqual(
+    batch.filter((f) => f.type === "channel_message_received").map((f) => [f.message.messageId, f.steerAllowed, f.wakeEntityVersion]),
+    [["m1", true, undefined], ["m5", undefined, undefined], ["m8", true, 3], ["m9", undefined, 2]],
+  );
+});
+
+test("legacy CLI without edit watermark falls back to run.initialJoinSince once on initial join", async () => {
+  let editReads = 0;
+  const history = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 3 }),
+    readEditedSince: async () => {
+      editReads += 1;
+      return [{ message: humanEditedBlock("m1-legacy", 1, "OpenNext 是什么？", "2026-12-14T15:00:36.112Z"), notifyAgentsMaxVersion: 2 }];
+    },
+    serializeAgent: () => ({ id: "antigravity:1" }),
+  });
+  const runtime = antigravitySession({ initialJoinSince: "2026-12-14T15:00:35.146Z" });
+  const joinReq = { type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0, afterSequence: 2 };
+  const first = await history.join(runtime, joinReq);
+  assert.equal(editReads, 1);
+  assert.deepEqual(first.filter((f) => f.type === "channel_message_received").map((f) => f.message.messageId), ["m1-legacy"]);
+
+  const second = await history.join(runtime, joinReq);
+  assert.equal(editReads, 1);
+  assert.deepEqual(second.filter((f) => f.type === "channel_message_received"), []);
+
+  // Legacy CLI whose Run recorded exact launchContextWatermark skips v2 already in snapshot.
+  const watermarked = antigravitySession({
+    initialJoinSince: "2026-12-14T15:00:35.146Z",
+    initialJoinWatermark: {
+      snapshotAt: "2026-12-14T15:00:35.358Z",
+      contentRevision: 2,
+      snapshotFromSequence: 1,
+      editedVersions: { "m1-legacy": 2 },
+    },
+  });
+  const skipped = await history.join(watermarked, joinReq);
+  assert.deepEqual(skipped.filter((f) => f.type === "channel_message_received"), []);
+});
+
+test("an edit after ten full pages marks truncated, withholds serverTime, and preserves continuation cursor", async () => {
+  const count = 501;
+  const editedAt = "2026-12-14T15:00:36.000Z";
+  const history = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: count, ackedSequence: 0, contentRevision: count }),
+    readEditedSince: async ({ afterSequence = 0, limit }) => {
+      const end = Math.min(count, afterSequence + limit);
+      const entries = Array.from({ length: end - afterSequence }, (_, i) => {
+        const n = afterSequence + i + 1;
+        return {
+          message: humanEditedBlock("block-" + n, n, n === count ? "Question?" : "draft", editedAt),
+          notifyAgentsMaxVersion: n === count ? 2 : null,
+          notifyMentionScope: "",
+        };
+      });
+      return { entries, hasMore: end < count, nextCursor: { editedAt, sequence: end } };
+    },
+    serializeAgent: () => ({ id: "antigravity:1" }),
+  });
+  const req = {
+    type: "join_channel",
+    channelId: CHANNEL_ID,
+    historyLimit: 0,
+    afterSequence: count,
+    editedAfter: "2026-12-14T15:00:35.000Z",
+    snapshotFromSequence: 1,
+    afterContentRevision: 0,
+  };
+  const session = antigravitySession();
+  const batch = await history.join(session, req);
+  assert.equal(batch.observability?.truncated, true);
+  assert.equal(batch[0].serverTime, undefined);
+  assert.deepEqual(batch[0].editCatchupCursor, { editedAt, sequence: 500 });
+
+  // Following the continuation cursor delivers page 11's sole waking block once and confirms completion.
+  const page11 = await history.join(session, { ...req, editCatchupCursor: batch[0].editCatchupCursor });
+  assert.equal(page11.observability?.truncated, false);
+  assert.ok(typeof page11[0].serverTime === "string");
+  assert.equal(page11[0].editCatchupCursor, undefined);
+  assert.deepEqual(
+    page11.filter((f) => f.type === "channel_message_received").map((f) => f.message.messageId),
+    ["block-501"],
+  );
+});
+
+test("multi-recipient directed edits preserve the first recipient's undelivered work during catch-up", async () => {
+  const editedAt = "2026-12-14T15:00:37.000Z";
+  const aBody = "@antigravity:1 please review the database change.";
+  const bBody = "@codex:2 please review the UI only.";
+  const bothBody = `${aBody} ${bBody}`;
+  const personalDraft = `${bBody} Still typing`;
+  const plainDraft = "typing a new request";
+  const codexSession = {
+    ...antigravitySession(),
+    principal: { ...antigravitySession().principal, agentId: "codex-agent", agentName: "codex" },
+    run: { ...antigravitySession().run, instanceId: "codex:2", channelInstanceId: "2" },
+  };
+  const baseReq = {
+    type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0, afterSequence: 2,
+    editedAfter: "2026-12-14T15:00:35.000Z", snapshotFromSequence: 1, afterContentRevision: 1,
+  };
+  const runCase = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}) => {
+    const history = new AgentChannelHistory({
+      read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 5 }),
+      readEditedSince: async () => ({
+        entries: [{
+          message: { ...humanEditedBlock("m-multi", 1, currentBody, editedAt), entityVersion },
+          notifyAgentsMaxVersion: notifyingEdits.at(-1)?.version ?? null,
+          notifyMentionScope: notifyingEdits.at(-1)?.mentionScope ?? null,
+          notifyingEdits,
+        }],
+        hasMore: false,
+      }),
+      serializeAgent: (s) => ({ id: s.run.instanceId }),
+    });
+    const batch = await history.join(session, { ...baseReq, ...extraReq });
+    return batch
+      .filter((f) => f.type === "channel_message_received")
+      .map((f) => ({
+        version: f.wakeEntityVersion ?? f.message.entityVersion,
+        prompt: f.prompt,
+        message: f.message,
+      }));
+  };
+
+  const appendEdits = [
+    { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
+    { version: 3, mentionScope: "@codex:2", occurredAt: editedAt, body: bothBody, bodyHash: "hash-v3-both" },
+  ];
+  const replaceEdits = [
+    { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
+    { version: 3, mentionScope: "@codex:2", occurredAt: editedAt, body: bBody, bodyHash: "hash-v3-b" },
+  ];
+  const singleAEdit = [
+    { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
+  ];
+
+  // Control: append B preserves A (v2) and wakes B (v3); already-seen v2 does not re-wake A.
+  const appendA = await runCase(antigravitySession(), bothBody, 3, appendEdits);
+  assert.deepEqual(appendA.map((w) => w.version), [2]);
+  assert.match(appendA[0].prompt, /review the database change/);
+  assert.equal(appendA[0].message.entityVersion, 2);
+  assert.equal(appendA[0].message.bodyHash, "hash-v2");
+  assert.equal(appendA[0].message.editedAt, "2026-12-14T15:00:36.000Z");
+  assert.deepEqual(await runCase(antigravitySession(), bothBody, 3, appendEdits, { editedVersions: { "m-multi": 2 } }), []);
+  assert.deepEqual((await runCase(codexSession, bothBody, 3, appendEdits)).map((w) => w.version), [3]);
+
+  // Control: replace A with B cancels A and wakes B.
+  assert.deepEqual(await runCase(antigravitySession(), bBody, 3, replaceEdits), []);
+  assert.deepEqual((await runCase(codexSession, bBody, 3, replaceEdits)).map((w) => w.version), [3]);
+
+  // Silent drafts after append vs replace preserve each group's exact notifying assignment & task body.
+  for (const silentDraft of [personalDraft, plainDraft]) {
+    const kept = await runCase(antigravitySession(), silentDraft, 4, appendEdits);
+    assert.deepEqual(kept.map((w) => w.version), [2]);
+    assert.match(kept[0].prompt, /review the database change/);
+    assert.deepEqual(await runCase(antigravitySession(), silentDraft, 4, replaceEdits), []);
+  }
+
+  // Silent draft addressed only to B after notifying A still delivers A's own task prompt.
+  const silentAfterA = await runCase(antigravitySession(), bBody, 3, singleAEdit);
+  assert.deepEqual(silentAfterA.map((w) => w.version), [2]);
+  assert.match(silentAfterA[0].prompt, /review the database change/);
+});
+
+test("a launch showing 129 or 260 edited blocks must not wake again on block one", async () => {
+  const { renderLaunchContext } = await import("../src/agent-launch-context.ts");
+  for (const total of [129, 260]) {
+    const messages = Array.from({ length: total }, (_, index) =>
+      humanEditedBlock("m" + (index + 1), index + 1, index ? "note" : "Already shown?",
+        index ? "2026-12-14T15:00:34.000Z" : "2026-12-14T15:00:35.000Z"));
+    const readAt = "2026-12-14T15:00:36.000Z";
+    const snapshot = renderLaunchContext({ channelId: CHANNEL_ID, messages, complete: true, readAt });
+    assert.ok(snapshot.text.includes("Already shown?"));
+    const history = new AgentChannelHistory({
+      read: async () => ({ messages: [], headSequence: total, ackedSequence: 0, contentRevision: total + 1 }),
+      readEditedSince: async () => ({
+        entries: [
+          { message: messages[0], notifyAgentsMaxVersion: 2, notifyMentionScope: "" },
+          { message: { ...messages[total - 1], entityVersion: 3, editedAt: "2026-12-14T15:00:37.000Z" },
+            notifyAgentsMaxVersion: null },
+        ],
+        hasMore: false,
+      }),
+      serializeAgent: () => ({ id: "antigravity:1" }),
+    });
+    const batch = await history.join(antigravitySession(), {
+      type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0, afterSequence: snapshot.throughSequence,
+      editedAfter: readAt, afterContentRevision: total, snapshotFromSequence: snapshot.snapshotFromSequence,
+      editedVersions: snapshot.editedVersions,
+    });
+    assert.deepEqual(batch.filter((f) => f.type === "channel_message_received").map((f) => f.message.messageId), []);
+  }
+});

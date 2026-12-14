@@ -176,6 +176,10 @@ export interface MachineDaemonInlineSpawnAdmission {
 export interface MachineDaemonInlineLaunchContext {
   text?: string;
   throughSequence?: number;
+  contentRevision?: number;
+  snapshotAt?: string;
+  snapshotFromSequence?: number;
+  editedVersions?: Record<string, number>;
   startedFor?: import("../channel-message.js").ChannelMessage;
   startedForPrompt?: string;
   coWrite?: { version: 1; spaceId: string; pageId: string; active: boolean };

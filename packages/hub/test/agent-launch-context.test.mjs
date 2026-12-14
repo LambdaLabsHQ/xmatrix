@@ -274,3 +274,24 @@ test("launch context names only addressable Instances in the Channel and 400 hin
     "Agent mentions require an Instance number (use @<agent>:<instance>), or --launch to start an Agent. Nothing was sent.",
   );
 });
+
+test("launch context carries contentRevision, snapshotAt, snapshotFromSequence, and non-v1 editedVersions", async () => {
+  const m1 = message("m1", 1, "Daniel", "1. **OpenNext **", { entityVersion: 1 });
+  const m2 = message("m2", 2, "Daniel", "already revised", { entityVersion: 3, editedAt: READ_AT });
+  const summon = message("xmatrix-summon:m1", 3, "xMatrix", "@antigravity", {
+    from: { kind: "system", label: "xMatrix" },
+    entityVersion: 1,
+  });
+  const context = await readLaunchContext({
+    channelId: "c1",
+    readAt: READ_AT,
+    startedForId: "xmatrix-summon:m1",
+    history: async () => ({ messages: [m1, m2, summon], hasMore: false, contentRevision: 5 }),
+    about: async () => null,
+  });
+  assert.equal(context.throughSequence, 3);
+  assert.equal(context.contentRevision, 5);
+  assert.equal(context.snapshotFromSequence, 1);
+  assert.ok(typeof context.snapshotAt === "string" && Number.isFinite(Date.parse(context.snapshotAt)));
+  assert.deepEqual(context.editedVersions, { m2: 3 });
+});

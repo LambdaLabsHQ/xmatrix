@@ -339,6 +339,7 @@ export async function admitInlineSpawnForEnv(
       ? readChannelLaunchContextForCaller(env, candidateAuthUser, {
           channelId: command.channelId,
           spaceId: command.spaceId,
+          runId,
           startedForId,
         }).catch(() => undefined)
       : Promise.resolve(undefined),
@@ -359,6 +360,7 @@ export async function admitInlineSpawnForEnv(
       } as unknown as AuthUser, {
         channelId: command.channelId,
         spaceId: command.spaceId,
+        runId,
         startedForId,
       }).catch(() => undefined)
     : prefetchedContext;

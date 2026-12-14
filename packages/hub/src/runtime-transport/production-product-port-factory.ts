@@ -36,7 +36,11 @@ import {
   agentPresenceCard, overlayAgentPresenceOnChannel, overlayAgentPresenceSnapshot,
   serializeAgentFromSession,
 } from "./agent-instance-live-presentation";
-import { AgentChannelHistory, type ReadAgentChannelHistory } from "./agent-channel-history";
+import {
+  AgentChannelHistory,
+  type ReadAgentChannelEditedSince,
+  type ReadAgentChannelHistory,
+} from "./agent-channel-history";
 import { PostgresHumanPort } from "./postgres-human-port";
 import type { AgentInstanceRuntime } from "./agent-instance-run-query";
 import { humanFanoutChannelReader, type HumanFanoutChannelReader } from "./human-presence-fanout";
@@ -52,7 +56,7 @@ import type {
   RelayRuntimeLiveOutputPort,
   RelayRuntimeProductPortFactory,
 } from "./relay-runtime-product-adapter";
-import { channelHistoryAs, type RuntimeMessages } from "./runtime-messages";
+import { channelEditedMessagesSinceAs, channelHistoryAs, type RuntimeMessages } from "./runtime-messages";
 import {
   channelAgentPresenceDeliveryBody,
   type ChannelAgentPresenceRecipient,
@@ -116,6 +120,8 @@ export function createProductionRelayRuntimeProductPortFactory(
     messages?: RuntimeMessages;
     /** How Agent sockets read Channel history; PostgreSQL by default. */
     readHistory?: ReadAgentChannelHistory;
+    /** How Agent sockets catch up edited blocks at or below their waterline; PostgreSQL by default. */
+    readEditedSince?: ReadAgentChannelEditedSince;
     analytics?: RuntimeAnalyticsSink;
     /** Durable Object waitUntil boundary for post-commit delivery/orchestration. */
     scheduleBackground?: (task: Promise<unknown>) => void;
@@ -139,6 +145,7 @@ export function createProductionRelayRuntimeProductPortFactory(
   const readViewers = options.readViewers ?? ((channelId: string) => withPostgresMessageRequestScope(env,
     (scope) => postgresMessageLiveRecipientUserIds(env, channelId, scope)));
   const readHistory = options.readHistory ?? postgresAgentChannelHistory(env);
+  const readEditedSince = options.readEditedSince ?? postgresAgentChannelEditedSince(env);
   const controlWaiters = new AgentInstanceControlResultWaiterRegistry();
   const liveAgentFanout = new LiveAgentInstanceFanout();
   // Each live connection's last written Instance record, as the database answered it.
@@ -269,7 +276,11 @@ export function createProductionRelayRuntimeProductPortFactory(
     })),
     agentInstance: () => inCell(PostgresAgentInstancePort.fromEnv({
       env,
-      history: new AgentChannelHistory({ read: readHistory, serializeAgent: serializeAgentFromSession }),
+      history: new AgentChannelHistory({
+        read: readHistory,
+        readEditedSince,
+        serializeAgent: serializeAgentFromSession,
+      }),
       signals,
       ...(options.scheduleBackground
         ? { scheduleBackground: options.scheduleBackground }
@@ -837,15 +848,49 @@ export function postgresAgentChannelHistory(env: Env): ReadAgentChannelHistory {
       messages?: ChannelMessage[];
       historyHeadSequence?: number;
       principalAckedSequence?: number;
+      contentAuthority?: { contentRevision?: number };
     };
     const messages = (Array.isArray(payload.messages) ? payload.messages : []).map(withPresentableSender);
     const headFromMessages = Math.max(0, ...messages.map((entry) => Number(entry.sequence) || 0));
+    const rawContentRevision = payload.contentAuthority?.contentRevision;
+    const contentRevision = typeof rawContentRevision === "number" &&
+      Number.isSafeInteger(rawContentRevision) && rawContentRevision >= 0
+      ? rawContentRevision
+      : undefined;
     return {
       messages,
       headSequence: Math.max(0, typeof payload.historyHeadSequence === "number"
         ? payload.historyHeadSequence
         : headFromMessages),
       ackedSequence: Math.max(0, Number(payload.principalAckedSequence) || 0),
+      ...(contentRevision !== undefined ? { contentRevision } : {}),
+    };
+  };
+}
+
+/** Agent sockets catch up in-place edits at or below their waterline from PostgreSQL. */
+export function postgresAgentChannelEditedSince(env: Env): ReadAgentChannelEditedSince {
+  return async ({ agentId, channelId, editedAfter, maxSequence, limit, snapshotFromSequence, editedVersions, afterEditedAt, afterSequence }) => {
+    const payload = await channelEditedMessagesSinceAs(env, {
+      channelId,
+      editedAfter,
+      maxSequence,
+      limit,
+      ...(snapshotFromSequence !== undefined ? { snapshotFromSequence } : {}),
+      ...(editedVersions !== undefined ? { editedVersions } : {}),
+      ...(afterEditedAt !== undefined ? { afterEditedAt } : {}),
+      ...(afterSequence !== undefined ? { afterSequence } : {}),
+      principal: { kind: "agent", id: agentId },
+    });
+    return {
+      entries: payload.entries.map((entry) => ({
+        message: withPresentableSender(entry.message as unknown as ChannelMessage),
+        notifyAgentsMaxVersion: entry.notifyAgentsMaxVersion,
+        notifyMentionScope: entry.notifyMentionScope,
+        notifyingEdits: entry.notifyingEdits,
+      })),
+      hasMore: payload.hasMore,
+      ...(payload.nextCursor ? { nextCursor: payload.nextCursor } : {}),
     };
   };
 }
