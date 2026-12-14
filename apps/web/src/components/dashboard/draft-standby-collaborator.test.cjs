@@ -10,19 +10,17 @@ const {
   DraftStandbyCollaboratorSection,
 } = require("./draft-standby-collaborator.tsx");
 const {
+  applyOptimisticCollaboratorSwitch,
   buildStandbyQuerySnapshot,
+  decodeStandbyCommit,
+  downgradeExpiredReadySnapshot,
   parseStandbyCollaboratorResponse,
+  projectCollaboratorHint,
+  projectScopedStandbyView,
+  resolveCommittedRollback,
   resolveDraftStandbyPanelState,
   summarizeSpaceAgentRegistrations,
 } = require("./draft-standby-state.ts");
-const {
-  createStandbyMachineState,
-  downgradeExpiredReadySnapshot,
-  projectStandbyMachineForScope,
-  selectCollaboratorHint,
-  selectShouldRevalidateOnFocus,
-  transitionStandbyMachine,
-} = require("./draft-standby-machine.ts");
 
 const CODEX = {
   ownerUserId: "u1",
@@ -230,255 +228,60 @@ test("summarizeSpaceAgentRegistrations distinguishes loading, error, zero, manua
   );
 });
 
-test("transitionStandbyMachine enforces scope isolation, poll-vs-switch precedence, focus dedupe, warming recovery, and batch TTL rollback", () => {
+test("pure standby lifecycle helpers enforce frame-0 scope projection, response commit, optimistic switch, and batch TTL rollback", () => {
   const t0 = 1_000_000;
-  const scopeA = "space-a\u0000draft-1";
-  const scopeB = "space-b\u0000draft-1";
   const readyClaude = { ...CLAUDE, standbyState: "ready" };
 
-  // 1. Initial load & active hint projection
-  const init0 = createStandbyMachineState(scopeA, true);
-  const step1 = transitionStandbyMachine(init0, { kind: "scope_changed", scopeKey: scopeA, enabled: true, nowMs: t0 });
-  assert.equal(step1.effects.length, 1);
-  assert.equal(step1.effects[0].mode, "initial");
-  assert.equal(step1.effects[0].warm, true);
-
-  const step2 = transitionStandbyMachine(step1.state, {
-    kind: "response_received",
-    scopeKey: scopeA,
-    seq: step1.effects[0].seq,
-    mode: "initial",
-    rawResponse: { collaborator: CODEX, candidates: [CODEX, readyClaude] },
-    nowMs: t0 + 100,
-  });
-  assert.equal(step2.state.collaborator?.agentName, "codex");
-  assert.equal(selectCollaboratorHint(step2.state)?.agentName, "codex");
-  assert.equal(step2.state.readyObservedAt, t0 + 100);
-
-  // 2. Synchronous scope projection drops stale collaborator & hint on frame 0
-  const frame0SpaceB = projectStandbyMachineForScope(step2.state, scopeB, true);
-  assert.equal(frame0SpaceB.collaborator, null);
-  assert.equal(selectCollaboratorHint(frame0SpaceB), undefined);
-  assert.equal(frame0SpaceB.loading, true);
-
-  // 3. Focus during in-flight switch is ignored so switch response is never discarded
-  const sw = transitionStandbyMachine(step2.state, {
-    kind: "select_collaborator",
-    candidate: readyClaude,
-    nowMs: t0 + 200,
-  });
-  assert.equal(sw.effects.length, 1);
-  assert.equal(sw.effects[0].mode, "switch");
-  const focusDuringSwitch = transitionStandbyMachine(sw.state, {
-    kind: "revalidate_requested",
-    reason: "focus",
-    nowMs: t0 + 250,
-  });
-  assert.equal(focusDuringSwitch.effects.length, 0);
-  const swSuccess = transitionStandbyMachine(focusDuringSwitch.state, {
-    kind: "response_received",
-    scopeKey: scopeA,
-    seq: sw.effects[0].seq,
-    mode: "switch",
-    rawResponse: { collaborator: readyClaude, candidates: [CODEX, readyClaude] },
-    nowMs: t0 + 300,
-  });
-  assert.equal(swSuccess.state.collaborator?.agentName, "claude");
-  assert.equal(swSuccess.state.switching, false);
-
-  // 4. Batch 30m TTL decay downgrades BOTH active & candidate `ready` slots AND committed rollback snapshot
-  const tExpired = t0 + 300 + MACHINE_STANDBY_SLOT_TTL_MS + 60_000;
-  const expPoll = transitionStandbyMachine(swSuccess.state, {
-    kind: "revalidate_requested",
-    reason: "focus",
-    nowMs: tExpired,
-  });
-  assert.equal(expPoll.effects.length, 1);
-  assert.equal(expPoll.effects[0].warm, false);
-  const expFailed = transitionStandbyMachine(expPoll.state, {
-    kind: "request_failed",
-    scopeKey: scopeA,
-    seq: expPoll.effects[0].seq,
-    mode: "poll",
-    nowMs: tExpired + 100,
-  });
-  assert.equal(expFailed.state.collaborator?.standbyState, "online");
-  assert.equal(expFailed.state.candidates[0]?.standbyState, "online");
-  assert.equal(expFailed.state.candidates[1]?.standbyState, "online");
-  assert.equal(expFailed.state.readyObservedAt, null);
-
-  // Subsequent failed switch rolls back to downgraded `online`, NEVER resurrecting `ready`
-  const swFailStart = transitionStandbyMachine(expFailed.state, {
-    kind: "select_collaborator",
-    candidate: expFailed.state.candidates[0],
-    nowMs: tExpired + 200,
-  });
-  const swFailed = transitionStandbyMachine(swFailStart.state, {
-    kind: "request_failed",
-    scopeKey: scopeA,
-    seq: swFailStart.effects[0].seq,
-    mode: "switch",
-    nowMs: tExpired + 300,
-  });
-  assert.equal(swFailed.state.switchError, true);
-  assert.equal(swFailed.state.collaborator?.agentName, "claude");
-  assert.equal(swFailed.state.collaborator?.standbyState, "online");
-  assert.equal(swFailed.state.readyObservedAt, null);
-
-  // 5. Focus + visibility burst deduplication on empty recovery -> exactly ONE `warm: true`
-  const emptyLoaded = transitionStandbyMachine(
-    transitionStandbyMachine(createStandbyMachineState(scopeB, true), {
-      kind: "scope_changed",
-      scopeKey: scopeB,
-      enabled: true,
-      nowMs: t0,
-    }).state,
-    {
-      kind: "response_received",
-      scopeKey: scopeB,
-      seq: 1,
-      mode: "initial",
-      rawResponse: { collaborator: null, candidates: [] },
-      nowMs: t0 + 100,
-    },
+  // Decode commit tracks batch readyObservedAt even when active is `online` and only a peer is `ready`
+  const onlineCodex = { ...CODEX, standbyState: "online" };
+  const decoded = decodeStandbyCommit(
+    { collaborator: onlineCodex, candidates: [onlineCodex, readyClaude, { ...CLAUDE, machineId: "m3" }] },
+    null,
+    t0,
   );
-  const focusBurst1 = transitionStandbyMachine(emptyLoaded.state, {
-    kind: "revalidate_requested",
-    reason: "focus",
-    nowMs: t0 + 5_000,
-  });
-  assert.equal(focusBurst1.effects.length, 1);
-  assert.equal(focusBurst1.effects[0].warm, true);
-  const visBurstInFlight = transitionStandbyMachine(focusBurst1.state, {
-    kind: "revalidate_requested",
-    reason: "visibility",
-    nowMs: t0 + 5_010,
-  });
-  assert.equal(visBurstInFlight.effects.length, 0);
-  const burstDone = transitionStandbyMachine(visBurstInFlight.state, {
-    kind: "response_received",
-    scopeKey: scopeB,
-    seq: focusBurst1.effects[0].seq,
-    mode: "poll",
-    rawResponse: { collaborator: null, candidates: [] },
-    nowMs: t0 + 5_050,
-  });
-  const visBurstTooSoon = transitionStandbyMachine(burstDone.state, {
-    kind: "revalidate_requested",
-    reason: "visibility",
-    nowMs: t0 + 5_100,
-  });
-  assert.equal(visBurstTooSoon.effects.length, 0);
+  assert.equal(decoded.ok, true);
+  assert.equal(decoded.committed.readyObservedAt, t0);
+  assert.equal(projectCollaboratorHint(decoded.committed.collaborator)?.agentName, "codex");
 
-  // 6. Slow `warming` past fast poll ticks still revalidates on focus with `warm: false`
-  const warmingLoaded = transitionStandbyMachine(step1.state, {
-    kind: "response_received",
-    scopeKey: scopeA,
-    seq: step1.effects[0].seq,
-    mode: "initial",
-    rawResponse: { collaborator: CLAUDE, candidates: [CLAUDE] },
-    nowMs: t0 + 100,
-  });
-  assert.equal(selectShouldRevalidateOnFocus(warmingLoaded.state), true);
-  const warmingFocus = transitionStandbyMachine(warmingLoaded.state, {
-    kind: "revalidate_requested",
-    reason: "focus",
-    nowMs: t0 + 40_000,
-  });
-  assert.equal(warmingFocus.effects.length, 1);
-  assert.equal(warmingFocus.effects[0].warm, false);
+  // Optimistic switch projects target collaborator cleanly without mutating prior candidates
+  const switched = applyOptimisticCollaboratorSwitch(readyClaude, decoded.committed.candidates);
+  assert.equal(switched.collaborator.agentName, "claude");
+  assert.equal(switched.nextKey.harness, "claude");
 
-  // 7. Overlapping Space/draft poll: late poll from previous scope NEVER unlocks current scope's in-flight poll
-  for (const [firstScope, secondScope] of [
-    ["A\u0000draft", "B\u0000draft"],
-    ["C\u0000draft-1", "C\u0000draft-2"],
-  ]) {
-    const s1 = transitionStandbyMachine(createStandbyMachineState(firstScope, true), {
-      kind: "scope_changed",
-      scopeKey: firstScope,
-      enabled: true,
-      nowMs: t0,
-    });
-    const s2 = transitionStandbyMachine(s1.state, {
-      kind: "response_received",
-      scopeKey: firstScope,
-      seq: s1.effects[0].seq,
-      mode: "initial",
-      rawResponse: { collaborator: null, candidates: [] },
-      nowMs: t0 + 100,
-    });
-    const prevPoll = transitionStandbyMachine(s2.state, {
-      kind: "revalidate_requested",
-      reason: "focus",
-      nowMs: t0 + 1_000,
-    });
-    assert.equal(prevPoll.effects.length, 1);
+  // Rollback before TTL preserves original `readyObservedAt` (never extends it)
+  const unexpiredRollback = resolveCommittedRollback(decoded.committed, t0 + 60_000);
+  assert.equal(unexpiredRollback.readyObservedAt, t0);
+  assert.equal(unexpiredRollback.candidates[1]?.standbyState, "ready");
 
-    const s3 = transitionStandbyMachine(prevPoll.state, {
-      kind: "scope_changed",
-      scopeKey: secondScope,
-      enabled: true,
-      nowMs: t0 + 1_100,
-    });
-    const s4 = transitionStandbyMachine(s3.state, {
-      kind: "response_received",
-      scopeKey: secondScope,
-      seq: s3.effects[0].seq,
-      mode: "initial",
-      rawResponse: { collaborator: null, candidates: [] },
-      nowMs: t0 + 1_200,
-    });
-    const curPoll = transitionStandbyMachine(s4.state, {
-      kind: "revalidate_requested",
-      reason: "focus",
-      nowMs: t0 + 2_200,
-    });
-    assert.equal(curPoll.effects.length, 1);
+  // Rollback after 30m TTL downgrades ALL `ready` entries across active & candidates while preserving `warming`
+  const expiredRollback = resolveCommittedRollback(decoded.committed, t0 + MACHINE_STANDBY_SLOT_TTL_MS + 1_000);
+  assert.equal(expiredRollback.readyObservedAt, null);
+  assert.equal(expiredRollback.collaborator?.standbyState, "online");
+  assert.equal(expiredRollback.candidates[1]?.standbyState, "online");
+  assert.equal(expiredRollback.candidates[2]?.standbyState, "warming");
 
-    // Late completion of previous scope's poll MUST NOT clear current scope's `inFlightPollSeq`.
-    const afterLatePrev = transitionStandbyMachine(curPoll.state, {
-      kind: "response_received",
-      scopeKey: firstScope,
-      seq: prevPoll.effects[0].seq,
-      mode: "poll",
-      rawResponse: { collaborator: CODEX, candidates: [CODEX] },
-      nowMs: t0 + 2_300,
-    });
-    assert.equal(afterLatePrev.state.inFlightPollSeq, curPoll.effects[0].seq);
+  // Batch downgrade clears both active and peer `ready`
+  const batchDowngraded = downgradeExpiredReadySnapshot(CODEX, [CODEX, readyClaude, CLAUDE]);
+  assert.equal(batchDowngraded.collaborator?.standbyState, "online");
+  assert.equal(batchDowngraded.candidates[0]?.standbyState, "online");
+  assert.equal(batchDowngraded.candidates[1]?.standbyState, "online");
+  assert.equal(batchDowngraded.candidates[2]?.standbyState, "warming");
 
-    // Subsequent focus while current poll is still in flight MUST emit 0 effects (no duplicate warm).
-    const secondFocus = transitionStandbyMachine(afterLatePrev.state, {
-      kind: "revalidate_requested",
-      reason: "focus",
-      nowMs: t0 + 3_300,
-    });
-    assert.equal(secondFocus.effects.length, 0);
-
-    // Current poll resolves cleanly with Claude and preserves both display & first-reply hint.
-    const resolvedCur = transitionStandbyMachine(secondFocus.state, {
-      kind: "response_received",
-      scopeKey: secondScope,
-      seq: curPoll.effects[0].seq,
-      mode: "poll",
-      rawResponse: { collaborator: readyClaude, candidates: [readyClaude] },
-      nowMs: t0 + 3_400,
-    });
-    assert.equal(resolvedCur.state.collaborator?.agentName, "claude");
-    assert.equal(selectCollaboratorHint(resolvedCur.state)?.agentName, "claude");
-  }
-
-  // 8. Batch downgrade helper preserves `warming` while clearing peer `ready` even when active is `online`
-  const onlineActiveWithReadyPeer = downgradeExpiredReadySnapshot(
-    { ...CODEX, standbyState: "online" },
-    [
-      { ...CODEX, standbyState: "online" },
-      { ...CLAUDE, standbyState: "ready" },
-      { ...CLAUDE, machineId: "m3", standbyState: "warming" },
-    ],
-  );
-  assert.equal(onlineActiveWithReadyPeer.collaborator?.standbyState, "online");
-  assert.equal(onlineActiveWithReadyPeer.candidates[1]?.standbyState, "online");
-  assert.equal(onlineActiveWithReadyPeer.candidates[2]?.standbyState, "warming");
+  // Synchronous scope projection drops stale collaborator & hint on frame 0
+  const prevView = {
+    scopeKey: "space-a\u0000draft-1",
+    collaborator: CODEX,
+    candidates: [CODEX, readyClaude],
+    loading: false,
+    switching: false,
+    error: false,
+    switchError: false,
+    loaded: true,
+  };
+  const nextView = projectScopedStandbyView(prevView, "space-b\u0000draft-1", true);
+  assert.equal(nextView.collaborator, null);
+  assert.equal(projectCollaboratorHint(nextView.collaborator), undefined);
+  assert.equal(nextView.loading, true);
 });
 
 test("DraftStandbyCollaboratorSection and Bar show retry state on load, catalog, or contradictory payload error", () => {

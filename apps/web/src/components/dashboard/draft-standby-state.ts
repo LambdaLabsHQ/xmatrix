@@ -1,8 +1,10 @@
 import {
+  MACHINE_STANDBY_SLOT_TTL_MS,
   standbyCollaboratorKeyEquals,
   type AgentRegistrationSummary,
   type ChannelStandbyCollaboratorHint,
   type SpaceStandbyCollaborator,
+  type StandbyCollaboratorKey,
   type StandbyCollaboratorState,
 } from "@xmatrix/protocol";
 
@@ -58,6 +60,14 @@ const normalizeActiveCandidates = (
   candidates.some((entry) => standbyCollaboratorKeyEquals(entry, collaborator))
     ? [candidates[0]!, ...candidates.slice(1)]
     : [collaborator, ...candidates];
+
+export const standbyCollaboratorKeyOf = (
+  collaborator: SpaceStandbyCollaborator,
+): StandbyCollaboratorKey => ({
+  ownerUserId: collaborator.ownerUserId,
+  machineId: collaborator.machineId,
+  harness: collaborator.harness,
+});
 
 /**
  * Pure boundary parser: validates raw Hub/proxy payloads so `{}` or contradictory
@@ -278,3 +288,159 @@ export const resolveDraftStandbyPanelState = (input: {
       return resolveEmptyStandbyWithCatalog(input.catalog);
   }
 };
+
+export interface CommittedStandbySnapshot {
+  readonly collaborator: SpaceStandbyCollaborator | null;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly preferredKey: StandbyCollaboratorKey | null;
+  readonly readyObservedAt: number | null;
+}
+
+export const EMPTY_COMMITTED_STANDBY: CommittedStandbySnapshot = {
+  collaborator: null,
+  candidates: [],
+  preferredKey: null,
+  readyObservedAt: null,
+};
+
+export const snapshotHasReadySlot = (
+  collaborator: SpaceStandbyCollaborator | null,
+  candidates: readonly SpaceStandbyCollaborator[],
+): boolean =>
+  collaborator?.standbyState === "ready"
+  || candidates.some((entry) => entry.standbyState === "ready");
+
+export const isStandbyReadyExpired = (
+  readyObservedAt: number | null,
+  nowMs: number,
+): boolean =>
+  readyObservedAt !== null && nowMs - readyObservedAt >= MACHINE_STANDBY_SLOT_TTL_MS;
+
+/**
+ * Pure batch TTL downgrade: transitions EVERY expired `ready` slot in the
+ * snapshot (`collaborator` AND all `candidates`) to `online` while preserving
+ * `warming` and `online` entries.
+ */
+export const downgradeExpiredReadySnapshot = (
+  collaborator: SpaceStandbyCollaborator | null,
+  candidates: readonly SpaceStandbyCollaborator[],
+): {
+  readonly collaborator: SpaceStandbyCollaborator | null;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+} => ({
+  collaborator: collaborator?.standbyState === "ready"
+    ? { ...collaborator, standbyState: "online" }
+    : collaborator,
+  candidates: candidates.map((entry) =>
+    entry.standbyState === "ready" ? { ...entry, standbyState: "online" } : entry,
+  ),
+});
+
+/**
+ * Pure switch-failure rollback: restores the last confirmed server snapshot
+ * while preserving its original `readyObservedAt` (downgrading expired `ready`
+ * entries cleanly so a failed switch can never extend or resurrect TTL).
+ */
+export const resolveCommittedRollback = (
+  committed: CommittedStandbySnapshot,
+  nowMs: number,
+): CommittedStandbySnapshot => {
+  if (!isStandbyReadyExpired(committed.readyObservedAt, nowMs)) return committed;
+  const downgraded = downgradeExpiredReadySnapshot(committed.collaborator, committed.candidates);
+  return {
+    ...committed,
+    collaborator: downgraded.collaborator,
+    candidates: downgraded.candidates,
+    readyObservedAt: null,
+  };
+};
+
+/** Pure optimistic projection for a user-initiated collaborator switch. */
+export const applyOptimisticCollaboratorSwitch = (
+  candidate: SpaceStandbyCollaborator,
+  candidates: readonly SpaceStandbyCollaborator[],
+): {
+  readonly nextKey: StandbyCollaboratorKey;
+  readonly collaborator: SpaceStandbyCollaborator;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+} => {
+  const nextKey = standbyCollaboratorKeyOf(candidate);
+  const optimisticState: StandbyCollaboratorState =
+    candidate.standbyState === "ready"
+      ? "ready"
+      : candidate.warmCapable
+        ? "warming"
+        : "online";
+  const collaborator: SpaceStandbyCollaborator = {
+    ...candidate,
+    standbyState: optimisticState,
+  };
+  return {
+    nextKey,
+    collaborator,
+    candidates: candidates.map((entry) =>
+      standbyCollaboratorKeyEquals(entry, nextKey) ? collaborator : entry,
+    ),
+  };
+};
+
+/** Pure response decoder producing the next confirmed server snapshot at `nowMs`. */
+export const decodeStandbyCommit = (
+  rawResponse: unknown,
+  requestedPreferred: StandbyCollaboratorKey | null,
+  nowMs: number,
+): { readonly ok: false } | { readonly ok: true; readonly committed: CommittedStandbySnapshot } => {
+  const parsed = parseStandbyCollaboratorResponse(rawResponse);
+  if (!parsed.ok) return { ok: false };
+  const collaborator = parsed.kind === "active" ? parsed.collaborator : null;
+  const candidates = parsed.kind === "active" ? parsed.candidates : [];
+  const preferredKey = requestedPreferred !== null && collaborator !== null
+    ? standbyCollaboratorKeyOf(collaborator)
+    : requestedPreferred;
+  return {
+    ok: true,
+    committed: {
+      collaborator,
+      candidates,
+      preferredKey,
+      readyObservedAt: snapshotHasReadySlot(collaborator, candidates) ? nowMs : null,
+    },
+  };
+};
+
+export interface ScopedStandbyView {
+  readonly scopeKey: string;
+  readonly collaborator: SpaceStandbyCollaborator | null;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly loading: boolean;
+  readonly switching: boolean;
+  readonly error: boolean;
+  readonly switchError: boolean;
+  readonly loaded: boolean;
+}
+
+export const createEmptyScopedStandbyView = (
+  scopeKey: string,
+  loading: boolean,
+): ScopedStandbyView => ({
+  scopeKey,
+  collaborator: null,
+  candidates: [],
+  loading,
+  switching: false,
+  error: false,
+  switchError: false,
+  loaded: false,
+});
+
+/**
+ * Synchronously projects view state onto `scopeKey` during React render so
+ * switching Spaces or starting a fresh draft NEVER exposes the previous
+ * collaborator or first-reply hint on frame 0 before effects run.
+ */
+export const projectScopedStandbyView = (
+  view: ScopedStandbyView,
+  scopeKey: string,
+  willFetch: boolean,
+): ScopedStandbyView =>
+  view.scopeKey === scopeKey ? view : createEmptyScopedStandbyView(scopeKey, willFetch);

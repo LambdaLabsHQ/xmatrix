@@ -6,27 +6,36 @@ import {
   type ChannelStandbyCollaboratorHint,
   type SpaceStandbyCollaborator,
   type SpaceStandbyCollaboratorRequest,
+  type StandbyCollaboratorKey,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import {
-  createStandbyMachineState,
-  projectStandbyMachineForScope,
-  selectCollaboratorHint,
-  selectShouldRevalidateOnFocus,
-  STANDBY_REVALIDATE_INTERVAL_MS,
-  STANDBY_WARMING_POLL_INTERVAL_MS,
-  STANDBY_WARMING_POLL_MAX_TICKS,
-  transitionStandbyMachine,
-  type StandbyEffect,
-  type StandbyEvent,
-  type StandbyMachineState,
-} from "./draft-standby-machine";
-
-export {
+  applyOptimisticCollaboratorSwitch,
+  createEmptyScopedStandbyView,
+  decodeStandbyCommit,
   downgradeExpiredReadySnapshot,
-  projectStandbyMachineForScope,
-  transitionStandbyMachine,
-} from "./draft-standby-machine";
+  EMPTY_COMMITTED_STANDBY,
+  isStandbyReadyExpired,
+  projectCollaboratorHint,
+  projectScopedStandbyView,
+  resolveCommittedRollback,
+  type CommittedStandbySnapshot,
+  type ScopedStandbyView,
+} from "./draft-standby-state";
+
+const WARMING_POLL_INTERVAL_MS = 1_200;
+const WARMING_POLL_MAX_TICKS = 25;
+const REVALIDATE_INTERVAL_MS = 120_000;
+const REVALIDATE_DEDUPE_WINDOW_MS = 500;
+const REQUEST_TIMEOUT_MS = 15_000;
+
+interface ActiveStandbyRequest {
+  readonly controller: AbortController;
+  readonly scopeKey: string;
+  readonly mode: "initial" | "switch" | "poll";
+  superseded: boolean;
+  settled: boolean;
+}
 
 export interface SpaceStandbyCollaboratorState {
   readonly collaborator: SpaceStandbyCollaborator | null;
@@ -43,10 +52,16 @@ export interface SpaceStandbyCollaboratorState {
 }
 
 /**
- * Thin React effect shell around the pure `transitionStandbyMachine` reducer.
- * All business rules (response validation, scope isolation, poll-vs-switch
- * precedence, focus burst deduplication, 30m batch TTL decay, and switch
- * rollback) live in `draft-standby-machine.ts` & `draft-standby-state.ts`.
+ * Composes independent pure standby domain functions (`draft-standby-state.ts`)
+ * with cancellable `async` + `AbortController` requests (with timeout):
+ * - Interactive requests (`initial`, `retry`, `switch`) abort and displace any
+ *   older in-flight poll/request so a slow or hung poll can never block a
+ *   newly chosen collaborator's future revalidation.
+ * - Background polls never preempt an active interactive request or stack
+ *   concurrent polls, and deduplicate rapid `focus` + `visibilitychange` bursts.
+ * - Every request owns its own `AbortController` identity and can only release
+ *   its own slot, preventing late responses across Space/draft changes from
+ *   interfering with the active scope.
  */
 export function useSpaceStandbyCollaborator(input: {
   spaceId: string | null;
@@ -60,110 +75,252 @@ export function useSpaceStandbyCollaborator(input: {
   const scopeKey = `${spaceId ?? ""}\u0000${sessionKey}`;
   const willFetch = Boolean(enabled && spaceId && token);
 
-  const [rawState, setRawState] = useState<StandbyMachineState>(() =>
-    createStandbyMachineState(scopeKey, willFetch),
+  const [rawView, setRawView] = useState<ScopedStandbyView>(() =>
+    createEmptyScopedStandbyView(scopeKey, willFetch),
   );
-  const state = projectStandbyMachineForScope(rawState, scopeKey, willFetch);
+  const view = projectScopedStandbyView(rawView, scopeKey, willFetch);
 
-  const stateRef = useRef<StandbyMachineState>(state);
-  stateRef.current = state;
-  const endpointRef = useRef<{ readonly spaceId: string | null; readonly token: string | null | undefined }>({
-    spaceId,
-    token,
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const activeRequestRef = useRef<ActiveStandbyRequest | null>(null);
+  const lastPollStartedAtRef = useRef<number | null>(null);
+  const preferredKeyRef = useRef<StandbyCollaboratorKey | null>(null);
+  const committedRef = useRef<{ readonly scopeKey: string; readonly snapshot: CommittedStandbySnapshot }>({
+    scopeKey,
+    snapshot: EMPTY_COMMITTED_STANDBY,
   });
-  endpointRef.current = { spaceId, token };
 
-  const dispatchRef = useRef<(event: StandbyEvent) => void>(() => {});
-  const runEffects = useCallback((effects: readonly StandbyEffect[]) => {
-    const { spaceId: activeSpaceId, token: activeToken } = endpointRef.current;
-    if (!activeSpaceId || !activeToken) return;
-    effects.forEach((effect) => {
-      const body: SpaceStandbyCollaboratorRequest = {
-        ...(effect.preferred ? { preferred: effect.preferred } : {}),
-        warm: effect.warm,
-      };
-      void xmatrixApiRequest<unknown>({
-        url: WEB_PROXY_ROUTES.space_standby_collaborator(activeSpaceId),
-        token: activeToken,
-        method: "POST",
-        body,
-      }).then(
-        (rawResponse) => {
-          dispatchRef.current({
-            kind: "response_received",
-            scopeKey: effect.scopeKey,
-            seq: effect.seq,
-            mode: effect.mode,
-            rawResponse,
-            nowMs: Date.now(),
-          });
-        },
-        () => {
-          dispatchRef.current({
-            kind: "request_failed",
-            scopeKey: effect.scopeKey,
-            seq: effect.seq,
-            mode: effect.mode,
-            nowMs: Date.now(),
-          });
-        },
-      );
-    });
+  const resetSelection = useCallback(() => {
+    preferredKeyRef.current = null;
   }, []);
 
-  const dispatch = useCallback((event: StandbyEvent) => {
-    const next = transitionStandbyMachine(stateRef.current, event);
-    stateRef.current = next.state;
-    setRawState(next.state);
-    if (next.effects.length > 0) {
-      runEffects(next.effects);
+  const cancelActiveRequest = useCallback(() => {
+    const current = activeRequestRef.current;
+    if (!current) return;
+    current.superseded = true;
+    current.controller.abort();
+    activeRequestRef.current = null;
+  }, []);
+
+  const runStandbyQuery = useCallback(async (params: {
+    readonly mode: "initial" | "switch" | "poll";
+    readonly preferred: StandbyCollaboratorKey | null;
+    readonly warm: boolean;
+    readonly burstTrigger?: boolean;
+    readonly rollbackSnapshot?: CommittedStandbySnapshot;
+  }) => {
+    if (!spaceId || !token) return;
+    const activeScope = `${spaceId}\u0000${sessionKey}`;
+    const isInteractive = params.mode === "initial" || params.mode === "switch";
+    const startedAt = Date.now();
+
+    if (!isInteractive) {
+      if (activeRequestRef.current !== null) return;
+      if (
+        params.burstTrigger
+        && lastPollStartedAtRef.current !== null
+        && startedAt - lastPollStartedAtRef.current < REVALIDATE_DEDUPE_WINDOW_MS
+      ) {
+        return;
+      }
+      lastPollStartedAtRef.current = startedAt;
+    } else {
+      // Interactive loads and switches displace and cancel any older in-flight
+      // request (including a slow/hung background poll).
+      cancelActiveRequest();
     }
-  }, [runEffects]);
-  dispatchRef.current = dispatch;
+
+    const controller = new AbortController();
+    const request: ActiveStandbyRequest = {
+      controller,
+      scopeKey: activeScope,
+      mode: params.mode,
+      superseded: false,
+      settled: false,
+    };
+    activeRequestRef.current = request;
+
+    if (params.mode === "initial") {
+      setRawView((prev) => ({
+        ...projectScopedStandbyView(prev, activeScope, true),
+        loading: true,
+        error: false,
+        switchError: false,
+      }));
+    } else if (params.mode === "switch") {
+      setRawView((prev) => ({
+        ...projectScopedStandbyView(prev, activeScope, false),
+        switching: true,
+        switchError: false,
+      }));
+    }
+
+    const releaseSelf = () => {
+      if (activeRequestRef.current === request) {
+        activeRequestRef.current = null;
+      }
+    };
+
+    const handleFailure = () => {
+      if (request.settled || request.superseded || scopeKeyRef.current !== activeScope) return;
+      request.settled = true;
+      releaseSelf();
+      const nowMs = Date.now();
+      if (params.mode === "initial") {
+        committedRef.current = { scopeKey: activeScope, snapshot: EMPTY_COMMITTED_STANDBY };
+        setRawView({
+          scopeKey: activeScope,
+          collaborator: null,
+          candidates: [],
+          loading: false,
+          switching: false,
+          error: true,
+          switchError: false,
+          loaded: false,
+        });
+        return;
+      }
+      if (params.mode === "switch") {
+        const baseline = params.rollbackSnapshot
+          ?? (committedRef.current.scopeKey === activeScope
+            ? committedRef.current.snapshot
+            : EMPTY_COMMITTED_STANDBY);
+        const restored = resolveCommittedRollback(baseline, nowMs);
+        preferredKeyRef.current = restored.preferredKey;
+        committedRef.current = { scopeKey: activeScope, snapshot: restored };
+        setRawView((prev) => ({
+          ...projectScopedStandbyView(prev, activeScope, false),
+          collaborator: restored.collaborator,
+          candidates: restored.candidates,
+          switching: false,
+          switchError: true,
+        }));
+        return;
+      }
+      const currentCommit = committedRef.current.scopeKey === activeScope
+        ? committedRef.current.snapshot
+        : EMPTY_COMMITTED_STANDBY;
+      if (!isStandbyReadyExpired(currentCommit.readyObservedAt, nowMs)) return;
+      const downgradedCommit = resolveCommittedRollback(currentCommit, nowMs);
+      committedRef.current = { scopeKey: activeScope, snapshot: downgradedCommit };
+      setRawView((prev) => {
+        const current = projectScopedStandbyView(prev, activeScope, false);
+        const downgraded = downgradeExpiredReadySnapshot(current.collaborator, current.candidates);
+        return {
+          ...current,
+          collaborator: downgraded.collaborator,
+          candidates: downgraded.candidates,
+        };
+      });
+    };
+
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+      handleFailure();
+    }, REQUEST_TIMEOUT_MS);
+
+    try {
+      const body: SpaceStandbyCollaboratorRequest = {
+        ...(params.preferred ? { preferred: params.preferred } : {}),
+        warm: params.warm,
+      };
+      const rawResponse = await xmatrixApiRequest<unknown>({
+        url: WEB_PROXY_ROUTES.space_standby_collaborator(spaceId),
+        token,
+        method: "POST",
+        body,
+        signal: controller.signal,
+      });
+      if (request.settled || request.superseded || controller.signal.aborted || scopeKeyRef.current !== activeScope) {
+        return;
+      }
+      const decoded = decodeStandbyCommit(rawResponse, params.preferred, Date.now());
+      if (!decoded.ok) {
+        handleFailure();
+        return;
+      }
+      request.settled = true;
+      releaseSelf();
+      committedRef.current = { scopeKey: activeScope, snapshot: decoded.committed };
+      preferredKeyRef.current = decoded.committed.preferredKey;
+      setRawView({
+        scopeKey: activeScope,
+        collaborator: decoded.committed.collaborator,
+        candidates: decoded.committed.candidates,
+        loading: false,
+        switching: false,
+        error: false,
+        switchError: false,
+        loaded: true,
+      });
+    } catch {
+      handleFailure();
+    } finally {
+      clearTimeout(timeoutId);
+      releaseSelf();
+    }
+  }, [spaceId, token, sessionKey, cancelActiveRequest]);
 
   useEffect(() => {
-    dispatch({ kind: "scope_changed", scopeKey, enabled: willFetch, nowMs: Date.now() });
-  }, [scopeKey, willFetch, dispatch]);
+    cancelActiveRequest();
+    lastPollStartedAtRef.current = null;
+    preferredKeyRef.current = null;
+    committedRef.current = { scopeKey, snapshot: EMPTY_COMMITTED_STANDBY };
+    setRawView(createEmptyScopedStandbyView(scopeKey, willFetch));
+    if (!willFetch) return;
+    void runStandbyQuery({ mode: "initial", preferred: null, warm: true });
+    return () => {
+      cancelActiveRequest();
+    };
+  }, [scopeKey, willFetch, runStandbyQuery, cancelActiveRequest]);
 
   useEffect(() => {
-    if (!willFetch || state.collaborator?.standbyState !== "warming") return;
-    const ticksRef = { count: 0 };
+    if (!willFetch || view.collaborator?.standbyState !== "warming") return;
+    const ticks = { count: 0 };
     const timer = setInterval(() => {
-      if (ticksRef.count >= STANDBY_WARMING_POLL_MAX_TICKS) {
+      if (ticks.count >= WARMING_POLL_MAX_TICKS) {
         clearInterval(timer);
         return;
       }
-      ticksRef.count += 1;
-      dispatch({ kind: "revalidate_requested", reason: "warming_tick", nowMs: Date.now() });
-    }, STANDBY_WARMING_POLL_INTERVAL_MS);
+      ticks.count += 1;
+      void runStandbyQuery({ mode: "poll", preferred: preferredKeyRef.current, warm: false });
+    }, WARMING_POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [willFetch, state.collaborator?.standbyState, dispatch]);
+  }, [willFetch, view.collaborator?.standbyState, runStandbyQuery]);
 
   const lastRefreshKeyRef = useRef<string | undefined>(refreshKey);
   useEffect(() => {
     const prevKey = lastRefreshKeyRef.current;
     lastRefreshKeyRef.current = refreshKey;
     if (!willFetch || prevKey === undefined || prevKey === refreshKey) return;
-    dispatch({ kind: "revalidate_requested", reason: "catalog", nowMs: Date.now() });
-  }, [willFetch, refreshKey, dispatch]);
+    void runStandbyQuery({
+      mode: "poll",
+      preferred: preferredKeyRef.current,
+      warm: viewRef.current.collaborator === null,
+    });
+  }, [willFetch, refreshKey, runStandbyQuery]);
 
-  const shouldRevalidateOnFocus = selectShouldRevalidateOnFocus(state);
+  const shouldRevalidateOnFocus = Boolean(
+    willFetch && (view.collaborator !== null || view.loaded || view.error),
+  );
   useEffect(() => {
     if (!shouldRevalidateOnFocus) return;
-    const onInterval = () => {
+    const revalidate = (burstTrigger: boolean) => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      dispatch({ kind: "revalidate_requested", reason: "interval", nowMs: Date.now() });
+      void runStandbyQuery({
+        mode: "poll",
+        preferred: preferredKeyRef.current,
+        warm: viewRef.current.collaborator === null,
+        burstTrigger,
+      });
     };
-    const onFocus = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      dispatch({ kind: "revalidate_requested", reason: "focus", nowMs: Date.now() });
-    };
+    const interval = setInterval(() => revalidate(false), REVALIDATE_INTERVAL_MS);
+    const onFocus = () => revalidate(true);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        dispatch({ kind: "revalidate_requested", reason: "visibility", nowMs: Date.now() });
-      }
+      if (document.visibilityState === "visible") revalidate(true);
     };
-    const interval = setInterval(onInterval, STANDBY_REVALIDATE_INTERVAL_MS);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
@@ -179,30 +336,54 @@ export function useSpaceStandbyCollaborator(input: {
         window.removeEventListener("focus", onFocus);
       }
     };
-  }, [shouldRevalidateOnFocus, dispatch]);
+  }, [shouldRevalidateOnFocus, runStandbyQuery]);
 
   const retry = useCallback(() => {
-    dispatch({ kind: "retry", nowMs: Date.now() });
-  }, [dispatch]);
-
-  const resetSelection = useCallback(() => {
-    dispatch({ kind: "reset_selection" });
-  }, [dispatch]);
+    if (!willFetch) return;
+    void runStandbyQuery({ mode: "initial", preferred: preferredKeyRef.current, warm: true });
+  }, [willFetch, runStandbyQuery]);
 
   const selectCollaborator = useCallback((candidate: SpaceStandbyCollaborator) => {
-    dispatch({ kind: "select_collaborator", candidate, nowMs: Date.now() });
-  }, [dispatch]);
+    if (!willFetch) return;
+    const activeScope = scopeKeyRef.current;
+    const rollbackSnapshot = committedRef.current.scopeKey === activeScope
+      ? committedRef.current.snapshot
+      : {
+          collaborator: viewRef.current.collaborator,
+          candidates: viewRef.current.candidates,
+          preferredKey: preferredKeyRef.current,
+          readyObservedAt: null,
+        };
+    const optimistic = applyOptimisticCollaboratorSwitch(candidate, viewRef.current.candidates);
+    preferredKeyRef.current = optimistic.nextKey;
+    setRawView((prev) => ({
+      ...projectScopedStandbyView(prev, activeScope, false),
+      collaborator: optimistic.collaborator,
+      candidates: optimistic.candidates,
+      switching: true,
+      switchError: false,
+    }));
+    void runStandbyQuery({
+      mode: "switch",
+      preferred: optimistic.nextKey,
+      warm: true,
+      rollbackSnapshot,
+    });
+  }, [willFetch, runStandbyQuery]);
 
-  const collaboratorHint = useMemo(() => selectCollaboratorHint(state), [state]);
+  const collaboratorHint = useMemo<ChannelStandbyCollaboratorHint | undefined>(
+    () => projectCollaboratorHint(view.collaborator),
+    [view.collaborator],
+  );
 
   return {
-    collaborator: state.collaborator,
-    candidates: state.candidates,
-    loading: state.loading,
-    switching: state.switching,
-    error: state.error,
-    switchError: state.switchError,
-    loaded: state.loaded,
+    collaborator: view.collaborator,
+    candidates: view.candidates,
+    loading: view.loading,
+    switching: view.switching,
+    error: view.error,
+    switchError: view.switchError,
+    loaded: view.loaded,
     collaboratorHint,
     selectCollaborator,
     retry,
