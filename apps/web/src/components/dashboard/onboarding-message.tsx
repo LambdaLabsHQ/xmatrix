@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { ArrowRight } from "lucide-react";
 import {
   WEB_PROXY_ROUTES, type OnboardingStage,
 } from "@xmatrix/protocol";
+import { actionClass } from "@/components/ui/action-tone";
 import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { BringAgentsIn } from "./bring-agents-in";
@@ -17,8 +19,8 @@ import { useInstalledHarnesses } from "./use-installed-harnesses";
    agents, the machine's report), so reopening the conversation later shows
    what happened, never a stale command. */
 
-export function OnboardingMessage({ stage, spaceId, token, userId }: {
-  stage: OnboardingStage; spaceId: string | null; token: string | null; userId: string;
+export function OnboardingMessage({ stage, spaceId, token, userId, onStartFlow }: {
+  stage: OnboardingStage; spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
 }) {
   const copy = useOnboardingCopy(spaceId, token, userId);
   // A first message in a new conversation that no agent could answer: xMatrix
@@ -31,7 +33,7 @@ export function OnboardingMessage({ stage, spaceId, token, userId }: {
   );
   return stage === "bring-agents"
     ? <BringAgentsMessage spaceId={spaceId} token={token} userId={userId} />
-    : <AgentsInMessage spaceId={spaceId} token={token} userId={userId} />;
+    : <AgentsInMessage spaceId={spaceId} token={token} userId={userId} onStartFlow={onStartFlow} />;
 }
 
 /* Once an agent is in and can answer, xMatrix says so in the next message.
@@ -54,8 +56,8 @@ function BringAgentsMessage({ spaceId, token, userId }: { spaceId: string | null
   return <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="welcome" />;
 }
 
-function AgentsInMessage({ spaceId, token, userId }: {
-  spaceId: string | null; token: string | null; userId: string;
+function AgentsInMessage({ spaceId, token, userId, onStartFlow }: {
+  spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
 }) {
   const fleet = useInstalledHarnesses(spaceId, token, userId);
   const copy = useOnboardingCopy(spaceId, token, userId);
@@ -64,12 +66,25 @@ function AgentsInMessage({ spaceId, token, userId }: {
   const handles = [...new Set(enabled.filter((registration) => !signedOut.includes(registration))
     .map((registration) => `@${registration.displayName}`))];
   if (handles.length === 0 && signedOut.length === 0) return null;
-  // One line: the composer below already says "@ to summon an agent".
+  // One line plus a direct jump into a fresh Flow where the agent is already standing by.
   return (
     <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-onboarding-stage="agents-in">
       <SignedOutAgents registrations={signedOut} token={token} userId={userId} copy={copy} />
       {handles.length > 0 && <>
       <p className={signedOut.length > 0 ? "mt-3" : undefined}>{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
+      {onStartFlow && (
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={onStartFlow}
+            data-testid="onboarding-start-first-flow"
+            className={actionClass({ variant: "primary", size: "sm" })}
+          >
+            {copy.startFirstFlow}
+            <ArrowRight className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
       </>}
     </div>

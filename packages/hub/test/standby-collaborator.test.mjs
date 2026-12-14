@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { rankStandbyCollaborators, registrationLaunchChooser } from "../src/registration-launch-choice.ts";
+import { parseMachineDaemonHibernationAttachment, serializeMachineDaemonHibernationAttachment } from "../src/runtime-transport/machine-daemon-hibernation.ts";
+
+function makeCandidate(overrides = {}) {
+  return {
+    key: {
+      spaceId: "space-1",
+      ownerUserId: "user-1",
+      machineId: "machine-a",
+      harness: "codex",
+      ...overrides.key,
+    },
+    displayName: overrides.displayName ?? "codex",
+    description: overrides.description ?? "",
+    models: overrides.models ?? [],
+    workspaceReferences: [],
+    workspaces: [],
+    machineName: overrides.machineName ?? "Workstation",
+    supportsRepoCheckout: true,
+    ...overrides,
+  };
+}
+
+test("rankStandbyCollaborators orders eligible online agents and skips unavailable ones", () => {
+  const fast = makeCandidate({
+    key: { machineId: "m-fast", harness: "antigravity" },
+    displayName: "antigravity",
+    firstReplyLatencies: [{ model: "", effort: "", ms: 1200 }],
+  });
+  const slow = makeCandidate({
+    key: { machineId: "m-slow", harness: "claude" },
+    displayName: "claude",
+    firstReplyLatencies: [{ model: "", effort: "", ms: 6000 }],
+  });
+  const signedOut = makeCandidate({
+    key: { machineId: "m-out", harness: "codex" },
+    displayName: "codex",
+    signedOut: true,
+  });
+  const noAuto = makeCandidate({
+    key: { machineId: "m-manual", harness: "gemini" },
+    displayName: "gemini",
+    autoAssign: false,
+  });
+
+  const ranked = rankStandbyCollaborators([slow, signedOut, noAuto, fast]);
+  assert.deepEqual(
+    ranked.map((item) => item.candidate.key.harness),
+    ["antigravity", "claude"],
+  );
+});
+
+test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator and falls back when absent", async () => {
+  const fast = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-fast", harness: "antigravity" },
+    displayName: "antigravity",
+    firstReplyLatencies: [{ model: "", effort: "", ms: 900 }],
+  });
+  const chosenByUser = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-claude", harness: "claude" },
+    displayName: "claude",
+    firstReplyLatencies: [{ model: "", effort: "", ms: 4000 }],
+  });
+
+  const chooser = registrationLaunchChooser(async () => {
+    throw new Error("Jev should not be called on preferFastReply");
+  });
+
+  const locked = await chooser({
+    message: "Help me review this architecture.",
+    tags: {},
+    candidates: [fast, chosenByUser],
+    managedWorkspace: true,
+    automaticHarness: true,
+    askToStart: true,
+    preferFastReply: true,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-claude",
+      harness: "claude",
+      agentName: "claude",
+    },
+  });
+  assert.equal(locked.key.harness, "claude");
+  assert.equal(locked.key.machineId, "m-claude");
+
+  const fallback = await chooser({
+    message: "Help me review this architecture.",
+    tags: {},
+    candidates: [fast],
+    managedWorkspace: true,
+    automaticHarness: true,
+    askToStart: true,
+    preferFastReply: true,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-offline",
+      harness: "claude",
+    },
+  });
+  assert.equal(fallback.key.harness, "antigravity");
+});
+
+test("machine daemon hibernation attachment round-trips standbySlots cleanly", () => {
+  const now = new Date().toISOString();
+  const attachment = serializeMachineDaemonHibernationAttachment({
+    principal: {
+      ownerUserId: "user-1",
+      ownerEmail: "daniel@example.com",
+      machineId: "machine-a",
+      hostId: "host-a",
+    },
+    connectionEpoch: 3,
+    displayName: "Workstation",
+    capabilities: ["machine_warm_standby_v1"],
+    machineMetadata: {},
+    connectedAt: now,
+    lastSeenAt: now,
+    standbySlots: [
+      {
+        harness: "antigravity",
+        agentName: "antigravity",
+        agentPresetId: "antigravity",
+        phase: "ready",
+        startedAt: now,
+      },
+    ],
+  });
+  const restored = parseMachineDaemonHibernationAttachment(attachment);
+  assert.ok(restored);
+  assert.equal(restored.session.standbySlots?.length, 1);
+  assert.equal(restored.session.standbySlots?.[0]?.phase, "ready");
+});

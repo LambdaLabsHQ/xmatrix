@@ -616,19 +616,65 @@ impl AcpSession {
 
     /// Open and close a session nobody will use, so the agent has loaded what
     /// a session needs before a Run asks for its own. A warm `agy acp` opens
-    /// a session in ~46ms against ~1.7s cold. A failure only means the Run's
-    /// own session starts cold.
-    async fn warm_up_session(&mut self, cwd: Option<&str>) {
+    /// a session in ~46ms against ~1.7s cold. When `prewarm_inference` is set
+    /// (on explicit New Flow warm-up), sends one isolated static `ready` turn
+    /// on this disposable session (never carrying user or Space text) to warm
+    /// provider connection and prefix cache. A failure only means the Run's
+    /// own session starts without that warm-up.
+    async fn warm_up_session(&mut self, cwd: Option<&str>, prewarm_inference: bool) {
         let Ok(workspace_path) = app_server_workspace_path(cwd) else {
             return;
         };
         let params = acp_session_new_params(&workspace_path, None, self.config.trusted_rules);
-        if let Err(err) = self.request("session/new", Some(params)).await {
-            eprintln!(
-                "{} {} standby warm-up session failed: {err}",
-                "⚠".yellow().bold(),
-                self.config.display_name
-            );
+        let session_result = match self.request("session/new", Some(params)).await {
+            Ok(result) => result,
+            Err(err) => {
+                eprintln!(
+                    "{} {} standby warm-up session failed: {err}",
+                    "⚠".yellow().bold(),
+                    self.config.display_name
+                );
+                return;
+            }
+        };
+        if !prewarm_inference {
+            return;
+        }
+        let Some(session_id) = session_result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let prompt_params = serde_json::json!({
+            "sessionId": session_id,
+            "prompt": [{
+                "type": "text",
+                "text": "Reply with ready only. Do not run tools or call commands."
+            }],
+        });
+        match tokio::time::timeout(
+            Duration::from_secs(25),
+            self.request("session/prompt", Some(prompt_params)),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                eprintln!(
+                    "{} {} standby static pre-inference skipped: {err}",
+                    "⚠".yellow().bold(),
+                    self.config.display_name
+                );
+            }
+            Err(_) => {
+                eprintln!(
+                    "{} {} standby static pre-inference timed out",
+                    "⚠".yellow().bold(),
+                    self.config.display_name
+                );
+            }
         }
     }
 

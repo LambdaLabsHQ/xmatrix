@@ -100,7 +100,9 @@ WorkActivityFold,
 import { timelineItemActivity,timelineItemGitHubFact } from "./conversation-activity-rows";
 import { buildProofTermActorGroups,summarizeProofTermGroups } from "./proof-term-model";
 import {
-DocumentComposeContext,GoalCommandReceiptBar
+  DocumentComposeActionsContext,
+  DocumentComposeContext,
+  GoalCommandReceiptBar,
 } from "./document-block-controls";
 import {
   armPointerDownEditIntent,
@@ -1437,10 +1439,19 @@ export const MessageRow = memo(function MessageRow({
     }
     return null;
   };
+  const composeActions = useContext(DocumentComposeActionsContext);
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
   if (onboardingStage) {
-    baseCardBody = <OnboardingMessage stage={onboardingStage} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
+    baseCardBody = (
+      <OnboardingMessage
+        stage={onboardingStage}
+        spaceId={channel?.spaceId ?? null}
+        token={token}
+        userId={viewerUserId}
+        onStartFlow={composeActions?.onStartFlow}
+      />
+    );
   } else if (supportHandoff) {
     baseCardBody = (
       <SupportHandoffCard card={supportHandoff} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}

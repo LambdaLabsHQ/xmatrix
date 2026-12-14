@@ -2720,6 +2720,7 @@ async fn spawn_headless_agent(
         run_cwd = claimed.cwd.clone();
     }
     if let Some(shape) = standby_shape {
+        publish_after_claim(claimed.is_some());
         refill_standby_slot_later(shape, claimed.is_some());
     }
     #[cfg(windows)]
