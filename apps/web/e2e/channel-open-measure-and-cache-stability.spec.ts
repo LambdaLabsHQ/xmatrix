@@ -15,6 +15,7 @@ type StabilityFrame = {
   visibleTextLen: number;
   prosemirrorCount: number;
   topSpacerHeight: number;
+  firstVisibleRowTopOffset: number | null;
   emptyVisible: boolean;
   scrollTop: number;
   scrollHeight: number;
@@ -34,11 +35,15 @@ async function startFrameRecorder(page: Page, openSelector: string) {
       let visibleRowCount = 0;
       let visibleTextLen = 0;
       let prosemirrorCount = 0;
+      let firstVisibleRowTopOffset: number | null = null;
       for (const row of rows) {
         const box = row.getBoundingClientRect();
         if (!view || box.height <= 0 || box.bottom <= view.top || box.top >= view.bottom) continue;
         if (getComputedStyle(row).visibility === "hidden") continue;
         visibleRowCount += 1;
+        if (firstVisibleRowTopOffset === null) {
+          firstVisibleRowTopOffset = Math.round(box.top - view.top);
+        }
         visibleTextLen += (row.innerText || "").trim().length;
         prosemirrorCount += row.querySelectorAll(".ProseMirror").length;
       }
@@ -50,6 +55,7 @@ async function startFrameRecorder(page: Page, openSelector: string) {
         visibleTextLen,
         prosemirrorCount,
         topSpacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
+        firstVisibleRowTopOffset,
         emptyVisible: Boolean(timeline?.textContent?.includes("No messages yet.")),
         scrollTop: Math.round(timeline?.scrollTop ?? 0),
         scrollHeight: Math.round(timeline?.scrollHeight ?? 0),
@@ -162,34 +168,27 @@ test.describe("channel open measurement and cache invalidation stability", () =>
     expect(tallFrames.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
     expect(tallFrames.filter((frame) => frame.topSpacerHeight > 0)).toEqual([]);
 
-    // 2) Switch to short10 (hasMore=true, editorChunkReady=true): initial underfilled spacer
-    //    must fit the viewport cleanly without oversized overflow or frame-to-frame oscillation.
+    // 2) Switch to short10 (hasMore=true, editorChunkReady=true): must NEVER paint a
+    //    half-blank top spacer while waiting for short-older; once short-older lands,
+    //    the full viewport reveals atomically with topSpacerHeight === 0 on every frame.
     await startFrameRecorder(page, '[data-channel-row-id="channel-short"].app-channel-row-active');
     await clickChannel(page, "channel-short");
     await expect(page.locator('[id="message:short-30"] .ProseMirror')).toBeVisible();
-    await conversationOpened(page);
-    // Wait for autoFill older messages to prepend and retire the spacer.
     await expect(page.locator('[id="message:short-20"]')).toBeVisible();
+    await conversationOpened(page);
     const shortFrames = (await readFrames(page)).filter((frame) => frame.open);
     expect(shortFrames.length).toBeGreaterThan(0);
-    // Once rows arrive, no frame should ever go empty or show "No messages yet.".
+    // Zero frames may ever display a blank underfilled top spacer.
+    expect(shortFrames.filter((frame) => frame.topSpacerHeight > 0)).toEqual([]);
+    // Once rows reveal, they must already fill the viewport from the top (no half-screen gap)
+    // and never flash empty or show "No messages yet.".
     const firstNonEmptyIdx = shortFrames.findIndex((frame) => frame.visibleRowCount > 0 && frame.visibleTextLen > 0);
     expect(firstNonEmptyIdx).toBeGreaterThanOrEqual(0);
     const afterReveal = shortFrames.slice(firstNonEmptyIdx);
     expect(afterReveal.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
     expect(afterReveal.filter((frame) => frame.emptyVisible)).toEqual([]);
-    // Opening frames with the underfilled spacer must stay constant (no overlay-coordinate
-    // oscillation), and once the list hands over before autoFill prepends, the spacer must
-    // fit the viewport exactly (no ~2x oversized spacer overflow from pre-EditorView measurement).
-    const openingWithSpacer = afterReveal.filter((frame) => frame.opening && frame.topSpacerHeight > 0);
-    expect(openingWithSpacer.length).toBeGreaterThan(0);
-    const distinctOpeningSpacers = new Set(openingWithSpacer.map((frame) => frame.topSpacerHeight));
-    expect(distinctOpeningSpacers.size).toBe(1);
-    const handoverWithSpacer = afterReveal.filter((frame) => !frame.opening && frame.topSpacerHeight > 0);
-    expect(handoverWithSpacer.length).toBeGreaterThan(0);
-    for (const frame of handoverWithSpacer) {
-      expect(frame.scrollHeight).toBeLessThanOrEqual(frame.clientHeight + 4);
-      expect(frame.scrollTop).toBeLessThanOrEqual(2);
+    for (const frame of afterReveal) {
+      expect(frame.firstVisibleRowTopOffset ?? 999).toBeLessThanOrEqual(80);
     }
   });
 

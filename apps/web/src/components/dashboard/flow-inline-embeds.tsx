@@ -16,6 +16,7 @@ import { loneMessageReference, type PageMessageEdit } from "@xmatrix/protocol";
 import type { Node as PmNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import type { SelectionHastNode } from "./collaborative-selection";
 import { PullRequestSlip } from "./conversation-activity-row";
 import {
@@ -115,10 +116,9 @@ function EmbeddedSlotContent({
 }
 
 function createPersistentSlotHost(slotKey: string): HTMLDivElement {
-  const host = document.createElement("div");
+  const host = markForeignEditorUiRoot(document.createElement("div")) as HTMLDivElement;
   host.dataset.testid = "flow-paragraph-inline-embeds";
   host.dataset.flowEmbedSlotKey = slotKey;
-  host.contentEditable = "false";
   host.className = FLOW_INLINE_EMBED_SLOT_CLASS;
   return host;
 }

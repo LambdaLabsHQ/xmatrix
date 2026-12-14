@@ -395,6 +395,7 @@ export function buildLiveBlockInvocationDecorations(
         {
           side: -1,
           ignoreSelection: true,
+          stopEvent: () => true,
           marks: [],
           key: `live-inv:${span.key}`,
           destroy: (node) => {

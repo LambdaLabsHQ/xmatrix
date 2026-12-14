@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -171,14 +171,18 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, holdSettle = false, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
   /** Zero-based row to center, or null for an ordinary tail opening. */
   focusIndex: number | null;
-  /** The visible Memory windows and reference labels still affect layout. */
+  /** Keeps the preview invisible while measuring or awaiting full-viewport history fill. */
+  hidden?: boolean;
+  /** Prevents premature handover to the virtual list while filling the opening viewport. */
   holdSettle?: boolean;
+  /** Changes whenever the set of rendered opening rows changes, triggering synchronous re-measurement before paint. */
+  measureKey?: string;
   header: ReactNode;
   footer?: ReactNode;
   footerClassName: string;
@@ -194,16 +198,19 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ho
   const contentRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
+  const measureNowRef = useRef<(() => void) | null>(null);
+  const [listAttachTick, setListAttachTick] = useState(0);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
     const footerNode = footerRef.current;
-    const list = scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
-    if (!viewport || !content || !footerNode || (!holdSettle && !list)) {
-      onSettled();
-      return;
+    if (!viewport || !content || !footerNode) {
+      // Never invoke `onSettled()` (which calls `flushSync`) synchronously inside `useLayoutEffect`.
+      const frame = requestAnimationFrame(() => onSettled());
+      return () => cancelAnimationFrame(frame);
     }
+    const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
     viewport.style.height = `${scrollRoot.clientHeight}px`;
 
     // Both scrollports clamp at their own edges. A question near the top or
@@ -257,7 +264,12 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ho
       onMeasured(current);
       return true;
     };
+    measureNowRef.current = () => {
+      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      measureAgain();
+    };
     if (holdSettle || !list) {
+      let cancelled = false;
       const holdSizes = new ResizeObserver(() => {
         viewport.style.height = `${scrollRoot.clientHeight}px`;
         measureAgain();
@@ -265,15 +277,44 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ho
       for (const element of [content, footerNode, scrollRoot]) {
         holdSizes.observe(element, { box: "border-box" });
       }
-      // A label can resolve to the same width or an unavailable card
-      // disappear without resizing anything. Observe only while held.
-      const dependencies = new MutationObserver(measureAgain);
-      dependencies.observe(content, {
-        subtree: true, childList: true, attributes: true, attributeFilter: ["data-flow-layout-pending"],
-      });
+      if (holdSettle) {
+        // A label can resolve to the same width or an unavailable card
+        // disappear without resizing anything. Observe only while held.
+        const dependencies = new MutationObserver(measureAgain);
+        dependencies.observe(content, {
+          subtree: true, childList: true, attributes: true, attributeFilter: ["data-flow-layout-pending"],
+        });
+        return () => {
+          dependencies.disconnect();
+          measureNowRef.current = null;
+          holdSizes.disconnect();
+        };
+      }
+      // Virtuoso is a later sibling in React's commit tree and may attach its
+      // item list right after this layout effect. Measure and wait for it
+      // instead of calling flushSync inside useLayoutEffect.
+      const waitObserver = new MutationObserver(() => checkListAttached());
+      const checkListAttached = () => {
+        if (cancelled) return;
+        if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
+          waitObserver.disconnect();
+          setListAttachTick((n) => n + 1);
+        }
+      };
+      waitObserver.observe(scrollRoot, { childList: true, subtree: true });
+      const fallbackFrame = requestAnimationFrame(checkListAttached);
+      const fallbackTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        waitObserver.disconnect();
+        onSettled();
+      }, SETTLE_WITHIN_MS);
       return () => {
-        dependencies.disconnect();
+        cancelled = true;
+        measureNowRef.current = null;
         holdSizes.disconnect();
+        waitObserver.disconnect();
+        cancelAnimationFrame(fallbackFrame);
+        window.clearTimeout(fallbackTimer);
       };
     }
 
@@ -442,6 +483,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ho
     });
     resize.observe(scrollRoot);
     return () => {
+      measureNowRef.current = null;
       settled = true;
       cancelAnimationFrame(alreadyLandedFrame1);
       cancelAnimationFrame(alreadyLandedFrame2);
@@ -461,14 +503,21 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ho
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [focusIndex, holdSettle, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
+
+  useLayoutEffect(() => {
+    measureNowRef.current?.();
+  }, [measureKey]);
 
   return (
     // Not a div: the stylesheet pads the scroll root's div children, and the
     // virtual list draws over that padding, so the tail must not have it.
     <section
-      className="app-message-timeline-opening-tail sticky top-0 z-[1] block h-0"
-      style={holdSettle ? { visibility: "hidden" } : undefined}
+      data-opening-hidden={hidden ? "true" : undefined}
+      className={cn(
+        "app-message-timeline-opening-tail sticky top-0 z-[1] block h-0",
+        hidden && "invisible pointer-events-none",
+      )}
     >
       <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden", focusIndex === null && "justify-end")}>
         <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>

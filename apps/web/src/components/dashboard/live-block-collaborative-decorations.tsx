@@ -257,6 +257,7 @@ function buildOverlayDecorations(
           key: `collab-cursor:${primaryKey}`,
           side: 1,
           ignoreSelection: true,
+          stopEvent: () => true,
         }),
       );
     }
@@ -278,6 +279,7 @@ function buildOverlayDecorations(
           key: `collab-cursor:${extraKey}`,
           side: 1,
           ignoreSelection: true,
+          stopEvent: () => true,
         }),
       );
     }
