@@ -10,6 +10,7 @@ import { createContext, useContext } from "react";
 export interface DocumentBlockFoldStore {
   readonly expandedCodeBlocks: Set<string>;
   readonly wrappedCodeBlocks: Set<string>;
+  readonly sourceViewMermaidBlocks: Set<string>;
   readonly collapsedTaskLists: Set<string>;
 }
 
@@ -17,6 +18,7 @@ export function createDocumentBlockFoldStore(): DocumentBlockFoldStore {
   return {
     expandedCodeBlocks: new Set<string>(),
     wrappedCodeBlocks: new Set<string>(),
+    sourceViewMermaidBlocks: new Set<string>(),
     collapsedTaskLists: new Set<string>(),
   };
 }

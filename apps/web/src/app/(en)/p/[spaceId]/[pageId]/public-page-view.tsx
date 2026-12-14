@@ -9,6 +9,7 @@ import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cells";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
+import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import {
   publicPageLanguage,
@@ -88,6 +89,7 @@ const publicPageComponents: Components = {
     // eslint-disable-next-line @next/next/no-img-element -- markdown images are arbitrary, not next/image assets.
     : <img src={src} alt={alt ?? ""} title={title} />,
   a: ({ href, children, ...props }) => <a href={href} {...withoutNode(props)}>{children}</a>,
+  pre: ({ children, ...props }) => <MermaidMarkdownPre {...withoutNode(props)}>{children}</MermaidMarkdownPre>,
   table: (props) => (
     <div
       className={`page-table-scroll ${MESSAGE_TABLE_SCROLL_CLASS_NAME}`}

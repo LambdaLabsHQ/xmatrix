@@ -5,6 +5,13 @@ import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { codeBlockFoldKey, useDocumentBlockFoldStore } from "@/components/document/block-fold-store";
+import {
+  getCachedMermaidSvg,
+  hydrateMermaidCanvasElement,
+  isMermaidLanguage,
+  normalizeMermaidSource,
+} from "@/components/document/mermaid-renderer";
 import type { CollaborativeCursorNodeOptions } from "@/components/pages/collaborative-cursor";
 import {
   LiveBlockCollaborativeCursorPortals,
@@ -39,6 +46,8 @@ import {
   CODE_BLOCK_CODE_UNWRAPPED_CLASS,
   CODE_BLOCK_COLLAPSED_WRAP_CLASS,
   CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_MERMAID_CANVAS_CLASS,
+  CODE_BLOCK_MERMAID_ERROR_CLASS,
   CODE_BLOCK_PRE_BASE_CLASS,
   CODE_BLOCK_PRE_PADDING_NORMAL,
   LONG_CODE_LINE_THRESHOLD,
@@ -48,6 +57,7 @@ import {
   shouldCollapseLongCode,
   syncCodeBlockExpandDom,
   syncCodeBlockHeaderDom,
+  syncMermaidModeButtonDom,
 } from "@/components/document/code-block-frame";
 import {
   TASK_CARD_CLASS,
@@ -229,12 +239,16 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
     const rawText = (code.textContent ?? "").replace(/\n$/u, "");
     const lineCount = countCodeLines(rawText);
     const label = codeLanguageLabel(language);
+    const isMermaid = isMermaidLanguage(language) && Boolean(normalizeMermaidSource(rawText));
 
     const card = doc.createElement("div");
     card.className = `${CODE_BLOCK_CARD_BASE_CLASS} ${CODE_BLOCK_CARD_STANDALONE_RADIUS}`;
     if (language) {
       card.dataset.language = language;
       card.dataset.languageLabel = label.name;
+    }
+    if (isMermaid) {
+      card.dataset.mermaid = "true";
     }
 
     const headerRefs = createCodeBlockHeaderDom(doc, { onToggleWrap: () => {}, onCopy: () => {} });
@@ -245,11 +259,15 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
       lineCount,
       wrapped: false,
       copied: false,
+      isMermaid,
+      showMermaidSource: false,
     });
     headerRefs.copyButton.dataset.restingCodeAction = "copy";
     headerRefs.wrapButton.dataset.restingCodeAction = "wrap";
+    headerRefs.modeButton.dataset.restingCodeAction = "mermaid-toggle";
 
     const bodyWrap = doc.createElement("div");
+    bodyWrap.dataset.restingCodeBody = "true";
     const preEl = doc.createElement("pre");
     preEl.className = `${CODE_BLOCK_PRE_BASE_CLASS} ${CODE_BLOCK_PRE_PADDING_NORMAL}`;
     if (language) preEl.dataset.language = language;
@@ -266,8 +284,8 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
     preEl.append(codeEl);
     bodyWrap.append(preEl);
 
-    const isCollapsibleLong = lineCount > LONG_CODE_LINE_THRESHOLD;
-    const isCollapsedLong = shouldCollapseLongCode({
+    const isCollapsibleLong = !isMermaid && lineCount > LONG_CODE_LINE_THRESHOLD;
+    const isCollapsedLong = !isMermaid && shouldCollapseLongCode({
       lineCount,
       hasTrace: false,
       userExpanded: false,
@@ -281,7 +299,28 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
       bodyWrap.append(fade);
     }
 
-    card.append(headerRefs.header, bodyWrap);
+    if (isMermaid) {
+      const canvas = doc.createElement("div");
+      canvas.className = CODE_BLOCK_MERMAID_CANVAS_CLASS;
+      canvas.dataset.restingMermaidCanvas = "true";
+      canvas.dataset.mermaidCanvas = "true";
+      const cachedSvg = getCachedMermaidSvg(rawText);
+      if (cachedSvg !== null) {
+        canvas.innerHTML = cachedSvg;
+        canvas.dataset.mermaidState = "ready";
+      } else {
+        canvas.dataset.mermaidState = "loading";
+        canvas.textContent = "Rendering diagram…";
+      }
+      const errorBanner = doc.createElement("div");
+      errorBanner.className = CODE_BLOCK_MERMAID_ERROR_CLASS;
+      errorBanner.dataset.restingMermaidError = "true";
+      errorBanner.hidden = true;
+      bodyWrap.hidden = true;
+      card.append(headerRefs.header, canvas, errorBanner, bodyWrap);
+    } else {
+      card.append(headerRefs.header, bodyWrap);
+    }
     if (isCollapsibleLong) {
       const expandRefs = createCodeBlockExpandDom(doc, () => {});
       syncCodeBlockExpandDom(expandRefs, lineCount, false);
@@ -542,6 +581,7 @@ export function RestingLiveBlockSurface({
   readonly onOpenInternalAppLink?: (href: string) => boolean;
 }) {
   const documentSessionPool = useDocumentSessionPool();
+  const foldStore = useDocumentBlockFoldStore();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pointerDownRef = useRef<{ readonly x: number; readonly y: number; readonly inBlock: boolean } | null>(null);
   const nonPrimaryPointerDownRef = useRef(false);
@@ -625,6 +665,54 @@ export function RestingLiveBlockSurface({
     };
   }, [hasCode]);
 
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !hasCode) return;
+    const cards = Array.from(root.querySelectorAll<HTMLElement>('.message-code-block[data-mermaid="true"]'));
+    if (cards.length === 0) return;
+    const cancels: Array<() => void> = [];
+    for (const card of cards) {
+      const canvas = card.querySelector<HTMLElement>("[data-resting-mermaid-canvas]");
+      const errorBanner = card.querySelector<HTMLElement>("[data-resting-mermaid-error]");
+      const bodyWrap = card.querySelector<HTMLElement>("[data-resting-code-body]");
+      const modeBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="mermaid-toggle"]');
+      const wrapBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="wrap"]');
+      const rawText = (card.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
+      const language = card.dataset.language ?? "mermaid";
+      const foldKey = codeBlockFoldKey(language, rawText);
+      const showSource = Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey));
+      if (!canvas || !bodyWrap) continue;
+
+      const applyMode = (sourceVisible: boolean, errorMessage: string | null) => {
+        const displaySource = sourceVisible || Boolean(errorMessage);
+        canvas.hidden = displaySource;
+        bodyWrap.hidden = !displaySource;
+        if (errorBanner) {
+          errorBanner.hidden = !errorMessage || sourceVisible;
+          errorBanner.textContent = errorMessage && !sourceVisible ? errorMessage : "";
+        }
+        if (modeBtn) {
+          syncMermaidModeButtonDom(modeBtn, displaySource);
+        }
+        if (wrapBtn) wrapBtn.hidden = !displaySource;
+      };
+
+      applyMode(showSource, null);
+      if (!showSource && canvas.dataset.mermaidState !== "ready") {
+        cancels.push(
+          hydrateMermaidCanvasElement(canvas, rawText, {
+            onRendered: () => applyMode(Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)), null),
+            onError: (message) =>
+              applyMode(Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)), message || "Unable to render diagram"),
+          }),
+        );
+      }
+    }
+    return () => {
+      for (const cancel of cancels) cancel();
+    };
+  }, [foldStore, hasCode, html]);
+
   const clearNonPrimaryPointer = () => {
     nonPrimaryPointerDownRef.current = false;
   };
@@ -654,7 +742,7 @@ export function RestingLiveBlockSurface({
     if (!root) return;
 
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action], [data-working-cursor-caret]")) {
+    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]")) {
       return;
     }
 
@@ -707,7 +795,37 @@ export function RestingLiveBlockSurface({
         }
         return;
       }
+      if (action === "mermaid-toggle") {
+        const card = codeBtn.closest<HTMLElement>(".message-code-block");
+        if (card) {
+          const canvas = card.querySelector<HTMLElement>("[data-resting-mermaid-canvas]");
+          const errorBanner = card.querySelector<HTMLElement>("[data-resting-mermaid-error]");
+          const bodyWrap = card.querySelector<HTMLElement>("[data-resting-code-body]");
+          const wrapBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="wrap"]');
+          const raw = (card.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
+          const language = card.dataset.language ?? "mermaid";
+          const foldKey = codeBlockFoldKey(language, raw);
+          const nextShowSource = Boolean(bodyWrap?.hidden);
+          if (foldStore) {
+            if (nextShowSource) foldStore.sourceViewMermaidBlocks.add(foldKey);
+            else foldStore.sourceViewMermaidBlocks.delete(foldKey);
+          }
+          if (canvas) canvas.hidden = nextShowSource;
+          if (bodyWrap) bodyWrap.hidden = !nextShowSource;
+          if (errorBanner) errorBanner.hidden = true;
+          if (wrapBtn) wrapBtn.hidden = !nextShowSource;
+          syncMermaidModeButtonDom(codeBtn as HTMLButtonElement, nextShowSource);
+          if (!nextShowSource && canvas && canvas.dataset.mermaidState !== "ready") {
+            hydrateMermaidCanvasElement(canvas, raw);
+          }
+        }
+        return;
+      }
       onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+      return;
+    }
+
+    if (target.closest("[data-resting-mermaid-canvas]")) {
       return;
     }
 

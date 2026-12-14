@@ -40,6 +40,7 @@ import {
   type CursorAppearanceResolver,
   type CursorPresence,
 } from "@/components/document/document-editor-plugins";
+import { pageMermaidCodeBlockView } from "@/components/dashboard/live-block-node-views";
 import { programChips, type AnswerPageProgramCard } from "./page-program-chips";
 import { PageSessionChanges, type PageChangeItems, type PageChangeWriter } from "./page-session-changes";
 import { type PageReferenceTargets } from "./page-reference-chips";
@@ -646,6 +647,7 @@ export function editorPlugins(input: {
 export function nodeViews(media: () => PageMediaSource | undefined) {
   return createSharedDocumentNodeViews({
     image: imageView(media),
+    code_block: pageMermaidCodeBlockView(),
   });
 }
 
