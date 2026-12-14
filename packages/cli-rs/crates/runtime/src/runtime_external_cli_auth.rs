@@ -1931,23 +1931,33 @@ impl AcpRun<'_> {
             crate::runtime_marked_reply::NonFinalContinuationBudget::default();
 
         loop {
-            let turn = submit_acp_turn_interruptible(
-                &mut self.app,
-                &mut events.rx,
-                &mut events.pending,
-                &active_prompt,
-                std::mem::take(&mut active_blocks),
-                self.latest_model.as_deref(),
-                active_goal.as_ref(),
-                interrupt_history_replay,
-                self.agent,
-                Some(self.relay),
-                channel_id,
-                self.runtime_state,
-                self.latest_usage.clone(),
-                materialized_inbound_images,
-            )
-            .await;
+            let turn = {
+                let latest_usage_snapshot = self.latest_usage.clone();
+                let seed_usage = &mut self.seed_usage;
+                let latest_usage = &mut self.latest_usage;
+                let relay = self.relay;
+                let turn_fut = submit_acp_turn_interruptible(
+                    &mut self.app,
+                    &mut events.rx,
+                    &mut events.pending,
+                    &active_prompt,
+                    std::mem::take(&mut active_blocks),
+                    self.latest_model.as_deref(),
+                    active_goal.as_ref(),
+                    interrupt_history_replay,
+                    self.agent,
+                    Some(relay),
+                    channel_id,
+                    self.runtime_state,
+                    latest_usage_snapshot,
+                    materialized_inbound_images,
+                );
+                await_turn_folding_seed_usage(turn_fut, seed_usage, |seed| {
+                    *latest_usage = merge_llm_usage(Some(seed), latest_usage.take());
+                    send_presence(relay, None, PresencePatch::usage(latest_usage.clone()));
+                })
+                .await
+            };
 
             if let Ok(ref result) = turn
                 && !result.failed
@@ -3378,6 +3388,32 @@ async fn write_acp_message(write: &AppServerWrite, value: &Value) -> error::Resu
 /// Quota hook: `force` bypasses the reader cache; the model is the session's
 /// current `provider/model` id when known, so a multi-provider harness reads
 /// the account that model actually draws on.
+/// Race an active turn against an in-flight startup or post-turn quota read
+/// so quota lands in live presence as soon as the probe finishes, without
+/// delaying turn completion or losing an unfinished read when the turn ends
+/// first.
+async fn await_turn_folding_seed_usage<F, T>(
+    turn_fut: F,
+    seed_usage: &mut Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>>,
+    mut on_seed: impl FnMut(protocol::LlmUsage),
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::pin!(turn_fut);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut turn_fut => return result,
+            usage = landed_quota_usage(seed_usage), if seed_usage.is_some() => {
+                if let Some(usage) = usage {
+                    on_seed(usage);
+                }
+            }
+        }
+    }
+}
+
 /// Wait for the startup quota read in `slot` and clear it; pending forever
 /// when there is none. Cancellation safe: the read stays in `slot` until it
 /// has landed.
