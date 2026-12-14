@@ -80,8 +80,8 @@ import { buildInitialDoc } from "./live-block-editor-utils";
 import {
   MESSAGE_TABLE_CLASS_NAME,
   MESSAGE_TABLE_SCROLL_CLASS_NAME,
-  toggleMarkdownTaskCheckbox,
 } from "./live-block-node-views";
+import { rememberTaskPress, serializedTaskEdit } from "./task-checkbox-edit";
 import type { LiveBlockCaretTarget, LiveBlockEditorProps } from "./live-block-editor";
 
 const CHANNEL_REF_HINT_RE = /(?:^|[\s(])#(?!#)(?=[a-zA-Z0-9_-])/u;
@@ -567,7 +567,7 @@ export function RestingLiveBlockSurface({
   className,
   collaborativeCursor,
   onPromote,
-  onCommit,
+  onTaskEdit,
   onOpenInternalAppLink,
 }: {
   readonly draftId: string;
@@ -577,7 +577,7 @@ export function RestingLiveBlockSurface({
   readonly className: string;
   readonly collaborativeCursor?: RichMessageCollaborativeCursor;
   readonly onPromote: (caret?: LiveBlockCaretTarget) => void;
-  readonly onCommit: LiveBlockEditorProps["onCommit"];
+  readonly onTaskEdit: NonNullable<LiveBlockEditorProps["onTaskEdit"]>;
   readonly onOpenInternalAppLink?: (href: string) => boolean;
 }) {
   const documentSessionPool = useDocumentSessionPool();
@@ -728,6 +728,7 @@ export function RestingLiveBlockSurface({
       return;
     }
     nonPrimaryPointerDownRef.current = false;
+    rememberTaskPress(event.target, initialBody);
     pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
     armPointerDownEditIntent({
       targetKey: draftId, anchor: null, clientX: event.clientX, clientY: event.clientY,
@@ -831,18 +832,11 @@ export function RestingLiveBlockSurface({
 
     const taskBox = target.closest("[data-task-checkbox]");
     if (taskBox && root.contains(taskBox)) {
-      const boxes = Array.from(root.querySelectorAll("[data-task-checkbox]"));
-      const checkboxIndex = boxes.indexOf(taskBox);
-      if (checkboxIndex >= 0) {
-        const md = editableMarkdownOf(doc);
-        const nextBody = toggleMarkdownTaskCheckbox(md, checkboxIndex);
-        if (nextBody && nextBody !== md) {
-          event.preventDefault();
-          event.stopPropagation();
-          void onCommit(nextBody, { reason: "pause", notifyAgents: true });
-          return;
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      const edit = serializedTaskEdit(root, taskBox, initialBody);
+      if (edit) onTaskEdit(edit);
+      return;
     }
 
     const anchor = target.closest<HTMLAnchorElement>("a[href]");

@@ -121,8 +121,8 @@ type LiveBlockCaretTarget,type LiveBlockCrdtSessionConfig
 import {
 captureTableScrollOffsets,
 restoreTableScrollOffsets,
-toggleMarkdownTaskCheckbox,
 } from "./live-block-node-views";
+import { readTaskEdit, rememberTaskPress, type TaskCheckboxEdit } from "./task-checkbox-edit";
 import {
 parseGoalCommandStatement
 } from "./repl-command-blocks";
@@ -1195,8 +1195,7 @@ export const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
-    if (!message.messageId) return;
+  const resolveEditSeed = () => {
     // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
     // refuses active streams unconditionally and preserves persisted DO overlays
     // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
@@ -1214,16 +1213,23 @@ export const MessageRow = memo(function MessageRow({
       hasRemoteDraft: Boolean(remoteEditDraft),
       seedDiffersFromHistory: editSeedBody !== message.body,
     });
-    if (seedPlan === "block_entry_streaming") return;
-    if (seedPlan === "seed_from_persisted_overlay") {
-      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, editSeedBody);
-      return;
+    if (seedPlan === "block_entry_streaming") return null;
+    return {
+      seedPlan,
+      body: editSeedBody,
+      baseBody: seedPlan === "seed_from_remote_draft" ? message.body : editSeedBody,
+    };
+  };
+
+  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
+    if (!message.messageId) return;
+    const seed = resolveEditSeed();
+    if (!seed) return;
+    if (seed.seedPlan === "seed_from_committed") {
+      onRequestLiveEdit?.(message.messageId, caret);
+    } else {
+      onRequestLiveEdit?.(message.messageId, caret, seed.body, seed.baseBody);
     }
-    if (seedPlan === "seed_from_remote_draft") {
-      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, message.body);
-      return;
-    }
-    onRequestLiveEdit?.(message.messageId, caret);
   };
 
   const requestEdit = () => {
@@ -1702,7 +1708,16 @@ export const MessageRow = memo(function MessageRow({
 
   const flowEditIntentKey = message.messageId ? `flow:${message.messageId}` : "";
 
+  const ownsTaskBox = (box: Element) => {
+    const root = readCommentBodyRef.current;
+    return root && box.closest(`[${MESSAGE_BODY_ATTRIBUTE}]`) === root
+      && !root.contains(box.closest("[data-memory-embed], [data-inline-comment-slot]"));
+  };
+
   const handleProsePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.matches("[data-task-checkbox]") && ownsTaskBox(event.target)) {
+      rememberTaskPress(event.target, committedDisplayBody);
+    }
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     if (
       isInlineEditBypassTarget(event.target)
@@ -1719,22 +1734,25 @@ export const MessageRow = memo(function MessageRow({
     }, event.currentTarget.ownerDocument);
   };
 
+  // Cached React chunks and the resting serializer both return an edit against
+  // the exact source they drew. Validate it again at the Channel write boundary.
+  const commitTaskEdit = (edit: TaskCheckboxEdit) => {
+    if (!canCoEditBlock || !message.messageId) return;
+    const seed = resolveEditSeed();
+    if (!seed || seed.seedPlan === "seed_from_remote_draft" || seed.baseBody !== edit.baseBody) return;
+    if (blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
+    void onEdit(message, edit.body, { notifyAgents: true, baseBody: edit.baseBody });
+  };
+
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
-      const container = event.currentTarget.querySelector(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? event.currentTarget;
-      const boxes = Array.from(container.querySelectorAll("[data-task-checkbox]"));
-      const checkboxIndex = boxes.indexOf(taskBox);
-      if (checkboxIndex >= 0) {
-        const nextBody = toggleMarkdownTaskCheckbox(message.body, checkboxIndex);
-        if (nextBody && nextBody !== message.body) {
-          event.preventDefault();
-          event.stopPropagation();
-          void onEdit(message, nextBody, { notifyAgents: true, baseBody: message.body });
-          return;
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (!ownsTaskBox(taskBox)) return;
+      const edit = readTaskEdit(taskBox, committedDisplayBody, richMessageBody);
+      if (edit) commitTaskEdit(edit);
       return;
     }
     if (
@@ -2283,7 +2301,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody)}
+              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2334,6 +2352,7 @@ export const MessageRow = memo(function MessageRow({
               blockFoldStore={blockFoldStore}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
+              onTaskEdit={commitTaskEdit}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);

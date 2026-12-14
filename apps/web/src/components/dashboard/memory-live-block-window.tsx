@@ -52,7 +52,8 @@ import {
   hasNonEmptyDocumentSelection,
   isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
-import { captureTableScrollOffsets, toggleMarkdownTaskCheckbox } from "./live-block-node-views";
+import { captureTableScrollOffsets } from "./live-block-node-views";
+import { readTaskEdit, rememberTaskPress, type TaskCheckboxEdit } from "./task-checkbox-edit";
 import {
   MemoryChangeResultBanner,
   MemoryDiffLine,
@@ -658,6 +659,7 @@ export function MemoryLiveBlockWindow({
   const handleBodyPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
+    rememberTaskPress(event.target, displayMarkdown);
     if (isInlineEditBypassTarget(event.target)) return;
     const anchor = captureReadCaretAnchor(event.currentTarget, displayMarkdown, event.clientX, event.clientY);
     armPointerDownEditIntent({
@@ -668,30 +670,28 @@ export function MemoryLiveBlockWindow({
     }, event.currentTarget.ownerDocument);
   }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, slice]);
 
+  const commitTaskEdit = useCallback((edit: TaskCheckboxEdit) => {
+    if (editAuthority !== "direct_edit" || !slice || edit.baseBody !== displayMarkdown) return;
+    if (!placedBlock && pageQuery.data) {
+      sessionDocRef.current = {
+        body: pageQuery.data.body,
+        headRevision: pageQuery.data.headRevision,
+        slice,
+      };
+    }
+    setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(edit.body, slice) });
+    void saveQueueRef.current?.enqueue(edit.body).catch(() => undefined);
+  }, [displayMarkdown, editAuthority, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
+
   const handleBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
 
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
-      const boxes = Array.from(event.currentTarget.querySelectorAll("[data-task-checkbox]"));
-      const checkboxIndex = boxes.indexOf(taskBox);
-      if (checkboxIndex >= 0) {
-        const nextVisible = toggleMarkdownTaskCheckbox(displayMarkdown, checkboxIndex);
-        if (nextVisible && nextVisible !== displayMarkdown) {
-          event.preventDefault();
-          if (!placedBlock && pageQuery.data) {
-            sessionDocRef.current = {
-              body: pageQuery.data.body,
-              headRevision: pageQuery.data.headRevision,
-              slice,
-            };
-          }
-          setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(nextVisible, slice) });
-          void saveQueueRef.current?.enqueue(nextVisible).catch(() => undefined);
-          return;
-        }
-      }
+      event.preventDefault();
+      const edit = readTaskEdit(taskBox, displayMarkdown, displayMarkdown);
+      if (edit) commitTaskEdit(edit);
       return;
     }
 
@@ -710,7 +710,7 @@ export function MemoryLiveBlockWindow({
 
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     openInlineEdit(resolution.caret);
-  }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
+  }, [commitTaskEdit, displayMarkdown, editAuthority, editing, memoryEditIntentKey, openInlineEdit, slice]);
 
   const handleLiveFocusChange = useCallback((focused: boolean) => {
     setEditing(focused);
@@ -1083,6 +1083,7 @@ export function MemoryLiveBlockWindow({
                       completion={composeContext?.completion}
                       mentionCandidates={composeContext?.mentionCandidates}
                       onFocusChange={handleLiveFocusChange}
+                      onTaskEdit={commitTaskEdit}
                       onCommit={handleLiveCommit}
                       onCancel={handleLiveCancel}
                     />
