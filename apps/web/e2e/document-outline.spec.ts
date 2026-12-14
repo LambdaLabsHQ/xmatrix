@@ -6,6 +6,7 @@ import * as Y from "yjs";
 
 import { expect, test } from "./fixtures";
 import { encodePageSync } from "../src/lib/pages/page-sync-codec";
+import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { pageDocument } from "./page-document-fixture";
 import {
   E2E_CHANNEL,
@@ -14,6 +15,8 @@ import {
   E2E_USER_SENDER,
   fixtureJson,
   installWorkspaceStubs,
+  routeHumanSocket,
+  conversationOpened,
 } from "./workspace-fixtures";
 
 const PAGE_ID_GUIDE = "22222222-2222-4222-8222-222222222201";
@@ -29,6 +32,8 @@ const GUIDE_BODY = [
   "## 1. Rollout Order",
   "",
   "Deploy Hub first when authority changes are included, then ship Web to beta.xmatrix.sh.",
+  "",
+  "> ### Heading quoted from another document",
   "",
   TALL_FILLER,
   "",
@@ -254,6 +259,73 @@ test("Channel renders Contents directly under Summary inside the outer details d
   await expect(detailsDrawer.getByTestId("document-heading-outline")).toHaveCount(0);
 });
 
+async function openChannelWithEmbeddedGuide(page: Page) {
+  const socket = await routeHumanSocket(page);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }],
+  });
+  const guide = {
+    pageId: PAGE_ID_GUIDE, title: "Guide", spaceId: E2E_SPACE.id, headRevision: 2,
+    body: "# Guide\n\n## Steps\n\nLatest plan\n\n> ### Nested detail\n\nCheck release",
+    canEdit: true, updatedAt: E2E_NOW,
+  };
+  await fixtureJson(page, "guide-tree", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+    pages: [{ ...guide, body: undefined, accessMode: "open", position: "V", parentPageId: null }],
+  });
+  await stubSectionEdit(page, sectionEdit(PAGE_ID_GUIDE, "steps", guide.title));
+  await fixtureJson(page, "guide-doc", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${PAGE_ID_GUIDE}`, { page: guide });
+  await fixtureJson(page, "guide-history", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/history**`, {
+    messages: [{
+      messageId: "host", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
+      body: [
+        "## Before", `Read \`page:${PAGE_ID_GUIDE}#steps\``, TALL_FILLER,
+        "## After", TALL_FILLER, TALL_FILLER,
+      ].join("\n\n"),
+    }],
+    hasMore: false,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByRole("heading", { name: "Before" })).toBeVisible();
+  await conversationOpened(page);
+  await timeline.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -800 }));
+    el.scrollTop = 0;
+  });
+  const memory = page.getByTestId("memory-live-window");
+  await expect(memory).toContainText("Latest plan");
+  return { socket, memory, guide };
+}
+
+test("a mounted Memory heading does not displace the host's next Contents target", async ({ page }) => {
+  const { memory } = await openChannelWithEmbeddedGuide(page);
+  await expect(memory.getByRole("heading", { name: "Nested detail" })).toBeVisible();
+  const items = page.getByTestId("outline-heading-item");
+  await expect(items).toHaveText(["Before", "After"]);
+  await items.last().click();
+  const timeline = page.locator(".app-message-timeline");
+  await expectHeadingAlignedNearViewportTop(timeline, timeline.getByRole("heading", { name: "After" }));
+});
+
+test("a delayed bundle from another channel cannot rewind a mounted Memory", async ({ page }) => {
+  const { socket, memory, guide } = await openChannelWithEmbeddedGuide(page);
+  const send = (headRevision: number, body: string) => socket.send({
+    type: "channel_open_bundle", channelId: "channel-other", spaceId: E2E_SPACE.id,
+    pageDocuments: { [PAGE_ID_GUIDE]: { ...guide, headRevision, body: guide.body.replace("Latest plan", body) } },
+  });
+  send(3, "Current plan");
+  await expect(memory).toContainText("Current plan");
+  send(1, "Obsolete plan");
+  // The next frame on this socket acts as a delivery barrier for the old bundle.
+  socket.send({ type: "channel_message_received", message: {
+    messageId: "later", channelId: E2E_CHANNEL.id, sequence: 2, sentAt: E2E_NOW,
+    body: "Delivery complete", from: E2E_USER_SENDER, reactions: [], annotations: [], attachments: [],
+  } });
+  await expect(page.locator(".app-message-timeline").getByText("Delivery complete")).toBeVisible();
+  await expect(memory).toContainText("Current plan");
+});
+
 async function setupGuidePageFixtures(page: Page) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
@@ -345,7 +417,7 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   await expect(pageDetails).toBeVisible();
 });
 
-test("Long paginated Channel shows full-channel Contents under Summary even when latest window has no headings", async ({ page }) => {
+async function openPaginatedChannel(page: Page, duplicate = false) {
   const longChannel = {
     ...E2E_CHANNEL,
     id: "channel-long-toc",
@@ -367,6 +439,7 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
       { level: 2, title: "频道与页面的交互讨论", messageId: "m-100", sequence: 100, headingIndexInMessage: 0 },
       { level: 3, title: "随手开聊与出处", messageId: "m-100", sequence: 100, headingIndexInMessage: 1 },
       { level: 3, title: "文档目录", messageId: "m-100", sequence: 100, headingIndexInMessage: 2 },
+      ...(duplicate ? [{ level: 3, title: "随手开聊与出处", messageId: "m-381", sequence: 381, headingIndexInMessage: 0 }] : []),
     ],
   });
 
@@ -374,7 +447,7 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
     messageId: `m-${381 + index}`,
     channelId: "channel-long-toc",
     sequence: 381 + index,
-    body: `Recent follow-up reply #${381 + index} without any markdown headings.`,
+    body: duplicate && index === 0 ? "### 随手开聊与出处\n\nRecent copy" : `Recent follow-up reply #${381 + index} without any markdown headings.`,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
   }));
@@ -419,6 +492,19 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
   );
 
   await page.goto("/app/personal-sspaceperso/channels/channel-long-toc");
+}
+
+test("a section link counts duplicate headings across the history boundary", async ({ page }) => {
+  await openPaginatedChannel(page, true);
+  await expect(page.getByTestId("outline-heading-item")).toHaveCount(4);
+  await page.evaluate(() => { location.hash = "#section:随手开聊与出处"; });
+  const timeline = page.locator(".app-message-timeline");
+  const original = timeline.locator('[id="message:m-100"]').getByRole("heading", { name: "随手开聊与出处" });
+  await expectHeadingAlignedNearViewportTop(timeline, original);
+});
+
+test("Long paginated Channel shows full-channel Contents under Summary even when latest window has no headings", async ({ page }) => {
+  await openPaginatedChannel(page);
   const detailsDrawer = page.getByRole("complementary", { name: "Channel details" });
   await expectSummaryAboveContents(detailsDrawer, [
     "频道与页面的交互讨论",

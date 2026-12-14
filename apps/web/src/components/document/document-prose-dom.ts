@@ -5,6 +5,13 @@ export const DOCUMENT_MOUNT_SELECTOR = [
   "[data-page-cursor]", "[data-working-cursor-flag]", "[data-live-block-collab-cursor]",
 ].join(", ");
 
+/** Mounted documents, quotes and list items do not add sections to the host outline. */
+export function documentOutlineHeadings(root: HTMLElement): NodeListOf<HTMLElement> {
+  return root.querySelectorAll<HTMLElement>(
+    `:scope :is(h1, h2, h3):not(:scope :is(${DOCUMENT_MOUNT_SELECTOR}, blockquote, li) *)`,
+  );
+}
+
 /**
  * Read a detached range copy. Keep reference source tokens and join visual
  * continuations of a split paragraph without introducing a word boundary.

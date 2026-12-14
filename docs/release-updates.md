@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — keep document links and live Memory on the right content
+
+Flow and Memory contents links skip headings inside embedded cards. A section
+link in a paginated Flow counts repeated headings across the whole document.
+Opening an older edit keeps its historical text in the diff. Late responses
+from another Flow can fill history without replacing a newer live page.
+Web only. To roll back, revert this change and release a verified Web beta.
+
 ## Unreleased — keep the caret in the clicked Flow table cell
 
 Typing into a table while a channel opens stays in the clicked cell when

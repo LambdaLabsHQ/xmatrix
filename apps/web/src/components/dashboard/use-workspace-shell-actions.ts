@@ -107,7 +107,7 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
-import { projectChannelOutlineEntries } from "./document-heading-outline-model";
+import { mergeChannelOutlineEntries } from "./document-heading-outline-model";
 import { clearBrowserHash } from "./workspace-shell-navigation";
 import type {
   ChannelMessage,
@@ -742,15 +742,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
     if (!sectionTarget) return;
 
-    const liveEntries = projectChannelOutlineEntries(timelineForSectionJumpRef.current);
-    const liveMatch = resolveChannelSectionAddress(liveEntries, sectionTarget);
-    if (liveMatch?.messageId) {
-      queueMessageJump(channelId, liveMatch.messageId, liveMatch.sequence, undefined, {
+    // A tail cannot assign section occurrences. Use the same ordered outline
+    // as Contents, including live edits made while the full index was loading.
+    const resolveSection = (entries?: ChannelOutlineResponse["entries"]) => {
+      const rows = timelineForSectionJumpRef.current;
+      const outline = mergeChannelOutlineEntries(entries, timelineBelongsToChannel(rows, channelId) ? rows : []);
+      const match = resolveChannelSectionAddress(outline, sectionTarget);
+      if (!match?.messageId) return false;
+      queueMessageJump(channelId, match.messageId, match.sequence, undefined, {
         kind: "heading",
-        headingIndexInMessage: liveMatch.headingIndexInMessage ?? 0,
+        headingIndexInMessage: match.headingIndexInMessage ?? 0,
       });
-      return;
-    }
+      return true;
+    };
+    if (!s.hasOlderMessages && !s.loadingHistory && resolveSection()) return;
 
     let cancelled = false;
     void queryClient
@@ -765,28 +770,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             signal,
           }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
       })
+      .catch(() => [])
       .then((serverEntries) => {
-        if (cancelled || s.selectedChannelIdRef.current !== channelId) return;
-        const matched = resolveChannelSectionAddress(serverEntries, sectionTarget);
-        if (matched?.messageId) {
-          queueMessageJump(channelId, matched.messageId, matched.sequence, undefined, {
-            kind: "heading",
-            headingIndexInMessage: matched.headingIndexInMessage ?? 0,
-          });
-        } else {
-          clearBrowserHash();
-          setBrowserHash("");
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
+        if (cancelled || s.selectedChannelIdRef.current !== channelId || window.location.hash !== liveHash
+          || s.pendingMessageJumpRef.current) return;
+        if (resolveSection(serverEntries)) return;
         clearBrowserHash();
         setBrowserHash("");
       });
     return () => {
       cancelled = true;
     };
-  }, [queryClient, s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
+  }, [queryClient, s.browserHash, s.hasOlderMessages, s.loadingHistory, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
 
   useLayoutEffect(() => {
     const previousTimelineLength = s.previousTimelineLengthRef.current;
