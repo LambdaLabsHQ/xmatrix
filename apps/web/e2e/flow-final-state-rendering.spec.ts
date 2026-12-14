@@ -336,6 +336,43 @@ for (const { device, context } of VIEWPORT_TARGETS) {
   test.describe(`final-state region rendering (${device})`, () => {
     test.use(context);
 
+    test("opening waits for a discussion link and its visible header before revealing text", async ({ page }) => {
+      await observe(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1 }],
+      });
+      await stubMemoryIndex(page);
+      await fixtureJson(page, "discussion-history", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: [message("sample", 1, "Upper mark.\n\nLower mark.")], hasMore: false, historyHeadSequence: 1,
+      });
+      const quote = "First memory paragraph.";
+      const link = {
+        linkId: "discussion-1", conversationId: E2E_CHANNEL.id, pageId, blockId: "", source: "manual",
+        anchor: { quote, prefix: "", suffix: "", blockId: "" }, createdAt: E2E_NOW, lastSeenAt: E2E_NOW,
+      };
+      const reads = [
+        { id: "discussion-links", pattern: "**/page-links?conversationId=channel-general**", json: { links: [link] } },
+        { id: "discussion-body", pattern: `**/spaces/${E2E_SPACE.id}/pages/${pageId}`, json: { page: record } },
+      ];
+      for (const { id, pattern, json } of reads) {
+        await fixtureRule(page, { id, pattern, responder: { kind: "deferred", json } });
+      }
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      for (const { id } of reads) {
+        await expect.poll(async () => (await fixtureRequests(page, id)).length).toBeGreaterThan(0);
+        await waitForStableFrames(page);
+        expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length), id).toBe(0);
+        await releaseFixture(page, id);
+      }
+      await conversationOpened(page);
+      await expect(page.getByTestId("flow-linked-memory-ref")).toContainText(quote);
+      await waitForStableFrames(page);
+      const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
+      expect(frames.length).toBeGreaterThan(2);
+      expect(frames.every((f) => f?.visible && Math.abs(f.upper.y - frames[0]!.upper.y) <= 1)).toBe(true);
+    });
+
     for (const scenario of ["no cached bodies", "older cached bodies and newer summaries", "an outdated first body response"]) {
       const stale = scenario !== "no cached bodies";
       const outdatedRead = scenario === "an outdated first body response";
@@ -1345,6 +1382,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           {
             channelId: freshId,
             messages: [freshMsg],
+            emptyMemoryContext: true,
             hasMore: false,
             historyHeadSequence: 1,
             contentAuthority: { protocolVersion: 1, contentRevision: 1 },
@@ -1363,6 +1401,8 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           [chipPageId]: { pageId: chipPageId, title: "Linked Spec", headRevision: 1 },
         },
       }, { method: "POST" });
+      await fixtureJson(page, "ver-fresh-trail", `**/channels/${freshId}/memory-cursor-trail**`, { entries: [] });
+      await fixtureJson(page, "ver-fresh-links", `**/page-links?conversationId=${freshId}**`, { links: [] });
       await fixtureJson(page, "ver-fresh-edits", `**/api/xmatrix/channels/${freshId}/page-edits/query`, { edits: [] }, { method: "POST" });
       await fixtureJson(page, "ver-chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
         page: { ...record, pageId: chipPageId, title: "Linked Spec", body: "# Linked Spec" },
@@ -1437,7 +1477,9 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.locator('[id="message:fresh-1"]')).toContainText("Linked Spec");
       await conversationOpened(page);
       await waitForStableFrames(page);
-      expect((await fixtureRequests(page, "ver-fresh-edits")).length).toBe(0);
+      for (const id of ["ver-fresh-edits", "ver-fresh-links", "ver-fresh-trail"]) {
+        expect(await fixtureRequests(page, id), id).toHaveLength(0);
+      }
       expect((await fixtureRequests(page, "ver-chip-page")).length).toBe(0);
 
       // 2. Visit versioned channel at rev=1 (caches empty edits), then switch away to general.

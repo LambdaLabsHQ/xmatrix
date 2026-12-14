@@ -288,7 +288,7 @@ async function encodeSqlMessageRow({ channelId, messageId, seq, body, metadata }
   };
 }
 
-function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map()) {
+function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemory = new Map()) {
   const historyQueries = [];
   const batchQueries = [];
   const query = async (q) => {
@@ -334,6 +334,7 @@ function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map()) {
             content_revision: 1,
             history_head_sequence: all.at(-1)?.timeline_sequence ?? 0,
             has_page_edits: pageEditsByChannel.get(cid),
+            empty_memory_context: emptyMemory.get(cid),
             raw_rows: all.slice(-(perChannelLimit + 1)),
           };
         }),
@@ -592,6 +593,7 @@ test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves
   const { database: mockDb } = makeFoldMockDb(
     new Map([["ch-no-edits", [agentRow]], ["ch-has-edits", [agentRowEdited]]]),
     new Map([["ch-no-edits", false], ["ch-has-edits", true]]),
+    new Map([["ch-no-edits", true], ["ch-has-edits", false]]),
   );
 
   const batch = await postgresBatchChannelHistoryTails(env, {
@@ -609,6 +611,8 @@ test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves
     edits: [],
   });
   assert.equal(hasEditsTail?.pageEdits, undefined);
+  assert.equal(hasEditsTail?.emptyMemoryContext, undefined);
+  assert.equal(noEditsTail?.emptyMemoryContext, true);
 });
 
 test("readBatchTailPageSummaries skips DB entirely when no tail message contains a page reference", async () => {

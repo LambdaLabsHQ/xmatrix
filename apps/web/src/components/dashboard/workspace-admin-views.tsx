@@ -521,6 +521,7 @@ export type ChannelHistoryPage = {
   hasMore: boolean;
   contentRevision?: number;
   openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
+  emptyMemoryContext?: true;
   pageEdits?: {
     spaceId: string;
     messageIds: string[];
@@ -535,6 +536,7 @@ type RawChannelHistoryResponse = {
   historyHeadSequence?: unknown;
   principalAckedSequence?: unknown;
   principalFreshInkReadState?: unknown;
+  emptyMemoryContext?: unknown;
   pageEdits?: unknown;
 };
 
@@ -576,6 +578,7 @@ function parseChannelHistoryPayload(
     ...(principalAckedSequence !== undefined ? { principalAckedSequence } : {}),
     ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
     ...(openBundle ? { openBundle } : {}),
+    ...(data.emptyMemoryContext === true ? { emptyMemoryContext: true } : {}),
     ...(pageEdits ? { pageEdits } : {}),
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
+import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import { useMemo } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { pageBlocks, type PageLink } from "@xmatrix/protocol";
@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
+import type { FlowLinkedMemoryCandidate } from "@/components/dashboard/flow-linked-memory-model";
 import { selectPreferredConversationPageLinks } from "@/components/dashboard/memory-activity-model";
 
 const MAX_LINKED_PAGES = 12;
@@ -33,7 +34,8 @@ export type ConversationPage = {
 export function useConversationPages({ spaceId, conversationId, token, excludePageId = null }: {
   spaceId: string; conversationId: string; token: string | null;
   excludePageId?: string | null;
-}): ConversationPage[] {
+}) {
+  const client = useQueryClient();
   const { user } = useAuth();
   const identity = { userId: user?.id ?? "anonymous" };
   const links = useQuery({
@@ -48,21 +50,35 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
     () => selectPreferredConversationPageLinks(links.data ?? [], excludePageId, MAX_LINKED_PAGES),
     [excludePageId, links.data],
   );
+  const summaries = useMemo(() => targets.map(([pageId]) =>
+    client.getQueryData(pageReferenceSummaryQueryKey(user?.id, spaceId, pageId))),
+  [client, spaceId, targets, user?.id]);
   const pages = useQueries({
-    queries: targets.map(([pageId]) => ({
-      ...currentPageDocumentQuery(identity, spaceId, pageId, token!),
-      enabled: Boolean(token),
-      staleTime: 30_000,
-      refetchInterval: () => refetchUnlessHumanPush(30_000),
-      retry: false,
-    })),
+    queries: targets.map(([pageId], index) => {
+      const query = currentPageDocumentQuery(identity, spaceId, pageId, token!);
+      return {
+        ...query,
+        enabled: Boolean(token),
+        staleTime: olderPageHead(summaries[index], client.getQueryData(query.queryKey)) ? 0 : 30_000,
+        refetchInterval: () => refetchUnlessHumanPush(30_000),
+        retry: false,
+      };
+    }),
   });
-  return targets.flatMap(([pageId, { blockId, quote, source, createdAt, lastSeenAt }], index) => {
-    const page = pages[index]?.data;
-    if (!page) return [];
-    const section = pageBlocks(page.body).find((block) => block.id === blockId);
-    return [{ pageId, page, section, blockId, source, createdAt, lastSeenAt, quote }];
+  const ready: ConversationPage[] = [];
+  const pending: FlowLinkedMemoryCandidate[] = [];
+  targets.forEach(([pageId, link], index) => {
+    const result = pages[index];
+    const page = result?.data;
+    if (!page || olderPageHead(summaries[index], page)) {
+      if (result?.isFetching) pending.push({ pageId, ...link });
+      return;
+    }
+    const section = pageBlocks(page.body).find((block) => block.id === link.blockId);
+    ready.push({ pageId, page, section, ...link });
   });
+  // Unknown ownership must not look like an authoritative empty link list.
+  return { ready, pending: links.isLoading ? null : pending };
 }
 
 /** Unlinks a Memory page from a Flow and refreshes the Flow's inline linked Memory query. */

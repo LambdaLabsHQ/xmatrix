@@ -17,7 +17,7 @@ import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import type { PlacedMemoryCursor } from "./channel-attention-projection";
-import { assignFlowLinkedMemoryEntries } from "./flow-linked-memory-model";
+import { assignFlowLinkedMemoryEntries, type FlowLinkedMemoryCandidate } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
 import { MemoryActivityBadge } from "./memory-activity-badge";
 import {
@@ -89,6 +89,7 @@ export function useTimelineMemoryEmbeds({
   ownerEligibleIds,
   pageEditsByMessage,
   linkedMemoryPages,
+  pendingMemoryPages,
   liveMemoryCursors = EMPTY_LIVE_CURSORS,
 }: {
   readonly channelId: string | null;
@@ -99,6 +100,7 @@ export function useTimelineMemoryEmbeds({
   readonly ownerEligibleIds?: ReadonlySet<string>;
   readonly pageEditsByMessage: ReadonlyMap<string, readonly PageMessageEdit[]>;
   readonly linkedMemoryPages?: readonly ConversationPage[];
+  readonly pendingMemoryPages?: readonly FlowLinkedMemoryCandidate[] | null;
   readonly liveMemoryCursors?: readonly PlacedMemoryCursor[];
 }) {
   const { entries: trailEntries, loading: loadingMemoryTrail } = useConversationMemoryCursorTrail(inPageMargin ? null : channelId, token ?? null);
@@ -165,6 +167,20 @@ export function useTimelineMemoryEmbeds({
       }),
     [inlineMemoryEmbedsByMessage, ownerEligibleIds, pageEditsByMessage, timeline],
   );
+
+  // Use the same ownership rules before the document arrives. A pending
+  // offscreen discussion must not delay the visible tail.
+  const pendingPlacement = useMemo(() => {
+    if (!pendingMemoryPages?.length || inPageMargin) return null;
+    const legacy = assignFlowLinkedMemoryEntries(pendingMemoryPages, flowMessages, { hasOlderMessages });
+    const allowedTargetKeys = new Set(pendingMemoryPages.filter((entry) => entry.blockId)
+      .map((entry) => memoryEmbedTargetKey(entry.pageId, entry.blockId)));
+    const inline = selectLatestMessageMemoryEmbeds(flowMessages, { allowedTargetKeys });
+    return {
+      header: legacy.headerEntries.length > 0,
+      rows: new Set([...legacy.byMessageId.keys(), ...inline.keys()]),
+    };
+  }, [flowMessages, hasOlderMessages, inPageMargin, pendingMemoryPages]);
 
   const pageTitleLookup = useMemo(() => {
     const map = new Map<string, string>();
@@ -290,6 +306,7 @@ export function useTimelineMemoryEmbeds({
 
   return {
     loadingMemoryTrail,
+    pendingPlacement,
     inlineMemoryEmbedsByMessage: attributedInlineMemoryEmbedsByMessage,
     linkedMemoryAssignment,
     activeLiveMemoryItems: trailProjection.activeLiveItems,

@@ -101,6 +101,35 @@ function isPageSummaryRecord(value: unknown): value is ChannelOpenBundlePageSumm
   return typeof summary.pageId === "string" && typeof summary.title === "string" && typeof summary.headRevision === "number";
 }
 
+// An empty edit index says nothing about discussion quotes or cursor trails.
+// Only the batch query checking both tables in the history snapshot can skip
+// both reads. Late speculation must never erase an already fetched link.
+export function seedEmptyConversationMemory(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+): void {
+  seedConversationMemory(client, userId, spaceId, channelId, { linkedPages: [], memoryCursorTrail: [] }, Date.now(), true);
+}
+
+function seedConversationMemory(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+  bundle: Pick<ChannelOpenBundle, "linkedPages" | "memoryCursorTrail">,
+  updatedAt: number, seedOnly = false,
+): void {
+  const identity = { userId };
+  if (Array.isArray(bundle.memoryCursorTrail)) {
+    const key = xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]);
+    if (!seedOnly || client.getQueryData(key) === undefined) {
+      client.setQueryData(key, { spaceId, entries: bundle.memoryCursorTrail as PageCursorTrailEntry[] }, { updatedAt });
+    }
+  }
+  if (Array.isArray(bundle.linkedPages)) {
+    const key = xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]);
+    if (!seedOnly || client.getQueryData(key) === undefined) {
+      client.setQueryData(key, bundle.linkedPages as PageLink[], { updatedAt });
+    }
+  }
+}
+
 /**
  * Hydrates React Query caches from a `channel_open_bundle` (delivered via WS
  * `user_focus_channel` or static-URL `POST /api/channels/open` for both initial
@@ -174,21 +203,7 @@ export function applyChannelOpenBundleToCaches(
     );
   }
 
-  if (Array.isArray(bundle.memoryCursorTrail) && spaceId) {
-    queryClient.setQueryData<{ spaceId: string; entries: PageCursorTrailEntry[] }>(
-      xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]),
-      { spaceId, entries: bundle.memoryCursorTrail as PageCursorTrailEntry[] },
-      { updatedAt: now },
-    );
-  }
-
-  if (Array.isArray(bundle.linkedPages) && spaceId) {
-    queryClient.setQueryData<PageLink[]>(
-      xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]),
-      bundle.linkedPages as PageLink[],
-      { updatedAt: now },
-    );
-  }
+  if (spaceId) seedConversationMemory(queryClient, userId, spaceId, channelId, bundle, now);
 
   if (bundle.pageSummaries && spaceId) {
     seedBundledPageSummaries(queryClient, userId, spaceId, bundle.pageSummaries, now);

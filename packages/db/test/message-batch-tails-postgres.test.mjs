@@ -104,6 +104,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
     const tailA = byChannel.get(seeded.openA);
     assert.ok(tailA, "openA tail returned");
     assert.equal(tailA.hasMore, true, "openA has 4 messages with limit 2");
+    assert.equal(tailA.emptyMemoryContext, true, "no linked pages or cursor trail in the same batch snapshot");
     assert.equal(tailA.contentRevision, 11);
     assert.equal(tailA.historyHeadSequence, 4);
     assert.deepEqual(

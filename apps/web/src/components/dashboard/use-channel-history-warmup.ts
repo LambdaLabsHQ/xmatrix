@@ -14,7 +14,7 @@ import {
   newestSequence,
   warmedHistoryWindow,
 } from "./channel-history-warmup";
-import { seedBundledPageEdits, seedBundledPageSummaries } from "./channel-open-bundle-cache";
+import { seedEmptyConversationMemory, seedBundledPageEdits, seedBundledPageSummaries } from "./channel-open-bundle-cache";
 import { resolveChannelWarmupBudget } from "./mobile-dock-policy";
 import {
   fetchChannelHistory,
@@ -171,7 +171,7 @@ export function useChannelHistoryWarmup(input: {
       const held = heldWindow?.messages ?? [];
       if (signal.aborted || page.messages.length === 0 || selectedChannelIdRef.current === channelId) return;
       // Drop late prewarm responses that already lag behind live catalog head/contentRevision.
-      if (isCachedHistoryStaleForChannel({ messages: page.messages, contentRevision: page.contentRevision }, catalogChannel)) {
+      if (isCachedHistoryStaleForChannel(page, catalogChannel)) {
         return;
       }
       const incomingRev = page.contentRevision;
@@ -194,6 +194,9 @@ export function useChannelHistoryWarmup(input: {
         contentRevision: page.contentRevision ?? null,
         ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
       });
+      if (userId && spaceId && page.emptyMemoryContext) {
+        seedEmptyConversationMemory(queryClient, userId, spaceId, channelId);
+      }
       if (userId && page.pageEdits && typeof page.contentRevision === "number") {
         seedBundledPageEdits(queryClient, userId, channelId, page.pageEdits, undefined, page.contentRevision);
       }

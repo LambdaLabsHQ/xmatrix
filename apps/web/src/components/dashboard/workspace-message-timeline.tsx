@@ -127,6 +127,7 @@ EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeleton,TimelineHeightPr
 } from "./message-row-chrome";
 import { useMessagePageEdits } from "./page-edit-cards";
 import { FlowActiveMemoryCursorWindows,FlowTimelineMemoryHeader,useTimelineMemoryEmbeds } from "./flow-linked-memory";
+import type { FlowLinkedMemoryCandidate } from "./flow-linked-memory-model";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { PageReferenceScopeProvider,type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider } from "./questionnaire-card";
@@ -264,6 +265,7 @@ interface TimelineVirtuosoContext {
 interface OpeningRowMeasure {
   listKey: string;
   visitKey: string;
+  memoryPlacementKey: string;
   layoutPending: boolean;
   rowHeights: ReadonlyMap<string, number>;
   headerHeight: number;
@@ -408,6 +410,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   mobileHeaderSlot,
   documentHeaderSlot,
   linkedMemoryPages,
+  pendingMemoryPages,
   desktopDocumentFlow = false,
   draftChannelMode = false,
   suppressedClientMessageIds,
@@ -480,6 +483,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   mobileHeaderSlot?: ReactNode;
   documentHeaderSlot?: ReactNode;
   linkedMemoryPages?: readonly ConversationPage[];
+  pendingMemoryPages?: readonly FlowLinkedMemoryCandidate[] | null;
   desktopDocumentFlow?: boolean;
   /** True while drafting a brand-new conversation inside this unified channel surface. */
   draftChannelMode?: boolean;
@@ -1209,8 +1213,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return ids;
   }, [rows]);
-  const { loadingMemoryTrail, inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
-    channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
+  const { loadingMemoryTrail, pendingPlacement, inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
+    channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, pendingMemoryPages, liveMemoryCursors,
   });
 
   const remoteInsertDraftsMap = useMemo(
@@ -1589,15 +1593,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
   const holdingOpeningLayout =
     opening && !openingAlreadyRevealed && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
+  // A link response can discover new ownership without changing any row
+  // IDs. Never use the measurement from before that placement was known.
+  const memoryPlacementKey = pendingPlacement
+    ? JSON.stringify([pendingPlacement.header, ...pendingPlacement.rows])
+    : "";
   const openingFrameDecision = decideChannelFrame({
     required: openingFrameVersion?.required ?? { headSequence: null, contentRevision: null },
     history: openingFrameVersion
       ? openingFrameVersion.history
       : (hasTimelineContent ? { headSequence: null, contentRevision: null } : null),
     dependencies: [pageEditsDependency],
-    sameOpening: openingMeasure === null || openingMeasure.visitKey === openingVisitKey,
+    sameOpening: (openingMeasure === null || openingMeasure.visitKey === openingVisitKey)
+      && (!pendingPlacement || openingMeasure?.memoryPlacementKey === memoryPlacementKey),
     viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingOpeningViewportCheck && !awaitingCapTailSpacer,
-    layoutPending: holdingOpeningLayout || loadingPageEdits,
+    layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
     alreadyRevealed: openingAlreadyRevealed,
   });
   const holdOpeningList =
@@ -1659,6 +1669,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (
         prev?.listKey === timelineListKey
         && prev.visitKey === openingVisitKey
+        && prev.memoryPlacementKey === memoryPlacementKey
         && prev.layoutPending === measure.layoutPending
         && Math.abs(prev.headerHeight - measure.headerHeight) <= 0.5
         && Math.abs(prev.footerHeight - measure.footerHeight) <= 0.5
@@ -1676,13 +1687,14 @@ export const MessageTimeline = memo(function MessageTimeline({
       return {
         listKey: timelineListKey,
         visitKey: openingVisitKey,
+        memoryPlacementKey,
         layoutPending: measure.layoutPending,
         headerHeight: measure.headerHeight,
         footerHeight: measure.footerHeight,
         rowHeights: prev?.visitKey === openingVisitKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
       };
     });
-  }, [focusIndex, openingVisitKey, timelineListKey, timelineScrollRef]);
+  }, [focusIndex, memoryPlacementKey, openingVisitKey, timelineListKey, timelineScrollRef]);
 
   const openingRef = useRef(opening);
   openingRef.current = opening;
@@ -4347,7 +4359,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     hidden={openingHoldActive}
                     holdSettle={openingHoldActive}
                     measureKey={openingMeasureKey}
-                    header={timelineHeader}
+                    header={pendingPlacement?.header ? <><span hidden data-flow-layout-pending />{timelineHeader}</> : timelineHeader}
                     footer={
                       tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer || tailAttentionElement || showUnjoinedTailNotice || Boolean(remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.length) ? (
                         <>
@@ -4371,7 +4383,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                         <TimelineRowSlot
                           key={rowKey}
                           host={host}
-                          data-flow-layout-pending={pendingEdits || undefined}
+                          data-flow-layout-pending={pendingEdits || pendingPlacement?.rows.has(message.messageId || message.id) || undefined}
                           data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
                           {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: rowKey }}
                         />

@@ -309,7 +309,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       // Only a visible row can delay this screen. A zero-height edit card
       // and an inline label can both reflow the rest of their containing row.
       const view = viewport.getBoundingClientRect();
-      const layoutPending = rows.some((row, index) =>
+      const headerPending = headerRef.current && (tops[0] ?? view.bottom) >= view.top
+        && Boolean(headerRef.current.querySelector("[data-flow-layout-pending]"));
+      const layoutPending = Boolean(headerPending) || rows.some((row, index) =>
         tops[index]! < view.bottom && tops[index + 1]! > view.top
         && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]"))));
       return {

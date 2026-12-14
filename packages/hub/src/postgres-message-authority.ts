@@ -1220,6 +1220,7 @@ export interface PostgresBatchChannelHistoryTail {
   hasMore: boolean;
   historyHeadSequence: number;
   contentAuthority: { protocolVersion: 1; contentRevision: number };
+  emptyMemoryContext?: true;
   pageEdits?: { spaceId: string; messageIds: string[]; edits: unknown[] };
 }
 
@@ -1253,6 +1254,7 @@ export async function postgresBatchChannelHistoryTails(
     historyHeadSequence: number;
     contentRevision: number;
     hasPageEdits?: boolean;
+    emptyMemoryContext?: true;
   }>();
   const underfilledChannelIds: string[] = [];
   for (const tail of result.tails) {
@@ -1263,6 +1265,7 @@ export async function postgresBatchChannelHistoryTails(
       historyHeadSequence: tail.historyHeadSequence,
       contentRevision: tail.contentRevision,
       ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
+      ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
     });
     if (expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
       const fold = selectFoldAwareHistoryWindow(
@@ -1299,6 +1302,7 @@ export async function postgresBatchChannelHistoryTails(
         historyHeadSequence: tail.historyHeadSequence,
         contentRevision: tail.contentRevision,
         ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
+        ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
       });
     }
   }
@@ -1333,6 +1337,7 @@ export async function postgresBatchChannelHistoryTails(
       hasMore: resolved.hasMore || kept.length < decoded.length,
       historyHeadSequence: resolved.historyHeadSequence,
       contentAuthority: { protocolVersion: 1, contentRevision: resolved.contentRevision },
+      ...(resolved.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
       ...(agentMessageIds !== undefined
         ? { pageEdits: { spaceId: input.spaceId, messageIds: agentMessageIds, edits: [] } }
         : {}),

@@ -10,12 +10,29 @@ const {
   purgeStaleChannelPageEdits,
   readBundledAgentLaunches,
   readBundledPageEdits,
+  seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
 } = require("./channel-open-bundle-cache.ts");
 const { currentPageDocumentQuery, pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
 const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
+
+test("empty Memory evidence fills both missing indexes but cannot erase a newer discussion", () => {
+  const client = new QueryClient();
+  const userId = "user-1";
+  const spaceId = "sp-1";
+  const channelId = "ch-1";
+  const links = xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]);
+  const trail = xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]);
+  seedEmptyConversationMemory(client, userId, spaceId, channelId);
+  assert.deepEqual(client.getQueryData(links), []);
+  assert.deepEqual(client.getQueryData(trail), { spaceId, entries: [] });
+  client.setQueryData(links, [{ pageId: "p1" }]);
+  seedEmptyConversationMemory(client, userId, spaceId, channelId);
+  assert.deepEqual(client.getQueryData(links), [{ pageId: "p1" }]);
+  client.clear();
+});
 
 test("applyChannelOpenBundleToCaches hydrates sidecar caches and serves covered launch/page-edit reads", () => {
   const queryClient = new QueryClient();

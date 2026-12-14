@@ -677,7 +677,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
      wood carries only liquid glass and this screen has none. */
   const showSpaceFirstTask =
     !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && emptyLanding;
-  const linkedConversationPages = useConversationPages({
+  const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
     token: selectedChannel && !composingConversation
@@ -3621,6 +3621,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
         documentHeaderSlot={!isDraftSurface ? memoizedDocumentHeaderSlot : undefined}
+        pendingMemoryPages={isDraftSurface ? undefined : pendingConversationPages}
         linkedMemoryPages={
           isDraftSurface
             ? undefined

@@ -31,6 +31,7 @@ export interface BatchChannelHistoryTail {
   contentRevision: number;
   historyHeadSequence: number;
   hasPageEdits?: boolean;
+  emptyMemoryContext?: true;
 }
 
 interface RawBatchTailRow {
@@ -38,6 +39,7 @@ interface RawBatchTailRow {
   content_revision: string | number;
   history_head_sequence: string | number;
   has_page_edits?: boolean;
+  empty_memory_context?: boolean;
   raw_rows: MessageRow[] | null;
 }
 
@@ -143,6 +145,11 @@ export async function readBatchChannelHistoryTails(
           EXISTS (SELECT 1 FROM data.page_links pl
             WHERE pl.space_id = t.space_id AND pl.conversation_id = t.channel_id AND pl.source = 'edit')
             AS has_page_edits,
+          NOT EXISTS (SELECT 1 FROM data.page_links pl
+            WHERE pl.space_id = t.space_id AND pl.conversation_id = t.channel_id)
+          AND NOT EXISTS (SELECT 1 FROM data.page_cursor_trail ct
+            WHERE ct.space_id = t.space_id AND ct.conversation_id = t.channel_id)
+            AS empty_memory_context,
           COALESCE((SELECT jsonb_agg(to_jsonb(page_row) ORDER BY page_row.eff_pos ASC, page_row.message_id ASC)
             FROM (
               SELECT ${SELECT_TAIL_COLUMNS},
@@ -177,6 +184,7 @@ export async function readBatchChannelHistoryTails(
       hasMore,
       contentRevision: Number(row.content_revision ?? 0),
       historyHeadSequence: Number(row.history_head_sequence ?? 0),
+      ...(row.empty_memory_context === true ? { emptyMemoryContext: true } : {}),
       ...(typeof row.has_page_edits === "boolean" ? { hasPageEdits: row.has_page_edits } : {}),
     });
   }
