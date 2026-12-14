@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import type { AuthUser } from "./auth";
+import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import { awaitAuthorityProbeBackoff } from "./authority-probe-backoff";
 import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-adapter";
 import { INSTANCE_ABANDON_RESULT_TIMEOUT_MS, requireAuth, requireHumanAuth, productCommandId, jsonErrors, spaceResponse } from "./index-shared";
@@ -611,6 +612,7 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       space: {
         id: space.id,
         name: space.name,
+        blockPlacementsEnabled: isBlockPlacementsEnabled(c.env, spaceId),
         ownerId: authUser.id,
         memberPermissions: {
           agentCreation: "members",

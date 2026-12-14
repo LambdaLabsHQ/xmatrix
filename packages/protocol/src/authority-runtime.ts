@@ -44,6 +44,8 @@ export interface SerializedSpace {
   members: SpaceMember[];
   /** Present only when the viewer may administer this Space. */
   pendingJoinRequestCount?: number;
+  /** Only an explicit true enables Flow's placement read. Older Hubs omit this hint. */
+  blockPlacementsEnabled?: boolean;
   memberPermissions?: SpaceMemberPermissions;
   metadata?: Record<string, unknown>;
   createdAt: string;
