@@ -1214,21 +1214,22 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         },
       ]) {
         await observeFoldToggle(page, variant.targetId);
-        await setupFoldOpenSequence(page, variant.id, 360, [
-          foldHistoryPage(makeCallBatch(310, 50), true),
-          foldHistoryPage(makeCallBatch(270, 40), true),
-          foldHistoryPage(makeCallBatch(230, 40), true),
-          foldHistoryPage(makeCallBatch(190, 40), true),
-          foldHistoryPage(makeCallBatch(150, 40), true),
-          foldHistoryPage(makeCallBatch(110, 40), true),
-          foldHistoryPage(makeCallBatch(70, 40), true),
-          foldHistoryPage(makeCallBatch(30, 40), true),
-          foldHistoryPage([...variant.prose, ...makeCallBatch(25, 5)], false),
+        // Supply a contiguous snapshot. The catalog and the newest row must
+        // agree or admission correctly discards the first response as stale.
+        const calls = makeCallBatch(variant.prose.length + 1, 335);
+        await setupFoldOpenSequence(page, variant.id, calls.at(-1)!.sequence, [
+          foldHistoryPage(calls.slice(-50), true),
+          ...Array.from({ length: 7 }, (_, index) => {
+            const end = calls.length - 50 - index * 40;
+            return foldHistoryPage(calls.slice(end - 40, end), true);
+          }),
+          foldHistoryPage([...variant.prose, ...calls.slice(0, 5)], false),
         ], 30);
         await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
         await conversationOpened(page);
         await expect(page.locator('[data-testid="connector-calls-fold-toggle"]')).toBeVisible();
         await waitForStableFrames(page);
+        await expect(page.getByText("330 calls")).toBeVisible();
         expect(await page.locator(`[id="message:${variant.targetId}"]`).count()).toBe(0);
         const scroller = page.locator(".app-message-timeline");
         if (device === "desktop") {
