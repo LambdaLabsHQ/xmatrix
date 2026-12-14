@@ -7,6 +7,8 @@ import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
+import { useScopedEffect } from "@/lib/lifecycle/use-scope";
+import { withAttemptTimeout } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -36,13 +38,14 @@ export interface PageEditOpening {
 const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
 /** How many changed lines a folded card previews, each on one line. */
 const PREVIEW = 2;
+const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
 
 /**
  * What the Agent messages on screen changed on pages, by message. Re-reads automatically when new Agent
  * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
-  messageIds: readonly string[]): ReadonlyMap<string, readonly PageMessageEdit[]> {
+  messageIds: readonly string[]) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
@@ -57,17 +60,18 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     queryFn: ({ signal }) => {
       const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
       if (freshBundled) return freshBundled;
-      return xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
+      return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
         hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-        body: { messageIds }, token: token!, signal });
+        body: { messageIds }, token: token!, signal: attempt }));
     },
   });
-  return useMemo(() => {
+  const pageEditsByMessage = useMemo(() => {
     if (!query.data?.edits?.length) return NO_EDITS;
     const byMessage = new Map<string, PageMessageEdit[]>();
     for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
   }, [query.data]);
+  return { pageEditsByMessage, loadingPageEdits: query.isLoading };
 }
 
 /** The revisions an edit holds as runs that each follow on from the last: one diff per run. */
@@ -138,7 +142,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const [open, setOpen] = useState(false);
   // Embed focused live Memory slice(s) inline by default for the exact sections changed
   // so readers immediately see and edit only the affected range right inside the Flow.
-  const [liveWindowOpen, setLiveWindowOpen] = useState(true);
+  const [liveWindowChoice, setLiveWindowChoice] = useState<boolean | null>(null);
+  const liveWindowOpen = liveWindowChoice ?? true;
   const [showAllSlices, setShowAllSlices] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
@@ -157,6 +162,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       bodies: results.map((result) => result.data?.body),
       latestPage: results[revisions.indexOf(latestRevision)]?.data ?? null,
       failed: results.some((result) => result.isError),
+      loading: results.some((result) => result.isLoading),
     }),
   });
   const { failed, latestPage } = read;
@@ -165,6 +171,17 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     () => xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, edit.pageId]),
     [edit.pageId, spaceId, userId],
   );
+  // A historical diff is complete on its own. If the optional current
+  // document stalls, reveal the complete card with "Show live". A late
+  // response must not expand the card or displace the reader's text.
+  useScopedEffect("visit", "historical-edit-live-window", (scope) => {
+    if (liveWindowChoice !== null || !latestPage || latestRevision >= latestPage.headRevision) return;
+    if (queryClient.getQueryData(pageDocumentKey)) return;
+    scope.timeout(() => {
+      if (!queryClient.getQueryData(pageDocumentKey)) setLiveWindowChoice(false);
+    }, AUTO_LIVE_WINDOW_WAIT_MS);
+  }, [latestPage, latestRevision, liveWindowChoice, pageDocumentKey, queryClient]);
+
   const warmPageForOpen = useCallback((immediate = false) => {
     preloadPageChunks();
     documentSessionPool?.prewarmDocument(edit.pageId, immediate ? { immediate: true } : undefined);
@@ -215,6 +232,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   }, [documentSessionPool, glimpses?.length, latestPage?.body, pageDocumentKey, queryClient]);
   // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
+  if (!failed && read.loading) return <span hidden data-flow-layout-pending />;
   if (failed || !glimpses?.length) return null;
   const sections = [...new Set(glimpses.map((glimpse) => glimpse.section))];
   const named = sections.filter(Boolean);
@@ -279,7 +297,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 data-testid="page-edit-live-window-toggle"
                 aria-expanded={liveWindowOpen}
                 className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
-                onClick={() => setLiveWindowOpen((was) => !was)}
+                onClick={() => setLiveWindowChoice(!liveWindowOpen)}
               >
                 {liveWindowOpen ? "Hide live" : "Show live"}
               </button>

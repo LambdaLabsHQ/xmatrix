@@ -1735,35 +1735,38 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       pushBrowserPath(nextPath, {});
       setBrowserPath(nextPath);
       if (nextHash) setBrowserHash(nextHash);
+      // The phone transition flushes this commit synchronously. The
+      // preview target must participate in that same opening decision,
+      // before the timeline consumes its pending bottom landing.
+      if (resolvedAddress?.kind === "heading") {
+        queueMessageJump(channelId, resolvedAddress.blockId, sequence, undefined, {
+          kind: "heading",
+          headingIndexInMessage: resolvedAddress.headingIndex,
+        });
+      } else if (resolvedAddress?.kind === "block") {
+        // Arm a distinct jump intent every time — including when the channel is
+        // already open. Clearing browserHash after the first landing would
+        // otherwise make a second follow-up click a no-op.
+        queueMessageJump(
+          channelId,
+          resolvedAddress.blockId,
+          sequence,
+          undefined,
+          undefined,
+          includeUrlHash ? "explicit" : "preview",
+        );
+      } else if (resolvedAddress?.kind === "section") {
+        // Let the section-hash resolver effect match the outline and arm a heading jump.
+        s.pendingMessageJumpRef.current = null;
+        s.pendingChannelScrollRef.current = null;
+      } else {
+        cancelMessageJump();
+      }
     };
     if (changingChannel) {
       runMobileScreenTransition("forward", commitNavigation);
     } else {
       commitNavigation();
-    }
-    if (resolvedAddress?.kind === "heading") {
-      queueMessageJump(channelId, resolvedAddress.blockId, sequence, undefined, {
-        kind: "heading",
-        headingIndexInMessage: resolvedAddress.headingIndex,
-      });
-    } else if (resolvedAddress?.kind === "block") {
-      // Arm a distinct jump intent every time — including when the channel is
-      // already open. Clearing browserHash after the first landing would
-      // otherwise make a second follow-up click a no-op.
-      queueMessageJump(
-        channelId,
-        resolvedAddress.blockId,
-        sequence,
-        undefined,
-        undefined,
-        includeUrlHash ? "explicit" : "preview",
-      );
-    } else if (resolvedAddress?.kind === "section") {
-      // Let the section-hash resolver effect match the outline and arm a heading jump.
-      s.pendingMessageJumpRef.current = null;
-      s.pendingChannelScrollRef.current = null;
-    } else {
-      cancelMessageJump();
     }
   }
 

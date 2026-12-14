@@ -59,10 +59,10 @@ const EMPTY_TRAIL_ENTRIES: readonly PageCursorTrailEntry[] = [];
 const EMPTY_LIVE_CURSORS: readonly PlacedMemoryCursor[] = [];
 
 /** Reads the durable Memory cursor trail for a Flow conversation. */
-export function useConversationMemoryCursorTrail(
+function useConversationMemoryCursorTrail(
   channelId: string | null,
   token: string | null,
-): readonly PageCursorTrailEntry[] {
+) {
   const { user } = useAuth();
   const query = useQuery<{ spaceId: string; entries: PageCursorTrailEntry[] }>({
     queryKey: xmatrixQueryKeys.domain(
@@ -76,7 +76,7 @@ export function useConversationMemoryCursorTrail(
     retry: false,
     queryFn: ({ signal }) => pageApi.conversationCursorTrail(channelId!, token!, signal),
   });
-  return query.data?.entries ?? EMPTY_TRAIL_ENTRIES;
+  return { entries: query.data?.entries ?? EMPTY_TRAIL_ENTRIES, loading: query.isLoading };
 }
 
 /** Computes updated-only inline `page:<id>#section` embeds, durable editing trail slices, quote anchors, and live editing windows. */
@@ -101,7 +101,7 @@ export function useTimelineMemoryEmbeds({
   readonly linkedMemoryPages?: readonly ConversationPage[];
   readonly liveMemoryCursors?: readonly PlacedMemoryCursor[];
 }) {
-  const trailEntries = useConversationMemoryCursorTrail(inPageMargin ? null : channelId, token ?? null);
+  const { entries: trailEntries, loading: loadingMemoryTrail } = useConversationMemoryCursorTrail(inPageMargin ? null : channelId, token ?? null);
 
   // Only sections actually updated in this Flow qualify for inline `page:<id>#<section>` expansion;
   // read-only / unedited section citations remain clickable inline chips.
@@ -289,6 +289,7 @@ export function useTimelineMemoryEmbeds({
   }, [channelId, flowMessages, hasOlderMessages, linkedMemoryPages, trailProjection]);
 
   return {
+    loadingMemoryTrail,
     inlineMemoryEmbedsByMessage: attributedInlineMemoryEmbedsByMessage,
     linkedMemoryAssignment,
     activeLiveMemoryItems: trailProjection.activeLiveItems,

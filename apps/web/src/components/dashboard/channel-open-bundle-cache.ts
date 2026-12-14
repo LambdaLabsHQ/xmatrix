@@ -362,7 +362,10 @@ function collectMissingEmbedPageIds(
   const identity = { userId };
   const seen = new Set<string>();
   const missing: string[] = [];
-  for (const msg of messages) {
+  // Prioritize the tail. Mounted queries also cover centered jumps and
+  // references beyond the bounded speculative budget.
+  for (let index = messages.length - 1; index >= 0 && missing.length < MAX_FALLBACK_WINDOW_PAGE_PREFETCH; index--) {
+    const msg = messages[index]!;
     if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page" || !span.blockId?.trim()) continue;
@@ -394,22 +397,20 @@ export function hasMissingWindowLayoutDeps(input: WindowLayoutDepsBaseInput): bo
 }
 
 /**
- * Ensures all layout-affecting dependencies for a spatial window (inline
- * `page:<id>#<section>` Memory slices, their auto-diff baselines, and owned
- * private connector results) are hydrated in React Query BEFORE that window
- * commits to the DOM.
- *
- * When Hub delivered `ChannelOpenBundle`, every dependency is already cached
- * and this function returns immediately with zero extra network calls.
+ * Start fallback reads alongside the history window. Only mounted rows know
+ * which Memory references affect the opening viewport. An offscreen section
+ * must not serialize history delivery behind its document and diff requests.
  */
 export async function hydrateMissingWindowLayoutDeps(
   input: WindowLayoutDepsBaseInput & {
     readonly token: string | null | undefined;
     readonly signal?: AbortSignal;
+    /** Existing scroll anchors need the prepended rows' final heights. */
+    readonly prepending?: boolean;
   },
 ): Promise<void> {
   const { queryClient, userId, spaceId, channelId, token, messages, signal } = input;
-  if (!userId || !token || messages.length === 0) return;
+  if (!userId || !token || signal?.aborted || messages.length === 0) return;
 
   const identity = { userId };
   const missingEmbedPageIds = collectMissingEmbedPageIds(queryClient, userId, spaceId, messages);
@@ -420,15 +421,21 @@ export async function hydrateMissingWindowLayoutDeps(
   const tasks: Promise<unknown>[] = [];
   if (spaceId && missingEmbedPageIds.length > 0) {
     for (const pageId of missingEmbedPageIds) {
+      // A first open measures the mounted rows itself. Prepending to an
+      // already visible document still needs the baselines before commit.
+      const docRequest = queryClient.fetchQuery<PageDocument>({
+        ...currentPageDocumentQuery(identity, spaceId, pageId),
+        staleTime: 15_000,
+        retry: false,
+        queryFn: ({ signal: querySignal }) =>
+          pageApi.read(spaceId, pageId, token, undefined, querySignal).then((res) => res.page),
+      });
+      if (!input.prepending) {
+        void docRequest.catch(() => undefined);
+        continue;
+      }
       tasks.push(
-        queryClient
-          .fetchQuery<PageDocument>({
-            ...currentPageDocumentQuery(identity, spaceId, pageId),
-            staleTime: 15_000,
-            retry: false,
-            queryFn: ({ signal: querySignal }) =>
-              pageApi.read(spaceId, pageId, token, undefined, signal ?? querySignal).then((res) => res.page),
-          })
+        docRequest
           .then(async (doc) => {
             if (!doc || doc.headRevision <= 1) return;
             const latestInChannel = Boolean(doc.revisionInfo?.conversationIds?.includes(channelId));
