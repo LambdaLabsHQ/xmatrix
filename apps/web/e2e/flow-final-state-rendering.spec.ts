@@ -92,6 +92,7 @@ type FoldToggleSample = {
   spacer: number;
   capSpacer: number;
   scrollTop: number;
+  scrollerWidth: number;
 };
 
 async function observeFoldToggle(page: Page, proseId: string) {
@@ -103,7 +104,7 @@ async function observeFoldToggle(page: Page, proseId: string) {
       const visible = Boolean(toggle && getComputedStyle(toggle).visibility !== "hidden" && toggle.getBoundingClientRect().height > 0);
       if (!visible) {
         if (samples.length > 0 && samples.length < 3000) {
-          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, capSpacer: 0, scrollTop: 0 });
+          samples.push({ missing: true, top: Number.NaN, proseTop: null, text: "", hasProse: false, spacer: 0, capSpacer: 0, scrollTop: 0, scrollerWidth: 0 });
         }
         return;
       }
@@ -118,6 +119,7 @@ async function observeFoldToggle(page: Page, proseId: string) {
           spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
           capSpacer: document.querySelector('[data-testid="timeline-cap-tail-spacer"]')?.getBoundingClientRect().height ?? 0,
           scrollTop: scroller?.scrollTop ?? 0,
+          scrollerWidth: scroller?.getBoundingClientRect().width ?? 0,
         });
       }
     };
@@ -723,9 +725,8 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(await firstOffset()).toBeCloseTo(24, 0);
     });
 
-    test("fold-only opening past >100 consecutive calls (single and multi-author) holds skeleton until prose arrives on Frame 0", async ({ page }) => {
+    const buildOverCapMultiAuthorPages = () => {
       const otherAgentFrom = { ...FOLD_AGENT_FROM, identityId: "agent:codex", label: "codex", instanceId: "ins-2", channelInstanceId: "2", instanceLabel: "codex:2" };
-      await observeFoldToggle(page, "prose-9");
       const first100Calls = [
         ...Array.from({ length: 99 }, (_, idx) =>
           foldHistoryMessage(`call-${idx + 6}`, 15 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 6}`)),
@@ -739,6 +740,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         ...Array.from({ length: 5 }, (_, idx) =>
           foldHistoryMessage(`call-${idx + 1}`, 10 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`)),
       ];
+      return { first100Calls, olderProseAnd5Calls };
+    };
+
+    test("fold-only opening past >100 consecutive calls (single and multi-author) holds skeleton until prose arrives on Frame 0", async ({ page }) => {
+      await observeFoldToggle(page, "prose-9");
+      const { first100Calls, olderProseAnd5Calls } = buildOverCapMultiAuthorPages();
       await setupFoldOpenSequence(page, "over-cap-fold-open", 114, [
         foldHistoryPage(first100Calls, true),
         foldHistoryPage(olderProseAnd5Calls, false),
@@ -754,8 +761,62 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(samples[0]?.text).toContain("104 calls");
       expect(samples[0]?.spacer).toBe(0);
       expect(samples.every((s) => !s.missing)).toBe(true);
+      expect(Math.max(...samples.map((s) => Math.abs(s.scrollerWidth - samples[0]!.scrollerWidth)))).toBeLessThanOrEqual(1);
       expect(Math.max(...samples.map((s) => Math.abs(s.top - samples[0]!.top)))).toBeLessThanOrEqual(1);
     });
+
+    if (device === "desktop") {
+      test("desktop right details rail delayed mount after Frame 0 keeps scroller width and fold anchor stationary", async ({ page }) => {
+        await page.addInitScript(() => {
+          const nativeMatchMedia = window.matchMedia.bind(window);
+          const delayedListeners = new Set<(event: MediaQueryListEvent) => void>();
+          let released = false;
+          (window as unknown as { __releaseDesktopDetailsRailMatch?: () => void }).__releaseDesktopDetailsRailMatch = () => {
+            if (released) return;
+            released = true;
+            const event = { matches: true, media: "(min-width: 1280px)" } as MediaQueryListEvent;
+            for (const fn of delayedListeners) fn(event);
+          };
+          window.matchMedia = (query: string) => {
+            const real = nativeMatchMedia(query);
+            if (query !== "(min-width: 1280px)") return real;
+            return {
+              media: real.media,
+              get matches() { return released ? real.matches : false; },
+              onchange: null,
+              addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+                if (typeof listener === "function") delayedListeners.add(listener as (event: MediaQueryListEvent) => void);
+              },
+              removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+                if (typeof listener === "function") delayedListeners.delete(listener as (event: MediaQueryListEvent) => void);
+              },
+              addListener: () => {},
+              removeListener: () => {},
+              dispatchEvent: () => true,
+            } as unknown as MediaQueryList;
+          };
+        });
+        await observeFoldToggle(page, "prose-9");
+        const { first100Calls, olderProseAnd5Calls } = buildOverCapMultiAuthorPages();
+        await setupFoldOpenSequence(page, "delayed-rail-open", 114, [
+          foldHistoryPage(first100Calls, true),
+          foldHistoryPage(olderProseAnd5Calls, false),
+        ], 60);
+
+        await openFoldAndReadFrames(page, { visibleProseId: "prose-9", callsLabel: "104 calls" });
+        await expect(page.getByTestId("desktop-details-rail-placeholder")).toBeVisible();
+        await page.evaluate(() => (window as unknown as { __releaseDesktopDetailsRailMatch?: () => void }).__releaseDesktopDetailsRailMatch?.());
+        await expect(page.getByTestId("desktop-details-rail-placeholder")).toHaveCount(0);
+        await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
+        await waitForStableFrames(page);
+
+        const samples = await page.evaluate(() => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples);
+        expect(samples.length).toBeGreaterThan(2);
+        expect(samples.every((s) => !s.missing)).toBe(true);
+        expect(Math.max(...samples.map((s) => Math.abs(s.scrollerWidth - samples[0]!.scrollerWidth)))).toBeLessThanOrEqual(1);
+        expect(Math.max(...samples.map((s) => Math.abs(s.top - samples[0]!.top)))).toBeLessThanOrEqual(1);
+      });
+    }
 
     test("fold-expanded initial open renders prose and trailing connector fold together on Frame 0 with zero top spacer", async ({ page }) => {
       await observeFoldToggle(page, "prose-9");
