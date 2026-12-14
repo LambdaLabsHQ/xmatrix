@@ -989,7 +989,11 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             command: Some(command),
         }) => {
             // JSON output stays parseable: no banner before it.
-            if !matches!(command, DaemonCommand::WakeMetrics { json: true, .. }) {
+            if !matches!(
+                command,
+                DaemonCommand::ProfileStatus { json: true }
+                    | DaemonCommand::WakeMetrics { json: true, .. }
+            ) {
                 print_daemon_environment(&hub_url);
             }
             cmd_daemon_command(command).await
