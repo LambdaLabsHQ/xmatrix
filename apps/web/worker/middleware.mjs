@@ -5,8 +5,6 @@ import {
 } from "./site-manifest.mjs";
 
 const SKIP_MIDDLEWARE_PREFIXES = [
-  "/_next/static/",
-  "/_next/image",
   "/assets/",
   "/_astro/",
   "/static/mermaid/",

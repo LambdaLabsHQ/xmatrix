@@ -522,11 +522,10 @@ export async function expectBorderlessPaperButton(button: Locator) {
 /** Opens the Channel details drawer (always docked on wide desktop, overlay via More on mobile) and returns its `.app-details` container. */
 export async function openChannelDetails(page: Page): Promise<Locator> {
   const details = page.locator(".app-details");
-  if (await details.isVisible()) {
-    return details;
-  }
   const mobileTrigger = page.locator("button.app-mobile-channel-more-button:visible").first();
-  if (await mobileTrigger.isVisible()) {
+  // The anonymous startup frame precedes both the rail and the mobile button.
+  await expect(details.filter({ visible: true }).or(mobileTrigger).first()).toBeVisible();
+  if (!await details.isVisible()) {
     await mobileTrigger.click();
   }
   await expect(details).toBeVisible();

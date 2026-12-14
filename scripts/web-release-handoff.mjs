@@ -11,18 +11,18 @@ import {
 } from "./release-asset-handoff.mjs";
 
 // The production Web build crosses from the build job to the deploy job as one
-// archive of the OpenNext output plus its exact identity (commit SHA, and for
+// archive of the Web Worker output plus its exact identity (commit SHA, and for
 // content-addressed prebuilds, channel + contentKey).
 export const WEB_HANDOFF_MANIFEST = "web-release-bundle.json";
-export const WEB_HANDOFF_ARCHIVE = "xmatrix-web-open-next.tar.gz";
+export const WEB_HANDOFF_ARCHIVE = "xmatrix-web-worker.tar.gz";
 export const WEB_HANDOFF_IDENTITY = "web-build-identity.json";
 const WEB_HANDOFF_ASSETS = [WEB_HANDOFF_ARCHIVE, WEB_HANDOFF_IDENTITY];
-const OPEN_NEXT_DIRECTORY = ".open-next";
+const WEB_OUTPUT_DIRECTORY = "dist/worker";
 const handoffOptions = { manifestName: WEB_HANDOFF_MANIFEST, label: "Web" };
 
 /**
  * Every repository path whose contents can influence the compiled production
- * `.open-next/` bundle. Per-release metadata (`XMATRIX_WEB_BUILD_ID`,
+ * `dist/worker/` bundle. Per-release metadata (`XMATRIX_WEB_BUILD_ID`,
  * `XMATRIX_SENTRY_RELEASE`, `XMATRIX_RELEASE_VERSION`) is injected at Cloudflare
  * Worker deploy time by `deploy-config.mjs` and `apps/web/worker.mjs`, so the
  * bundle is a pure function of these paths plus channel/build-time env.
@@ -30,6 +30,7 @@ const handoffOptions = { manifestName: WEB_HANDOFF_MANIFEST, label: "Web" };
 export const WEB_CONTENT_INPUT_PATHS = Object.freeze([
   "package.json",
   "apps/web",
+  "apps/chrome-extension/scripts/build-app-cache.mjs",
   "packages/protocol",
   "packages/core-mbt",
   "docs/guide",
@@ -39,7 +40,7 @@ export const WEB_CONTENT_INPUT_PATHS = Object.freeze([
   "patches",
   "deploy/profiles/production.json",
   "scripts/deploy-config.mjs",
-  "scripts/next-build-cache.mjs",
+  "scripts/web-build-cache.mjs",
   "scripts/web-release-handoff.mjs",
 ]);
 
@@ -75,7 +76,7 @@ function git(args, { cwd } = {}) {
 
 /**
  * Computes a secret-free SHA-256 key over every Git input path that affects
- * `.open-next/`, stripping only the `"version"` field from the three release-
+ * `dist/worker/`, stripping only the `"version"` field from the three release-
  * stamped `package.json` manifests so a `main` commit and its stamped release
  * commit produce the exact same key even in `fetch-depth: 1` shallow clones.
  */
@@ -142,14 +143,14 @@ export function lookupWebContentLedger({ channel, rev = "HEAD", cwd } = {}) {
 }
 
 async function packHandoff(directory, webDirectory, identity) {
-  if (!existsSync(path.join(webDirectory, OPEN_NEXT_DIRECTORY, "worker.js"))) {
-    throw new Error(`No OpenNext build output under ${webDirectory}`);
+  if (!existsSync(path.join(webDirectory, WEB_OUTPUT_DIRECTORY, "worker.mjs"))) {
+    throw new Error(`No Web Worker build output under ${webDirectory}`);
   }
   await mkdir(directory, { recursive: true });
   execFileSync("tar", [
     "-C", webDirectory,
     "-czf", path.join(directory, WEB_HANDOFF_ARCHIVE),
-    OPEN_NEXT_DIRECTORY,
+    WEB_OUTPUT_DIRECTORY,
   ], { stdio: "inherit" });
   await writeFile(
     path.join(directory, WEB_HANDOFF_IDENTITY),
@@ -159,21 +160,21 @@ async function packHandoff(directory, webDirectory, identity) {
 }
 
 async function extractVerifiedArchive(directory, webDirectory) {
-  if (existsSync(path.join(webDirectory, OPEN_NEXT_DIRECTORY))) {
-    throw new Error(`Refusing to restore over an existing ${OPEN_NEXT_DIRECTORY} in ${webDirectory}`);
+  if (existsSync(path.join(webDirectory, WEB_OUTPUT_DIRECTORY))) {
+    throw new Error(`Refusing to restore over an existing ${WEB_OUTPUT_DIRECTORY} in ${webDirectory}`);
   }
   const archive = path.join(directory, WEB_HANDOFF_ARCHIVE);
   const entries = execFileSync("tar", ["-tzf", archive], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
     .split("\n")
     .filter(Boolean);
   const outside = entries.find((entry) =>
-    entry !== OPEN_NEXT_DIRECTORY
-    && entry !== `${OPEN_NEXT_DIRECTORY}/`
-    && (!entry.startsWith(`${OPEN_NEXT_DIRECTORY}/`) || entry.split("/").includes("..")));
-  if (outside !== undefined) throw new Error(`Web handoff archive has an entry outside ${OPEN_NEXT_DIRECTORY}: ${outside}`);
+    entry !== WEB_OUTPUT_DIRECTORY
+    && entry !== `${WEB_OUTPUT_DIRECTORY}/`
+    && (!entry.startsWith(`${WEB_OUTPUT_DIRECTORY}/`) || entry.split("/").includes("..")));
+  if (outside !== undefined) throw new Error(`Web handoff archive has an entry outside ${WEB_OUTPUT_DIRECTORY}: ${outside}`);
   execFileSync("tar", ["-C", webDirectory, "--no-same-owner", "-xzf", archive], { stdio: "inherit" });
-  if (!existsSync(path.join(webDirectory, OPEN_NEXT_DIRECTORY, "worker.js"))) {
-    throw new Error("Restored Web handoff has no OpenNext worker");
+  if (!existsSync(path.join(webDirectory, WEB_OUTPUT_DIRECTORY, "worker.mjs"))) {
+    throw new Error("Restored Web handoff has no Worker entry");
   }
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams } from "@/web/navigation";
 import { ArrowUp, BookOpen, MessagesSquare, Paperclip } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 

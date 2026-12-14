@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/web/link";
 import { useMutation } from "@tanstack/react-query";
 import { Suspense, useState, type FormEvent } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "@/web/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { requestAccountPassword, resetAccountPassword } from "@/lib/auth-client";
 import { userErrorMessage } from "@/lib/user-facing-error";

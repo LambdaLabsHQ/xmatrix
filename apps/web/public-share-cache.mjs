@@ -7,7 +7,7 @@
  * - Every cache hit (isolate LRU or Cloudflare PoP `caches.default`) synchronously revalidates
  *   against Hub's lightweight metadata-only `HEAD /api/public/{pages|channels}/:publicId` using
  *   `If-None-Match`:
- *     - `304 Not Modified`: serve cached HTML immediately (zero OpenNext SSR) or browser `304`.
+ *     - `304 Not Modified`: serve cached HTML immediately (no SSR) or browser `304`.
  *     - `404 Not Found`: purge immediately and fall through so unpublished/restricted content
  *       can NEVER be served after revocation (0ms leak window).
  *     - `200 OK`: purge stale HTML; redirect `308` directly if the canonical slug changed, or
@@ -116,7 +116,7 @@ export function matchPublicShareCacheTarget(request, url, env) {
   if (!hubOrigin) return null;
 
   // When split app/site origins are configured, only cache on the canonical site origin;
-  // app-origin and legacy-origin hits (`xmatrix.sh/p/...`) redirect to the canonical origin via OpenNext.
+  // app-origin and legacy-origin hits (`xmatrix.sh/p/...`) redirect to the canonical origin via the page handler.
   const siteOrigin = normalizedOrigin(env?.XMATRIX_SITE_ORIGIN);
   const appOrigin = normalizedOrigin(env?.XMATRIX_APP_ORIGIN);
   const legacyOrigins = typeof env?.XMATRIX_LEGACY_ORIGINS === "string"

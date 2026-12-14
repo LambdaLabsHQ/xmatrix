@@ -1,7 +1,5 @@
-const config = {
-  plugins: {
-    "@tailwindcss/postcss": {},
-  },
-};
+import tailwind from "@tailwindcss/postcss";
+import cssSubjectBuckets from "./css-subject-buckets.mjs";
 
-export default config;
+// Keep the bucket pass last. A second minifier can fold its guards into :is().
+export default { plugins: [tailwind(), cssSubjectBuckets()] };

@@ -1,4 +1,4 @@
-import Image from "next/image";
+import Image from "@/web/image";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import type { Locale } from "@/lib/landing-copy";
 
@@ -15,7 +15,7 @@ export function StoreBadges({ locale, label }: { locale: Locale; label: string }
     <ul className="flex flex-wrap gap-3" aria-label={label}>
       <li>
         <a href={APP_STORE_URL} aria-label="Download on the App Store" className={BADGE}>
-          <Image src={`/brand/stores/app-store-${locale}.svg`} alt="" unoptimized className="block h-11 w-auto"
+          <Image src={`/brand/stores/app-store-${locale}.svg`} alt="" className="block h-11 w-auto"
             width={Math.round(APP_STORE_WIDTH[locale] * HEIGHT / 40)} height={HEIGHT} />
         </a>
       </li>

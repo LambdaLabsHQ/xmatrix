@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import dynamic from "next/dynamic";
+import dynamic from "@/web/dynamic";
 import type { PreviewScene } from "@/components/landing/app-window-preview";
 import { useMedia, useNear } from "@/components/landing/use-media";
 

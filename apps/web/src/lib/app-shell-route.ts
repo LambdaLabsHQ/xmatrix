@@ -1,14 +1,7 @@
 /**
- * The addresses the workspace shell answers itself. The shell reads its Space,
- * view and channel from `location`, so every one of them is served the same
- * prerendered `/workspace` page (middleware.ts) instead of a per-request render.
- * A reload or a link into a channel then waits for a static file, not a cold
- * isolate rendering the same startup frame.
- *
- * Legacy addresses (`direct`, `roles`, `analytics`, `/app/<space>/<channel>`)
- * are left to their redirect routes under `app/(en)/app/[spaceId]`. The retired
- * `automation` address stays here: the shell opens Pages for it and rewrites
- * the address, where no route would read it as a channel id.
+ * Every address here uses the anonymous startup frame. The app reads the
+ * selected Space and view from location, including the retired automation
+ * view. Legacy redirects live in src/web/routes.ts.
  */
 const SHELL_SEGMENTS = new Set([
   "activity", "admin", "agents", "apps", "automation", "channels", "local", "machines",

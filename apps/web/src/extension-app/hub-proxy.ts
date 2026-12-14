@@ -1,10 +1,10 @@
 /**
- * The Web's Hub proxy (src/lib/xmatrix-proxy.ts) for the app bundled into the
+ * The Web's Hub proxy (worker/api/hub-proxy.mjs) for the app bundled into the
  * Chrome extension. The Web's proxy routes (src/app/api/xmatrix) are bundled as
  * they are and run in the page (local-api.ts); this module takes the place of
  * the Worker's hop for them, so each still names the same Hub route with the
  * same query and headers, and the request goes to the Hub straight from the
- * extension. The bundle resolves `@/lib/xmatrix-proxy` here.
+ * extension.
  *
  * Authorization is the caller's bearer, or the extension's current access
  * token when a call carries none (the Web reads its session cookie there).

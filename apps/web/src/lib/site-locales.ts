@@ -26,12 +26,6 @@ export const SITE_LOCALES: Readonly<Record<SiteLocale, SiteLocaleMeta>> = {
   es: { id: "es", prefix: "/es", htmlLang: "es", hrefLang: "es", ogLocale: "es_ES", nativeLabel: "Español" },
 };
 
-const nonDefaultSet = new Set<string>(NON_DEFAULT_SITE_LOCALES);
-
-export function isNonDefaultSiteLocale(value: string): value is NonDefaultSiteLocale {
-  return nonDefaultSet.has(value);
-}
-
 /**
  * Turns a locale-neutral path (`/`, `/download`, `/docs/syntax`, `/raft-alternatives`)
  * into its public address for `locale`.

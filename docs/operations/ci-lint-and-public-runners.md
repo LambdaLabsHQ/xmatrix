@@ -63,12 +63,11 @@ jobs each finish in about two minutes including setup:
   idle; they had been contending with the CPU-saturated test group. In a
   combined invocation the scan still runs after, never beside, the
   process-tree timing lanes;
-- `web-unit`, `web-build` and `web-check`: the Web unit tests, the production
-  build, and the lint and typecheck that build would run (`next typegen`, then
-  `tsc`, beside `next lint`); in the full tier and in `server-release.yml`, the
-  checked `next build` stays the single authoritative Web lint and typecheck
-  (including generated `.next/types`) on the native SWC binding, without a
-  preceding standalone `tsc --noEmit` or `NEXT_TEST_WASM`;
+- `web-unit`, `web-build` and `web-check` run the Web unit tests, browser
+  fixture build and TypeScript/ESLint checks in parallel. The full tier runs
+  all three tasks in one Turbo graph. A production build may reuse a
+  successful `web-check` or `web` ledger entry for the exact content tree.
+  Browser shards and the performance budget still gate stable releases.
 - `hub (static)` and `hub (1/8)`…`hub (8/8)`, only when the diff reaches the
   Hub (`packages/hub`, `packages/db`, `packages/protocol`, the Agent prompts
   or a shared root file): the complete Hub suite a Hub train gates on, in
@@ -133,7 +132,7 @@ every performance case. The Node test lanes and the duplicate scan with the
 static checks run as two jobs
 beside each other. Together with Desktop, Android, both Rust jobs, the selector
 and aggregate, the full matrix has 19 jobs. The primary job also saves its
-Next.js and Turbo build caches without waiting for browser sampling to finish.
+React Compiler and Turbo build caches without waiting for browser sampling to finish.
 Product jobs and browser shards use separate Turbo scopes, and those scope
 names are not prefixes of each other: Actions restore-keys match by prefix,
 so a `web` prefix also selects `web-browser` caches. Because Turbo does not
@@ -159,7 +158,7 @@ authorization; all shards of one revision must use the same input.
 Hosted jobs do not restore a PNPM store from the Actions cache. That archive
 is about 488 MiB and every install job would download it; overlapping pull
 requests push the cache account over its egress limit, the transfer sits at
-0 bytes, and the smaller Next.js cache then misses as well. A registry
+0 bytes, and the smaller React Compiler cache then misses as well. A registry
 install is within a few seconds of a successful store restore. Each hosted
 job still carries PNPM's lockfile supply-chain verification record
 (`lockfile-verified.jsonl`) in the Actions cache, keyed by the lockfile, the
@@ -170,46 +169,16 @@ the version made every hosted install miss and repeat the registry check.
 PNPM itself skips its per-entry registry check only for a lockfile with the
 same content hash verified under a policy at least as strict; any other
 lockfile or policy is checked in full.
-Only a job that runs `next build` restores the Next.js build cache. The unit
-tests and the lint/typecheck job do not, so they do not compete with the
-compile for that egress. `ci.yml` restores only
-`next-cache-<lockfile>-*` (and production keeps an isolated
-`next-cache-prod-<lockfile>-*` family): a bare `next-cache-` / `next-cache-prod-`
-fallback was removed after CI Budget showed cross-lockfile restores still cold
-compiled (~115s webpack vs ~24s same-lockfile warm) while burning restore
-egress. After a lockfile change the first job seeds the new prefix; later jobs
-reuse it. `scripts/next-build-cache.mjs` also stamps a lockfile fingerprint into
-the carried cache and drops a stamped mismatch before the compile. After a
-successful build it prunes webpack `*.pack.old` backups, then LRU-trims numbered
-`*.pack` files to a 5 GiB uncompressed budget (raising from 3 GiB after CI Budget
-saw warm jobs nuclear-drop the cache and leave every later PR on a stale
-`next-cache-*` seed); only a tree that still cannot fit is dropped.
-`ci-cache-warm.yml` fails the product warm when that directory is missing so an
-empty Actions save cannot silently abandon the last good seed, and both
-`ci.yml` and `ci-cache-warm.yml` share `.github/actions/next-build-cache-save`
-(`scripts/next-build-cache.mjs check-save` via `XMATRIX_NEXT_CACHE_REPORT_PATH`):
-`main` skips redundant uploads on `FULL TURBO` hits where webpack packs did not
-change, while pull requests save their incremental `next-cache-<lockfile>-<sha>`
-only when a dirty compile crosses the wall-time threshold (38s), so multi-push
-PRs that touch shared packages or heavy components reuse their own warm webpack
-packs instead of recompiling the entire PR diff against `main` while small leaf
-PRs skip the upload. `apps/web/next.config.ts`
-explicitly enables `experimental.webpackBuildWorker`, `parallelServerCompiles`,
-and `parallelServerBuildTraces` (Next 15 otherwise disables build workers when a
-custom `webpack()` hook is present) and bounds Webpack filesystem cache
-retention to 3 days (`config.cache.maxAge`) so incremental warms garbage-collect
-stale packs before hitting the 5 GiB budget, and offloads browser-only Mermaid
-(`apps/web/mermaid-vendor-webpack.mjs`, `mermaid-browser-loader.mjs`,
-`mermaid-server-stub.mjs`) out of Next.js server/client Webpack compilations
-and `@vercel/nft` traces onto Mermaid's pre-minified, code-split ESM assets
-under `/_next/static/mermaid/<version>/` (immutable in `worker.mjs` and
-`push-sw.js`); `turbo.json` also excludes
-Playwright `*.spec.*` files from `@xmatrix/web#e2e:build`/`build` and `e2e/**`
-from `@xmatrix/web#test:ci` while keeping `check:ci` covering `e2e/`. Production
-Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which
-alters Next.js's webpack cache version, so they keep that separate
-`next-cache-prod-` family, restored by both `web-prebuild` and fallback
-`web-build` and saved only by trusted `refs/heads/main` `web-prebuild` runs
+Vite and the Chrome extension share the React Compiler transform in
+`apps/web/scripts/compile-react.mjs`. Cache entries include the relative source
+path, input bytes, Babel and compiler versions, and React target. Jobs that
+build Web restore `web-compiler-cache-<lockfile>-*` into `apps/web/.cache/react`
+via `scripts/web-build-cache.mjs`. The cache is LRU-trimmed to 64 MiB and
+fingerprinted before and after the build. The shared action
+`.github/actions/web-build-cache-save` seeds a missing lockfile prefix,
+saves dirty main builds and saves dirty PR builds taking at least 38 seconds.
+Production uses the channel-specific `web-compiler-cache-prod-<channel>-<lockfile>-*`
+family, written by main prebuilds and restored for inline fallback builds
 (pruned to the newest entry per ref by `actions-cache-prune.yml`).
 Because pull requests can read `refs/heads/main` caches but not sibling PR
 caches — and `ci.yml` does not run on `push: main` while release trains skip
@@ -217,7 +186,7 @@ ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
-jobs (`next-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
+jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, plus
 `test-pass-cache-Linux-web-unit` for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),

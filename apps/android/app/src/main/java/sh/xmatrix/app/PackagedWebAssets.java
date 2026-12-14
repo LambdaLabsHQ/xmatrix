@@ -20,8 +20,7 @@ import org.json.JSONObject;
 
 final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
   private static final String ASSET_ROOT = "xmatrix-web";
-  private static final String STATIC_PREFIX = "/_next/static/";
-  private static final String STATIC_ASSET_ROOT = ASSET_ROOT + "/next/static";
+  private static final String[] STATIC_PREFIXES = {"assets/", "_astro/", "static/mermaid/"};
   private static final String MANIFEST_ASSET = ASSET_ROOT + "/xmatrix-android-web-manifest.json";
   private static final Map<String, String> IMMUTABLE_HEADERS =
     Collections.singletonMap("Cache-Control", "public, max-age=31536000, immutable");
@@ -34,6 +33,7 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     MIME_TYPES.put("ico", "image/x-icon");
     MIME_TYPES.put("jpg", "image/jpeg");
     MIME_TYPES.put("jpeg", "image/jpeg");
+    MIME_TYPES.put("mjs", "application/javascript");
     MIME_TYPES.put("js", "application/javascript");
     MIME_TYPES.put("json", "application/json");
     MIME_TYPES.put("map", "application/json");
@@ -69,7 +69,7 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
   }
 
   /**
-   * Serves content-hashed `/_next/static/*` bundles straight from the APK even
+   * Serves immutable Vite, Astro and Mermaid files straight from the APK even
    * while online, avoiding network latency for unchanged chunks while falling
    * through to HTTPS in nanoseconds whenever the server ships a newer hash.
    */
@@ -88,7 +88,7 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
       return null;
     }
     try {
-      String fullAssetPath = STATIC_ASSET_ROOT + "/" + relative;
+      String fullAssetPath = ASSET_ROOT + "/" + relative;
       InputStream stream = context.getAssets().open(fullAssetPath);
       return new WebResourceResponse(
         mimeType(relative),
@@ -110,14 +110,16 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     if (!"https".equalsIgnoreCase(scheme) || host == null || !AppConfiguration.WEB_HOST.equalsIgnoreCase(host)) {
       return null;
     }
-    if (path == null || !path.startsWith(STATIC_PREFIX)) {
+    if (path == null || !path.startsWith("/") || path.contains("..") || path.contains("\\") || path.contains("//")) {
       return null;
     }
-    String relative = path.substring(STATIC_PREFIX.length());
-    if (relative.isEmpty() || relative.startsWith("/") || relative.contains("..") || relative.contains("\\")) {
-      return null;
+    String relative = path.substring(1);
+    for (String prefix : STATIC_PREFIXES) {
+      if (relative.startsWith(prefix) && relative.length() > prefix.length()) {
+        return relative;
+      }
     }
-    return relative;
+    return null;
   }
 
   private Set<String> indexedStaticPaths() {
@@ -136,7 +138,10 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
         return fromManifest;
       }
       Set<String> discovered = new HashSet<>();
-      collectAssetFiles(assets, STATIC_ASSET_ROOT, "", discovered);
+      for (String prefix : STATIC_PREFIXES) {
+        String base = prefix.substring(0, prefix.length() - 1);
+        collectAssetFiles(assets, ASSET_ROOT + "/" + base, base, discovered);
+      }
       Set<String> frozen = Collections.unmodifiableSet(discovered);
       immutableStaticPaths = frozen;
       return frozen;
@@ -215,10 +220,6 @@ final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
     if (path.equals("/console") || path.equals("/console/")) {
       return "console.html";
     }
-    if (path.startsWith("/_next/static/")) {
-      return "next/static/" + path.substring("/_next/static/".length());
-    }
-
     String normalized = path.substring(1);
     if (normalized.contains("..")) {
       return null;

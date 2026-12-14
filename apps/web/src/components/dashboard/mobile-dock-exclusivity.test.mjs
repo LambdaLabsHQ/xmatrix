@@ -175,7 +175,7 @@ test("real stylesheets CSS Cascade Level 5 proof: iOS pre-paint hide rule strict
 });
 
 test("structural single-boundary check: no production component can bypass mobileDockResolve or pre-paint data-desktop-platform", () => {
-  const siteDoc = fs.readFileSync(path.join(repoRoot, "apps/web/src/components/site-document.tsx"), "utf8");
+  const siteDoc = fs.readFileSync(path.join(repoRoot, "apps/web/src/web/startup.ts"), "utf8");
   assert.match(siteDoc, /window\.xmatrixDesktop\.platform/);
   assert.match(siteDoc, /window\.xmatrixDesktop\.client === "ios"/);
   assert.match(siteDoc, /setAttribute\("data-desktop-platform",\s*desktopPlatform\)/);

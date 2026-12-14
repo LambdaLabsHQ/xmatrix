@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata } from "@/web/metadata";
 import { Navbar } from "@/components/shared/navbar";
 import { Hero } from "@/components/landing/hero";
 import { Conversations } from "@/components/landing/conversations";

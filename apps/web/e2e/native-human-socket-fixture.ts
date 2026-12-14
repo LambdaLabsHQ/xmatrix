@@ -83,7 +83,7 @@ export async function routeNativeHumanSocket(
     await page.context().grantPermissions(["local-network-access"], { origin: new URL(request.url()).origin });
     await serveWithSocketPolicy(route);
   };
-  const workerScript = (url: URL) => url.pathname.startsWith("/_next/static/") && url.pathname.endsWith(".js");
+  const workerScript = (url: URL) => url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js");
   const workerPolicy = async (route: Route) => {
     const request = route.request();
     // Worker scripts own their CSP. Admit the same exact loopback listener,
@@ -137,7 +137,7 @@ export async function routeNativeHumanSocket(
           // actual entry URL rather than guessing from other script requests;
           // its bytes and every other asset's CSP stay unchanged.
           const entry = new URL(String(url), location.href);
-          if (entry.origin === location.origin && entry.pathname.startsWith("/_next/static/") && entry.pathname.endsWith(".js")) {
+          if (entry.origin === location.origin && entry.pathname.startsWith("/assets/") && entry.pathname.endsWith(".js")) {
             entry.searchParams.set("native-human-worker", workerEntryMarker);
           }
           super(entry, options);

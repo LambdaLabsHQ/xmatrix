@@ -1,4 +1,4 @@
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs } from "./workspace-fixtures";
+import { conversationOpened, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs } from "./workspace-fixtures";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { fixtureJson } from "./in-page-api-fixtures";
@@ -39,6 +39,7 @@ test("a draft is still in its composer after New conversation is opened and left
   await expect(page.getByTestId("new-conversation")).toBeVisible();
   await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
   await expect(page.locator("[data-message-body='m-passage']")).toBeVisible();
+  await conversationOpened(page);
   await expectDraft(composerOf(page), "unsent words");
 
   // Writing goes on at its end, and the other conversation's composer is still empty.

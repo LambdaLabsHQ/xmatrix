@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata } from "@/web/metadata";
 import { DesktopDownload } from "@/components/landing/desktop-download";
 import { Footer } from "@/components/landing/footer";
 import { Navbar } from "@/components/shared/navbar";

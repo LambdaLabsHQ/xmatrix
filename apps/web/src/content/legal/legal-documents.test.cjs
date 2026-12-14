@@ -16,7 +16,7 @@ const subprocessorsPageSource = read("app/(en)/subprocessors/page.tsx");
 const footerSource = read("components/landing/footer.tsx");
 const loginSource = read("components/auth/auth-shell.tsx");
 const settingsSource = read("components/dashboard/workspace-settings-team-views.tsx");
-const nextConfigSource = read("../next.config.ts");
+const workerHeaderSource = read("../worker/security-headers.mjs");
 
 test("legal pages render repository-owned policy sources", () => {
   const pages = [
@@ -174,7 +174,7 @@ test("privacy policy discloses local quota probes, opt-in client diagnostics, an
   assert.match(subprocessorsPageSource, /version="2026-11-24"/);
   assert.match(subprocessorsSource, /Apple Push Notification service/);
   assert.match(subprocessorsSource, /Firebase Cloud Messaging/);
-  assert.doesNotMatch(nextConfigSource, /cloudflareinsights\.com/);
+  assert.doesNotMatch(workerHeaderSource, /cloudflareinsights\.com/);
 });
 
 test("legal surfaces contain no template markers or nested glass treatment", () => {

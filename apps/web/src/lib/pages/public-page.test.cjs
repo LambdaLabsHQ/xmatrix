@@ -3,12 +3,10 @@ const test = require("node:test");
 const { installTypeScriptRequire } = require("../../components/dashboard/typescript-require.cjs");
 
 installTypeScriptRequire();
+const { loadPublicChannelById, loadPublicPage, loadPublicPageById } = require("./public-page-load.ts");
 const {
   buildPublicPageJsonLd,
   buildPublicPageMetadata,
-  loadPublicChannelById,
-  loadPublicPage,
-  loadPublicPageById,
   publicPageCanonicalPath,
   publicPageOgImage,
   requestHost,

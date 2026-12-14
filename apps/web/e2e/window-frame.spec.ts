@@ -161,7 +161,7 @@ test("on macOS the first frame, before the app's script runs, already centres th
   });
   /* Only the server's frame and the root layout's inline script: the frame
      the window shows while the app's script is still loading. */
-  await page.route("**/_next/static/**/*.js", (route) => route.abort());
+  await page.route("**/assets/*.js", (route) => route.abort());
   await page.goto("/app", { waitUntil: "domcontentloaded" });
 
   await expect(page.locator(".xmatrix-app .app-rail").first()).toBeVisible();

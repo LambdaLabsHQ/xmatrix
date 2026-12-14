@@ -21,7 +21,7 @@ import {
 import {
   pickSearchParams,
   withSearchParams,
-} from "@/lib/xmatrix-proxy-handlers";
+} from "./xmatrix-proxy-handlers.ts";
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Params = Record<string, string>;

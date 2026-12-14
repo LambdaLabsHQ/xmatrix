@@ -77,7 +77,7 @@ export const LEDGER_JOBS = new Set([
 ]);
 /**
  * Auxiliary single-concern checks recorded separately from full-tier release
- * gates. `web-check` (`next typegen && tsc --noEmit && next lint`) never
+ * gates. `web-check` (`tsc --noEmit && pnpm lint`) never
  * vouches for the full `web` E2E gate; it only lets production Web builds skip
  * repeating the identical lint/typecheck phase on the exact same content tree.
  */
