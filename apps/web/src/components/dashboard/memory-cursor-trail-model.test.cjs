@@ -301,3 +301,105 @@ test("projectMemoryCursorTrail deduplicates editing trail entries already embedd
   assert.equal(projected.activeCursorsByTargetKey.get(`${pageUuid}#发布`)?.length, 1);
   assert.equal(projected.activeLiveItems.length, 0);
 });
+
+test("projectMemoryCursorTrail keeps older unloaded editing trail entries off the paginated tail and attaches them once their turn loads", () => {
+  const pageId = "edbde89a-9879-56c6-9b77-582219933637";
+  const trailEntries = [
+    makeEntry({
+      pageId,
+      pageTitle: "Agent Router 与 xMatrix AI",
+      blockId: "现状",
+      actorId: "ch:8",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T16:07:57.000Z",
+    }),
+    makeEntry({
+      pageId,
+      pageTitle: "Agent Router 与 xMatrix AI",
+      blockId: "待决定",
+      actorId: "ch:8",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T16:08:26.000Z",
+    }),
+    makeEntry({
+      pageId,
+      pageTitle: "Agent Router 与 xMatrix AI",
+      blockId: "线上健康",
+      actorId: "ch:12",
+      verb: "editing",
+      scope: "section",
+      createdAt: "2026-12-14T17:06:57.000Z",
+    }),
+  ];
+
+  const tailWindow = [
+    {
+      id: "activity:pr-414",
+      sentAt: "2026-12-14T17:12:14.000Z",
+      body: "",
+      isAgent: true,
+      senderInstanceId: "ch:13",
+      canOwnMemory: false,
+    },
+    {
+      id: "m-588",
+      sentAt: "2026-12-14T16:58:28.000Z",
+      body: "Root cause",
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+    {
+      id: "m-623",
+      sentAt: "2026-12-14T17:05:06.000Z",
+      editedAt: "2026-12-14T17:07:15.000Z",
+      body: `Resolved and updated page:${pageId}#线上健康`,
+      isAgent: true,
+      senderInstanceId: "ch:12",
+      canOwnMemory: true,
+    },
+  ];
+
+  const tailProjection = projectMemoryCursorTrail({
+    trailEntries,
+    liveMemoryCursors: [],
+    messages: tailWindow,
+    hasOlderMessages: true,
+    embeddedSectionKeys: new Set([`${pageId}#线上健康`]),
+  });
+
+  // Historical edits from 16:07–16:08 must NOT attach to activity:pr-414 or m-588 while older history is unloaded,
+  // and must still mark trailCoveredPageIds so legacy page_links fallback does not resurrect them onto the tail.
+  assert.equal(tailProjection.slicesByMessageId.size, 0);
+  assert.equal(tailProjection.trailCoveredPageIds.has(pageId), true);
+  assert.equal(tailProjection.updatedTargetKeys.has(`${pageId}#线上健康`), true);
+
+  // Once the older page containing ch:8's turn loads, 现状 and 待决定 attach directly to m-450 (zero teleport from m-588).
+  const expandedProjection = projectMemoryCursorTrail({
+    trailEntries,
+    liveMemoryCursors: [],
+    messages: [
+      {
+        id: "m-450",
+        sentAt: "2026-12-14T16:07:10.000Z",
+        editedAt: "2026-12-14T16:09:00.000Z",
+        body: "Updated status and decisions.",
+        isAgent: true,
+        senderInstanceId: "ch:8",
+        canOwnMemory: true,
+      },
+      ...tailWindow,
+    ],
+    hasOlderMessages: true,
+    embeddedSectionKeys: new Set([`${pageId}#线上健康`]),
+  });
+
+  assert.deepEqual(
+    (expandedProjection.slicesByMessageId.get("m-450") ?? []).map((item) => item.blockId),
+    ["现状", "待决定"],
+  );
+  assert.equal(expandedProjection.slicesByMessageId.has("activity:pr-414"), false);
+  assert.equal(expandedProjection.slicesByMessageId.has("m-588"), false);
+});
