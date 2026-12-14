@@ -436,3 +436,100 @@ test("resolves package-local @/ aliases and keeps skipOpaqueIo tests fail-closed
   assert.deepEqual(afterAliasEdit.cachedFiles, []);
   assert.deepEqual(afterAliasEdit.uncachedFiles, files);
 });
+
+test("scopes script tests to exact repo assets, ignores fixture strings, and keeps whole-repo scanners fail-closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    ".github/workflows/ci.yml": "name: CI\n",
+    ".github/workflows/other.yml": "name: Other\n",
+    "deploy/profiles/production.json": JSON.stringify({ name: "production" }),
+    "packages/hub/wrangler.toml": "name = 'xmatrix-hub'\n",
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/public/install.sh": "#!/bin/sh\necho v1\n",
+    "apps/web/src/lib/bridge.ts": "export const bridge = 1;\n",
+    "scripts/unrelated.mjs": "export const unrelated = 1;\n",
+    "scripts/deploy-helper.mjs": [
+      "import path from 'node:path';",
+      "const REPO_ROOT = path.resolve('.');",
+      "export const profileDir = path.join(REPO_ROOT, 'deploy', 'profiles');",
+      "export const hubCfg = 'packages/hub/wrangler.toml';",
+      "",
+    ].join("\n"),
+    "scripts/ci-only.test.mjs": [
+      "import { readFileSync } from 'node:fs';",
+      "const wf = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');",
+      "console.log(wf);",
+      "",
+    ].join("\n"),
+    "scripts/temp-readdir.test.mjs": [
+      "import { readdirSync } from 'node:fs';",
+      "const fixture = `import { ghost } from './does-not-exist.js'; console.log('unused import(s)');`;",
+      "const fakeWorkflow = '.github/workflows/fake.yml';",
+      "export { readdirSync, fixture, fakeWorkflow };",
+      "",
+    ].join("\n"),
+    "scripts/deploy.test.mjs": "import { profileDir, hubCfg } from './deploy-helper.mjs';\nconsole.log(profileDir, hubCfg);\n",
+    "scripts/install.test.mjs": [
+      "import path from 'node:path';",
+      "const rootDir = path.resolve('.');",
+      "const script = path.join(rootDir, 'apps/web/public/install.sh');",
+      "console.log(script);",
+      "",
+    ].join("\n"),
+    "scripts/ifc.test.mjs": "const mod = loadTsModule('apps/web/src/lib/bridge.ts');\nconsole.log(mod);\n",
+    "scripts/whole-repo.test.mjs": "scanWholeRepoDeclarativeInvariants('.');\n",
+  });
+
+  const files = [
+    "scripts/ci-only.test.mjs",
+    "scripts/temp-readdir.test.mjs",
+    "scripts/deploy.test.mjs",
+    "scripts/install.test.mjs",
+    "scripts/ifc.test.mjs",
+    "scripts/whole-repo.test.mjs",
+  ];
+
+  const first = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(first.uncacheableFiles, ["scripts/whole-repo.test.mjs"]);
+  first.recordPassed();
+
+  // Editing an unrelated workflow or unrelated script must NOT invalidate any of the cached script tests.
+  await writeFile(path.join(root, ".github/workflows/other.yml"), "name: Other v2\n");
+  await writeFile(path.join(root, "scripts/unrelated.mjs"), "export const unrelated = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterUnrelated.cachedFiles, [
+    "scripts/ci-only.test.mjs",
+    "scripts/temp-readdir.test.mjs",
+    "scripts/deploy.test.mjs",
+    "scripts/install.test.mjs",
+    "scripts/ifc.test.mjs",
+  ]);
+  assert.deepEqual(afterUnrelated.uncachedFiles, ["scripts/whole-repo.test.mjs"]);
+
+  // Editing .github/workflows/ci.yml invalidates only ci-only.test.mjs (+ uncacheable whole-repo).
+  await writeFile(path.join(root, ".github/workflows/ci.yml"), "name: CI v2\n");
+  const afterCiYml = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterCiYml.uncachedFiles, ["scripts/ci-only.test.mjs", "scripts/whole-repo.test.mjs"]);
+  afterCiYml.recordPassed();
+
+  // Editing deploy/profiles/production.json or packages/hub/wrangler.toml invalidates only deploy.test.mjs.
+  await writeFile(path.join(root, "deploy/profiles/production.json"), JSON.stringify({ name: "production", v: 2 }));
+  const afterProfile = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterProfile.uncachedFiles, ["scripts/deploy.test.mjs", "scripts/whole-repo.test.mjs"]);
+  afterProfile.recordPassed();
+
+  await writeFile(path.join(root, "packages/hub/wrangler.toml"), "name = 'xmatrix-hub-v2'\n");
+  const afterWrangler = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterWrangler.uncachedFiles, ["scripts/deploy.test.mjs", "scripts/whole-repo.test.mjs"]);
+  afterWrangler.recordPassed();
+
+  // Editing apps/web/public/install.sh invalidates only install.test.mjs.
+  await writeFile(path.join(root, "apps/web/public/install.sh"), "#!/bin/sh\necho v2\n");
+  const afterInstall = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterInstall.uncachedFiles, ["scripts/install.test.mjs", "scripts/whole-repo.test.mjs"]);
+  afterInstall.recordPassed();
+
+  // Editing apps/web/src/lib/bridge.ts invalidates only ifc.test.mjs.
+  await writeFile(path.join(root, "apps/web/src/lib/bridge.ts"), "export const bridge = 2;\n");
+  const afterBridge = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(afterBridge.uncachedFiles, ["scripts/ifc.test.mjs", "scripts/whole-repo.test.mjs"]);
+});
