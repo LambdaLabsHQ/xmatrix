@@ -280,6 +280,7 @@ function measureBlockSide(
   getVisibleRange: () => { minVisibleIdx: number; maxVisibleIdx: number },
   rectByElement?: Map<HTMLElement, DOMRect>,
   assumeUnloadedAbove = false,
+  assumeUnloadedBelow = false,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
   if (el) {
     let rect = rectByElement?.get(el);
@@ -303,6 +304,12 @@ function measureBlockSide(
   if (idx === undefined && assumeUnloadedAbove && maxVisibleIdx >= 0) {
     return { side: "above", bounds: { top: -100, bottom: -50 } };
   }
+  // When a live "writing" presence frame arrives for a brand-new tail block before its row
+  // mounts while the reader is scrolled up, surface it as a below-viewport indicator instead
+  // of silently treating it as inView.
+  if (idx === undefined && assumeUnloadedBelow && maxVisibleIdx >= 0) {
+    return { side: "below", bounds: { top: hostRect.height + 50, bottom: hostRect.height + 100 } };
+  }
   return { side: "inView" };
 }
 
@@ -313,7 +320,12 @@ function visibleRowIndexRange(
 ): { minVisibleIdx: number; maxVisibleIdx: number } {
   let minVisibleIdx = Number.POSITIVE_INFINITY;
   let maxVisibleIdx = -1;
-  for (const node of scrollRoot.querySelectorAll<HTMLElement>("[data-timeline-row-id]")) {
+  const listRoot = scrollRoot.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]');
+  const nodes = listRoot
+    ? listRoot.querySelectorAll<HTMLElement>("[data-timeline-row-id]")
+    : scrollRoot.querySelectorAll<HTMLElement>("[data-timeline-row-id]");
+  for (const node of nodes) {
+    if (!listRoot && node.closest(".app-message-timeline-opening-tail")) continue;
     const rowId = node.getAttribute("data-timeline-row-id");
     if (!rowId) continue;
     const idx = indexByBlockId.get(rowId);
@@ -385,17 +397,20 @@ export function useWorkingCursorViewportPartition(
   rows: readonly { id: string; messageId?: string }[],
   records: readonly WorkingPresenceRecord[],
   options: {
+    channelId?: string | null;
     excludeUserId?: string;
     hasOlderMessages?: boolean;
     blockAliases?: ReadonlyMap<string, string>;
   } = {},
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
+  const channelId = options.channelId ?? null;
   const excludeUserId = options.excludeUserId;
   const hasOlderMessages = Boolean(options.hasOlderMessages);
   const blockAliases = options.blockAliases;
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
+  const cachedChannelIdRef = useRef<string | null>(null);
   const rowIndexStateRef = useRef<{ map: Map<string, number>; version: number }>({
     map: new Map(),
     version: 0,
@@ -443,8 +458,9 @@ export function useWorkingCursorViewportPartition(
   }, [scrollRoot, hasRelevantCursors]);
 
   useEffect(() => {
-    if (cachedScrollRootRef.current !== scrollRoot) {
+    if (cachedScrollRootRef.current !== scrollRoot || cachedChannelIdRef.current !== channelId) {
       cachedScrollRootRef.current = scrollRoot;
+      cachedChannelIdRef.current = channelId;
       anchorCacheRef.current.clear();
     }
     const relevant = records.filter(
@@ -493,6 +509,8 @@ export function useWorkingCursorViewportPartition(
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
           const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
+          const distanceFromBottom = scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight;
+          const assumeUnloadedBelow = record.verb === "writing" && distanceFromBottom > 60;
           const measured = measureBlockSide(
             blockEl,
             hostRect,
@@ -501,6 +519,7 @@ export function useWorkingCursorViewportPartition(
             getVisibleRange,
             rectByElement,
             assumeUnloadedAbove,
+            assumeUnloadedBelow,
           );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
@@ -565,7 +584,7 @@ export function useWorkingCursorViewportPartition(
       if (resizeMeasureRef.current === measure) resizeMeasureRef.current = null;
       scheduler.cancel();
     };
-  }, [scrollRoot, rowIndexVersion, records, excludeUserId, hasOlderMessages]);
+  }, [scrollRoot, channelId, rowIndexVersion, records, excludeUserId, hasOlderMessages]);
 
   return partition;
 }
@@ -593,9 +612,10 @@ export function useRecentOffscreenUpdates(params: {
   readonly opening: boolean;
   readonly scrollRoot: HTMLElement | null;
   readonly rows: readonly RecentOffscreenRowSnapshot[];
+  readonly blockAliases?: ReadonlyMap<string, string>;
   readonly currentUserIdentityId: string;
 }): readonly RecentOffscreenUpdate[] {
-  const { channelId, opening, scrollRoot, rows, currentUserIdentityId } = params;
+  const { channelId, opening, scrollRoot, rows, blockAliases, currentUserIdentityId } = params;
   const [updates, setUpdates] = useState<readonly RecentOffscreenUpdate[]>(NO_RECENT_OFFSCREEN_UPDATES);
   const seenRef = useRef<{
     channelId: string | null;
@@ -614,7 +634,7 @@ export function useRecentOffscreenUpdates(params: {
       setUpdates((prev) => (prev.length === 0 ? prev : NO_RECENT_OFFSCREEN_UPDATES));
       return;
     }
-    const indexByBlockId = buildRowBlockIndex(currentRows);
+    const indexByBlockId = buildRowBlockIndex(currentRows, blockAliases);
     const hostRect = root.getBoundingClientRect();
     const rectByElement = new Map<HTMLElement, DOMRect>();
     const contentLeftByRow = new Map<HTMLElement, number>();
@@ -661,7 +681,7 @@ export function useRecentOffscreenUpdates(params: {
       }
       return next.length === 0 ? NO_RECENT_OFFSCREEN_UPDATES : next;
     });
-  }, []);
+  }, [blockAliases]);
 
   useEffect(() => {
     const normalizedChannel = channelId ?? null;

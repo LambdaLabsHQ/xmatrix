@@ -156,9 +156,6 @@ export function projectMemoryCursorTrail(input: {
       { hasOlderMessages, windowStartMs },
     );
     if (!ownerId) {
-      if (hasOlderMessages) {
-        trailCoveredPageIds.add(entry.pageId);
-      }
       continue;
     }
 
@@ -235,6 +232,12 @@ export function projectMemoryCursorTrail(input: {
       const list = activeCursorsByTargetMut.get(key) ?? [];
       list.push(live.descriptor);
       activeCursorsByTargetMut.set(key, list);
+      continue;
+    }
+    if (
+      normalizedEditedKeys.has(key)
+      || (!live.blockId.trim() && editedWholePageIds.has(live.pageId))
+    ) {
       continue;
     }
     const liveSinceIso = new Date(live.record.since).toISOString();
