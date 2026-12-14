@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Hono } from "hono";
+import { registerStandbyCollaboratorRoutes } from "../src/index-routes-standby-collaborator.ts";
 import { rankStandbyCollaborators, registrationLaunchChooser } from "../src/registration-launch-choice.ts";
 import { parseMachineDaemonHibernationAttachment, serializeMachineDaemonHibernationAttachment } from "../src/runtime-transport/machine-daemon-hibernation.ts";
 
@@ -101,6 +103,76 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     },
   });
   assert.equal(fallback.key.harness, "antigravity");
+
+  // Mixed new/old daemon Space: another machine has an older daemon without
+  // `run_repo_checkout_v1` and a registered directory, yet a hand-picked
+  // collaborator supporting self-checkout must still win without calling Jev.
+  const olderDaemonClaude = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-old", harness: "claude" },
+    displayName: "claude",
+    supportsRepoCheckout: false,
+    workspaceReferences: ["dir:/srv/legacy"],
+    workspaces: [{ reference: "dir:/srv/legacy", machineId: "m-old", canonicalCwd: "/srv/legacy", description: "Legacy dir" }],
+    firstReplyLatencies: [{ model: "", effort: "", ms: 500 }],
+  });
+  const modernCodex = makeCandidate({
+    key: { ownerUserId: "user-1", machineId: "m-modern", harness: "codex" },
+    displayName: "codex",
+    supportsRepoCheckout: true,
+    firstReplyLatencies: [{ model: "", effort: "", ms: 2000 }],
+  });
+  const mixedBase = {
+    message: "Help me review this architecture.",
+    tags: {},
+    candidates: [olderDaemonClaude, modernCodex],
+    managedWorkspace: true,
+    automaticHarness: true,
+    askToStart: true,
+    preferFastReply: true,
+  };
+  const mixedLocked = await chooser({
+    ...mixedBase,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-modern",
+      harness: "codex",
+      agentName: "codex",
+    },
+  });
+  assert.equal(mixedLocked.key.harness, "codex");
+  assert.equal(mixedLocked.key.machineId, "m-modern");
+
+  // Reverse direction: hand-picked older daemon Claude (with registered dir)
+  // alongside a modern Codex must stay locked on Claude even when Jev chooses
+  // the private managed directory.
+  const jevCalls = [];
+  const jevChooser = registrationLaunchChooser(async ({ questions }) => {
+    jevCalls.push(Object.keys(questions));
+    return {
+      answers: Object.fromEntries(Object.entries(questions).map(([key, question]) => {
+        if (question.type === "score") {
+          return [key, { score: 1, probabilities: { "0": 0, "1": 1 } }];
+        }
+        const selected = key === "intent" ? "summon" : Object.keys(question.criteria).at(-1);
+        return [key, {
+          choice: selected,
+          probabilities: Object.fromEntries(Object.keys(question.criteria).map((v) => [v, v === selected ? 1 : 0])),
+        }];
+      })),
+    };
+  });
+  const reverseLocked = await jevChooser({
+    ...mixedBase,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-old",
+      harness: "claude",
+      agentName: "claude",
+    },
+  });
+  assert.equal(reverseLocked.key.harness, "claude");
+  assert.equal(reverseLocked.key.machineId, "m-old");
+  assert.ok(jevCalls.every((keys) => !keys.some((k) => k.startsWith("fit_"))), "must not score other harnesses");
 });
 
 test("machine daemon hibernation attachment round-trips standbySlots cleanly", () => {
@@ -120,6 +192,7 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
     lastSeenAt: now,
     standbySlots: [
       {
+        spaceId: "space-1",
         harness: "antigravity",
         agentName: "antigravity",
         agentPresetId: "antigravity",
@@ -131,5 +204,18 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
   const restored = parseMachineDaemonHibernationAttachment(attachment);
   assert.ok(restored);
   assert.equal(restored.session.standbySlots?.length, 1);
+  assert.equal(restored.session.standbySlots?.[0]?.spaceId, "space-1");
   assert.equal(restored.session.standbySlots?.[0]?.phase, "ready");
+});
+
+test("registerStandbyCollaboratorRoutes matches /api/spaces/:spaceId/standby-collaborator (not 404)", async () => {
+  const app = new Hono();
+  registerStandbyCollaboratorRoutes(app);
+  const res = await app.request("/api/spaces/space-abc/standby-collaborator", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.notEqual(res.status, 404, "route must match dynamic :spaceId without URL-encoding the colon");
+  assert.equal(res.status, 401);
 });

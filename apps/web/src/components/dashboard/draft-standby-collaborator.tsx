@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Bot, Check, ChevronDown, Loader2, Sparkles } from "lucide-react";
+import { ArrowRight, Bot, Check, ChevronDown, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import {
   standbyCollaboratorKeyEquals,
   type OnboardingLocale,
@@ -71,7 +71,7 @@ function StandbyCandidatePicker({
       role="listbox"
       aria-label={locale === "zh" ? "选择待命 AI 协作者" : "Choose standby AI collaborator"}
       data-testid={testId}
-      className={cn("space-y-0.5 rounded-lg border border-border/75 bg-background p-1", className)}
+      className={cn("space-y-0.5 border-t border-border/45 pt-1.5", className)}
     >
       {candidates.map((candidate) => {
         const selected = standbyCollaboratorKeyEquals(candidate, collaborator);
@@ -118,8 +118,46 @@ interface DraftStandbyCollaboratorProps {
   readonly candidates: readonly SpaceStandbyCollaborator[];
   readonly loading: boolean;
   readonly switching: boolean;
+  readonly error?: boolean;
+  readonly loaded?: boolean;
   readonly onSelectCollaborator?: (candidate: SpaceStandbyCollaborator) => void;
+  readonly onRetry?: () => void;
   readonly onConnectAgent?: () => void;
+}
+
+function StandbyLoadError({
+  locale,
+  onRetry,
+  compact,
+}: {
+  readonly locale: OnboardingLocale;
+  readonly onRetry?: () => void;
+  readonly compact?: boolean;
+}) {
+  return (
+    <div
+      data-testid="draft-standby-error"
+      className={cn(
+        "flex items-center justify-between gap-2 text-[12px] text-muted-foreground",
+        compact ? "py-1.5" : "mt-1 px-1 py-1.5",
+      )}
+    >
+      <span className="min-w-0 truncate">
+        {locale === "zh" ? "暂时无法获取待命 AI 状态" : "Couldn't check standby AI"}
+      </span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          data-testid="draft-standby-retry"
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-foreground/[0.06]"
+        >
+          <RefreshCw className="size-3" aria-hidden="true" />
+          {locale === "zh" ? "重试" : "Retry"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -132,7 +170,10 @@ export function DraftStandbyCollaboratorSection({
   candidates,
   loading,
   switching,
+  error = false,
+  loaded = true,
   onSelectCollaborator,
+  onRetry,
   onConnectAgent,
 }: DraftStandbyCollaboratorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -154,14 +195,22 @@ export function DraftStandbyCollaboratorSection({
     );
   }
 
+  if (error && !collaborator) {
+    return <StandbyLoadError locale={locale} onRetry={onRetry} />;
+  }
+
+  if (!collaborator && !loaded) {
+    return null;
+  }
+
   if (!collaborator) {
     return (
       <div
         data-testid="draft-standby-empty"
-        className="mt-1.5 rounded-lg border border-dashed border-border/80 bg-muted/30 p-3"
+        className="mt-1 border-t border-border/45 px-1 pt-2.5"
       >
         <div className="flex items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-muted-foreground/45 text-muted-foreground">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.05] text-muted-foreground">
             <Bot className="size-3.5" aria-hidden="true" />
           </span>
           <span className="text-[12px] font-semibold text-foreground">
@@ -190,8 +239,8 @@ export function DraftStandbyCollaboratorSection({
   const meta = statusMeta(collaborator);
 
   return (
-    <div data-testid="draft-standby-collaborator" className="mt-1">
-      <div className="rounded-lg bg-foreground/[0.035] p-2">
+    <div data-testid="draft-standby-collaborator" className="mt-0.5">
+      <div className="px-1 py-1.5">
         <div className="flex items-center gap-2">
           <Face
             of={{ kind: "agent", name: collaborator.agentName, harness: collaborator.harness }}
@@ -205,11 +254,11 @@ export function DraftStandbyCollaboratorSection({
           <StandbyStatusPill state={collaborator.standbyState} locale={locale} />
         </div>
         {meta && (
-          <p className="mt-1 truncate pl-7 text-[11px] text-muted-foreground" title={meta}>
+          <p className="mt-0.5 truncate pl-7 text-[11px] text-muted-foreground" title={meta}>
             {meta}
           </p>
         )}
-        <div className="mt-1.5 flex items-center justify-between gap-2 pl-7">
+        <div className="mt-1 flex items-center justify-between gap-2 pl-7">
           <span className="text-[11px] text-muted-foreground">
             {locale === "zh" ? "写下内容即自动接手" : "Replies as soon as you write"}
           </span>
@@ -237,7 +286,7 @@ export function DraftStandbyCollaboratorSection({
           collaborator={collaborator}
           candidates={candidates}
           testId="draft-standby-picker"
-          className="mt-1.5"
+          className="mt-1"
           onSelect={(candidate) => {
             onSelectCollaborator?.(candidate);
             setPickerOpen(false);
@@ -259,7 +308,10 @@ export function DraftStandbyCollaboratorBar({
   candidates,
   loading,
   switching,
+  error = false,
+  loaded = true,
   onSelectCollaborator,
+  onRetry,
   onConnectAgent,
   className,
 }: DraftStandbyCollaboratorProps & {
@@ -268,11 +320,13 @@ export function DraftStandbyCollaboratorBar({
   const [pickerOpen, setPickerOpen] = useState(false);
   const canSwitch = Boolean(onSelectCollaborator && candidates.length > 1);
 
-  if (loading && !collaborator) return null;
+  if (!collaborator && !error && (loading || !loaded)) return null;
 
   return (
     <div data-testid="draft-standby-bar" className={cn("relative", className)}>
-      {collaborator ? (
+      {error && !collaborator ? (
+        <StandbyLoadError locale={locale} onRetry={onRetry} compact />
+      ) : collaborator ? (
         <div className="flex flex-wrap items-center gap-2 py-1 text-[12px]">
           <Face
             of={{ kind: "agent", name: collaborator.agentName, harness: collaborator.harness }}
@@ -303,7 +357,7 @@ export function DraftStandbyCollaboratorBar({
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border/75 bg-muted/25 px-3 py-2 text-[12px]">
+        <div className="flex items-center justify-between gap-2 border-b border-border/45 py-1.5 text-[12px]">
           <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
             <Bot className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">
@@ -330,7 +384,7 @@ export function DraftStandbyCollaboratorBar({
           locale={locale}
           collaborator={collaborator}
           candidates={candidates}
-          className="mt-1 shadow-sm"
+          className="mt-1 border-b border-border/45 pb-1.5"
           onSelect={(candidate) => {
             onSelectCollaborator?.(candidate);
             setPickerOpen(false);
