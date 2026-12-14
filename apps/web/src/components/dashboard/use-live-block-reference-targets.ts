@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ChannelOpenBundlePageSummary } from "@xmatrix/protocol";
+import { pageBlocks, type ChannelOpenBundlePageSummary, type PageDocument } from "@xmatrix/protocol";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { useAuth } from "@/lib/auth-context";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
@@ -48,11 +49,22 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: bo
             pageReferenceSummaryQueryKey(userId, spaceId, pageId),
           )
         : undefined;
+    // Reuse the titles and revisions the reader saw even when the catalog
+    // hasn't caught up with a fallback read.
+    const readPage = (pageId: string) => userId && spaceId
+      ? queryClient.getQueryData<PageDocument>(xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]))
+      : undefined;
+    const target = (pageId: string) => readPage(pageId) ?? readSummary(pageId) ?? pagesById.get(pageId);
     return {
-      pageTitle: (pageId) => pagesById.get(pageId)?.title ?? readSummary(pageId)?.title ?? null,
+      pageTitle: (pageId) => target(pageId)?.title ?? null,
+      pageSectionTitle: (pageId, blockId) => {
+        const doc = readPage(pageId);
+        return (doc && pageBlocks(doc.body).find((block) => block.id === blockId)?.title.trim())
+          || readSummary(pageId)?.sections?.[blockId] || "Section";
+      },
       pageRevision: mode === "edit"
         ? (pageId) => {
-            const rev = pagesById.get(pageId)?.headRevision ?? readSummary(pageId)?.headRevision;
+            const rev = target(pageId)?.headRevision;
             return typeof rev === "number" ? rev : null;
           }
         : undefined,

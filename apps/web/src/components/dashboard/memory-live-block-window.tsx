@@ -823,6 +823,7 @@ export function MemoryLiveBlockWindow({
       aria-label={`Memory window ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
       data-testid="memory-live-window"
       data-memory-embed="true"
+      data-flow-layout-pending={loadingPage || (diffDepsNeeded && previousPageQuery.isLoading) || undefined}
       data-memory-slice="true"
       data-memory-activity={effectiveActivity}
       data-memory-live-cursor={activeCursors?.length ? "true" : undefined}

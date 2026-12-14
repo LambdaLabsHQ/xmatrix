@@ -24,6 +24,19 @@ Opening an older edit keeps its historical text in the diff. Late responses
 from another Flow can fill history without replacing a newer live page.
 Web only. To roll back, revert this change and release a verified Web beta.
 
+## Unreleased — keep the first readable Flow screen in place
+
+Opening a Flow waits for visible Memory sections, reference titles and edit
+cards to settle together. Offscreen page reads can finish in the background.
+If the latest document is slow, a complete historical diff opens with a
+Show live control. Tapping a tall last message in the phone list leaves the
+bottom visible when the slide finishes.
+The scrolling list keeps each row's measured height on its first mount, so
+a tall first row no longer pushes shorter messages out of view. The Virtuoso
+patch preserves the initial index origin when the list has no prior data.
+Web only. To roll back, revert the change including the patch and lockfile
+and publish a verified Web beta.
+
 ## Unreleased — keep selected Flow text as a channel opens
 
 Readers can select text across an inline comment on the first screen and

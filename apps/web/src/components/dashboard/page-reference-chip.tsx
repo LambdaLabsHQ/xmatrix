@@ -41,6 +41,8 @@ import { requestSummary } from "./request-summary";
 import type { PageEditOpening } from "./page-edit-cards";
 
 export type PageReferenceScope = {
+  /** A section citation may still become an inline window. */
+  loadingMemoryTrail?: boolean;
   spaceId: string;
   token: string;
   /** `opening` names the message to go back to, when an edit card opens it. */
@@ -493,7 +495,11 @@ export const PageReferenceChip = memo(function PageReferenceChip({
           : "Open this page")}
       ariaLabel={`Open page ${heading}`}
       testId="page-reference"
-      data={{ "data-page-id": span.pageId, "data-block-id": span.blockId ?? undefined }}
+      data={{
+        "data-page-id": span.pageId,
+        "data-block-id": span.blockId ?? undefined,
+        "data-flow-layout-pending": labelLoading || (span.blockId && scope.loadingMemoryTrail) ? "true" : undefined,
+      }}
       onWarm={(immediate) => {
         if (!previewRequested) setPreviewRequested(true);
         preloadPageChunks();
