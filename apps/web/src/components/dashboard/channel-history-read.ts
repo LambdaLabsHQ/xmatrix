@@ -210,7 +210,10 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // page or stall behind the 900ms painted-window socket grace.
       const isSparseTail = (): boolean => {
         const current = historyBook.get(channelId);
-        return Boolean(current?.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
+        // A confirmed watermark can outlive its window (eviction, or a
+        // catalog advance on entry). An incremental reply cannot restore
+        // the discarded prefix, even when its content revision is current.
+        return !current?.messages.length || (current.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
       };
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({
