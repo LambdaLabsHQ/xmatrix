@@ -3,18 +3,11 @@
 /// anchor conservation algebra.
 ///
 /// 1. `timeline_top_spacer_anchor_step_x10`:
-///    Models Frame-0 under-filled top spacer + prepend scroll compensation in
-///    tenth-pixel integer units (`px * 10`), proving:
-///      - Exact 0px viewport-Y conservation (`anchor_viewport_y_after == before`)
-///        across under-filled prepend, cross-threshold overflow, and full-scroll
-///        prepend whenever `!user_driving_scroll`.
-///      - Counterexample protection for `hasOlder: true -> false`: once a reading
-///        session established a top spacer (`top_spacer_before_x10 > 0`), remaining
-///        blank space is retained for the rest of the reading session instead of
-///        collapsing and jumping read text upward.
-///      - Short conversations confirmed `!has_older_after` before first reveal keep
-///        `top_spacer_after_x10 == 0` (top-aligned).
-///      - User scroll/drag (`user_driving_scroll`) is never fought.
+///    Reserves space above a partial history window in tenths of a pixel.
+///    Older rows spend the reserve first. Only a prepend beyond the original
+///    reserve needs scroll compensation. A completed document starts at the
+///    top, and neither a growing reply nor a smaller viewport can turn the
+///    remaining reserve into scrollable content.
 ///
 /// 2. `channel_block_reveal_policy`:
 ///    Models per-block final-state reveal & late-arrival isolation:
@@ -75,12 +68,16 @@ pub fn timeline_top_spacer_anchor_step_x10(
     })
   } else if top_spacer_before_x10 > 0 {
     res.top_spacer_after_x10 ==
-    (if prepended_height_x10 < top_spacer_before_x10 {
-      top_spacer_before_x10 - prepended_height_x10
-    } else {
+    (if !has_older_after ||
+      content_height_before_x10 + prepended_height_x10 >= viewport_height_x10 ||
+      prepended_height_x10 >= top_spacer_before_x10 {
       0
+    } else if content_height_before_x10 + top_spacer_before_x10 > viewport_height_x10 {
+      viewport_height_x10 - content_height_before_x10 - prepended_height_x10
+    } else {
+      top_spacer_before_x10 - prepended_height_x10
     }) &&
-    (if user_driving_scroll {
+    (if user_driving_scroll || prepended_height_x10 < top_spacer_before_x10 {
       res.scroll_top_after_x10 == scroll_top_before_x10
     } else {
       res.anchor_viewport_y_after_x10 == res.anchor_viewport_y_before_x10
@@ -106,18 +103,16 @@ pub fn timeline_top_spacer_anchor_step_x10(
     anchor_doc_top_before_x10 -
     scroll_top_before_x10
   let content_after = content_height_before_x10 + prepended_height_x10
-  let top_spacer_after = if !already_revealed {
-    if has_older_after && content_after < viewport_height_x10 {
-      viewport_height_x10 - content_after
-    } else {
-      0
-    }
-  } else if top_spacer_before_x10 > 0 {
-    if prepended_height_x10 < top_spacer_before_x10 {
-      top_spacer_before_x10 - prepended_height_x10
-    } else {
-      0
-    }
+  let free_space = if has_older_after && content_after < viewport_height_x10 {
+    viewport_height_x10 - content_after
+  } else {
+    0
+  }
+  let remaining = top_spacer_before_x10 - prepended_height_x10
+  let top_spacer_after = if !already_revealed || remaining >= free_space {
+    free_space
+  } else if remaining > 0 {
+    remaining
   } else {
     0
   }
