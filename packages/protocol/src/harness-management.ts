@@ -143,6 +143,15 @@ export interface HarnessInventory {
 const AUTO_UPDATE_STATES = new Set(["enabled", "disabled", "unknown"]);
 const STATUSES = new Set(["ok", "missing", "unsupported", "timeout", "failed", "unrecognized"]);
 const ID = /^[a-z][a-z0-9-]{0,63}$/u;
+const LOGIN_DETAIL_MAX = 300;
+const LOGIN_DETAIL_RAW_MAX = 2048;
+
+function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok: false } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || value.length > LOGIN_DETAIL_RAW_MAX) return { ok: false };
+  const detail = replaceControlCharacters(value, " ").replace(/\s+/gu, " ").trim().slice(0, LOGIN_DETAIL_MAX);
+  return { ok: true, ...(detail ? { detail } : {}) };
+}
 
 /** Fail closed, strip unknown keys, and keep daemon output out of persisted metadata. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u;
@@ -163,10 +172,12 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
     if (item.autoUpdate !== undefined && !AUTO_UPDATE_STATES.has(item.autoUpdate as string)) return undefined;
     if (item.login !== undefined && !(HARNESS_LOGIN_STATES as readonly unknown[]).includes(item.login)) return undefined;
     if (item.quotaAccess !== undefined && !(HARNESS_QUOTA_ACCESS_STATES as readonly unknown[]).includes(item.quotaAccess)) return undefined;
-    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160], ["loginDetail", 300]] as const) {
+    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160]] as const) {
       if (item[key] !== undefined && (typeof item[key] !== "string" ||
           item[key].length === 0 || item[key].length > max || hasControlCharacter(item[key]))) return undefined;
     }
+    const loginDetail = parseLoginDetail(item.loginDetail);
+    if (!loginDetail.ok) return undefined;
     if (!item.installed && (item.path !== undefined || item.version !== undefined) ||
         item.probeStatus === "ok" && (!item.installed || item.version === undefined) ||
         item.probeStatus === "missing" && item.installed) return undefined;
@@ -180,7 +191,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
       ...(item.login === undefined ? {} : { login: item.login as HarnessLoginState }),
       ...(item.loginAccount === undefined || !item.installed || item.login === "signed_out"
         ? {} : { loginAccount: item.loginAccount as string }),
-      ...(item.loginDetail === undefined || item.login !== "signed_out" ? {} : { loginDetail: item.loginDetail as string }),
+      ...(loginDetail.detail === undefined || item.login !== "signed_out" ? {} : { loginDetail: loginDetail.detail }),
       ...(item.quotaAccess === undefined ? {} : { quotaAccess: item.quotaAccess as HarnessQuotaAccess }),
       ...(item.quotaAccess === "granted" && item.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),
       ...(typeof item.observedAt === "string" && TIMESTAMP.test(item.observedAt) && Number.isFinite(Date.parse(item.observedAt))

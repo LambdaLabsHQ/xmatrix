@@ -1302,6 +1302,8 @@ export class PostgresMachineControlRepository {
         body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) > Date.parse(harnesses.capturedAt)
           ? existingHarnesses
           : harnesses;
+      } else if (existingHarnesses) {
+        body.harnesses = existingHarnesses;
       } else {
         delete body.harnesses;
       }

@@ -1152,6 +1152,12 @@ test("Connect preserves existing validated harness inventory and machine resourc
   }, 2);
   assert.deepEqual(stale.harnesses, existingHarnesses);
 
+  const malformed = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: newerAt, items: "nope" },
+  }, 2);
+  assert.deepEqual(malformed.harnesses, existingHarnesses);
+
   const fresher = await connectMetadataWithStoredDaemon(storedDaemon, {
     xmatrixDaemonVersion: "5.0.1-beta.3",
     harnesses: { schemaVersion: 1, capturedAt: newerAt, items: [{ id: "codex", installed: true, version: "0.176.0", probeStatus: "ok", login: "signed_in" }] },
