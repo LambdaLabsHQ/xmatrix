@@ -1040,7 +1040,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // An arriving message writes its Channel's line itself, once.
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number,
+    contentRevision?: number | null,
   ) => {
     const writeOptions = olderPositionCursor || contentRevision !== undefined
       ? {
@@ -1071,7 +1071,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages: boolean,
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number,
+    contentRevision?: number | null,
   ) => {
     // A later empty refresh must not replace a focus page that already
     // landed: it would paint "No messages yet." after user_focus_channel answered.
@@ -1088,7 +1088,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages?: boolean,
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number,
+    contentRevision?: number | null,
   ) => {
     const held = historyBook.get(channelId);
     const merged = mergeChannelHistory(channelId, held?.messages ?? [], incoming);
@@ -1162,7 +1162,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number,
+    contentRevision?: number | null,
   ) => {
     olderHistoryPrefetcher.invalidateChannel(channelId);
     if (nextHasOlderMessages) {
@@ -1189,7 +1189,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number,
+    contentRevision?: number | null,
   ) => {
     const held = historyBook.get(channelId);
     commitChannelHistory(
@@ -1203,7 +1203,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         incomingMessages: messages,
         incomingHasOlder: nextHasOlderMessages,
         incomingOlderCursor: olderPositionCursor,
-        incomingContentRevision: contentRevision,
+        incomingContentRevision: contentRevision ?? undefined,
       }),
       true,
       olderPositionCursor,

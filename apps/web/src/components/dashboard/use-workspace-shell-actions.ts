@@ -2790,7 +2790,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       stagedPage.hasMore,
       true,
       stagedPage.nextCursor,
-      stagedPage.serverContentRevision,
+      stagedPage.serverContentRevision ?? null,
     );
     setHistoryError(null);
     setOlderErrorChannelId(noProgress ? channelId : null);
@@ -2904,7 +2904,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         olderPage.hasMore,
         true,
         nextCursor,
-        olderPageContentRevision,
+        olderPageContentRevision ?? null,
       );
       setHistoryError(null);
       setOlderErrorChannelId(noProgress ? channelId : null);

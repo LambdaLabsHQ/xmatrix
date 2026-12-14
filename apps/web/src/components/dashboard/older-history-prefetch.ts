@@ -190,7 +190,7 @@ export function createOlderHistoryPrefetcher(
         messages: payload.messages,
         hasMore: payload.hasMore,
         contentRevision: effectiveRevision,
-        ...(payload.contentRevision !== undefined ? { serverContentRevision: payload.contentRevision } : {}),
+        serverContentRevision: payload.contentRevision,
         fetchedAt: now(),
         ...(payload.openBundle ? { openBundle: payload.openBundle } : {}),
       };

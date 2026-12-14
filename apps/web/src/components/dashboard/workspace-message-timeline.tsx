@@ -1644,14 +1644,30 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [hasTimelineContent, listProgress]);
 
   useLayoutEffect(() => {
-    // Once the opening tail has been revealed to the reader (measured viewport
-    // and no active opening hold), never re-cover the already-visible content
-    // with the full-screen opening skeleton during handover (e.g. if a late
-    // revision-bumped tail refresh re-enables background history verification).
-    if (opening && !openingHoldActive && openingViewportHeightPx > 0) {
+    // Only mark the opening as revealed after `TimelineOpeningTail` has
+    // reported measurements for this list with `layoutPending === false` and
+    // no opening hold active, so late edit trails, reference titles, and
+    // Memory bodies still hold behind the skeleton before first paint while
+    // already-revealed content is never re-covered during handover.
+    if (
+      opening
+      && !openingHoldActive
+      && openingViewportHeightPx > 0
+      && openingMeasureMatchesList
+      && openingMeasuredContentPx !== null
+      && !openingMeasure.layoutPending
+    ) {
       openingRevealedListKeyRef.current = timelineListKey;
     }
-  }, [opening, openingHoldActive, openingViewportHeightPx, timelineListKey]);
+  }, [
+    opening,
+    openingHoldActive,
+    openingMeasure?.layoutPending,
+    openingMeasureMatchesList,
+    openingMeasuredContentPx,
+    openingViewportHeightPx,
+    timelineListKey,
+  ]);
 
   useLayoutEffect(() => {
     if (!holdingForViewportFill && !openingNeedsLocalExpansion) return;
