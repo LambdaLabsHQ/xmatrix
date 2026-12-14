@@ -10,6 +10,7 @@ import {
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
+import { statusChipClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
 
@@ -36,29 +37,78 @@ function StandbyStatusPill({
   readonly state: StandbyCollaboratorState;
   readonly locale: OnboardingLocale;
 }) {
+  const tone = state === "warming" ? "attention" : state === "ready" ? "settled" : "secondary";
   return (
     <span
       data-standby-state={state}
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none",
-        state === "ready" && "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400",
-        state === "warming" && "bg-amber-500/12 text-amber-700 dark:text-amber-400",
-        state === "online" && "bg-foreground/[0.06] text-muted-foreground",
-      )}
+      className={statusChipClass(tone, "inline-flex shrink-0 items-center gap-1 text-[11px] font-medium leading-none")}
     >
       {state === "warming" ? (
         <AnimatedIcon icon={Loader2} className="size-2.5 animate-spin" />
-      ) : (
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-1.5 rounded-full",
-            state === "ready" ? "bg-emerald-500" : "bg-emerald-500/75",
-          )}
-        />
-      )}
+      ) : null}
       {statusLabel(state, locale)}
     </span>
+  );
+}
+
+function StandbyCandidatePicker({
+  locale,
+  collaborator,
+  candidates,
+  onSelect,
+  testId,
+  className,
+}: {
+  readonly locale: OnboardingLocale;
+  readonly collaborator: SpaceStandbyCollaborator;
+  readonly candidates: readonly SpaceStandbyCollaborator[];
+  readonly onSelect: (candidate: SpaceStandbyCollaborator) => void;
+  readonly testId?: string;
+  readonly className?: string;
+}) {
+  return (
+    <div
+      role="listbox"
+      aria-label={locale === "zh" ? "选择待命 AI 协作者" : "Choose standby AI collaborator"}
+      data-testid={testId}
+      className={cn("space-y-0.5 rounded-lg border border-border/75 bg-background p-1", className)}
+    >
+      {candidates.map((candidate) => {
+        const selected = standbyCollaboratorKeyEquals(candidate, collaborator);
+        const meta = statusMeta(candidate);
+        return (
+          <button
+            key={`${candidate.ownerUserId}:${candidate.machineId}:${candidate.harness}`}
+            type="button"
+            role="option"
+            aria-selected={selected}
+            onClick={() => onSelect(candidate)}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+              selected ? "bg-foreground/[0.06]" : "hover:bg-foreground/[0.04]",
+            )}
+          >
+            <Face
+              of={{ kind: "agent", name: candidate.agentName, harness: candidate.harness }}
+              size="xs"
+              status={candidate.standbyState === "warming" ? "starting" : "online"}
+              className="shrink-0"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12px] font-semibold text-foreground">
+                @{candidate.agentName}
+              </span>
+              {meta && <span className="block truncate text-[11px] text-muted-foreground">{meta}</span>}
+            </span>
+            {selected ? (
+              <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+            ) : (
+              <StandbyStatusPill state={candidate.standbyState} locale={locale} />
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -180,55 +230,17 @@ export function DraftStandbyCollaboratorSection({
       </div>
 
       {pickerOpen && canSwitch && (
-        <div
-          role="listbox"
-          aria-label={locale === "zh" ? "选择待命 AI 协作者" : "Choose standby AI collaborator"}
-          data-testid="draft-standby-picker"
-          className="mt-1.5 space-y-0.5 rounded-lg border border-border/70 bg-background p-1"
-        >
-          {candidates.map((candidate) => {
-            const selected = standbyCollaboratorKeyEquals(candidate, collaborator);
-            const candidateMeta = statusMeta(candidate);
-            return (
-              <button
-                key={`${candidate.ownerUserId}:${candidate.machineId}:${candidate.harness}`}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onSelectCollaborator?.(candidate);
-                  setPickerOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
-                  selected ? "bg-foreground/[0.06]" : "hover:bg-foreground/[0.04]",
-                )}
-              >
-                <Face
-                  of={{ kind: "agent", name: candidate.agentName, harness: candidate.harness }}
-                  size="xs"
-                  status={candidate.standbyState === "warming" ? "starting" : "online"}
-                  className="shrink-0"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] font-semibold text-foreground">
-                    @{candidate.agentName}
-                  </span>
-                  {candidateMeta && (
-                    <span className="block truncate text-[11px] text-muted-foreground">
-                      {candidateMeta}
-                    </span>
-                  )}
-                </span>
-                {selected ? (
-                  <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                ) : (
-                  <StandbyStatusPill state={candidate.standbyState} locale={locale} />
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <StandbyCandidatePicker
+          locale={locale}
+          collaborator={collaborator}
+          candidates={candidates}
+          testId="draft-standby-picker"
+          className="mt-1.5"
+          onSelect={(candidate) => {
+            onSelectCollaborator?.(candidate);
+            setPickerOpen(false);
+          }}
+        />
       )}
     </div>
   );
@@ -319,50 +331,16 @@ export function DraftStandbyCollaboratorBar({
       )}
 
       {pickerOpen && collaborator && canSwitch && (
-        <div
-          role="listbox"
-          aria-label={locale === "zh" ? "选择待命 AI 协作者" : "Choose standby AI collaborator"}
-          className="mt-1 space-y-0.5 rounded-lg border border-border/80 bg-background p-1 shadow-sm"
-        >
-          {candidates.map((candidate) => {
-            const selected = standbyCollaboratorKeyEquals(candidate, collaborator);
-            const meta = statusMeta(candidate);
-            return (
-              <button
-                key={`${candidate.ownerUserId}:${candidate.machineId}:${candidate.harness}`}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onSelectCollaborator?.(candidate);
-                  setPickerOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
-                  selected ? "bg-foreground/[0.06]" : "hover:bg-foreground/[0.04]",
-                )}
-              >
-                <Face
-                  of={{ kind: "agent", name: candidate.agentName, harness: candidate.harness }}
-                  size="xs"
-                  status={candidate.standbyState === "warming" ? "starting" : "online"}
-                  className="shrink-0"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] font-semibold text-foreground">
-                    @{candidate.agentName}
-                  </span>
-                  {meta && <span className="block truncate text-[11px] text-muted-foreground">{meta}</span>}
-                </span>
-                {selected ? (
-                  <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                ) : (
-                  <StandbyStatusPill state={candidate.standbyState} locale={locale} />
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <StandbyCandidatePicker
+          locale={locale}
+          collaborator={collaborator}
+          candidates={candidates}
+          className="mt-1 shadow-sm"
+          onSelect={(candidate) => {
+            onSelectCollaborator?.(candidate);
+            setPickerOpen(false);
+          }}
+        />
       )}
     </div>
   );

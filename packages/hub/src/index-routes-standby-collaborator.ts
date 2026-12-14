@@ -143,24 +143,21 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
     );
 
     const candidates: SpaceStandbyCollaborator[] = ranked.map((entry) => {
-      const key = entry.candidate.key;
-      const agentName = entry.candidate.displayName || key.harness;
-      const machineSnap = ownerSnapshots.get(key.ownerUserId)?.[key.machineId];
-      const standbyState = resolveStandbyCollaboratorState(machineSnap?.slots, {
-        harness: key.harness,
+      const { ownerUserId, machineId, harness } = entry.candidate.key;
+      const agentName = entry.candidate.displayName || harness;
+      const machineSnap = ownerSnapshots.get(ownerUserId)?.[machineId];
+      const descriptor = {
+        harness,
         agentName,
         ...(entry.model ? { model: entry.model } : {}),
         ...(entry.effort ? { effort: entry.effort } : {}),
-      });
+      };
       return {
-        ownerUserId: key.ownerUserId,
-        machineId: key.machineId,
+        ownerUserId,
+        machineId,
         ...(entry.candidate.machineName ? { machineName: entry.candidate.machineName } : {}),
-        harness: key.harness,
-        agentName,
-        ...(entry.model ? { model: entry.model } : {}),
-        ...(entry.effort ? { effort: entry.effort } : {}),
-        standbyState,
+        ...descriptor,
+        standbyState: resolveStandbyCollaboratorState(machineSnap?.slots, descriptor),
         warmCapable: machineSnap?.warmCapable === true,
       };
     });

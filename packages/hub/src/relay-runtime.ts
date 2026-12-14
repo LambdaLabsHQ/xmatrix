@@ -689,29 +689,31 @@ export class RelayRuntimeLive extends DurableObject<Env> {
         async (adapter, { requestId: id, ...route }) => ({ asked: await adapter.checkCliUpdate(route, id) }));
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_STANDBY_STATUS_PATH) {
-      const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-      const ownerUserId = boundedId(body.ownerUserId);
-      const machineIds = Array.isArray(body.machineIds)
-        ? body.machineIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 160)
+      const payload = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const ownerId = boundedId(payload.ownerUserId);
+      const ids = Array.isArray(payload.machineIds)
+        ? payload.machineIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 160)
         : undefined;
       return answerMachineControl(this.productAdapter,
-        ownerUserId ? { ownerUserId, machineIds } : undefined,
+        ownerId ? { ownerId, ids } : undefined,
         "Invalid standby status scope",
-        async (adapter, scope) => ({ machines: adapter.standbySlotsForOwner(scope.ownerUserId, scope.machineIds) }));
+        async (adapter, scope) => ({ machines: adapter.standbySlotsForOwner(scope.ownerId, scope.ids) }));
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_WARM_STANDBY_PATH) {
-      const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-      const ownerUserId = boundedId(body.ownerUserId);
-      const machineId = boundedId(body.machineId);
-      const hostId = boundedId(body.hostId) || "";
-      const command = body.command && typeof body.command === "object" && !Array.isArray(body.command)
-        && (body.command as Record<string, unknown>).type === "machine_warm_standby"
-        ? body.command as import("@xmatrix/protocol/connections/machine-daemon").MachineDaemonWarmStandbyCommand
+      const payload = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const ownerId = boundedId(payload.ownerUserId);
+      const machineKey = boundedId(payload.machineId);
+      const rawCmd = payload.command;
+      const warmCommand = rawCmd && typeof rawCmd === "object" && !Array.isArray(rawCmd)
+        && (rawCmd as Record<string, unknown>).type === "machine_warm_standby"
+        ? rawCmd as import("@xmatrix/protocol/connections/machine-daemon").MachineDaemonWarmStandbyCommand
         : undefined;
       return answerMachineControl(this.productAdapter,
-        ownerUserId && machineId && command ? { ownerUserId, machineId, hostId, command } : undefined,
+        ownerId && machineKey && warmCommand
+          ? { ownerUserId: ownerId, machineId: machineKey, hostId: boundedId(payload.hostId) || "", warmCommand }
+          : undefined,
         "Invalid warm standby scope",
-        async (adapter, { command: cmd, ...route }) => ({ warmed: await adapter.warmStandby(route, cmd) }));
+        async (adapter, { warmCommand: cmd, ...route }) => ({ warmed: await adapter.warmStandby(route, cmd) }));
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HANDOFF_RELAY_PATH) {
       const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));

@@ -2245,6 +2245,131 @@ fn harness_launcher_preflight(
     )))
 }
 
+fn clear_spawn_inherited_env(command: &mut std::process::Command) {
+    for key in [
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "AIDER_MODEL",
+        "AIDER_OPENAI_API_BASE",
+        "CODEX_HOME",
+        "GROK_HOME",
+        "XMATRIX_GROK_MODEL",
+        xmatrix_cli_core::bootstrap_prompts::ENV,
+        "XMATRIX_BOOTSTRAP_PROMPT",
+        "XMATRIX_DISABLE_BOOTSTRAP_PROMPT",
+        "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+        "XMATRIX_AGENT_BACKEND",
+        "XMATRIX_AGENT_NAME_OVERRIDE",
+        "XMATRIX_AGENT_PRESET_ID",
+        "XMATRIX_AUTO_JOIN_CHANNEL_ID",
+        "XMATRIX_ACP",
+        "XMATRIX_ACP_ARGS",
+        "XMATRIX_AGENT_ACCESS",
+        "XMATRIX_ACTIVE_CHANNEL_DIR",
+        "XMATRIX_CHANNEL_MIRROR_DIR",
+        "XMATRIX_CLAUDE_PRINT",
+        "XMATRIX_CODEX_APP",
+        "XMATRIX_GROK_APP",
+        DAEMON_AUTH_CAPABILITY_ENV,
+        DAEMON_AUTH_URL_ENV,
+        DAEMON_REQUEST_CAPABILITY_ENV,
+        DAEMON_REQUEST_URL_ENV,
+        "XMATRIX_EXECUTION_KEY",
+        "XMATRIX_HEADLESS",
+        "XMATRIX_INITIAL_MESSAGE",
+        "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE",
+        "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON",
+        "XMATRIX_INITIAL_MESSAGE_ID",
+        "XMATRIX_LAUNCHER_ID",
+        "XMATRIX_MATERIALIZER_ID",
+        "XMATRIX_RESUME_REQUESTED",
+        "XMATRIX_RESUME_INSTANCE_ID",
+        "XMATRIX_RESUME_SESSION_KEY",
+        "XMATRIX_HANDOFF_SESSION_DIR",
+        xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
+        "XMATRIX_INITIAL_CONTEXT_JSON",
+        "XMATRIX_INITIAL_GOAL_JSON",
+        "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
+        "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
+        "XMATRIX_RUN_ID",
+        "XMATRIX_PROFILE",
+        "XMATRIX_RUN_PROFILE_ID",
+        run_worktree::RUN_WORKTREE_BASE_REF_ENV,
+        run_worktree::SPAWN_WORKSPACE_MACHINE_ID_ENV,
+        run_worktree::SPAWN_WORKSPACE_CWD_ENV,
+        run_worktree::SPAWN_WORKSPACE_NAME_ENV,
+        "XMATRIX_RUN_STATUS_FILE",
+        runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
+        "XMATRIX_RUN_STDERR_LOG",
+        "XMATRIX_RUN_STDOUT_LOG",
+        "XMATRIX_SPAWN_CWD",
+        "XMATRIX_SPAWN_RUNTIME",
+        "XMATRIX_TOKEN",
+        "XMATRIX_OWNER_USER_ID",
+    ]
+    .into_iter()
+    .chain(RETIRED_ROLE_ENV)
+    {
+        command.env_remove(key);
+    }
+}
+
+fn apply_spawn_local_and_backend_env(
+    command: &mut std::process::Command,
+    runtime: &str,
+    runtime_args: &[String],
+    remove_env: &[String],
+    local_env: &BTreeMap<String, String>,
+    owner_user_id: &str,
+    exe: &Path,
+) -> error::Result<()> {
+    for key in remove_env {
+        command.env_remove(key);
+    }
+    command.envs(local_env);
+    if config::quota_probes_disabled() && !local_env.contains_key(config::QUOTA_PROBES_DISABLE_ENV)
+    {
+        command.env(config::QUOTA_PROBES_DISABLE_ENV, "1");
+    }
+    command
+        .env_remove("XMATRIX_TOKEN")
+        .env("XMATRIX_OWNER_USER_ID", owner_user_id);
+    apply_agent_spawn_path(command, local_env);
+    apply_windows_utf8_env(command)?;
+    xmatrix_cli_agent::apply_agent_cli_binary(command, exe);
+    match local_env.get("XMATRIX_AGENT_BACKEND").map(String::as_str) {
+        Some("codex-app") => {
+            command.env("XMATRIX_CODEX_APP", "1");
+        }
+        Some("claude-print") => {
+            command.env("XMATRIX_CLAUDE_PRINT", "1");
+        }
+        Some("grok-acp") => {
+            command.env("XMATRIX_GROK_APP", "1");
+        }
+        Some(backend) if acp_backend_matches(backend) => {
+            command.env("XMATRIX_ACP", "1");
+        }
+        _ => {
+            if is_codex_tool(runtime) {
+                command.env("XMATRIX_CODEX_APP", "1");
+            }
+            if is_grok_tool(runtime) {
+                command.env("XMATRIX_GROK_APP", "1");
+            }
+            if daemon_spawn_uses_claude_print(runtime, runtime_args) {
+                command.env("XMATRIX_CLAUDE_PRINT", "1");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn spawn_headless_agent(
     spawn: HeadlessAgentSpawn<'_>,
 ) -> error::Result<SpawnedHeadlessAgent> {
@@ -2389,77 +2514,7 @@ async fn spawn_headless_agent(
             }
         };
     let mut command = std::process::Command::new(&exe);
-    for key in [
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "OPENAI_MODEL",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_MODEL",
-        "AIDER_MODEL",
-        "AIDER_OPENAI_API_BASE",
-        "CODEX_HOME",
-        "GROK_HOME",
-        "XMATRIX_GROK_MODEL",
-        xmatrix_cli_core::bootstrap_prompts::ENV,
-        "XMATRIX_BOOTSTRAP_PROMPT",
-        "XMATRIX_DISABLE_BOOTSTRAP_PROMPT",
-        "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
-        "XMATRIX_AGENT_BACKEND",
-        "XMATRIX_AGENT_NAME_OVERRIDE",
-        "XMATRIX_AGENT_PRESET_ID",
-        "XMATRIX_AUTO_JOIN_CHANNEL_ID",
-        "XMATRIX_ACP",
-        "XMATRIX_ACP_ARGS",
-        "XMATRIX_AGENT_ACCESS",
-        "XMATRIX_ACTIVE_CHANNEL_DIR",
-        "XMATRIX_CHANNEL_MIRROR_DIR",
-        "XMATRIX_CLAUDE_PRINT",
-        "XMATRIX_CODEX_APP",
-        "XMATRIX_GROK_APP",
-        DAEMON_AUTH_CAPABILITY_ENV,
-        DAEMON_AUTH_URL_ENV,
-        DAEMON_REQUEST_CAPABILITY_ENV,
-        DAEMON_REQUEST_URL_ENV,
-        "XMATRIX_EXECUTION_KEY",
-        "XMATRIX_HEADLESS",
-        "XMATRIX_INITIAL_MESSAGE",
-        "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE",
-        "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON",
-        "XMATRIX_INITIAL_MESSAGE_ID",
-        "XMATRIX_LAUNCHER_ID",
-        "XMATRIX_MATERIALIZER_ID",
-        "XMATRIX_RESUME_REQUESTED",
-        "XMATRIX_RESUME_INSTANCE_ID",
-        "XMATRIX_RESUME_SESSION_KEY",
-        "XMATRIX_HANDOFF_SESSION_DIR",
-        xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
-        "XMATRIX_INITIAL_CONTEXT_JSON",
-        "XMATRIX_INITIAL_GOAL_JSON",
-        "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
-        "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
-        "XMATRIX_RUN_ID",
-        "XMATRIX_PROFILE",
-        "XMATRIX_RUN_PROFILE_ID",
-        run_worktree::RUN_WORKTREE_BASE_REF_ENV,
-        run_worktree::SPAWN_WORKSPACE_MACHINE_ID_ENV,
-        run_worktree::SPAWN_WORKSPACE_CWD_ENV,
-        run_worktree::SPAWN_WORKSPACE_NAME_ENV,
-        "XMATRIX_RUN_STATUS_FILE",
-        runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
-        "XMATRIX_RUN_STDERR_LOG",
-        "XMATRIX_RUN_STDOUT_LOG",
-        "XMATRIX_SPAWN_CWD",
-        "XMATRIX_SPAWN_RUNTIME",
-        "XMATRIX_TOKEN",
-        "XMATRIX_OWNER_USER_ID",
-    ]
-    .into_iter()
-    .chain(RETIRED_ROLE_ENV)
-    {
-        command.env_remove(key);
-    }
+    clear_spawn_inherited_env(&mut command);
     command
         .arg(runtime)
         .args(&runtime_args)
@@ -2567,19 +2622,15 @@ async fn spawn_headless_agent(
         }
     }
     apply_spawn_workspace_env(&mut command, routing_workspace, run_worktree_env);
-    for key in &auto_update.remove_env {
-        command.env_remove(key);
-    }
-    command.envs(&local_env);
-    if config::quota_probes_disabled() && !local_env.contains_key(config::QUOTA_PROBES_DISABLE_ENV)
-    {
-        command.env(config::QUOTA_PROBES_DISABLE_ENV, "1");
-    }
-    command.env_remove("XMATRIX_TOKEN");
-    command.env(
-        "XMATRIX_OWNER_USER_ID",
+    apply_spawn_local_and_backend_env(
+        &mut command,
+        runtime,
+        &runtime_args,
+        &auto_update.remove_env,
+        &local_env,
         &registration.key.owner_user_id,
-    );
+        &exe,
+    )?;
     if let Some(grant) = auth_grant.as_ref() {
         command
             .env(DAEMON_AUTH_URL_ENV, &grant.url)
@@ -2612,36 +2663,6 @@ async fn spawn_headless_agent(
     } else {
         command.env_remove(DAEMON_REQUEST_URL_ENV);
         command.env_remove(DAEMON_REQUEST_CAPABILITY_ENV);
-    }
-    apply_agent_spawn_path(&mut command, &local_env);
-    apply_windows_utf8_env(&mut command)?;
-    xmatrix_cli_agent::apply_agent_cli_binary(&mut command, &exe);
-    match local_env.get("XMATRIX_AGENT_BACKEND").map(String::as_str) {
-        Some("codex-app") => {
-            command.env("XMATRIX_CODEX_APP", "1");
-        }
-        Some("claude-print") => {
-            command.env("XMATRIX_CLAUDE_PRINT", "1");
-        }
-        Some("grok-acp") => {
-            command.env("XMATRIX_GROK_APP", "1");
-        }
-        Some(backend) if acp_backend_matches(backend) => {
-            // Generic ACP (e.g. Kimi Code via `kimi acp`). The preset's
-            // acpArgs already travel in local_env as XMATRIX_ACP_ARGS.
-            command.env("XMATRIX_ACP", "1");
-        }
-        _ => {
-            if is_codex_tool(runtime) {
-                command.env("XMATRIX_CODEX_APP", "1");
-            }
-            if is_grok_tool(runtime) {
-                command.env("XMATRIX_GROK_APP", "1");
-            }
-            if daemon_spawn_uses_claude_print(runtime, &runtime_args) {
-                command.env("XMATRIX_CLAUDE_PRINT", "1");
-            }
-        }
     }
 
     if let Some(sidecar) = provisional_sidecar.as_ref()
