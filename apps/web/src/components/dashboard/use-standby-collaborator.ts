@@ -2,20 +2,31 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  MACHINE_STANDBY_SLOT_TTL_MS,
   WEB_PROXY_ROUTES,
-  standbyCollaboratorKeyEquals,
   type ChannelStandbyCollaboratorHint,
   type SpaceStandbyCollaborator,
   type SpaceStandbyCollaboratorRequest,
-  type SpaceStandbyCollaboratorResponse,
-  type StandbyCollaboratorKey,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import {
+  createStandbyMachineState,
+  projectStandbyMachineForScope,
+  selectCollaboratorHint,
+  selectShouldRevalidateOnFocus,
+  STANDBY_REVALIDATE_INTERVAL_MS,
+  STANDBY_WARMING_POLL_INTERVAL_MS,
+  STANDBY_WARMING_POLL_MAX_TICKS,
+  transitionStandbyMachine,
+  type StandbyEffect,
+  type StandbyEvent,
+  type StandbyMachineState,
+} from "./draft-standby-machine";
 
-const WARMING_POLL_INTERVAL_MS = 1_200;
-const WARMING_POLL_MAX_TICKS = 25;
-const READY_REVALIDATE_INTERVAL_MS = 120_000;
+export {
+  downgradeExpiredReadySnapshot,
+  projectStandbyMachineForScope,
+  transitionStandbyMachine,
+} from "./draft-standby-machine";
 
 export interface SpaceStandbyCollaboratorState {
   readonly collaborator: SpaceStandbyCollaborator | null;
@@ -23,6 +34,7 @@ export interface SpaceStandbyCollaboratorState {
   readonly loading: boolean;
   readonly switching: boolean;
   readonly error: boolean;
+  readonly switchError: boolean;
   readonly loaded: boolean;
   readonly collaboratorHint: ChannelStandbyCollaboratorHint | undefined;
   readonly selectCollaborator: (candidate: SpaceStandbyCollaborator) => void;
@@ -31,212 +43,166 @@ export interface SpaceStandbyCollaboratorState {
 }
 
 /**
- * Queries and proactively warms the concrete standby AI collaborator for a new
- * Flow draft. Polls lightly ONLY while the selected collaborator is actively
- * transitioning from `warming` -> `ready` on its Machine Daemon.
+ * Thin React effect shell around the pure `transitionStandbyMachine` reducer.
+ * All business rules (response validation, scope isolation, poll-vs-switch
+ * precedence, focus burst deduplication, 30m batch TTL decay, and switch
+ * rollback) live in `draft-standby-machine.ts` & `draft-standby-state.ts`.
  */
 export function useSpaceStandbyCollaborator(input: {
   spaceId: string | null;
   token: string | null | undefined;
   enabled: boolean;
   sessionKey: string;
+  /** Optional Space registration fingerprint; revalidates on change. */
+  refreshKey?: string;
 }): SpaceStandbyCollaboratorState {
-  const { spaceId, token, enabled, sessionKey } = input;
-  const [collaborator, setCollaborator] = useState<SpaceStandbyCollaborator | null>(null);
-  const [candidates, setCandidates] = useState<SpaceStandbyCollaborator[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [switching, setSwitching] = useState(false);
-  const [error, setError] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [preferredKey, setPreferredKey] = useState<StandbyCollaboratorKey | null>(null);
-  const requestSeqRef = useRef(0);
-  const preferredKeyRef = useRef<StandbyCollaboratorKey | null>(null);
-  const readyObservedAtRef = useRef<number | null>(null);
-  preferredKeyRef.current = preferredKey;
+  const { spaceId, token, enabled, sessionKey, refreshKey } = input;
+  const scopeKey = `${spaceId ?? ""}\u0000${sessionKey}`;
+  const willFetch = Boolean(enabled && spaceId && token);
 
-  const resetSelection = useCallback(() => {
-    preferredKeyRef.current = null;
-    setPreferredKey(null);
-  }, []);
+  const [rawState, setRawState] = useState<StandbyMachineState>(() =>
+    createStandbyMachineState(scopeKey, willFetch),
+  );
+  const state = projectStandbyMachineForScope(rawState, scopeKey, willFetch);
 
-  const fetchStandby = useCallback(async (
-    preferred: StandbyCollaboratorKey | null,
-    warm: boolean,
-    mode: "initial" | "switch" | "poll",
-  ) => {
-    if (!spaceId || !token) return;
-    const seq = ++requestSeqRef.current;
-    if (mode === "initial") {
-      setLoading(true);
-      setError(false);
-    }
-    if (mode === "switch") setSwitching(true);
-    try {
+  const stateRef = useRef<StandbyMachineState>(state);
+  stateRef.current = state;
+  const endpointRef = useRef<{ readonly spaceId: string | null; readonly token: string | null | undefined }>({
+    spaceId,
+    token,
+  });
+  endpointRef.current = { spaceId, token };
+
+  const dispatchRef = useRef<(event: StandbyEvent) => void>(() => {});
+  const runEffects = useCallback((effects: readonly StandbyEffect[]) => {
+    const { spaceId: activeSpaceId, token: activeToken } = endpointRef.current;
+    if (!activeSpaceId || !activeToken) return;
+    effects.forEach((effect) => {
       const body: SpaceStandbyCollaboratorRequest = {
-        ...(preferred ? { preferred } : {}),
-        warm,
+        ...(effect.preferred ? { preferred: effect.preferred } : {}),
+        warm: effect.warm,
       };
-      const response = await xmatrixApiRequest<SpaceStandbyCollaboratorResponse>({
-        url: WEB_PROXY_ROUTES.space_standby_collaborator(spaceId),
-        token,
+      void xmatrixApiRequest<unknown>({
+        url: WEB_PROXY_ROUTES.space_standby_collaborator(activeSpaceId),
+        token: activeToken,
         method: "POST",
         body,
-      });
-      if (requestSeqRef.current !== seq) return;
-      const nextCollaborator = response.collaborator ?? null;
-      readyObservedAtRef.current = nextCollaborator?.standbyState === "ready" ? Date.now() : null;
-      setCollaborator(nextCollaborator);
-      setCandidates(Array.isArray(response.candidates) ? response.candidates : []);
-      setError(false);
-      setLoaded(true);
-    } catch {
-      if (requestSeqRef.current !== seq) return;
-      if (mode === "initial") {
-        readyObservedAtRef.current = null;
-        setCollaborator(null);
-        setCandidates([]);
-        setError(true);
-        setLoaded(false);
-      } else if (
-        mode === "poll"
-        && readyObservedAtRef.current !== null
-        && Date.now() - readyObservedAtRef.current >= MACHINE_STANDBY_SLOT_TTL_MS
-      ) {
-        // Never leave a stale "Ready" badge past the 30-minute daemon slot TTL
-        // when background revalidation fails (e.g. network hiccup or 500).
-        readyObservedAtRef.current = null;
-        setCollaborator((current) =>
-          current?.standbyState === "ready" ? { ...current, standbyState: "online" } : current,
-        );
-      }
-    } finally {
-      if (requestSeqRef.current === seq) {
-        setLoading(false);
-        setSwitching(false);
-      }
+      }).then(
+        (rawResponse) => {
+          dispatchRef.current({
+            kind: "response_received",
+            scopeKey: effect.scopeKey,
+            seq: effect.seq,
+            mode: effect.mode,
+            rawResponse,
+            nowMs: Date.now(),
+          });
+        },
+        () => {
+          dispatchRef.current({
+            kind: "request_failed",
+            scopeKey: effect.scopeKey,
+            seq: effect.seq,
+            mode: effect.mode,
+            nowMs: Date.now(),
+          });
+        },
+      );
+    });
+  }, []);
+
+  const dispatch = useCallback((event: StandbyEvent) => {
+    const next = transitionStandbyMachine(stateRef.current, event);
+    stateRef.current = next.state;
+    setRawState(next.state);
+    if (next.effects.length > 0) {
+      runEffects(next.effects);
     }
-  }, [spaceId, token]);
+  }, [runEffects]);
+  dispatchRef.current = dispatch;
 
   useEffect(() => {
-    // Synchronously invalidate prior requests and clear Space/draft-scoped
-    // state so switching Spaces or opening a fresh draft never leaks stale
-    // collaborator badges, preferred overrides, or first-reply hints.
-    requestSeqRef.current += 1;
-    preferredKeyRef.current = null;
-    readyObservedAtRef.current = null;
-    setPreferredKey(null);
-    setCollaborator(null);
-    setCandidates([]);
-    setError(false);
-    setLoaded(false);
-    setSwitching(false);
-    if (!enabled || !spaceId || !token) {
-      setLoading(false);
-      return;
-    }
-    void fetchStandby(null, true, "initial");
-  }, [enabled, spaceId, token, sessionKey, fetchStandby]);
-
-  const retry = useCallback(() => {
-    if (!enabled || !spaceId || !token) return;
-    void fetchStandby(preferredKeyRef.current, true, "initial");
-  }, [enabled, spaceId, token, fetchStandby]);
+    dispatch({ kind: "scope_changed", scopeKey, enabled: willFetch, nowMs: Date.now() });
+  }, [scopeKey, willFetch, dispatch]);
 
   useEffect(() => {
-    if (!enabled || !spaceId || !token || collaborator?.standbyState !== "warming") return;
-    let cancelled = false;
-    let ticks = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      if (cancelled || ticks >= WARMING_POLL_MAX_TICKS) return;
-      timer = setTimeout(() => {
-        ticks += 1;
-        void fetchStandby(preferredKeyRef.current, false, "poll").then(() => {
-          if (!cancelled) schedule();
-        });
-      }, WARMING_POLL_INTERVAL_MS);
-    };
-    schedule();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
+    if (!willFetch || state.collaborator?.standbyState !== "warming") return;
+    const ticksRef = { count: 0 };
+    const timer = setInterval(() => {
+      if (ticksRef.count >= STANDBY_WARMING_POLL_MAX_TICKS) {
+        clearInterval(timer);
+        return;
+      }
+      ticksRef.count += 1;
+      dispatch({ kind: "revalidate_requested", reason: "warming_tick", nowMs: Date.now() });
+    }, STANDBY_WARMING_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [willFetch, state.collaborator?.standbyState, dispatch]);
 
+  const lastRefreshKeyRef = useRef<string | undefined>(refreshKey);
   useEffect(() => {
-    if (!enabled || !spaceId || !token || collaborator?.standbyState !== "ready") return;
-    let cancelled = false;
-    const revalidate = () => {
-      if (cancelled) return;
+    const prevKey = lastRefreshKeyRef.current;
+    lastRefreshKeyRef.current = refreshKey;
+    if (!willFetch || prevKey === undefined || prevKey === refreshKey) return;
+    dispatch({ kind: "revalidate_requested", reason: "catalog", nowMs: Date.now() });
+  }, [willFetch, refreshKey, dispatch]);
+
+  const shouldRevalidateOnFocus = selectShouldRevalidateOnFocus(state);
+  useEffect(() => {
+    if (!shouldRevalidateOnFocus) return;
+    const onInterval = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void fetchStandby(preferredKeyRef.current, false, "poll");
+      dispatch({ kind: "revalidate_requested", reason: "interval", nowMs: Date.now() });
     };
-    const interval = setInterval(revalidate, READY_REVALIDATE_INTERVAL_MS);
+    const onFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      dispatch({ kind: "revalidate_requested", reason: "focus", nowMs: Date.now() });
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") revalidate();
+      if (document.visibilityState === "visible") {
+        dispatch({ kind: "revalidate_requested", reason: "visibility", nowMs: Date.now() });
+      }
     };
+    const interval = setInterval(onInterval, STANDBY_REVALIDATE_INTERVAL_MS);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
     if (typeof window !== "undefined") {
-      window.addEventListener("focus", revalidate);
+      window.addEventListener("focus", onFocus);
     }
     return () => {
-      cancelled = true;
       clearInterval(interval);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
       if (typeof window !== "undefined") {
-        window.removeEventListener("focus", revalidate);
+        window.removeEventListener("focus", onFocus);
       }
     };
-  }, [enabled, spaceId, token, collaborator?.standbyState, fetchStandby]);
+  }, [shouldRevalidateOnFocus, dispatch]);
+
+  const retry = useCallback(() => {
+    dispatch({ kind: "retry", nowMs: Date.now() });
+  }, [dispatch]);
+
+  const resetSelection = useCallback(() => {
+    dispatch({ kind: "reset_selection" });
+  }, [dispatch]);
 
   const selectCollaborator = useCallback((candidate: SpaceStandbyCollaborator) => {
-    const nextKey: StandbyCollaboratorKey = {
-      ownerUserId: candidate.ownerUserId,
-      machineId: candidate.machineId,
-      harness: candidate.harness,
-    };
-    setPreferredKey(nextKey);
-    preferredKeyRef.current = nextKey;
-    const optimisticState =
-      candidate.standbyState === "ready"
-        ? "ready"
-        : candidate.warmCapable
-          ? "warming"
-          : "online";
-    const nextCollaborator: SpaceStandbyCollaborator = {
-      ...candidate,
-      standbyState: optimisticState,
-    };
-    setCollaborator(nextCollaborator);
-    setCandidates((current) =>
-      current.map((item) => (standbyCollaboratorKeyEquals(item, nextKey) ? nextCollaborator : item)),
-    );
-    void fetchStandby(nextKey, true, "switch");
-  }, [fetchStandby]);
+    dispatch({ kind: "select_collaborator", candidate, nowMs: Date.now() });
+  }, [dispatch]);
 
-  const collaboratorHint = useMemo<ChannelStandbyCollaboratorHint | undefined>(() => {
-    if (!collaborator) return undefined;
-    return {
-      ownerUserId: collaborator.ownerUserId,
-      machineId: collaborator.machineId,
-      harness: collaborator.harness,
-      agentName: collaborator.agentName,
-      ...(collaborator.model ? { model: collaborator.model } : {}),
-      ...(collaborator.effort ? { effort: collaborator.effort } : {}),
-    };
-  }, [collaborator]);
+  const collaboratorHint = useMemo(() => selectCollaboratorHint(state), [state]);
 
   return {
-    collaborator,
-    candidates,
-    loading,
-    switching,
-    error,
-    loaded,
+    collaborator: state.collaborator,
+    candidates: state.candidates,
+    loading: state.loading,
+    switching: state.switching,
+    error: state.error,
+    switchError: state.switchError,
+    loaded: state.loaded,
     collaboratorHint,
     selectCollaborator,
     retry,
