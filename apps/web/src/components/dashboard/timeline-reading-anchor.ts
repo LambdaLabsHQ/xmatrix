@@ -338,8 +338,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     let lastActivityAt = startedAt;
     let lastInputAt = startedAt;
     let prependCorrected = false;
-    let lastMissingAnchorScrollHeight = -1;
-    let missingAnchorAttempts = 0;
+    let missingAnchorNotified = false;
     let inputNeedsPaint = false;
     let userInputDuringPrepend = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -420,14 +419,10 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const content = resolveContent();
       if (!content) {
         if (isPrepend) {
-          if (!prependCorrected && prependConfig?.onMissingAnchor && missingAnchorAttempts < 8) {
-            const currentScrollHeight = root.scrollHeight;
-            if (currentScrollHeight !== lastMissingAnchorScrollHeight) {
-              lastMissingAnchorScrollHeight = currentScrollHeight;
-              missingAnchorAttempts += 1;
-              prependConfig.onMissingAnchor(state.rowId, state.desiredOffset);
-              return null;
-            }
+          if (!prependCorrected && !missingAnchorNotified && prependConfig?.onMissingAnchor) {
+            missingAnchorNotified = true;
+            prependConfig.onMissingAnchor(state.rowId, state.desiredOffset);
+            return null;
           }
           if (prependCorrected) releasePrepend();
           return null;

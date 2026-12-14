@@ -1234,7 +1234,9 @@ export async function postgresBatchChannelHistoryTails(
 ): Promise<{ tails: PostgresBatchChannelHistoryTail[] }> {
   const actor = principal(input.principal);
   const authorityDatabase = dependencies.database ?? database(env);
-  const requestedLimit = input.limit ?? 10;
+  // Mirror `DEFAULT_BATCH_TAIL_LIMIT` (25) in `@xmatrix/db` so omitted `limit`
+  // expands to the exact same 25 visible-block target as an explicit `limit: 25`.
+  const requestedLimit = input.limit ?? 25;
   const expandCap = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
   const requestId = `message-batch-tails:${crypto.randomUUID()}`;
   const result = await readBatchChannelHistoryTails(authorityDatabase, {

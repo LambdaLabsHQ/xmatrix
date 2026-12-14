@@ -313,13 +313,25 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const olderHistoryInFlightChannelRef = useRef<string | null>(null);
   const olderHistoryAbortRef = useRef<AbortController | null>(null);
   const olderHistoryGenerationRef = useRef(0);
-  useEffect(() => {
-    olderHistoryGenerationRef.current += 1;
-    olderHistoryAbortRef.current?.abort();
-    olderHistoryAbortRef.current = null;
-    olderHistoryInFlightChannelRef.current = null;
-    setOlderLoadingChannelId(null);
+  useLayoutEffect(() => {
+    const activeChannelId = s.selectedChannelId;
+    // Run in `useLayoutEffect` so switching channels cancels any stale older-history
+    // read BEFORE child `MessageTimeline` `useEffect` kicks off opening fill for
+    // the newly selected channel.
+    if (olderHistoryInFlightChannelRef.current !== activeChannelId) {
+      olderHistoryGenerationRef.current += 1;
+      olderHistoryAbortRef.current?.abort();
+      olderHistoryAbortRef.current = null;
+      olderHistoryInFlightChannelRef.current = null;
+      setOlderLoadingChannelId(null);
+    }
     setOlderErrorChannelId(null);
+    return () => {
+      olderHistoryGenerationRef.current += 1;
+      olderHistoryAbortRef.current?.abort();
+      olderHistoryAbortRef.current = null;
+      olderHistoryInFlightChannelRef.current = null;
+    };
   }, [s.selectedChannelId, setOlderErrorChannelId, setOlderLoadingChannelId]);
 
   // Stable timeline handlers so MessageTimeline memo can skip when only draft-unrelated shell state churns.

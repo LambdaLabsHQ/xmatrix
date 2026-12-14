@@ -812,6 +812,35 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - initialProseTop)))).toBeLessThanOrEqual(1);
     });
 
+    function assertWholeBlockFoldFrames(frames: readonly FoldToggleSample[], label: string) {
+      expect(frames.length).toBeGreaterThan(2);
+      expect(frames[0]!.hasProse, `${label} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
+      expect(frames[0]!.spacer).toBe(0);
+      expect(frames.every((f) => !f.missing)).toBe(true);
+      expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
+      expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
+    }
+
+    function buildShortFoldScenarioPages(firstPageProse: number, callCount: number, channelId = E2E_CHANNEL.id) {
+      const totalProse = 13;
+      const remainingProse = totalProse - firstPageProse;
+      const firstPage = [
+        ...Array.from({ length: firstPageProse }, (_, idx) => ({
+          ...foldHistoryMessage(`prose-${remainingProse + idx + 1}`, remainingProse + idx + 1, `Short prose ${remainingProse + idx + 1}.`),
+          channelId,
+        })),
+        ...Array.from({ length: callCount }, (_, idx) => ({
+          ...foldHistoryMessage(`call-${idx + 1}`, totalProse + idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`),
+          channelId,
+        })),
+      ];
+      const remainingPage = Array.from({ length: remainingProse }, (_, idx) => ({
+        ...foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`),
+        channelId,
+      }));
+      return { totalCount: totalProse + callCount, firstPage, remainingPage };
+    }
+
     test("short folded channels across the 100-row Hub scan cap (87, 88, 91, 99, and 100 calls) reveal whole-block at channel start with 0px shift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
@@ -821,59 +850,29 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         { id: "short-cap-99", firstPageProse: 1, callCount: 99 },
         { id: "short-cap-100", firstPageProse: 0, callCount: 100 },
       ]) {
-        const totalProse = 13;
-        const remainingProse = totalProse - scenario.firstPageProse;
-        const firstPage = [
-          ...Array.from({ length: scenario.firstPageProse }, (_, idx) =>
-            foldHistoryMessage(`prose-${remainingProse + idx + 1}`, remainingProse + idx + 1, `Short prose ${remainingProse + idx + 1}.`)),
-          ...Array.from({ length: scenario.callCount }, (_, idx) =>
-            foldHistoryMessage(`call-${idx + 1}`, totalProse + idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`)),
-        ];
-        const pages = remainingProse > 0
-          ? [
-              foldHistoryPage(firstPage, true),
-              foldHistoryPage(
-                Array.from({ length: remainingProse }, (_, idx) =>
-                  foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`)),
-                false,
-              ),
-            ]
+        const { totalCount, firstPage, remainingPage } = buildShortFoldScenarioPages(scenario.firstPageProse, scenario.callCount);
+        const pages = remainingPage.length > 0
+          ? [foldHistoryPage(firstPage, true), foldHistoryPage(remainingPage, false)]
           : [foldHistoryPage(firstPage, false)];
-        await setupFoldOpenSequence(page, scenario.id, totalProse + scenario.callCount, pages, 120);
+        await setupFoldOpenSequence(page, scenario.id, totalCount, pages, 120);
         const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-1", callsLabel: `${scenario.callCount} calls` });
-        expect(frames.length).toBeGreaterThan(2);
-        expect(frames[0]!.hasProse, `${scenario.id} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
-        expect(frames[0]!.spacer).toBe(0);
-        expect(frames.every((f) => !f.missing)).toBe(true);
-        expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
-        expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
+        assertWholeBlockFoldFrames(frames, scenario.id);
       }
     });
 
-    test("prewarmed switch into short folded channels (88, 91, and 99 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
+    test("prewarmed switch into short folded channels (88, 91, 99, and 100 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
       await observeFoldToggle(page, "prose-1");
       for (const scenario of [
         { id: "warm-cap-88", firstPageProse: 12, callCount: 88 },
         { id: "warm-cap-91", firstPageProse: 9, callCount: 91 },
         { id: "warm-cap-99", firstPageProse: 1, callCount: 99 },
+        { id: "warm-cap-100", firstPageProse: 0, callCount: 100 },
       ]) {
-        const totalProse = 13;
-        const remainingProse = totalProse - scenario.firstPageProse;
-        const totalCount = totalProse + scenario.callCount;
-        const firstPage = [
-          ...Array.from({ length: scenario.firstPageProse }, (_, idx) => ({
-            ...foldHistoryMessage(`prose-${remainingProse + idx + 1}`, remainingProse + idx + 1, `Short prose ${remainingProse + idx + 1}.`),
-            channelId: "channel-health",
-          })),
-          ...Array.from({ length: scenario.callCount }, (_, idx) => ({
-            ...foldHistoryMessage(`call-${idx + 1}`, totalProse + idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`),
-            channelId: "channel-health",
-          })),
-        ];
-        const remainingPage = Array.from({ length: remainingProse }, (_, idx) => ({
-          ...foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`),
-          channelId: "channel-health",
-        }));
+        const { totalCount, firstPage, remainingPage } = buildShortFoldScenarioPages(
+          scenario.firstPageProse,
+          scenario.callCount,
+          "channel-health",
+        );
         const healthChannel = {
           ...E2E_CHANNEL,
           id: "channel-health",
@@ -955,12 +954,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         const frames = await page.evaluate(
           () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
         );
-        expect(frames.length).toBeGreaterThan(2);
-        expect(frames[0]!.hasProse, `${scenario.id} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
-        expect(frames[0]!.spacer).toBe(0);
-        expect(frames.every((f) => !f.missing)).toBe(true);
-        expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
-        expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
+        assertWholeBlockFoldFrames(frames, scenario.id);
       }
     });
 
@@ -1021,15 +1015,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       expect(capFrames.length).toBeGreaterThan(2);
       expect(capFrames.every((f) => !f.missing)).toBe(true);
       expect(capFrames.every((f) => f.spacer === 0)).toBe(true);
-      // Every frame before and after the manual cross-page merge must keep the
-      // fold toggle inside the viewport (never pushed off-screen) and settle with
-      // <= 1px drift once the prepended prose + merged calls commit.
+      // Every frame from before the gesture through after the manual cross-page
+      // merge must keep the fold toggle in place (<= 1px drift, never pushed off-screen).
       expect(capFrames.every((f) => f.top >= 0 && f.top < context.viewport.height)).toBe(true);
-      const afterProse = capFrames.filter((f) => f.hasProse);
-      expect(afterProse.length).toBeGreaterThan(1);
-      const settledTop = afterProse[0]!.top;
-      const settledMaxDrift = Math.max(...afterProse.map((f) => Math.abs(f.top - settledTop)));
-      expect(settledMaxDrift, `cap settled=${JSON.stringify(afterProse[0])} last=${JSON.stringify(afterProse.at(-1))}`).toBeLessThanOrEqual(1);
+      const beforeGestureTop = capFrames[0]!.top;
+      const fullGestureMaxDrift = Math.max(...capFrames.map((f) => Math.abs(f.top - beforeGestureTop)));
+      expect(fullGestureMaxDrift, `cap first=${JSON.stringify(capFrames[0])} last=${JSON.stringify(capFrames.at(-1))}`).toBeLessThanOrEqual(1);
     });
 
     test("editing a middle call inside a folded stretch into prose splits into two distinct fold groups without dropping either side", async ({ page }) => {

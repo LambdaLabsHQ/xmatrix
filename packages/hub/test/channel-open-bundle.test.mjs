@@ -458,6 +458,22 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10 });
   assert.deepEqual(batchQueries[1], { channelIds: ["ch-health", "ch-short-fold"], limit: 100 });
 
+  // 4b. Omitting `limit` in batch warmup uses the DB default (25 visible blocks), matching explicit `limit: 25`.
+  const defaultBatch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1", channelIds: ["ch-health"], principal,
+  }, { database });
+  const explicit25Batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1", channelIds: ["ch-health"], limit: 25, principal,
+  }, { database });
+  assert.equal(defaultBatch.tails[0]?.messages.length, 62);
+  assert.equal(defaultBatch.tails[0]?.messages[0].messageId, "prose-1");
+  assert.equal(defaultBatch.tails[0]?.hasMore, false);
+  assert.deepEqual(
+    defaultBatch.tails[0]?.messages.map((m) => m.messageId),
+    explicit25Batch.tails[0]?.messages.map((m) => m.messageId),
+  );
+  assert.equal(defaultBatch.tails[0]?.hasMore, explicit25Batch.tails[0]?.hasMore);
+
   // 5. Concurrent move + append between Phase 1 and Phase 2 -> Phase 2 re-reads one atomic snapshot
   //    from the original boundary with zero duplicate IDs and matching historyHeadSequence.
   const liveRows = healthRows.map((row) => ({ ...row }));

@@ -865,6 +865,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableFoldKeyRef = useRef<{ channelId?: string; byMemberId: Map<string, string> }>({ byMemberId: new Map() });
   const [openingMinRowCount, setOpeningMinRowCount] = useState<{ listKey: string; count: number }>({ listKey: "", count: 0 });
   const [openingFillHold, setOpeningFillHold] = useState<{ listKey: string; holding: boolean }>({ listKey: "", holding: false });
+  const [capTailSpacer, setCapTailSpacer] = useState<{ listKey: string; heightPx: number; ready: boolean }>({
+    listKey: "",
+    heightPx: 0,
+    ready: false,
+  });
   const openingFillRef = useRef<{
     listKey: string;
     rounds: number;
@@ -1424,6 +1429,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   }
   const openingFillExhausted =
     openingFillRef.current.listKey === timelineListKey && openingFillRef.current.exhausted;
+  const capTailSpacerReady = capTailSpacer.listKey === timelineListKey && capTailSpacer.ready;
+  const storedCapTailSpacerPx = capTailSpacer.listKey === timelineListKey ? capTailSpacer.heightPx : 0;
+  const capExhaustedNeedsBottomAlign =
+    openingFillExhausted && hasOlderMessages && !inPageMargin && openingViewportHeightPx > 0;
+  const awaitingCapTailSpacer =
+    opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady;
+  const allRowsFoldOnly = rows.length > 0 && rows.every(isFoldOnlyTimelineRow);
+  const dropCapTailSpacerOnPrepend =
+    !opening
+    && storedCapTailSpacerPx > 0
+    && !allRowsFoldOnly
+    && rows.reduce((sum, row) => sum + estimateTimelineRowHeight(row), 0) + 120 >= (timelineScrollRoot?.clientHeight ?? 800);
+  const effectiveCapTailSpacerPx = dropCapTailSpacerOnPrepend ? 0 : storedCapTailSpacerPx;
   const canFillOlderDuringOpening =
     opening
     && !inPageMargin
@@ -1442,14 +1460,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     canFillOlderDuringOpening
     && openingStart === 0
     && (
-      rows.every(isFoldOnlyTimelineRow)
+      allRowsFoldOnly
       || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx)
     );
   const awaitingOpeningViewportCheck =
     opening
     && !inPageMargin
     && openingViewportHeightPx > 0
-    && (canFillOlderDuringOpening || openingStart > 0)
+    && (canFillOlderDuringOpening || openingStart > 0 || capExhaustedNeedsBottomAlign)
     && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening
@@ -1459,7 +1477,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       || (openingFillHoldActive && canFillOlderDuringOpening && openingMeasuredContentPx === null)
     );
   const holdingOpeningLayout = opening && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
-  const holdOpeningList = holdingForViewportFill || openingNeedsLocalExpansion || holdingOpeningLayout;
+  const holdOpeningList = holdingForViewportFill || openingNeedsLocalExpansion || holdingOpeningLayout || awaitingCapTailSpacer;
   const openingHoldActive = awaitingOpeningViewportCheck || holdOpeningList;
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
@@ -1594,6 +1612,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
     setOpeningMinRowCount({ listKey: timelineListKey, count: 0 });
     setOpeningFillHold({ listKey: timelineListKey, holding: false });
+    setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: false });
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
@@ -1669,6 +1688,39 @@ export const MessageTimeline = memo(function MessageTimeline({
     openingViewportHeightPx,
     rows.length,
     timelineListKey,
+  ]);
+
+  useLayoutEffect(() => {
+    if (opening && capExhaustedNeedsBottomAlign && !capTailSpacerReady && openingMeasuredContentPx !== null) {
+      const nextHeight = Math.max(0, Math.round(openingViewportHeightPx - openingMeasuredContentPx));
+      setCapTailSpacer({ listKey: timelineListKey, heightPx: nextHeight, ready: true });
+      return;
+    }
+    if (!opening && storedCapTailSpacerPx > 0) {
+      if (dropCapTailSpacerOnPrepend) {
+        setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: true });
+        return;
+      }
+      if (!allRowsFoldOnly && timelineScrollRoot) {
+        const contentWithoutSpacer = Math.max(0, timelineScrollRoot.scrollHeight - storedCapTailSpacerPx);
+        const nextSpacer = Math.max(0, Math.round(timelineScrollRoot.clientHeight - contentWithoutSpacer));
+        if (Math.abs(nextSpacer - storedCapTailSpacerPx) >= 1) {
+          setCapTailSpacer({ listKey: timelineListKey, heightPx: nextSpacer, ready: true });
+        }
+      }
+    }
+  }, [
+    allRowsFoldOnly,
+    capExhaustedNeedsBottomAlign,
+    capTailSpacerReady,
+    dropCapTailSpacerOnPrepend,
+    opening,
+    openingMeasuredContentPx,
+    openingViewportHeightPx,
+    rows.length,
+    storedCapTailSpacerPx,
+    timelineListKey,
+    timelineScrollRoot,
   ]);
 
   useEffect(() => {
@@ -2350,8 +2402,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         hostRef={olderSkeletonHostRef}
         onLayoutCommit={handleOlderSkeletonLayoutCommit}
       />
+      {effectiveCapTailSpacerPx > 0 && (
+        <div
+          aria-hidden="true"
+          data-testid="timeline-cap-tail-spacer"
+          style={{ height: `${effectiveCapTailSpacerPx}px` }}
+        />
+      )}
     </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, effectiveCapTailSpacerPx]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -3667,7 +3726,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!target) return;
     if (
       target.closest(
-        ".app-message-row, [data-testid='timeline-underfilled-top-spacer'], [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
+        ".app-message-row, [data-testid='timeline-underfilled-top-spacer'], [data-testid='timeline-cap-tail-spacer'], [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
       )
     ) {
       return;
