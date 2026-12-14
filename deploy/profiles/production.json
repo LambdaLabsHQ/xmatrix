@@ -64,6 +64,7 @@
       "externalDnsOrigins": [
         "https://beta.xmatrix.page"
       ],
+      "hubServiceBinding": true,
       "workersDev": false,
       "previewUrls": false
     }

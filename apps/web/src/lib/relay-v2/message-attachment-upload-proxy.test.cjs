@@ -28,6 +28,12 @@ const { proxyMessageAttachmentUpload } = loadTypeScriptModule(
       },
       "@xmatrix/protocol": { withRoute: (origin, route) => `${origin}${route}` },
       "@/lib/xmatrix": { getXMatrixHubUrl: () => "https://hub.example" },
+      "@/lib/xmatrix-server-hub": {
+        fetchXMatrixHub: async (url, init) => {
+          fetchCall = { url: String(url), init };
+          return { response: Response.json({ ok: true }), transport: "https", placement: "", hubDurationMs: 0 };
+        },
+      },
       "@/lib/xmatrix-proxy": { getProxyAuthorization: async () => "Bearer resolved" },
       "@/lib/xmatrix-proxy-failure": require(`${__dirname}/../xmatrix-proxy-failure.ts`),
     },

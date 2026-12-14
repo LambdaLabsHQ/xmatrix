@@ -16,6 +16,23 @@
 
 export const EDGE_HUB_PROXY_PREFIX = "/_hub";
 export const EDGE_HUB_PROXY_HEADER = "x-xmatrix-edge-hub-proxy";
+export const HUB_SERVICE_BINDING_NAME = "XMATRIX_HUB";
+export const HUB_TRANSPORT_HEADER = "x-xmatrix-hub-transport";
+
+export const APP_COMPATIBILITY_COOKIE = "xmatrix_app_compatibility";
+const CLIENT_COMPATIBILITY_PATHS = new Set(["/api/client-compatibility", "/api/xmatrix/client-compatibility"]);
+const CLIENT_COMPATIBILITY_UPSTREAM_PATH = "/api/client-compatibility";
+const CLIENT_COMPATIBILITY_TIMEOUT_MS = 15_000;
+const MAX_COMPATIBILITY_RESPONSE_BYTES = 16 * 1024;
+const APP_COMPATIBILITY_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
+const CLIENT_COMPATIBILITY_VARY = [
+  "x-xmatrix-client-component",
+  "x-xmatrix-client-version",
+  "x-xmatrix-client-protocol",
+  "x-xmatrix-client-platform",
+].join(", ");
+const COMPAT_SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
 export const NATIVE_ACCESS_COOKIE = "xmatrix_native_access_token";
 export const NATIVE_REFRESH_COOKIE = "xmatrix_native_refresh_token";
@@ -122,6 +139,187 @@ function normalizeHubOrigin(raw) {
   }
 }
 
+function sanitizeServerTimingToken(value) {
+  return String(value || "").replace(/[^A-Za-z0-9._:-]/gu, "").slice(0, 64);
+}
+
+/** Formats non-sensitive segmented timing for Web→Hub diagnostics. */
+export function formatHubServerTiming({ phase, totalMs, hubDurationMs, transport, placement }) {
+  const parts = [];
+  if (phase && typeof totalMs === "number" && Number.isFinite(totalMs)) {
+    parts.push(`${sanitizeServerTimingToken(phase)};dur=${Math.max(0, Math.round(totalMs))}`);
+  }
+  if (typeof hubDurationMs === "number" && Number.isFinite(hubDurationMs)) {
+    const mode = sanitizeServerTimingToken(transport || "https");
+    const plc = sanitizeServerTimingToken(placement);
+    const desc = plc ? `${mode}:${plc}` : mode;
+    parts.push(`hub-hop;desc="${desc}";dur=${Math.max(0, Math.round(hubDurationMs))}`);
+  }
+  return parts.join(", ");
+}
+
+export function appendServerTiming(headers, value) {
+  if (!value) return;
+  const existing = headers.get("server-timing")?.trim();
+  headers.set("server-timing", existing ? `${existing}, ${value}` : value);
+}
+
+/**
+ * Fetches a Hub route through Cloudflare Service Binding (`env.XMATRIX_HUB`)
+ * when bound, falling back to public HTTPS (`fetchImpl`) when unbound or when
+ * an idempotent GET/HEAD hits a binding transport error. Non-idempotent writes
+ * never double-send on transport errors.
+ */
+export async function fetchEdgeHub(env, targetUrl, init = {}, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const binding = env?.[HUB_SERVICE_BINDING_NAME];
+  const method = String(init?.method || "GET").toUpperCase();
+  const idempotentFallback = options.idempotentFallback ?? (method === "GET" || method === "HEAD");
+  const hasBinding = Boolean(binding && typeof binding.fetch === "function");
+
+  if (hasBinding) {
+    const startedAt = Date.now();
+    try {
+      const response = await binding.fetch(targetUrl, init);
+      return {
+        response,
+        transport: "service-binding",
+        placement: response.headers.get("cf-placement")?.trim() || "",
+        hubDurationMs: Math.max(0, Date.now() - startedAt),
+      };
+    } catch (error) {
+      if (!idempotentFallback || init?.signal?.aborted) throw error;
+    }
+  }
+
+  const startedAt = Date.now();
+  const response = await fetchImpl(targetUrl, init);
+  return {
+    response,
+    transport: hasBinding ? "https-fallback" : "https",
+    placement: response.headers.get("cf-placement")?.trim() || "",
+    hubDurationMs: Math.max(0, Date.now() - startedAt),
+  };
+}
+
+function parseFastAppCompatibilityBody(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const component = typeof payload.component === "string" ? payload.component.trim() : "";
+  if (component !== "app") return null;
+  const version = typeof payload.version === "string" ? payload.version.trim() : "";
+  const semverMatch = COMPAT_SEMVER_RE.exec(version);
+  if (!semverMatch) return null;
+  if (semverMatch[4]?.split(".").some((part) => /^\d+$/u.test(part) && part.length > 1 && part.startsWith("0"))) {
+    return null;
+  }
+  const protocolVersion = Number(payload.protocolVersion);
+  if (!Number.isSafeInteger(protocolVersion) || protocolVersion < 1) return null;
+  const platform = typeof payload.platform === "string" ? payload.platform.trim().slice(0, 64) : "";
+  return { component, version, protocolVersion, ...(platform ? { platform } : {}) };
+}
+
+function serializeEdgeCompatibilityCookie(identity, clear) {
+  if (clear) {
+    return `${APP_COMPATIBILITY_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+  }
+  const value = [
+    identity.component,
+    identity.version,
+    String(identity.protocolVersion),
+    identity.platform ?? "",
+  ].map(encodeURIComponent).join("|");
+  return `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(value)}; Path=/; Max-Age=${APP_COMPATIBILITY_COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+/**
+ * Zero-OpenNext edge fast path for `POST /api/client-compatibility` and
+ * `POST /api/xmatrix/client-compatibility`. Always calls Hub's authoritative
+ * compatibility endpoint (never bypasses checks); malformed/non-app payloads
+ * fall through untouched to OpenNext for canonical `@xmatrix/protocol` 426 output.
+ */
+export async function tryServeEdgeClientCompatibility(request, url, env, fetchImpl = fetch) {
+  if (request.method.toUpperCase() !== "POST" || !CLIENT_COMPATIBILITY_PATHS.has(url.pathname)) {
+    return null;
+  }
+  if (env?.NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE === "1") return null;
+  const hubOrigin = normalizeHubOrigin(env?.XMATRIX_HUB_ORIGIN);
+  if (!hubOrigin) return null;
+
+  const parsedBody = await request.clone().json().catch(() => null);
+  const identity = parseFastAppCompatibilityBody(parsedBody);
+  if (!identity) return null;
+
+  const startedAt = Date.now();
+  const headers = {
+    "x-xmatrix-client-component": identity.component,
+    "x-xmatrix-client-version": identity.version,
+    "x-xmatrix-client-protocol": String(identity.protocolVersion),
+    ...(identity.platform ? { "x-xmatrix-client-platform": identity.platform } : {}),
+  };
+
+  try {
+    const hop = await fetchEdgeHub(
+      env,
+      `${hubOrigin}${CLIENT_COMPATIBILITY_UPSTREAM_PATH}`,
+      {
+        method: "GET",
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.timeout(CLIENT_COMPATIBILITY_TIMEOUT_MS),
+      },
+      { fetch: fetchImpl, idempotentFallback: true },
+    );
+    const body = await hop.response.arrayBuffer();
+    if (body.byteLength > MAX_COMPATIBILITY_RESPONSE_BYTES) {
+      throw new Error("Compatibility response is oversized");
+    }
+    const responseHeaders = new Headers({
+      "content-type": hop.response.headers.get("content-type") || "application/json",
+      "cache-control": "private, no-store",
+      vary: CLIENT_COMPATIBILITY_VARY,
+      "x-content-type-options": "nosniff",
+      "set-cookie": serializeEdgeCompatibilityCookie(identity, !hop.response.ok),
+      [HUB_TRANSPORT_HEADER]: hop.transport,
+    });
+    appendServerTiming(
+      responseHeaders,
+      formatHubServerTiming({
+        phase: "edge-compat",
+        totalMs: Date.now() - startedAt,
+        hubDurationMs: hop.hubDurationMs,
+        transport: hop.transport,
+        placement: hop.placement,
+      }),
+    );
+    return new Response(body, {
+      status: hop.response.status,
+      headers: responseHeaders,
+    });
+  } catch {
+    const responseHeaders = new Headers({
+      "content-type": "application/json",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+    });
+    appendServerTiming(
+      responseHeaders,
+      formatHubServerTiming({
+        phase: "edge-compat",
+        totalMs: Date.now() - startedAt,
+      }),
+    );
+    return new Response(
+      JSON.stringify({
+        compatible: false,
+        code: "compatibility_check_unavailable",
+        error: "The xMatrix compatibility service is unavailable.",
+        retryable: true,
+      }),
+      { status: 503, headers: responseHeaders },
+    );
+  }
+}
+
 /**
  * Streams an allowlisted Bearer-authenticated `/_hub/api/*` request straight to the
  * Hub without entering OpenNext or sending Cookies.
@@ -162,23 +360,40 @@ export async function tryProxyEdgeHubRequest(request, url, env, fetchImpl = fetc
     if (value) headers.set(name, value);
   }
 
+  const startedAt = Date.now();
   const hasBody = method !== "GET" && method !== "HEAD";
-  const upstream = await fetchImpl(`${hubOrigin}${hubPathname}${url.search}`, {
-    method,
-    headers,
-    ...(hasBody ? { body: request.body } : {}),
-    redirect: "manual",
-  });
+  const hop = await fetchEdgeHub(
+    env,
+    `${hubOrigin}${hubPathname}${url.search}`,
+    {
+      method,
+      headers,
+      ...(hasBody ? { body: request.body } : {}),
+      redirect: "manual",
+    },
+    { fetch: fetchImpl },
+  );
 
-  const responseHeaders = new Headers(upstream.headers);
+  const responseHeaders = new Headers(hop.response.headers);
   responseHeaders.delete("set-cookie");
   responseHeaders.set(EDGE_HUB_PROXY_HEADER, "1");
+  responseHeaders.set(HUB_TRANSPORT_HEADER, hop.transport);
   if (!responseHeaders.has("cache-control")) {
     responseHeaders.set("cache-control", "no-store");
   }
-  return new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
+  appendServerTiming(
+    responseHeaders,
+    formatHubServerTiming({
+      phase: "edge-hub",
+      totalMs: Date.now() - startedAt,
+      hubDurationMs: hop.hubDurationMs,
+      transport: hop.transport,
+      placement: hop.placement,
+    }),
+  );
+  return new Response(hop.response.body, {
+    status: hop.response.status,
+    statusText: hop.response.statusText,
     headers: responseHeaders,
   });
 }

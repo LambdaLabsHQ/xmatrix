@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — route beta Web → Hub server subrequests through Service Binding and edge compatibility fast path
+
+Beta Web (`xmatrix-web-beta`) now binds `XMATRIX_HUB` directly to `xmatrix-hub` via a Cloudflare Worker Service Binding (`web.beta.hubServiceBinding: true` in `deploy/profiles/production.json`), keeping global nearest-PoP Web execution while bypassing outbound public DNS/TLS and eliminating same-zone Cloudflare for SaaS recursion. `POST /api/client-compatibility` and `POST /api/xmatrix/client-compatibility` run directly on the zero-OpenNext edge fast path while still verifying every identity against Hub's authoritative compatibility endpoint, and Web → Hub proxy responses emit non-sensitive `Server-Timing` (`hub-hop`) and `x-xmatrix-hub-transport` diagnostics. Stable Web (`xmatrix-web`), production DNS, China Hong Kong acceleration, and direct client API/WebSocket acceleration (`hub.xmatrix.page`, `auth.xmatrix.page`) are unchanged. To roll back on beta, set `web.beta.hubServiceBinding` to `false` in a CI-validated beta release.
+
 ## Unreleased — restore desktop startup on beta Web
 
 Beta Web returned HTTP 503 during the desktop compatibility check. Web Workers and Next API routes now use the primary Hub upstream from the deployment profile. Browser and Android clients keep the accelerated Hub alias for direct API and WebSocket traffic. Authentication and third-party callback origins are unchanged.

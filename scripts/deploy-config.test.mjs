@@ -429,3 +429,21 @@ test("hub.clientOrigin accelerates clients while Worker requests stay on the can
     hub: { clientOrigin: "https://unmounted.acme.page" },
   }), env), /hub\.clientOrigin must be hub\.origin or listed in hub\.legacyOrigins/u);
 });
+
+test("hubServiceBinding binds XMATRIX_HUB to the profile Hub Worker only where enabled", () => {
+  const resolved = resolveProfile(profile({
+    hub: { workerName: "acme-hub" },
+    web: {
+      origin: "https://acme.example",
+      beta: { workerName: "acme-web-beta", origin: "https://beta.acme.example", hubServiceBinding: true },
+    },
+  }), env);
+  const stable = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web");
+  const beta = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta");
+  assert.equal(stable.services, undefined);
+  assert.deepEqual(beta.services, [{ binding: "XMATRIX_HUB", service: "acme-hub" }]);
+
+  assert.throws(() => resolveProfile(profile({
+    web: { beta: { workerName: "acme-web-beta", origin: "https://beta.acme.example", hubServiceBinding: "yes" } },
+  }), env), /web\.beta\.hubServiceBinding must be a boolean/u);
+});

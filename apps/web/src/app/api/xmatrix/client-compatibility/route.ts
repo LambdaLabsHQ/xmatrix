@@ -8,6 +8,12 @@ import {
 } from "@xmatrix/protocol";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import {
+  HUB_TRANSPORT_HEADER,
+  appendServerTiming,
+  fetchXMatrixHub,
+  formatHubServerTiming,
+} from "@/lib/xmatrix-server-hub";
+import {
   APP_COMPATIBILITY_COOKIE,
   serializeAppCompatibilityCookie,
 } from "@/lib/client-compatibility-server";
@@ -28,12 +34,14 @@ export async function POST(request: Request) {
       headers: { "cache-control": "private, no-store" },
     });
   }
+  const startedAt = Date.now();
   try {
-    const upstream = await fetch(new URL(CLIENT_COMPATIBILITY_PATH, getXMatrixHubUrl()), {
+    const hop = await fetchXMatrixHub(new URL(CLIENT_COMPATIBILITY_PATH, getXMatrixHubUrl()), {
       headers: clientCompatibilityHeaders(identity),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
-    });
+    }, { idempotentFallback: true });
+    const upstream = hop.response;
     const body = await upstream.arrayBuffer();
     if (body.byteLength > MAX_RESPONSE_BYTES) throw new Error("Compatibility response is oversized");
     const response = new NextResponse(body, {
@@ -42,8 +50,19 @@ export async function POST(request: Request) {
         "content-type": upstream.headers.get("content-type") || "application/json",
         "cache-control": "private, no-store",
         vary: Object.values(CLIENT_COMPATIBILITY_HEADERS).join(", "),
+        [HUB_TRANSPORT_HEADER]: hop.transport,
       },
     });
+    appendServerTiming(
+      response.headers,
+      formatHubServerTiming({
+        phase: "web-compat",
+        totalMs: Date.now() - startedAt,
+        hubDurationMs: hop.hubDurationMs,
+        transport: hop.transport,
+        placement: hop.placement,
+      }),
+    );
     if (upstream.ok) {
       response.cookies.set(
         APP_COMPATIBILITY_COOKIE,

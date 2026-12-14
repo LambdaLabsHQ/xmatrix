@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { HUB_ROUTES, type AuthResponse, withRoute } from "@xmatrix/protocol";
 import { accessTokenNeedsRefresh } from "@/lib/auth-session-policy";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
+import { fetchXMatrixHub } from "@/lib/xmatrix-server-hub";
 import {
   NATIVE_ACCESS_COOKIE,
   NATIVE_PROFILE_COOKIE,
@@ -123,12 +124,12 @@ function sessionResponse(payload: AuthResponse) {
 async function loadUserFromAccessToken(token: string): Promise<Omit<AuthResponse, "token" | "refreshToken" | "authProvider"> | null> {
   let response: Response;
   try {
-    response = await fetch(withRoute(getXMatrixHubUrl(), HUB_ROUTES.me), {
+    ({ response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), HUB_ROUTES.me), {
       headers: {
         authorization: `Bearer ${token}`,
       },
       cache: "no-store",
-    });
+    }));
   } catch {
     throw new TransientNativeSessionRefreshError("Native session verification is temporarily unavailable");
   }

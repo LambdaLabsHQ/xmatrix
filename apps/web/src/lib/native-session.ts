@@ -1,6 +1,7 @@
 import { HUB_ROUTES, type AuthResponse, withRoute } from "@xmatrix/protocol";
 import { decodeUnverifiedJwtClaims } from "@/lib/jwt-claims";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
+import { fetchXMatrixHub } from "@/lib/xmatrix-server-hub";
 
 /** Every cookie the web app sets itself: HTTP-only, secure, site-wide, kept for a week. */
 export const FIRST_PARTY_COOKIE_OPTIONS = {
@@ -157,14 +158,15 @@ export async function revokeNativeSession(refreshToken: string): Promise<void> {
     .catch((error) => console.warn("[auth] native session revoke unreachable", error));
 }
 
-function postRefreshToken(route: string, refreshToken: string, signal?: AbortSignal): Promise<Response> {
-  return fetch(withRoute(getXMatrixHubUrl(), route), {
+async function postRefreshToken(route: string, refreshToken: string, signal?: AbortSignal): Promise<Response> {
+  const { response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), route), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ refreshToken }),
     cache: "no-store",
     ...(signal ? { signal } : {}),
   });
+  return response;
 }
 
 export function isCompleteAuthResponse(payload: Partial<AuthResponse> | null): payload is AuthResponse {
