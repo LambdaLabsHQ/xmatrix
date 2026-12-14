@@ -1,0 +1,306 @@
+name: Harness Lifecycle Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Preset scope: core (8), all (34), or custom"
+        required: true
+        default: core
+        type: choice
+        options:
+          - core
+          - all
+          - custom
+      presets:
+        description: "Comma-separated preset IDs when scope=custom (e.g. opencode,codex)"
+        required: false
+        default: ""
+        type: string
+      os:
+        description: "Target OSes: all, linux, macos, windows, or comma-separated list"
+        required: true
+        default: all
+        type: string
+      actions:
+        description: "Comma-separated actions to run per preset"
+        required: false
+        default: "install,check,login_start,auto_update,update,uninstall"
+        type: string
+      shards:
+        description: "Number of parallel shards per OS"
+        required: false
+        default: "4"
+        type: string
+      fail_on_error:
+        description: "Fail workflow when any preset action fails"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # Daily core 8 harnesses x 3 OSes at 04:30 UTC (off-peak).
+    - cron: "30 4 * * 1-6"
+    # Weekly full 34 harnesses x 3 OSes on Sunday at 05:30 UTC.
+    - cron: "30 5 * * 0"
+  pull_request:
+    paths:
+      - "packages/protocol/src/agent-presets.json"
+      - "packages/cli-rs/crates/runtime/src/runtime_daemon_harness_*"
+      - "packages/cli-rs/crates/runtime/tests/harness_lifecycle_matrix.rs"
+      - "scripts/harness-matrix.mjs"
+      - ".github/workflows/harness-matrix.yml"
+
+concurrency:
+  group: harness-matrix-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      has_work: ${{ steps.plan.outputs.has_work }}
+      build_oses: ${{ steps.plan.outputs.build_oses }}
+      shards: ${{ steps.plan.outputs.shards }}
+      actions: ${{ steps.plan.outputs.actions }}
+      fail_on_error: ${{ steps.plan.outputs.fail_on_error }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Compute matrix plan
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule || '' }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
+          INPUT_SCOPE: ${{ inputs.scope || '' }}
+          INPUT_PRESETS: ${{ inputs.presets || '' }}
+          INPUT_OS: ${{ inputs.os || 'all' }}
+          INPUT_ACTIONS: ${{ inputs.actions || 'install,check,login_start,auto_update,update,uninstall' }}
+          INPUT_SHARDS: ${{ inputs.shards || '4' }}
+          INPUT_FAIL_ON_ERROR: ${{ inputs.fail_on_error && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(plan --os "$INPUT_OS" --shards "$INPUT_SHARDS")
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_SCOPE" = "custom" ] && [ -n "$INPUT_PRESETS" ]; then
+              args+=(--scope custom --presets "$INPUT_PRESETS")
+            else
+              args+=(--scope "${INPUT_SCOPE:-core}")
+            fi
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            if [ "$SCHEDULE_CRON" = "30 5 * * 0" ]; then
+              args+=(--scope all)
+            else
+              args+=(--scope core)
+            fi
+          else
+            args+=(--scope diff --base "origin/${BASE_REF}")
+          fi
+
+          plan_json="$(node scripts/harness-matrix.mjs "${args[@]}")"
+          echo "$plan_json"
+
+          has_work="$(node -e 'const p = JSON.parse(process.argv[1]); console.log(p.matrix.length > 0 ? "true" : "false");' "$plan_json")"
+          build_oses="$(node -e '
+            const p = JSON.parse(process.argv[1]);
+            const seen = new Map();
+            for (const item of p.matrix) seen.set(item.os, { os: item.os, runner: item.runner });
+            console.log(JSON.stringify([...seen.values()]));
+          ' "$plan_json")"
+          shards="$(node -e 'const p = JSON.parse(process.argv[1]); console.log(JSON.stringify(p.matrix));' "$plan_json")"
+
+          {
+            echo "has_work=$has_work"
+            echo "build_oses=$build_oses"
+            echo "shards=$shards"
+            echo "actions=$INPUT_ACTIONS"
+            echo "fail_on_error=$INPUT_FAIL_ON_ERROR"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.build_oses) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+
+      - name: Restore Rust cargo cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            packages/cli-rs/target
+          key: harness-matrix-rust-${{ matrix.target.os }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            harness-matrix-rust-${{ matrix.target.os }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
+            harness-matrix-rust-${{ matrix.target.os }}-
+
+      - name: Build harness lifecycle matrix runner
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.target.os }}
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime --test harness_lifecycle_matrix --no-run --locked --message-format=json \
+            | node -e '
+              const fs = require("fs");
+              const path = require("path");
+              const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+              for (const line of lines) {
+                if (!line.startsWith("{")) continue;
+                const msg = JSON.parse(line);
+                if (msg.reason === "compiler-artifact" && msg.target?.name === "harness_lifecycle_matrix" && msg.executable) {
+                  fs.mkdirSync("dist-bin", { recursive: true });
+                  const ext = process.env.TARGET_OS === "windows" ? ".exe" : "";
+                  const dest = path.join("dist-bin", `harness-matrix-runner${ext}`);
+                  fs.copyFileSync(msg.executable, dest);
+                  console.log(`Copied ${msg.executable} -> ${dest}`);
+                  process.exit(0);
+                }
+              }
+              process.exit(1);
+            '
+
+      - name: Save Rust cargo cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            packages/cli-rs/target
+          key: harness-matrix-rust-${{ matrix.target.os }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+
+      - name: Upload runner binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-matrix-bin-${{ matrix.target.os }}
+          path: dist-bin/
+          retention-days: 1
+
+  run:
+    needs: [plan, build]
+    if: needs.plan.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        entry: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ${{ matrix.entry.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Download runner binary
+        uses: actions/download-artifact@v7
+        with:
+          name: harness-matrix-bin-${{ matrix.entry.os }}
+          path: dist-bin
+
+      - name: Execute shard
+        shell: bash
+        env:
+          ENTRY_OS: ${{ matrix.entry.os }}
+          ENTRY_SHARD: ${{ matrix.entry.shard }}
+          ENTRY_PRESETS: ${{ matrix.entry.presets }}
+          ENTRY_SCENARIOS: ${{ matrix.entry.scenarios }}
+          MATRIX_ACTIONS: ${{ needs.plan.outputs.actions }}
+        run: |
+          set -euo pipefail
+          bin="dist-bin/harness-matrix-runner"
+          if [ "$ENTRY_OS" = "windows" ]; then
+            bin="dist-bin/harness-matrix-runner.exe"
+          else
+            chmod +x "$bin"
+          fi
+          args=(
+            run
+            --test-bin "$bin"
+            --presets "$ENTRY_PRESETS"
+            --actions "$MATRIX_ACTIONS"
+            --clean-path true
+            --out "results/${ENTRY_OS}-shard-${ENTRY_SHARD}.json"
+          )
+          if [ -n "$ENTRY_SCENARIOS" ]; then
+            args+=(--scenarios "$ENTRY_SCENARIOS")
+          fi
+          node scripts/harness-matrix.mjs "${args[@]}"
+
+      - name: Upload shard report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-matrix-result-${{ matrix.entry.os }}-shard-${{ matrix.entry.shard }}
+          path: results/
+          retention-days: 7
+
+  summarize:
+    needs: [plan, run]
+    if: always() && needs.plan.outputs.has_work == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Download shard reports
+        uses: actions/download-artifact@v7
+        with:
+          pattern: harness-matrix-result-*
+          path: results
+          merge-multiple: true
+
+      - name: Render unified matrix report
+        shell: bash
+        env:
+          FAIL_ON_ERROR: ${{ needs.plan.outputs.fail_on_error }}
+        run: |
+          set -euo pipefail
+          node scripts/harness-matrix.mjs summarize \
+            --in results \
+            --markdown-out report/harness-matrix-report.md \
+            --json-out report/harness-matrix-report.json \
+            --fail-on-error "$FAIL_ON_ERROR"
+
+      - name: Publish Step Summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f report/harness-matrix-report.md ]; then
+            cat report/harness-matrix-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload matrix report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-matrix-report
+          path: report/
+          retention-days: 30
