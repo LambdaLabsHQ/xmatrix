@@ -17,7 +17,7 @@ export type {
   PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageRecentChangeEntry, PageRecentChangesFeed, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { withAttemptTimeout, xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import {
   commitBlobRef,
@@ -141,10 +141,10 @@ export const pageApi = {
       signal,
     }).then((result) => result.requests),
   read: (spaceId: string, pageId: string, token: string, revision?: number, signal?: AbortSignal) =>
-    xmatrixHubRead<{ page: PageDocument }>({
+    withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ page: PageDocument }>({
       hubPath: `${hubPage(spaceId, pageId)}${revision ? `?revision=${revision}` : ""}`,
-      webUrl: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}${revision ? `?revision=${revision}` : ""}`, token, signal,
-    }),
+      webUrl: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}${revision ? `?revision=${revision}` : ""}`, token, signal: attempt,
+    })),
   /**
    * Makes a page from a name and markdown, or from `document`, the Yjs state of a page someone has
    * started writing (base64); `seeded` says its live session starts from that same document.
@@ -430,12 +430,12 @@ export const pageApi = {
   },
   /** Durable Memory cursor trail for a Flow conversation: authorized reads/edits per page & section. */
   conversationCursorTrail: (channelId: string, token: string, signal?: AbortSignal) =>
-    xmatrixHubRead<{ spaceId: string; entries: PageCursorTrailEntry[] }>({
+    withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ spaceId: string; entries: PageCursorTrailEntry[] }>({
       hubPath: HUB_ROUTES.channel_memory_cursor_trail(channelId),
       webUrl: WEB_PROXY_ROUTES.channel_memory_cursor_trail(channelId),
       token,
-      signal,
-    }),
+      signal: attempt,
+    })),
   agents: (spaceId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ pages: PageTreeActivity[] }>({ hubPath: HUB_ROUTES.space_page_links(spaceId, "agents"),
       webUrl: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}/agents`, token, signal }),

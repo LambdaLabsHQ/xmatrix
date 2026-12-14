@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — atomic Memory page mounting, stale-tree protection, and error recovery
+
+Opening an explicitly linked Memory page that is not yet in a cached page tree
+now renders the page and refreshes the tree instead of falling back to the empty
+state or migration review. Failed page loads display an inline retry prompt
+rather than a blank canvas, and Dream/lazy page openings keep the skeleton
+visible until mounted. Warm pooled Memory sessions now mount ProseMirror in
+layout without hiding behind `display: none`, write committed/parked edits back
+into the document query cache to avoid stale-preview flashes, and preserve
+mobile scroll geometry when opening a Flow beside a Memory page. Web only. To
+roll back, revert the change and ship a verified Web beta.
+
 ## Unreleased — atomic full-viewport Flow open and faster bundled page summaries
 
 Opening a Flow no longer reveals a half-blank screen with an empty top spacer
@@ -23,6 +35,26 @@ link in a paginated Flow counts repeated headings across the whole document.
 Opening an older edit keeps its historical text in the diff. Late responses
 from another Flow can fill history without replacing a newer live page.
 Web only. To roll back, revert this change and release a verified Web beta.
+
+## Unreleased — keep the first readable Flow screen in place
+
+Opening a Flow waits for visible Memory sections, reference titles and edit
+cards to settle together. Offscreen page reads can finish in the background.
+If the latest document is slow, a complete historical diff opens with a
+Show live control. Tapping a tall last message in the phone list leaves the
+bottom visible when the slide finishes.
+The scrolling list keeps each row's measured height on its first mount, so
+a tall first row no longer pushes shorter messages out of view. The Virtuoso
+patch preserves the initial index origin when the list has no prior data.
+Web only. To roll back, revert the change including the patch and lockfile
+and publish a verified Web beta.
+
+## Unreleased — keep selected Flow text as a channel opens
+
+Readers can select text across an inline comment on the first screen and
+open the comment menu after the message moves into the scrolling list.
+The selected quote still contains just the prose. To roll back, revert
+the selection change and ship a verified Web beta.
 
 ## Unreleased — keep the caret in the clicked Flow table cell
 

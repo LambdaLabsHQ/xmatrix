@@ -83,6 +83,19 @@ async function setupPageEditCardFixtures(
   }
 }
 
+test("a late edit index reveals an Agent reply together with its card", async ({ page }) => {
+  await setupPageEditCardFixtures(page, { deferEdits: true });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  await expect.poll(async () => (await fixtureRequests(page, "page-edits")).length).toBeGreaterThan(0);
+  const reply = page.locator('[id="message:reply"]');
+  await expect(reply).toBeAttached();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(reply).toBeHidden();
+  await releaseFixture(page, "page-edits");
+  await expect(reply).toBeVisible();
+  await expect(reply.getByTestId("page-edit-card")).toContainText("GA 859");
+});
+
 test("page edit cards render section diffs cleanly without top bookmark cards, with a way back", async ({ page }) => {
   await setupPageEditCardFixtures(page, {
     includeUserAsk: true,
@@ -138,6 +151,8 @@ test("opening an old edit while the current Page is loading never presents the o
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
   const card = page.getByTestId("page-edit-card");
   await expect(card).toContainText("GA 859");
+  await expect(card.getByRole("button", { name: "Show live" })).toBeVisible();
+  await expect(card.getByTestId("memory-live-window")).toHaveCount(0);
   await card.getByRole("button", { name: "Open page" }).click();
   await expect(page.getByTestId("page-back-to-message")).toBeVisible();
   const preview = page.getByTestId("page-preview");

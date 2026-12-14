@@ -4168,8 +4168,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               {mobilePagePushed && (
                 // On a phone an open page is a pushed screen over the Pages list.
                 // Desktop lets the page view draw the margin/dock conversation itself.
-                <div className="app-mobile-pushed-page flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-                  <div className={cn("flex min-h-0 min-w-0 flex-1", phonePageConversation && "hidden")}>
+                <div className="app-mobile-pushed-page relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+                  <div
+                    className={cn(
+                      "flex min-h-0 min-w-0 flex-1",
+                      phonePageConversation && "pointer-events-none invisible absolute inset-0",
+                    )}
+                    inert={phonePageConversation}
+                    aria-hidden={phonePageConversation || undefined}
+                  >
                     {pagesViewSurface}
                   </div>
                   {selectedChannel && selectedPageId && renderConversationSurface("beside-page")}

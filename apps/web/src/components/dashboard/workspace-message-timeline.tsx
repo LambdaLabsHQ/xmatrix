@@ -258,6 +258,7 @@ interface TimelineVirtuosoContext {
 }
 interface OpeningRowMeasure {
   listKey: string;
+  layoutPending: boolean;
   rowHeights: ReadonlyMap<string, number>;
   headerHeight: number;
   footerHeight: number;
@@ -559,7 +560,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAgentScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
   }, [channel?.id, timeline, visibleAgentIds]);
-  const pageEditsByMessage = useMessagePageEdits(channel?.id ?? null, token, effectiveAgentScopeIds);
+  const { pageEditsByMessage, loadingPageEdits } = useMessagePageEdits(channel?.id ?? null, token, effectiveAgentScopeIds);
   useEffect(() => {
     if (isJoined && channel?.id && !inPageMargin) {
       void preloadLiveBlockEditor();
@@ -1185,7 +1186,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return ids;
   }, [rows]);
-  const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
+  const { loadingMemoryTrail, inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
     channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
   });
 
@@ -1457,8 +1458,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       openingNeedsOlderFetch
       || (openingFillHoldActive && canFillOlderDuringOpening && openingMeasuredContentPx === null)
     );
-  const openingHoldActive =
-    awaitingOpeningViewportCheck || openingNeedsLocalExpansion || holdingForViewportFill;
+  const holdingOpeningLayout = opening && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
+  const holdOpeningList = holdingForViewportFill || openingNeedsLocalExpansion || holdingOpeningLayout;
+  const openingHoldActive = awaitingOpeningViewportCheck || holdOpeningList;
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
@@ -1500,6 +1502,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     setOpeningMeasure((prev) => ({
       listKey: timelineListKey,
+      layoutPending: measure.layoutPending,
       headerHeight: measure.headerHeight,
       footerHeight: measure.footerHeight,
       rowHeights: prev?.listKey === timelineListKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
@@ -2277,8 +2280,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
-    return spaceId && token ? { spaceId, token, onOpenPage } : null;
-  }, [space?.id, channel?.spaceId, token, onOpenPage]);
+    return spaceId && token ? { spaceId, token, onOpenPage, loadingMemoryTrail } : null;
+  }, [space?.id, channel?.spaceId, token, onOpenPage, loadingMemoryTrail]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
   const coEditBaselineCache = useMemo(
@@ -2391,8 +2394,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     },
   );
+  // Presence may arrive while the opening rows still own the viewport.
+  // Measure once the virtual list takes over, even if no new frame or scroll follows.
   const cursorPartition = useWorkingCursorViewportPartition(
-    timelineScrollRoot,
+    opening ? null : timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
     { channelId: channel?.id ?? null, excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
@@ -4055,10 +4060,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                     {openingRows.map((message, index) => {
                       const rowKey = stableTimelineItemKey(message);
                       const host = openingHosts.get(rowKey);
+                      const pendingEdits = loadingPageEdits && message.messageId
+                        && memoryOwnerEligibleIds.has(message.messageId) && effectiveAgentScopeIds.includes(message.messageId);
                       return host && (
                         <TimelineRowSlot
                           key={rowKey}
                           host={host}
+                          data-flow-layout-pending={pendingEdits || undefined}
                           data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
                           {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: rowKey }}
                         />
@@ -4066,7 +4074,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     })}
                   </TimelineOpeningTail>
                 )}
-                {(hasTimelineContent || keepListForTailHandover) && !holdingForViewportFill && !openingNeedsLocalExpansion && timelineScrollRoot && (
+                {(hasTimelineContent || keepListForTailHandover) && !holdOpeningList && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}

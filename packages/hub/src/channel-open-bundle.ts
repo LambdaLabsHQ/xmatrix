@@ -256,7 +256,11 @@ export function extractBundleWindowTargets(
   const seenEmbed = new Set<string>();
   const seenChip = new Set<string>();
 
-  for (const message of messages) {
+  // Scan newest-to-oldest so windows larger than the per-query caps always
+  // keep the Frame-0 visible tail messages and newest inline Memory references
+  // instead of truncating them in favor of off-screen older messages.
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
     const id = typeof message.messageId === "string" ? message.messageId.trim() : "";
     const rawBody = typeof message.body === "string" ? message.body : "";
     const connectorInvocation = rawBody ? parseConnectorInvocation(rawBody) : null;
@@ -314,6 +318,10 @@ export function extractBundleWindowTargets(
       }
     }
   }
+  launchIds.reverse();
+  launchQueryIds.reverse();
+  agentIds.reverse();
+  privateIds.reverse();
   return {
     launchSourceMessageIds: launchIds,
     launchQueryMessageIds: launchQueryIds,

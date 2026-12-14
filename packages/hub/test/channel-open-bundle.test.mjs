@@ -525,3 +525,40 @@ test("extractBundleWindowTargets skips pure connector invocations from agent pag
   assert.deepEqual(targets.inlineEmbedPageIds, ["22222222-2222-2222-2222-222222222222"]);
   assert.deepEqual(targets.inlineChipOnlyPageIds, ["11111111-1111-1111-1111-111111111111"]);
 });
+
+test("extractBundleWindowTargets prioritizes newest tail messages and inline Memory refs when window exceeds caps", () => {
+  const messages = [];
+  for (let i = 0; i < 120; i += 1) {
+    const suffix = String(i).padStart(12, "0");
+    messages.push({
+      messageId: `msg-agent-${i}`,
+      from: { kind: "agent", identityId: "agent:a1", label: "assistant" },
+      body: `Update page:11111111-1111-1111-1111-${suffix}#sec and page:22222222-2222-2222-2222-${suffix}`,
+    });
+  }
+  for (let i = 0; i < 110; i += 1) {
+    messages.push({
+      messageId: `msg-priv-${i}`,
+      from: { kind: "app", identityId: "app:cloud", label: "Cloud" },
+      body: "masked",
+      metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+    });
+  }
+
+  const targets = extractBundleWindowTargets(messages, "u1");
+  assert.equal(targets.agentMessageIds.length, 100);
+  assert.equal(targets.agentMessageIds[0], "msg-agent-20");
+  assert.equal(targets.agentMessageIds.at(-1), "msg-agent-119");
+
+  assert.equal(targets.ownedPrivateResultMessageIds.length, 100);
+  assert.equal(targets.ownedPrivateResultMessageIds[0], "msg-priv-10");
+  assert.equal(targets.ownedPrivateResultMessageIds.at(-1), "msg-priv-109");
+
+  assert.equal(targets.launchSourceMessageIds.length, 100);
+  assert.equal(targets.launchSourceMessageIds[0], "msg-priv-10");
+  assert.equal(targets.launchSourceMessageIds.at(-1), "msg-priv-109");
+
+  // Newest tail inline Memory targets must come first so document/summary caps keep Frame-0 refs.
+  assert.equal(targets.inlineEmbedPageIds[0], "11111111-1111-1111-1111-000000000119");
+  assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
+});

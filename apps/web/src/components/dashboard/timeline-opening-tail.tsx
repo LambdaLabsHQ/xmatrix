@@ -65,9 +65,13 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
     : null;
   // A DOM Range follows the removal and collapses in the old slot. Snapshot
   // the actual endpoints instead, including the direction of a drag.
-  const selection = activeInHost && active?.isContentEditable
-    ? doc.getSelection() : null;
-  const bookmark = selection && active && active.contains(selection.anchorNode) && active.contains(selection.focusNode)
+  // A reader can select prose before the handover without focusing an editor.
+  // Keep an editor's caret, or a nonempty selection owned by this row.
+  const editor = activeInHost && active?.isContentEditable ? active : null;
+  const scope = editor ?? host;
+  const selection = host.isConnected ? doc?.getSelection?.() : null;
+  const bookmark = selection && (editor || !selection.isCollapsed)
+    && scope.contains(selection.anchorNode) && scope.contains(selection.focusNode)
     ? { anchor: selection.anchorNode, from: selection.anchorOffset, focus: selection.focusNode, to: selection.focusOffset }
     : null;
   // A move keeps the row's focus, hover and running animations;
@@ -109,9 +113,9 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
     }
     // Chromium can keep focus but strand the selection in the empty opening
     // row. Leave intact selections, including live composition, untouched.
-    if (bookmark && selection && active && doc.activeElement === active
-      && bookmark.anchor && bookmark.focus && active.contains(bookmark.anchor) && active.contains(bookmark.focus)
-      && (!active.contains(selection.anchorNode) || !active.contains(selection.focusNode))) {
+    if (bookmark && selection && doc.activeElement === active
+      && bookmark.anchor && bookmark.focus && scope.contains(bookmark.anchor) && scope.contains(bookmark.focus)
+      && (!scope.contains(selection.anchorNode) || !scope.contains(selection.focusNode))) {
       selection.setBaseAndExtent(bookmark.anchor, bookmark.from, bookmark.focus, bookmark.to);
     }
   } finally {
@@ -144,6 +148,8 @@ export interface TimelineOpeningMeasure {
   footerHeight: number;
   /** How many of the tail's rows, counted from the last, were on screen. */
   screenRows: number;
+  /** The preview intersects a row whose Memory layout is still unknown. */
+  layoutPending: boolean;
 }
 
 /** A row the tail drew; its id keys the height the virtual list lands on. */
@@ -159,7 +165,7 @@ const SAME_HEIGHT_PX = 0.5;
 const SETTLE_WITHIN_MS = 1_000;
 
 function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpeningMeasure): boolean {
-  if (left.rowHeights.size !== right.rowHeights.size) return false;
+  if (left.layoutPending !== right.layoutPending || left.rowHeights.size !== right.rowHeights.size) return false;
   if (Math.abs(left.headerHeight - right.headerHeight) > SAME_HEIGHT_PX) return false;
   if (Math.abs(left.footerHeight - right.footerHeight) > SAME_HEIGHT_PX) return false;
   for (const [rowId, height] of left.rowHeights) {
@@ -239,7 +245,14 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
         filled -= rowHeights.get(rows[index]!.getAttribute(TIMELINE_OPENING_ROW_ATTRIBUTE) ?? "") ?? 0;
         if (filled < viewportHeight) break;
       }
+      // Only a visible row can delay this screen. A zero-height edit card
+      // and an inline label can both reflow the rest of their containing row.
+      const view = viewport.getBoundingClientRect();
+      const layoutPending = rows.some((row, index) =>
+        tops[index]! < view.bottom && tops[index + 1]! > view.top
+        && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]"))));
       return {
+        layoutPending,
         rowHeights,
         headerHeight: headerRef.current?.getBoundingClientRect().height ?? 0,
         footerHeight: footerNode.getBoundingClientRect().height,
@@ -270,7 +283,14 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
         holdSizes.observe(element, { box: "border-box" });
       }
       if (holdSettle) {
+        // A label can resolve to the same width or an unavailable card
+        // disappear without resizing anything. Observe only while held.
+        const dependencies = new MutationObserver(measureAgain);
+        dependencies.observe(content, {
+          subtree: true, childList: true, attributes: true, attributeFilter: ["data-flow-layout-pending"],
+        });
         return () => {
+          dependencies.disconnect();
           measureNowRef.current = null;
           holdSizes.disconnect();
         };

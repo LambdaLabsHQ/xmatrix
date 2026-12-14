@@ -164,8 +164,24 @@ async function openFoldAndReadFrames(
 }
 
 type Mark = { x: number; y: number };
-type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; loaded: boolean };
+type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; titled: boolean; loaded: boolean };
 type Recorder = Window & { flowSamples: (Sample | null)[] };
+
+async function expectStableMemoryScreen(page: Page) {
+  const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
+  expect(frames.length).toBeGreaterThan(2);
+  const missing = frames.filter((f) => !f || !f.visible).length;
+  expect(missing).toBe(0);
+  const initial = frames[0]!;
+  expect(frames.every((f) => f!.loaded && f!.titled)).toBe(true);
+  expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
+  for (const point of ["upper", "lower"] as const) {
+    for (const axis of ["x", "y"] as const) {
+      const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
+      expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+    }
+  }
+}
 
 async function observe(page: Page) {
   await page.addInitScript(() => {
@@ -183,7 +199,9 @@ async function observe(page: Page) {
           range.setStart(n, at);
           range.setEnd(n, at + 1);
           const r = range.getBoundingClientRect();
-          if (r.height > 0) return { x: r.left, y: r.top };
+          // The phone pane slides in horizontally. Measure text inside
+          // its scrollport while still checking absolute vertical drift.
+          if (r.height > 0) return { x: r.left - bounds.left, y: r.top };
         }
         return null;
       };
@@ -196,6 +214,7 @@ async function observe(page: Page) {
         lower,
         gap: lower.y - upper.y,
         visible: upper.y >= bounds.top && lower.y < bounds.bottom,
+        titled: root.textContent?.includes("Linked Spec") ?? false,
         loaded: root.textContent?.includes("First memory paragraph.") ?? false,
       };
     }
@@ -343,19 +362,117 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       // Plain chip rendered from lightweight summary without fetching full page body.
       expect((await fixtureRequests(page, "chip-full-read")).length).toBe(0);
 
-      const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
-      expect(frames.length).toBeGreaterThan(2);
-      const missing = frames.filter((f) => !f || !f.visible).length;
-      expect(missing).toBe(0);
-      const initial = frames[0]!;
-      expect(frames.every((f) => f!.loaded)).toBe(true);
-      expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
-      for (const point of ["upper", "lower"] as const) {
-        for (const axis of ["x", "y"] as const) {
-          const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
-          expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+      await expectStableMemoryScreen(page);
+    });
+
+    for (const pending of ["warm page", "edit trail", "chip title"] as const) {
+      test(`opening with a late ${pending} keeps visible Memory and surrounding prose together`, async ({ page }) => {
+        await observe(page);
+        const warm = pending === "warm page";
+        await installWorkspaceStubs(page, {
+          spaces: [E2E_SPACE],
+          channels: [{ ...E2E_CHANNEL, messageCount: messages.length, historyHeadSequence: messages.length, updatedAt: E2E_NOW }],
+        });
+        await fixtureJson(page, "memory-history", "**/api/xmatrix/channels/channel-general/history**", {
+          messages, hasMore: false, historyHeadSequence: messages.length,
+        });
+        await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+          pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+        });
+        for (const [id, pattern, json] of [
+          ["edit trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**",
+            { spaceId: E2E_SPACE.id, entries: [sectionEdit(pageId, section, record.title)] }],
+          ["warm page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`, { page: record }],
+          ["chip title", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+            { page: { ...record, pageId: chipPageId, title: "Linked Spec" } }],
+        ] as const) {
+          await fixtureRule(page, { id, pattern, responder: { kind: pending === id ? "deferred" : "static", json } });
         }
-      }
+        const path = "/app/personal-sspaceperso/channels";
+        await page.goto(warm ? path : `${path}/general-cchannelgen`, { waitUntil: "domcontentloaded" });
+        if (warm) {
+          await expect.poll(async () => (await fixtureRequests(page, "memory-history")).length).toBeGreaterThan(0);
+          await waitForStableFrames(page);
+          const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+          await page.locator(`[${row}="channel-general"]`).click();
+        }
+        await expect.poll(async () => (await fixtureRequests(page, pending)).length).toBeGreaterThan(0);
+        await waitForStableFrames(page);
+        const earlyFrames = await page.evaluate(() => (window as unknown as Recorder).flowSamples.length);
+        await releaseFixture(page, pending);
+        const block = page.locator('[id="message:sample"]');
+        await expect(block).toContainText("First memory paragraph.");
+        await conversationOpened(page);
+        await waitForStableFrames(page);
+        expect(earlyFrames).toBe(0);
+        await expectStableMemoryScreen(page);
+      });
+    }
+
+    test("an offscreen Memory read does not delay the newest screen", async ({ page }) => {
+      const newest = message("newest", 2, "Visible tail. ".repeat(800));
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2, updatedAt: E2E_NOW }],
+      });
+      await stubSectionEdit(page, sectionEdit(pageId, section, record.title));
+      await fixtureJson(page, "visible-tail", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: [message("older", 1, `page:${pageId}#${section}`), newest], hasMore: false, historyHeadSequence: 2,
+      });
+      await fixtureRule(page, {
+        id: "offscreen",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
+        responder: { kind: "deferred", json: { page: record } },
+      });
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect.poll(async () => (await fixtureRequests(page, "offscreen")).length).toBeGreaterThan(0);
+      const row = page.locator('[id="message:newest"]');
+      await expect(row).toBeInViewport();
+      await expect(row).toBeVisible();
+      await conversationOpened(page);
+      await releaseFixture(page, "offscreen");
+      await waitForStableFrames(page);
+      await expect(row).toBeInViewport();
+    });
+
+    test("switching away from an unresolved section and returning after it fails to load preserves the right Flow", async ({ page }) => {
+      const other = { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", messageCount: 1, updatedAt: E2E_NOW };
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [{ ...E2E_CHANNEL, messageCount: 1, updatedAt: E2E_NOW }, other],
+      });
+      const source = message("sample", 1, `Start of document. page:${pageId}#${section}`);
+      await fixtureJson(page, "with-section", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: [source], hasMore: false,
+      });
+      await fixtureJson(page, "quiet", "**/api/xmatrix/channels/channel-quiet/history**", {
+        messages: [{ ...message("quiet", 1, "Quiet conversation."), channelId: other.id }], hasMore: false,
+      });
+      await fixtureRule(page, {
+        id: "unavailable",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
+        responder: { kind: "deferred", status: 404, json: { error: "Not found" } },
+      });
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect.poll(async () => (await fixtureRequests(page, "unavailable")).length).toBeGreaterThan(0);
+      const select = async (id: string) => {
+        if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
+        const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+        await page.locator(`[${row}="${id}"]`).click();
+      };
+      await select(other.id);
+      const quiet = page.locator('[id="message:quiet"]');
+      await expect(quiet).toBeVisible();
+      await releaseFixture(page, "unavailable");
+      await waitForStableFrames(page);
+      await expect(quiet).toBeVisible();
+      const first = page.locator('[id="message:sample"]');
+      await expect(first).toHaveCount(0);
+      await select(E2E_CHANNEL.id);
+      await expect(first).toBeVisible();
+      await conversationOpened(page);
+      await expect(first).toContainText("Start of document.");
+      await expect(quiet).toHaveCount(0);
     });
 
     for (const writer of ["none", "AI", "human", "click", ...(device === "mobile" ? ["touch"] : [])] as const) {
@@ -502,7 +619,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }
     }
 
-    test("underfilled hasMore tail stays hidden behind skeleton until older history arrives, then reveals the completed Flow atomically at the top", async ({ page }) => {
+    test("underfilled hasMore tail waits for both older history and a delayed chip title before revealing the completed Flow", async ({ page }) => {
       const socket = await routeHumanSocket(page);
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
@@ -532,8 +649,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
         pages: [{ ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3, body: undefined, accessMode: "open", position: "V" }],
       });
-      await fixtureJson(page, "chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
-        page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+      await fixtureRule(page, {
+        id: "chip-page",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+        responder: { kind: "deferred", json: {
+          page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+        } },
       });
       await fixtureJson(page, "initial-tail", "**/api/xmatrix/channels/channel-general/history**", {
         messages: tailMessages,
@@ -567,10 +688,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
       await expect(block).toBeHidden();
 
-      // Now release the final older shard (hasMore flips true -> false): the full
-      // Flow appears atomically at the normal 24px top inset.
+      // Completing history cannot unmask rows while the visible title can still reflow them.
       await releaseFixture(page, "older-shard");
       const first = page.locator('[id="message:older-1"]');
+      await expect(first).toBeAttached();
+      await waitForStableFrames(page, 6);
+      await expect(first).toBeHidden();
+      await expect(block).toBeHidden();
+      await releaseFixture(page, "chip-page");
       await expect(first.locator("img").first()).toBeVisible();
       await expect(block).toContainText("Linked Spec");
       await expect(block).toBeVisible();
@@ -716,6 +841,120 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           : [foldHistoryPage(firstPage, false)];
         await setupFoldOpenSequence(page, scenario.id, totalProse + scenario.callCount, pages, 120);
         const frames = await openFoldAndReadFrames(page, { visibleProseId: "prose-1", callsLabel: `${scenario.callCount} calls` });
+        expect(frames.length).toBeGreaterThan(2);
+        expect(frames[0]!.hasProse, `${scenario.id} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
+        expect(frames[0]!.spacer).toBe(0);
+        expect(frames.every((f) => !f.missing)).toBe(true);
+        expect(Math.max(...frames.map((f) => Math.abs(f.top - frames[0]!.top)))).toBeLessThanOrEqual(1);
+        expect(Math.max(...frames.filter((f) => f.proseTop !== null).map((f) => Math.abs(f.proseTop! - frames[0]!.proseTop!)))).toBeLessThanOrEqual(1);
+      }
+    });
+
+    test("prewarmed switch into short folded channels (88, 91, and 99 calls) holds until older prose completes with <=1px drift", async ({ page }) => {
+      await observeFoldToggle(page, "prose-1");
+      for (const scenario of [
+        { id: "warm-cap-88", firstPageProse: 12, callCount: 88 },
+        { id: "warm-cap-91", firstPageProse: 9, callCount: 91 },
+        { id: "warm-cap-99", firstPageProse: 1, callCount: 99 },
+      ]) {
+        const totalProse = 13;
+        const remainingProse = totalProse - scenario.firstPageProse;
+        const totalCount = totalProse + scenario.callCount;
+        const firstPage = [
+          ...Array.from({ length: scenario.firstPageProse }, (_, idx) => ({
+            ...foldHistoryMessage(`prose-${remainingProse + idx + 1}`, remainingProse + idx + 1, `Short prose ${remainingProse + idx + 1}.`),
+            channelId: "channel-health",
+          })),
+          ...Array.from({ length: scenario.callCount }, (_, idx) => ({
+            ...foldHistoryMessage(`call-${idx + 1}`, totalProse + idx + 1, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`),
+            channelId: "channel-health",
+          })),
+        ];
+        const remainingPage = Array.from({ length: remainingProse }, (_, idx) => ({
+          ...foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Short prose ${idx + 1}.`),
+          channelId: "channel-health",
+        }));
+        const healthChannel = {
+          ...E2E_CHANNEL,
+          id: "channel-health",
+          name: "health",
+          messageCount: totalCount,
+          lastMessageSequence: totalCount,
+          historyHeadSequence: totalCount,
+          updatedAt: E2E_NOW,
+          contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+        };
+        await installWorkspaceStubs(page, {
+          spaces: [E2E_SPACE],
+          channels: [
+            { ...E2E_CHANNEL, id: "channel-general", name: "general", messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1, updatedAt: E2E_NOW },
+            healthChannel,
+            { ...E2E_CHANNEL, id: "channel-extra", name: "extra", messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1, updatedAt: E2E_NOW },
+          ],
+        });
+        await fixtureJson(page, `${scenario.id}-general`, "**/api/xmatrix/channels/channel-general/history**", {
+          messages: [foldHistoryMessage("seed-1", 1, "Initial channel prose.")],
+          hasMore: false,
+          historyHeadSequence: 1,
+        });
+        await fixtureJson(page, `${scenario.id}-tails`, "**/api/xmatrix/channels/tails", {
+          tails: [
+            {
+              channelId: "channel-health",
+              messages: firstPage,
+              hasMore: true,
+              historyHeadSequence: totalCount,
+              contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            },
+            {
+              channelId: "channel-extra",
+              messages: [{ ...foldHistoryMessage("extra-1", 1, "Extra channel prose."), channelId: "channel-extra" }],
+              hasMore: false,
+              historyHeadSequence: 1,
+              contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            },
+          ],
+        }, { method: "POST" });
+        await fixtureRule(page, {
+          id: `${scenario.id}-health-tail`,
+          pattern: "**/api/xmatrix/channels/channel-health/history**",
+          responder: {
+            kind: "static",
+            delayMs: 40,
+            json: { messages: firstPage, hasMore: true, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+          },
+        });
+        await fixtureRule(page, {
+          id: `${scenario.id}-health-older`,
+          pattern: /\/api\/xmatrix\/channels\/channel-health\/history\?.*(?:beforePosition|beforeSequence)=/u,
+          responder: {
+            kind: "static",
+            delayMs: 350,
+            json: { messages: remainingPage, hasMore: false, historyHeadSequence: totalCount, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+          },
+        });
+        if (device === "desktop") {
+          await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+          await expect(page.locator('[id="message:seed-1"]')).toBeVisible();
+          await conversationOpened(page);
+          await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-tails`)).length).toBeGreaterThan(0);
+          await page.evaluate(() => { (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples.length = 0; });
+          await page.locator('[data-channel-row-id="channel-health"]').click();
+        } else {
+          await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+          const listPane = page.locator(".app-mobile-channel-list-pane");
+          await expect(listPane).toBeVisible();
+          await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-tails`)).length).toBeGreaterThan(0);
+          await page.evaluate(() => { (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples.length = 0; });
+          await listPane.getByText("health", { exact: true }).first().tap();
+        }
+        await expect(page.locator('[id="message:prose-1"]')).toBeVisible();
+        await expect(page.getByText(`${scenario.callCount} calls`)).toBeVisible();
+        await conversationOpened(page);
+        await waitForStableFrames(page);
+        const frames = await page.evaluate(
+          () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+        );
         expect(frames.length).toBeGreaterThan(2);
         expect(frames[0]!.hasProse, `${scenario.id} first=${JSON.stringify(frames.slice(0, 4))} last=${JSON.stringify(frames.at(-1))}`).toBe(true);
         expect(frames[0]!.spacer).toBe(0);
