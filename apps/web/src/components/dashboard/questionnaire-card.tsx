@@ -8,6 +8,7 @@
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Check, Square, SquareCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { sameValue } from "@/lib/same-value";
 import { actionClass } from "@/components/ui/action-tone";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
@@ -262,6 +263,7 @@ export function QuestionnaireMessage({
               readOnly={Boolean(onHandleInSidePanel)}
               onToggle={(option) => toggle(question, option)}
               onType={(value) => typeOther(question, value)}
+              onSubmit={canSubmit ? submit : undefined}
             />
           ))}
         </div>
@@ -280,7 +282,7 @@ export function QuestionnaireMessage({
 }
 
 /** One question: its prompt, then its options as paper lines. */
-function QuestionLines({ question, header, lone, group, picked, typed, answer, readOnly = false, onToggle, onType }: {
+function QuestionLines({ question, header, lone, group, picked, typed, answer, readOnly = false, onToggle, onType, onSubmit }: {
   question: QuestionnaireQuestion;
   header?: string;
   /** The card's own question line already shows this prompt. */
@@ -294,6 +296,7 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
   readOnly?: boolean;
   onToggle: (option: QuestionnaireOption) => void;
   onType: (value: string) => void;
+  onSubmit?: () => void;
 }) {
   const multiple = question.selectionMode === "multiple";
   const known = new Set(question.options.map((option) => option.label));
@@ -365,6 +368,11 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                 type="text"
                 value={typed}
                 onChange={(event) => onType(event.target.value)}
+                onKeyDown={(event) => {
+                  if (!isEnterSubmitKeyDown(event) || !onSubmit) return;
+                  event.preventDefault();
+                  onSubmit();
+                }}
                 placeholder={question.options.length > 0 ? "Other…" : "Your answer"}
                 aria-label={`${question.label}: ${question.options.length > 0 ? "other answer" : "answer"}`}
                 className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--app-panel-ink-faint,var(--muted-foreground))]"

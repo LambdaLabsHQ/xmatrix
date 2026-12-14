@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: submit question card freeform answers on Enter while keeping Shift+Enter for newlines
+
+Pressing `Enter` in a `NornRequestCard` freeform answer textarea now submits the reply directly (previously it only submitted on `Cmd/Ctrl + Enter`), while `Shift + Enter` inserts a newline and active IME composition (`isComposing` / `keyCode === 229`) is ignored so CJK candidate confirmation never submits prematurely. Extends the same `isEnterSubmitKeyDown` Enter-to-submit and IME guard to `NornRequestCard` "Other", revision, and multi-question inputs, `QuestionnaireMessage` freeform/other inputs, and Overview's inline `Write` input. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: remove public GitHub Actions UI screenshot and beta walkthrough workflows
 
 Removes `.github/workflows/ui-visual-review.yml`, `.github/workflows/beta-ui-walkthrough.yml`, `.github/actions/setup-playwright-cjk/action.yml`, and the public PR comment script (`scripts/ui-visual-review-comment.mjs`) so UI screenshot captures and walkthrough artifacts no longer run on every public PR push or publish screenshots to public GitHub Actions. Keeps the local Playwright visual review suite (`apps/web/e2e/visual-review.spec.ts` / `pnpm --filter @xmatrix/web run test:e2e:visual-review`) and standalone `scripts/beta-ui-walkthrough.mjs` for on-demand and internal-system verification. CI/scripts/docs only. Recovery is reverting this change.
