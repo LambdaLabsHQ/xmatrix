@@ -2732,18 +2732,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openPageAt(pageId, blockId, focusTexts?.length ? { focusTexts } : undefined);
   });
   const selectedChannelIdForHeader = selectedChannel?.id ?? null;
-  const selectedChannelSpaceIdForHeader = selectedChannel?.spaceId ?? null;
+  // A disabled Space (or an older catalog without the hint) must never mount
+  // a placement query. Match the Channel's Space even during navigation.
+  const placementSpaceId = useMemo(
+    () => spaces.find((space) => space.id === selectedChannel?.spaceId && space.blockPlacementsEnabled === true)?.id,
+    [selectedChannel?.spaceId, spaces],
+  );
   const memoizedDocumentHeaderSlot = useMemo(
-    () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && selectedChannelSpaceIdForHeader && token ? (
+    () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && placementSpaceId && token ? (
       <FlowPlacedMemoryWindows
-        spaceId={selectedChannelSpaceIdForHeader}
+        spaceId={placementSpaceId}
         channelId={selectedChannelIdForHeader}
         token={token}
         canWriteFlow={canUseSelectedChannel}
         onOpenPage={openPlacedMemoryPage}
       />
     ) : undefined),
-    [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, selectedChannelSpaceIdForHeader, token],
+    [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, placementSpaceId, token],
   );
   const memoizedMobileHeaderSlot = useMemo(
     () => (!companion && hasSelectedChannel ? (

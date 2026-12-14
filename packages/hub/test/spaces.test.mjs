@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PostgresSpaceControlRepository, SpaceControlError } from "@xmatrix/db";
 
-import { configureChannel, createChannel } from "../src/spaces.ts";
+import { configureChannel, createChannel, getSpace, listSpaces } from "../src/spaces.ts";
 import { humanFanoutChannelReader } from "../src/runtime-transport/human-presence-fanout.ts";
 import { publishHumanChannelCatalogChangedToSessions, publishHumanWorkspaceResourceChangedToSessions } from "../src/connections/human/registry.ts";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "../src/postgres-authority-http.ts";
@@ -12,6 +12,24 @@ const postgresEnv = {
   RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
   RELAY_POSTGRES_SHARD_ID: "shard-0",
 };
+
+test("Space catalog and individual reads project the live placement flag, independent of metadata", async (t) => {
+  const principal = { kind: "user", id: "reader" };
+  const env = { ...postgresEnv, BLOCK_PLACEMENTS_SPACE_IDS: "a" };
+  const rows = [{ id: "a" }, { id: "b", metadata: { blockPlacementsEnabled: true } }];
+  t.mock.method(PostgresSpaceControlRepository.prototype, "listSpaces", async ({ cursor }) =>
+    cursor ? { spaces: [rows[1]] } : { spaces: [rows[0]], cursor: "next" });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "getSpace", async ({ spaceId }) =>
+    rows.find((row) => row.id === spaceId));
+  const catalog = await listSpaces(env, principal);
+  assert.deepEqual(catalog.map((space) => space.blockPlacementsEnabled), [true, false]);
+  for (const space of catalog) {
+    assert.deepEqual(await getSpace(env, { principal, spaceId: space.id }), space);
+  }
+  const disabled = await listSpaces({ ...env, BLOCK_PLACEMENTS_ENABLED: "false" }, principal);
+  assert.deepEqual(disabled.map((space) => space.blockPlacementsEnabled), [false, false]);
+  assert.ok(rows.every((row) => !Object.hasOwn(row, "blockPlacementsEnabled")));
+});
 
 test("catalog revision fanout reaches only exact Space members", () => {
   const sockets = [{ id: "one" }, { id: "two" }, { id: "other" }];

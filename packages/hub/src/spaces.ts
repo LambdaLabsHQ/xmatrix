@@ -9,6 +9,7 @@ import {
   type SpaceControlPrincipal,
 } from "@xmatrix/db";
 
+import { isBlockPlacementsEnabled, type BlockPlacementsFlagEnv } from "./block-placements-flag";
 import { withChannelHeadPreview } from "./channel-head-preview";
 import { deterministicConversationId } from "./deterministic-id";
 import {
@@ -25,7 +26,7 @@ import type { RuntimeLiveDeliverySelf } from "./runtime-transport/runtime-princi
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
 import type { Env } from "./types";
 
-export interface SpacesEnv extends PostgresAuthorityFleetEnv {
+export interface SpacesEnv extends PostgresAuthorityFleetEnv, BlockPlacementsFlagEnv {
   RELAY_POSTGRES?: { connectionString: string };
   RELAY_POSTGRES_SHARD_ID?: string;
   RELAY_RUNTIME?: Env["RELAY_RUNTIME"];
@@ -144,10 +145,19 @@ export function listSpaceDeletions(env: SpacesEnv, ownerUserId: string) {
   return repository.listSpaceDeletions({ requestId, ownerUserId });
 }
 
+/** Project the live flag on reads, never into stored or caller-editable metadata.
+ * Placement routes still check their own flag and permissions on every request. */
+function withSpaceCapabilities(env: SpacesEnv, space: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...space,
+    blockPlacementsEnabled: typeof space.id === "string" && isBlockPlacementsEnabled(env, space.id),
+  };
+}
+
 /** A Space as its reader may see it. */
-export function getSpace(env: SpacesEnv, input: { spaceId: string; principal: Principal }) {
+export async function getSpace(env: SpacesEnv, input: { spaceId: string; principal: Principal }) {
   const { repository, requestId } = spaces(env);
-  return repository.getSpace({ requestId, ...input });
+  return withSpaceCapabilities(env, await repository.getSpace({ requestId, ...input }));
 }
 
 /**
@@ -183,7 +193,7 @@ export async function listSpaces(env: SpacesEnv, principal: Principal): Promise<
   do {
     const page = await repository.listSpaces({ requestId: crypto.randomUUID(), principal, limit: 200,
       ...(cursor ? { cursor } : {}) });
-    all.push(...page.spaces);
+    for (const space of page.spaces) all.push(withSpaceCapabilities(env, space));
     cursor = typeof page.cursor === "string" && page.cursor ? page.cursor : undefined;
   } while (cursor);
   return all;
