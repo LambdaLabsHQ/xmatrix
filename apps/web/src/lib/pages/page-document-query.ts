@@ -1,4 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
+import { pageTitleLine, sanitizePageTitle, type PageDocument } from "@xmatrix/protocol";
 import { xmatrixQueryKeys, type QueryIdentity } from "@/lib/query/query-keys";
 
 /** Current Page data is shared by every Flow in a Space. A late read can fill
@@ -26,4 +27,25 @@ export function currentPageDocumentQuery(identity: QueryIdentity, spaceId: strin
     queryKey: xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
     structuralSharing: sharePageDocument,
   };
+}
+
+/**
+ * Projects a live Y.Doc Markdown snapshot into the shared `page-document` React Query
+ * cache without rewinding `headRevision` or leaking structured `pageTitleLine` metadata
+ * into `PageDocument.title`.
+ */
+export function mergeLivePageMarkdown(
+  existing: PageDocument | undefined,
+  body: string,
+  liveHeadRevision: number | null | undefined,
+): PageDocument | undefined {
+  if (!existing) return existing;
+  const nextRev = typeof liveHeadRevision === "number" && Number.isFinite(liveHeadRevision)
+    ? Math.max(existing.headRevision, liveHeadRevision)
+    : existing.headRevision;
+  const nextTitle = sanitizePageTitle(pageTitleLine(body)?.title) ?? existing.title;
+  if (existing.body === body && existing.headRevision === nextRev && existing.title === nextTitle) {
+    return existing;
+  }
+  return { ...existing, body, title: nextTitle, headRevision: nextRev };
 }

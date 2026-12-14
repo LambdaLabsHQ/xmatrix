@@ -2603,3 +2603,34 @@ test("a failed Memory page HTTP read shows a retry error instead of a permanent 
   await expect(errorBox).toBeVisible();
   await expect(errorBox.getByRole("button", { name: "Try again" })).toBeVisible();
 });
+
+test("leaving a live-synced Memory page keeps PageDocument.title as a string for Flow page chips", async ({ page: browser }) => {
+  const pageId = "0b7c2a1e-4f3d-4c2b-9a8e-1d2c3b4a5f6e";
+  const relay = page(pageId, null, "Relay", "V");
+  const liveBody = "# Relay Updated\n\n## Status\n\nShipped.\n";
+  await stubPages(browser, [relay]);
+  await fixtureJson(browser, "relay-live", `**/pages/${pageId}/live`, {
+    protocol: "xmatrix-page-v2.ticket", socketPath: `/ws/pages/space-personal/${pageId}`, canEdit: true, headRevision: 4,
+  });
+  await fixtureJson(browser, "general-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{
+      messageId: "m-page-ref", channelId: E2E_CHANNEL.id, sequence: 1,
+      body: `Updated \`page:${pageId}\` after live edit.`,
+      from: E2E_USER_SENDER, sentAt: NOW,
+    }],
+    hasMore: false,
+  });
+  await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [{ linkId: "l1", conversationId: E2E_CHANNEL.id, pageId, blockId: "", source: "edit",
+      page: { ...relay, headRevision: 4 } }],
+  });
+  await browser.routeWebSocket(`**/ws/pages/space-personal/${pageId}**`, (socket) => sendInitialLivePageSync(socket, liveBody, 4));
+
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=${pageId}`, { waitUntil: "domcontentloaded" });
+  await expect(browser.getByTestId("page-editor")).toContainText("Relay Updated");
+
+  await browser.getByRole("button", { name: E2E_CHANNEL.name, exact: true }).click();
+  const chip = browser.getByTestId("page-reference-chip");
+  await expect(chip).toContainText("Relay Updated");
+  await expect(chip).toContainText("r4");
+});
