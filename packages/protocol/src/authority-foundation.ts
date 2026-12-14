@@ -239,6 +239,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
       `${api}/channels/${encodeURIComponent(channelId)}/executions/${encodeURIComponent(bindingId)}/recover-reply`,
     container_blocks: (spaceId: string, containerId: string) =>
       `${api}/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks`,
+    container_block: (spaceId: string, containerId: string, blockId: string) =>
+      `${api}/spaces/${encodeURIComponent(spaceId)}/containers/${encodeURIComponent(containerId)}/blocks/${encodeURIComponent(blockId)}`,
     channel_settings_card: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/settings-cards/${encodeURIComponent(messageId)}`,
     push_config: `${api}/push/config` as const,
@@ -264,8 +266,11 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     space_billing_portal: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/portal`,
     space_billing_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/reconcile`,
     space_billing_apple: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple`,
+    space_billing_google_play: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play`,
     space_billing_apple_prepare: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple/prepare`,
+    space_billing_google_play_prepare: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play/prepare`,
     space_billing_apple_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/apple/reconcile`,
+    space_billing_google_play_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/google-play/reconcile`,
     /** Starts an Agent session that refreshes one Channel About. */
   
     space_channel_about: (spaceId: string) =>

@@ -87,6 +87,28 @@ This classification does not add retries or change notification routing.
   `XMatrixApiError` carrying `retryable` and `retryAfterMs` (`errorFromResponse`).
   ESLint forbids the global `fetch` in client code; only the transport itself
   and server code (route handlers, the Worker's Hub proxy) are exempt.
+- **Browser route ownership.** Register each Web method in
+  `src/lib/xmatrix-proxy-routes.ts`. The native Worker and the app use this
+  registry. Give the method a Hub transport in `packages/protocol/src/hub-transport.ts`
+  or a reviewed `webOnly` reason on its Web entry. A server wildcard only
+  dispatches requests. Browser operations below it need individual Hub
+  templates or specific Web submission paths in `scripts/browser-route-contract.cjs`.
+  A new method has no default transport.
+- **Static checks.** Run `node --test scripts/browser-transport.test.cjs` in
+  `apps/web`. The checker intersects same-method templates segment by segment.
+  A literal fixes the witness at that position. Every pair of parameter domains
+  shares the value `1`. The only variable-length segment is a terminal Web
+  wildcard, which accepts the remaining suffix, including an empty suffix.
+  This decides overlap for the current grammar and reports a witness path.
+  Update the domain check before adding another kind of parameter.
+  The TypeScript pass follows named imports, protocol builders, local constants,
+  finite alternatives, wrapper arguments and mutation payloads. Use an explicit
+  method and route, encode variable IDs individually and supply the session to
+  bearer operations. Keep the path fixed before adding query parameters.
+  Unknown addresses in the checked calls fail CI. Its trusted boundaries include
+  the transport, server handlers, account SDK, callback, HTML and media adapters.
+  The pass checks the presence of a session input. Token validity, actual
+  network results and cancellation remain execution-time properties.
 - **Classification.** `isTransientFailure` in the same file is the only rule.
   Query retries (`shouldRetryXMatrixQuery`) and the interactive retry helper
   (`runWorkspaceFetchWithRetry`) both use it.

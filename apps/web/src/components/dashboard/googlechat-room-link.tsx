@@ -47,7 +47,10 @@ export function GoogleChatRoomLink({ spaceId, token, beforeLink, afterRefresh, p
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null });
-  const url = isTeams ? WEB_PROXY_ROUTES.space_app_connection_teams_link(spaceId) : isTelegram ? WEB_PROXY_ROUTES.space_app_connection_telegram_link(spaceId) : isFeishu ? WEB_PROXY_ROUTES.space_app_connection_feishu_link(spaceId) : WEB_PROXY_ROUTES.space_app_connection_googlechat_link(spaceId);
+  const unlinkUrl = isTeams ? WEB_PROXY_ROUTES.space_app_connection_teams_link(spaceId)
+    : isTelegram ? WEB_PROXY_ROUTES.space_app_connection_telegram_link(spaceId)
+    : WEB_PROXY_ROUTES.space_app_connection_feishu_link(spaceId);
+  const url = provider === "googlechat" ? WEB_PROXY_ROUTES.space_app_connection_googlechat_link(spaceId) : unlinkUrl;
   const selectedRoom = isFeishu ? `${tenantKey.trim()}/${chatSpace.trim()}` : chatSpace.trim();
 
   useEffect(() => {
@@ -107,10 +110,11 @@ export function GoogleChatRoomLink({ spaceId, token, beforeLink, afterRefresh, p
   }
 
   async function unlink(binding: Binding) {
+    if (provider === "googlechat") return;
     setChallenge(null);
     await privateRequest(async (current, signal) => {
       const [tenantKey, chatId] = binding.chatSpace.split("/");
-      await xmatrixApiRequest({ url, token, method: "DELETE", body: isTeams ? { chatSpace: binding.chatSpace } : isTelegram ? { chatId: binding.chatSpace } : { tenantKey, chatId }, signal });
+      await xmatrixApiRequest({ url: unlinkUrl, token, method: "DELETE", body: isTeams ? { chatSpace: binding.chatSpace } : isTelegram ? { chatId: binding.chatSpace } : { tenantKey, chatId }, signal });
       if (!current()) return;
       setBindings(previous => previous.filter(value => value.chatSpace !== binding.chatSpace));
       await afterRefresh();

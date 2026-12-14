@@ -120,7 +120,7 @@ export function sendSupportHandoff(token: string, channelId: string, request: Su
 
 export function readSupportHandoff(token: string, spaceId: string, grantId: string, signal?: AbortSignal) {
   return xmatrixApiRequest<{ handoff: SupportHandoff & { viewerRole: "owner" | "admin" | "support" } }>({
-    url: WEB_PROXY_ROUTES.support_handoff(spaceId, grantId), token, ...(signal ? { signal } : {}) });
+    url: WEB_PROXY_ROUTES.support_handoff(spaceId, grantId), token, signal });
 }
 
 export interface SupportHandoffPartRead {
