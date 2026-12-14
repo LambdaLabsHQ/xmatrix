@@ -319,6 +319,18 @@ export type {
   PageDocumentMarkSpec,
   PageDocumentSourceSpan,
 } from "./page-document-ast.js";
+export {
+  pageDiffNodePlainText,
+  pageJsonDiff,
+  pageRichDiffBlocks,
+} from "./page-json-diff.js";
+export type {
+  PageDiffJsonNode,
+  PageDiffMarkSpec,
+  PageDocDiffSection,
+  PageJsonDiff,
+  PageRichDiffEntry,
+} from "./page-json-diff.js";
 export * from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";

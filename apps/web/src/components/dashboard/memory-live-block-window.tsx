@@ -20,7 +20,7 @@ import {
   memoryTransclusionSliceMode,
   memoryTransclusionUnplaceEffect,
 } from "@xmatrix/core-mbt";
-import { pageEditGlimpses, type PageEditGlimpse } from "@xmatrix/protocol";
+import { pageRichDiffBlocks, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -57,11 +57,11 @@ import { captureTableScrollOffsets } from "./live-block-node-views";
 import { readTaskEdit, rememberTaskPress, type TaskCheckboxEdit } from "./task-checkbox-edit";
 import {
   MemoryChangeResultBanner,
-  MemoryDiffLine,
   MemoryDiffStats,
+  MemoryRichDiffBlock,
 } from "./memory-diff-lines";
 import { shouldAwaitRevisionSummary } from "./memory-diff-model";
-import { MemoryActivityBadge } from "./memory-activity-badge";
+import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import {
   isLatestRevisionAuthoredInFlow,
   memoryActivityPresentation,
@@ -537,14 +537,14 @@ export function MemoryLiveBlockWindow({
 
   const previousBody = typeof previousPageQuery.data === "string" ? previousPageQuery.data : null;
   const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
-  const latestDiff = useMemo<{ glimpses: readonly PageEditGlimpse[]; scopedToSection: boolean } | null>(() => {
+  const latestDiff = useMemo<{ entries: readonly PageRichDiffEntry[]; scopedToSection: boolean } | null>(() => {
     if (currentBody === null || previousBody === null) return null;
-    const all = pageEditGlimpses(previousBody, currentBody);
+    const all = pageRichDiffBlocks(previousBody, currentBody);
     if (slice?.sectionId) {
-      const inSection = all.filter((glimpse) => glimpse.blockId === slice.sectionId);
-      if (inSection.length > 0) return { glimpses: inSection, scopedToSection: true };
+      const inSection = all.filter((entry) => entry.blockId === slice.sectionId);
+      if (inSection.length > 0) return { entries: inSection, scopedToSection: true };
     }
-    return { glimpses: all, scopedToSection: false };
+    return { entries: all, scopedToSection: false };
   }, [currentBody, previousBody, slice?.sectionId]);
 
   const sectionDiffState: "unknown" | "scoped" | "unscoped" = previousBody === null
@@ -563,7 +563,7 @@ export function MemoryLiveBlockWindow({
     sectionDiffState,
   });
 
-  const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.glimpses.length === 0));
+  const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.entries.length === 0));
   const rawDiffOpen = resolveMemoryWindowDefaultDiff({
     embeddedInEditCard,
     placedBlock: Boolean(placedBlock),
@@ -617,8 +617,8 @@ export function MemoryLiveBlockWindow({
       ? revealSnapshotRef.current.frozenDiffOpen
       : (diffDepsReady ? rawDiffOpen : false);
 
-  const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
-  const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
+  const diffAddedCount = latestDiff ? latestDiff.entries.filter((entry) => entry.kind !== "removed").length : 0;
+  const diffRemovedCount = latestDiff ? latestDiff.entries.filter((entry) => entry.kind !== "added").length : 0;
   const revisionResult = !embeddedInEditCard && (diffOpen || (effectiveActivity === "updated" && sectionDiffState !== "unscoped"))
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
@@ -837,7 +837,7 @@ export function MemoryLiveBlockWindow({
         embeddedInEditCard
           ? "mt-2.5 border-t border-[color-mix(in_oklch,var(--foreground)_12%,transparent)] pt-2.5"
           : cn(
-            "mt-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 md:px-4",
+            "mt-2", MEMORY_SHEET_CLASS,
             collapsed ? "py-2.5" : "pt-2.5 pb-3",
           ),
         className,
@@ -855,19 +855,18 @@ export function MemoryLiveBlockWindow({
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
           {...openFullPrewarmProps}
           onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
-          className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="group/crumb flex min-w-0 flex-[1_1_12.5rem] cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <MemoryActivityBadge
+            compactUpdate
             activity={effectiveActivity}
             readers={effectiveActivity === "read" ? readers : undefined}
             testId="memory-live-window-badge"
           />
-          <span className="truncate text-[13.5px] font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">
-            {resolvedTitle}
+          <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+            <span className="font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">{resolvedTitle}</span>
+            {resolvedSectionTitle && resolvedSectionTitle !== resolvedTitle && <span className="ml-1.5 text-muted-foreground">› {resolvedSectionTitle}</span>}
           </span>
-          {resolvedSectionTitle && (
-            <span className="truncate text-[13px] font-normal text-muted-foreground">› {resolvedSectionTitle}</span>
-          )}
           <ArrowUpRight
             aria-hidden="true"
             className="size-3.5 shrink-0 text-muted-foreground/75 transition-colors group-hover/crumb:text-foreground"
@@ -936,7 +935,7 @@ export function MemoryLiveBlockWindow({
               Diff
             </button>
           )}
-          {pageQuery.data && (
+          {!diffOpen && pageQuery.data && (
             <span className="hidden px-1 text-[11.5px] tabular-nums text-muted-foreground/75 sm:inline">r{pageQuery.data.headRevision}</span>
           )}
           {editAuthority === "read_only" && slice && (
@@ -1009,7 +1008,7 @@ export function MemoryLiveBlockWindow({
             </button>
           )}
         </div>
-        {revisionResult && (
+        {revisionResult && (collapsed || !diffOpen) && (
           <MemoryChangeResultBanner result={revisionResult} className="w-full pt-0.5" />
         )}
       </header>
@@ -1032,14 +1031,14 @@ export function MemoryLiveBlockWindow({
                 <p className="text-xs text-muted-foreground">
                   Could not load diff for r{previousRevision} → r{headRevision}.
                 </p>
-              ) : latestDiff && latestDiff.glimpses.length > 0 ? (
+              ) : latestDiff && latestDiff.entries.length > 0 ? (
                 <div>
                   <p className="mb-1.5 text-[11.5px] text-muted-foreground tabular-nums">
                     r{previousRevision} → r{headRevision}
                     {!latestDiff.scopedToSection && resolvedSectionTitle ? " · latest page changes" : ""}
                   </p>
-                  {latestDiff.glimpses.map((glimpse, index) => (
-                    <MemoryDiffLine key={index} glimpse={glimpse} />
+                  {latestDiff.entries.map((entry, index) => (
+                    <MemoryRichDiffBlock key={index} entry={entry} />
                   ))}
                 </div>
               ) : (

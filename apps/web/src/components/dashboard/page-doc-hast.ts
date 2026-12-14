@@ -1,12 +1,21 @@
 import {
   GITHUB_FILE_REFERENCE_SCHEME,
+  loneMessageReference,
   nornRunBlock,
   parseGitHubFileReference,
+  type PageDiffJsonNode,
+  type PageDiffMarkSpec,
   type PageDocumentJsonNode,
   type PageDocumentMarkSpec,
   type PageDocumentSourceSpan,
 } from "@xmatrix/protocol";
 import type { SelectionHastNode, SelectionHastPosition } from "./collaborative-selection";
+
+/** Inline HAST tag emitted for compacted unchanged stretches in rich Memory diffs. */
+export const PAGE_DOC_DIFF_ELIDED_TAG = "xmatrix-diff-elided";
+
+type AnyPageJsonNode = PageDocumentJsonNode | PageDiffJsonNode;
+type AnyPageMarkSpec = PageDocumentMarkSpec | PageDiffMarkSpec;
 
 /**
  * Pure `pageSchema` JSON AST -> `SelectionHastNode` bridge (zero JSX / zero React
@@ -105,7 +114,7 @@ function toPosition(span: PageDocumentSourceSpan | undefined): SelectionHastPosi
   return { start: { offset: span.start }, end: { offset: span.end } };
 }
 
-function marksEqual(a: PageDocumentMarkSpec, b: PageDocumentMarkSpec): boolean {
+function marksEqual(a: AnyPageMarkSpec, b: AnyPageMarkSpec): boolean {
   if (a.type !== b.type) return false;
   if (a.type === "link") {
     return a.attrs?.href === b.attrs?.href && a.attrs?.title === b.attrs?.title;
@@ -113,11 +122,16 @@ function marksEqual(a: PageDocumentMarkSpec, b: PageDocumentMarkSpec): boolean {
   return true;
 }
 
-function markToElement(mark: PageDocumentMarkSpec): SelectionHastNode {
+function markToElement(mark: AnyPageMarkSpec): SelectionHastNode {
   switch (mark.type) {
+    case "inserted":
+      return { type: "element", tagName: "ins", properties: {}, children: [] };
+    case "deleted":
+      return { type: "element", tagName: "del", properties: {}, children: [] };
     case "link": {
       const rawHref = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-      const href = messageUrlTransform(rawHref);
+      const ref = loneMessageReference(rawHref);
+      const href = ref?.kind === "page" || ref?.kind === "channel" ? rawHref : messageUrlTransform(rawHref);
       const title = typeof mark.attrs?.title === "string" ? mark.attrs.title : undefined;
       return {
         type: "element",
@@ -137,21 +151,26 @@ function markToElement(mark: PageDocumentMarkSpec): SelectionHastNode {
   }
 }
 
+function nodeChangeProp(node: AnyPageJsonNode): Record<string, string> {
+  const change = typeof node.attrs?.change === "string" ? node.attrs.change : "";
+  return change ? { dataChange: change } : {};
+}
+
 function convertInlineNodes(
-  nodes: readonly PageDocumentJsonNode[] | undefined,
+  nodes: readonly AnyPageJsonNode[] | undefined,
   picturedPlaces: Set<number>,
   inBlockquote = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
-  const stack: Array<{ readonly mark: PageDocumentMarkSpec; readonly el: SelectionHastNode }> = [];
+  const stack: Array<{ readonly mark: AnyPageMarkSpec; readonly el: SelectionHastNode }> = [];
   const append = (child: SelectionHastNode) => {
     const target = stack.length > 0 ? stack[stack.length - 1]!.el.children! : out;
     target.push(child);
   };
 
   for (const node of nodes) {
-    const allMarks = node.marks ?? [];
+    const allMarks: readonly AnyPageMarkSpec[] = node.marks ?? [];
     const codeMark = allMarks.find((mark) => mark.type === "code");
     const outerMarks = allMarks.filter((mark) => mark.type !== "code");
 
@@ -167,7 +186,17 @@ function convertInlineNodes(
       stack.push({ mark, el });
     }
 
-    const pos = toPosition(node.sourceSpan);
+    const pos = toPosition("sourceSpan" in node ? node.sourceSpan : undefined);
+    if (node.type === "diff_elided") {
+      const chars = typeof node.attrs?.chars === "number" ? node.attrs.chars : 0;
+      append({
+        type: "element",
+        tagName: PAGE_DOC_DIFF_ELIDED_TAG,
+        properties: { dataElidedChars: String(chars) },
+        children: [],
+      });
+      continue;
+    }
     if (node.type === "text") {
       const value = node.text ?? "";
       if (codeMark) {
@@ -222,21 +251,22 @@ function convertInlineNodes(
 }
 
 function convertBlockNode(
-  node: PageDocumentJsonNode,
+  node: AnyPageJsonNode,
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
   inBlockquote = false,
 ): SelectionHastNode | null {
-  const pos = toPosition(node.sourceSpan);
+  const pos = toPosition("sourceSpan" in node ? node.sourceSpan : undefined);
+  const changeProp = nodeChangeProp(node);
   switch (node.type) {
     case "paragraph": {
-      const pictureRow = !inBlockquote && isAttachmentPictureRowJson(node);
+      const pictureRow = !inBlockquote && isAttachmentPictureRowJson(node as PageDocumentJsonNode);
       return {
         type: "element",
         tagName: "p",
         ...(pos ? { position: pos } : {}),
-        properties: pictureRow ? { dataPictureRow: "true" } : {},
+        properties: { ...(pictureRow ? { dataPictureRow: "true" } : {}), ...changeProp },
         children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
@@ -247,18 +277,18 @@ function convertBlockNode(
         type: "element",
         tagName: `h${level}`,
         ...(pos ? { position: pos } : {}),
-        properties: {},
+        properties: { ...changeProp },
         children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
     case "horizontal_rule":
-      return { type: "element", tagName: "hr", ...(pos ? { position: pos } : {}), properties: {}, children: [] };
+      return { type: "element", tagName: "hr", ...(pos ? { position: pos } : {}), properties: { ...changeProp }, children: [] };
     case "blockquote":
       return {
         type: "element",
         tagName: "blockquote",
         ...(pos ? { position: pos } : {}),
-        properties: {},
+        properties: { ...changeProp },
         children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, true),
       };
     case "code_block": {
@@ -273,6 +303,7 @@ function convertBlockNode(
         properties: {
           ...(language ? { dataLanguage: language } : {}),
           ...(runIndex !== null ? { dataNornRunIndex: String(runIndex) } : {}),
+          ...changeProp,
         },
         children: [
           {
@@ -290,7 +321,7 @@ function convertBlockNode(
         type: "element",
         tagName: node.type === "bullet_list" ? "ul" : "tr",
         ...(pos ? { position: pos } : {}),
-        properties: {},
+        properties: { ...changeProp },
         children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     case "ordered_list": {
@@ -299,7 +330,7 @@ function convertBlockNode(
         type: "element",
         tagName: "ol",
         ...(pos ? { position: pos } : {}),
-        properties: order !== 1 ? { start: order } : {},
+        properties: { ...(order !== 1 ? { start: order } : {}), ...changeProp },
         children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     }
@@ -309,7 +340,10 @@ function convertBlockNode(
         type: "element",
         tagName: "li",
         ...(pos ? { position: pos } : {}),
-        properties: checked === true || checked === false ? { dataChecked: String(checked) } : {},
+        properties: {
+          ...(checked === true || checked === false ? { dataChecked: String(checked) } : {}),
+          ...changeProp,
+        },
         children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     }
@@ -318,7 +352,7 @@ function convertBlockNode(
         type: "element",
         tagName: "table",
         ...(pos ? { position: pos } : {}),
-        properties: {},
+        properties: { ...changeProp },
         children: [
           {
             type: "element",
@@ -335,7 +369,7 @@ function convertBlockNode(
         type: "element",
         tagName: node.type === "table_header" ? "th" : "td",
         ...(pos ? { position: pos } : {}),
-        properties: align ? { dataAlign: align } : {},
+        properties: { ...(align ? { dataAlign: align } : {}), ...changeProp },
         children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
@@ -345,7 +379,7 @@ function convertBlockNode(
         type: "element",
         tagName: "pre",
         ...(pos ? { position: pos } : {}),
-        properties: { dataMarkdown: "" },
+        properties: { dataMarkdown: "", ...changeProp },
         children: text ? [{ type: "text", value: text }] : [],
       };
     }
@@ -355,7 +389,7 @@ function convertBlockNode(
 }
 
 function convertBlockNodes(
-  nodes: readonly PageDocumentJsonNode[] | undefined,
+  nodes: readonly AnyPageJsonNode[] | undefined,
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
@@ -371,12 +405,12 @@ function convertBlockNodes(
 }
 
 /**
- * Converts a `@xmatrix/protocol` `PageDocumentJsonNode` (`doc`) into a
- * `SelectionHastNode` tree so collaborative cursors, selections, and inline
- * comment slots run over the exact `pageSchema` structure.
+ * Converts a `@xmatrix/protocol` `PageDocumentJsonNode` or `PageDiffJsonNode` (`doc`) into a
+ * `SelectionHastNode` tree so collaborative cursors, selections, inline comment slots, and
+ * rich-text Memory diffs all run over the exact `pageSchema` structure.
  */
 export function pageJsonToHast(
-  doc: PageDocumentJsonNode,
+  doc: AnyPageJsonNode,
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
 ): SelectionHastNode {
