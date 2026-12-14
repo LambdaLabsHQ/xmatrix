@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: remove public GitHub Actions UI screenshot and beta walkthrough workflows
+
+Removes `.github/workflows/ui-visual-review.yml`, `.github/workflows/beta-ui-walkthrough.yml`, `.github/actions/setup-playwright-cjk/action.yml`, and the public PR comment script (`scripts/ui-visual-review-comment.mjs`) so UI screenshot captures and walkthrough artifacts no longer run on every public PR push or publish screenshots to public GitHub Actions. Keeps the local Playwright visual review suite (`apps/web/e2e/visual-review.spec.ts` / `pnpm --filter @xmatrix/web run test:e2e:visual-review`) and standalone `scripts/beta-ui-walkthrough.mjs` for on-demand and internal-system verification. CI/scripts/docs only. Recovery is reverting this change.
+
 ## Unreleased: keep pages readable when recent edits cancel out
 
 Opening a Memory page from Recent compares its current content with an earlier revision. Hiding the automatic navigation for an empty comparison now preserves that revision, so the preview and editor can finish loading without repeatedly resetting the comparison. The Recent changes button can still show a zero count. Web only. To roll back, revert the change and ship a CI-validated Web beta.
