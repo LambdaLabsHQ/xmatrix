@@ -8,6 +8,7 @@ import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
+import { withAttemptTimeout } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -44,7 +45,7 @@ const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
  * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
-  messageIds: readonly string[]): ReadonlyMap<string, readonly PageMessageEdit[]> {
+  messageIds: readonly string[]) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
@@ -59,17 +60,18 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     queryFn: ({ signal }) => {
       const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
       if (freshBundled) return freshBundled;
-      return xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
+      return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
         hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-        body: { messageIds }, token: token!, signal });
+        body: { messageIds }, token: token!, signal: attempt }));
     },
   });
-  return useMemo(() => {
+  const pageEditsByMessage = useMemo(() => {
     if (!query.data?.edits?.length) return NO_EDITS;
     const byMessage = new Map<string, PageMessageEdit[]>();
     for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
   }, [query.data]);
+  return { pageEditsByMessage, loadingPageEdits: query.isLoading };
 }
 
 /** The revisions an edit holds as runs that each follow on from the last: one diff per run. */

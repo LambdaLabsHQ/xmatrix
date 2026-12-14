@@ -83,6 +83,19 @@ async function setupPageEditCardFixtures(
   }
 }
 
+test("a late edit index reveals an Agent reply together with its card", async ({ page }) => {
+  await setupPageEditCardFixtures(page, { deferEdits: true });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  await expect.poll(async () => (await fixtureRequests(page, "page-edits")).length).toBeGreaterThan(0);
+  const reply = page.locator('[id="message:reply"]');
+  await expect(reply).toBeAttached();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(reply).toBeHidden();
+  await releaseFixture(page, "page-edits");
+  await expect(reply).toBeVisible();
+  await expect(reply.getByTestId("page-edit-card")).toContainText("GA 859");
+});
+
 test("page edit cards render section diffs cleanly without top bookmark cards, with a way back", async ({ page }) => {
   await setupPageEditCardFixtures(page, {
     includeUserAsk: true,

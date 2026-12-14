@@ -557,7 +557,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAgentScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
   }, [channel?.id, timeline, visibleAgentIds]);
-  const pageEditsByMessage = useMessagePageEdits(channel?.id ?? null, token, effectiveAgentScopeIds);
+  const { pageEditsByMessage, loadingPageEdits } = useMessagePageEdits(channel?.id ?? null, token, effectiveAgentScopeIds);
   useEffect(() => {
     if (isJoined && channel?.id && !inPageMargin) {
       void preloadLiveBlockEditor();
@@ -3996,10 +3996,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                   >
                     {openingRows.map((message, index) => {
                       const host = openingHosts.get(message.id);
+                      const pendingEdits = loadingPageEdits && message.messageId
+                        && memoryOwnerEligibleIds.has(message.messageId) && effectiveAgentScopeIds.includes(message.messageId);
                       return host && (
                         <TimelineRowSlot
                           key={message.id}
                           host={host}
+                          data-flow-layout-pending={pendingEdits || undefined}
                           data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
                           {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }}
                         />

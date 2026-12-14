@@ -249,7 +249,8 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       // and an inline label can both reflow the rest of their containing row.
       const view = viewport.getBoundingClientRect();
       const layoutPending = rows.some((row, index) =>
-        tops[index]! < view.bottom && tops[index + 1]! > view.top && Boolean(row.querySelector("[data-flow-layout-pending]")));
+        tops[index]! < view.bottom && tops[index + 1]! > view.top
+        && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]"))));
       return {
         layoutPending,
         rowHeights,

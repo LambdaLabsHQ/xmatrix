@@ -28,6 +28,9 @@ Web only. To roll back, revert this change and release a verified Web beta.
 
 Opening a Flow waits for visible Memory sections, reference titles and edit
 cards to settle together. Offscreen page reads can finish in the background.
+If the latest document is slow, a complete historical diff opens with a
+Show live control. Tapping a tall last message in the phone list leaves the
+bottom visible when the slide finishes.
 The scrolling list keeps each row's measured height on its first mount, so
 a tall first row no longer pushes shorter messages out of view. The Virtuoso
 patch preserves the initial index origin when the list has no prior data.
