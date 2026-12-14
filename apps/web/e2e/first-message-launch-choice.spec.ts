@@ -117,12 +117,13 @@ for (const { name, context } of [
   });
 }
 
-test.describe("calm pause auto-summon settle (desktop)", () => {
+test.describe("first-message auto-summon (desktop)", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  test("fast 450ms persist defers auto-summon while typing, then 1.5s calm pause settles with notifyAgents:true without rewriting user prose", async ({
+  test("a quiet pause sends the original prose once with launch enabled, even without a question mark", async ({
     page,
   }) => {
+    await page.clock.install({ time: new Date(E2E_NOW) });
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     const created = { ...E2E_CHANNEL, metadata: { autoName: true }, name: "auto settle" };
     await fixtureConversationCreate(page, created);
@@ -165,16 +166,20 @@ test.describe("calm pause auto-summon settle (desktop)", () => {
 
     const composer = await startNewConversation(page);
     await expect(composer.getByTestId("composer-launch-bar")).toHaveCount(0);
-    await page.keyboard.type("帮我排查登录测试偶发失败的原因");
+    await expect(composer.getByLabel("What should happen")).toBeFocused();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 5_000));
+    await page.keyboard.insertText(firstMessage.body);
 
-    // 1. Fast 450ms save persists pure prose with launch:false (never rewrites user prose with @agent).
-    await expect
-      .poll(() => fixtureRequestBodies(page, "settle-post"), { timeout: 4_000 })
-      .toEqual([expect.objectContaining({ body: "帮我排查登录测试偶发失败的原因", launch: false })]);
+    // Straddle the 450 ms quiet pause without depending on renderer speed.
+    await page.clock.runFor(400);
+    expect(await fixtureRequestBodies(page, "settle-post")).toHaveLength(0);
+    await page.clock.runFor(400);
+    const firstPost = [expect.objectContaining({ body: firstMessage.body, launch: true })];
+    await expect.poll(() => fixtureRequestBodies(page, "settle-post")).toEqual(firstPost);
 
-    // 2. Calm 1.5s pause triggers settled notifyAgents:true edit so Hub inserts the declarative summon block below.
-    await expect
-      .poll(() => fixtureRequestBodies(page, "settle-patch"), { timeout: 5_000 })
-      .toContainEqual(expect.objectContaining({ body: "帮我排查登录测试偶发失败的原因", notifyAgents: true }));
+    // Crossing the former settle window must not send a second notification.
+    await page.clock.runFor(3_000);
+    expect(await fixtureRequestBodies(page, "settle-post")).toEqual(firstPost);
+    expect(await fixtureRequestBodies(page, "settle-patch")).toHaveLength(0);
   });
 });

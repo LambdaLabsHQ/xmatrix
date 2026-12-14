@@ -249,15 +249,11 @@ for (const { label, disableMoveBefore } of [
 
     await page.keyboard.type("帮我排查登录偶发超时");
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
-      .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: false })]);
+      .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: true })]);
 
     const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-autosummon"]');
     await expect(liveEdit).toBeVisible({ timeout: 5_000 });
     await expect(liveEdit).toBeFocused();
-
-    // Wait for calm 1.5s auto-summon settle PATCH with notifyAgents:true.
-    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
-      .toContainEqual(expect.objectContaining({ body: "帮我排查登录偶发超时", notifyAgents: true }));
 
     // Resolve the actual created channel ID from the URL and push live auto-summon + Agent presence + Agent reply.
     const createdChannelId = await page.evaluate(() => {
