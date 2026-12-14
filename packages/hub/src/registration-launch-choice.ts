@@ -450,9 +450,11 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
       sides, balance, utility: balance + 0.001 * (fit + room) };
   });
   // The breakers: an environment that just failed to start, is unavailable, whose last summons all ended
-  // without a reply, whose machine left the Hub's last command unanswered, or whose last text task failed.
+  // without a reply, whose machine left the Hub's last command unanswered, whose last text task failed,
+  // or that already failed an earlier attempt of this Norn request.
   const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
     || candidate.machineUnansweredAt !== undefined || candidate.textTaskFailedAt !== undefined
+    || candidate.priorAttemptFailedAt !== undefined
     || candidate.uninstalled === true || candidate.signedOut === true || candidate.accountBillingRefusal === true;
   // A candidate whose target/default quota is verdicted usedUp ranks behind
   // candidates that still have quota, even when another candidate lacks CPU/memory telemetry.
@@ -894,7 +896,8 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
         described: Boolean(item.candidate.description),
         ...(item.candidate.startupFailedAt ? { startupFailedAt: item.candidate.startupFailedAt } : {}),
         ...(item.candidate.unansweredAt ? { unansweredAt: item.candidate.unansweredAt } : {}),
-        ...(item.candidate.machineUnansweredAt ? { machineUnansweredAt: item.candidate.machineUnansweredAt } : {}) })) },
+        ...(item.candidate.machineUnansweredAt ? { machineUnansweredAt: item.candidate.machineUnansweredAt } : {}),
+        ...(item.candidate.priorAttemptFailedAt ? { priorAttemptFailedAt: item.candidate.priorAttemptFailedAt } : {}) })) },
       ...(intent ? { intent: { source: "jev" as const, selected: "summon" as const, probabilities: intent.probabilities } }
         : summon ? { intent: { source: "author" as const } } : {}),
       selections: { ...(model ? { model: model.model } : {}), ...(effort ? { effort } : {}),

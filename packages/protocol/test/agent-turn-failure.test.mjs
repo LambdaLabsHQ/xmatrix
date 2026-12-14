@@ -96,6 +96,8 @@ test("network, RPC, WebSocket and process evidence stay distinct", () => {
   assert.match(notice("Google Antigravity ACP turn timed out after 1800s without agent events"), /Upstream code: acp_turn_stalled\./u);
   assert.match(notice("Google Antigravity ACP turn timed out after 2700s without agent events while waiting on a stalled background command or tool (restarting session; code=acp_background_command_stalled)"), /Upstream code: acp_background_command_stalled\./u);
   assert.match(notice("code=-32603; Internal error"), /Failure category: rpc/u);
+  assert.match(notice("Cursor ACP turn failed: Internal error | code=-32603 | [resource_exhausted] Error"), /Failure category: rpc\./u);
+  assert.match(notice("Cursor ACP turn failed: Internal error | code=-32603 | [resource_exhausted] Error"), /Upstream code: -32603, resource_exhausted\./u);
   assert.match(notice("connection closed (WebSocket close code: Some(1006))"), /WebSocket close code: 1006/u);
   assert.match(notice("Headless runtime exited: exit status: 7"), /Process exit code: 7/u);
   assert.match(notice("code=-32603"), /HTTP status: not reported/u);
@@ -130,6 +132,8 @@ test("Hub reads a usage limit from the original provider error, never a plain ra
     "429 insufficient_quota: You exceeded your current quota",
     "Quota exceeded for quota metric 'Generate Content API requests'",
     "Gemini CLI ACP turn failed: You have exhausted your daily quota on this model. | code=429",
+    "Cursor ACP turn failed: Internal error | code=-32603 | [resource_exhausted] Error",
+    "gRPC RESOURCE_EXHAUSTED: resource exhausted for project",
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57h45m15s.",
     `${"context ".repeat(200)}You've hit your weekly limit`,
     "DeepSeek Harness ACP turn failed: Internal error: turn failed: Insufficient Balance (request_id: 92cd1934)",
@@ -159,6 +163,7 @@ test("Hub reads a usage limit from the original provider error, never a plain ra
     "You've hit your usage limit. Upgrade to Pro or try again at 3:04 PM.",
     "You've hit your limit · resets 7pm (America/Los_Angeles)",
     "Claude AI usage limit reached|1790000000",
+    "Cursor ACP turn failed: Internal error | code=-32603 | [resource_exhausted] Error",
     "Overloaded",
     "",
     undefined,
