@@ -23,7 +23,7 @@ import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
   pageApi, pageChildren,
-  type PageComment, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
+  type PageComment, type PageDocument, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
 import { pageMarkdown } from "@/lib/pages/page-markdown-edit";
@@ -555,16 +555,15 @@ function PagesView({
       try {
         const body = pageMarkdown(live.doc);
         const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, live.pageId]);
-        queryClient.setQueryData<Record<string, unknown> | undefined>(queryKey, (existing) => {
-          if (!existing || typeof existing !== "object") return existing;
-          const nextRev = typeof live.headRevision === "number"
-            ? Math.max(typeof existing.headRevision === "number" ? existing.headRevision : 0, live.headRevision)
-            : existing.headRevision;
-          const nextTitle = pageTitleLine(body) || (typeof existing.title === "string" ? existing.title : "");
-          if (existing.body === body && existing.headRevision === nextRev && existing.title === nextTitle) {
-            return existing;
+        queryClient.setQueryData<PageDocument>(queryKey, (existing) => {
+          if (!existing) return undefined;
+          const headRevision = live.headRevision ?? existing.headRevision;
+          if (headRevision < existing.headRevision) return undefined;
+          const title = pageTitleLine(body)?.title || existing.title;
+          if (existing.body === body && existing.headRevision === headRevision && existing.title === title) {
+            return undefined;
           }
-          return { ...existing, body, title: nextTitle, headRevision: nextRev };
+          return { ...existing, body, title, headRevision };
         });
       } catch {
         // Ignore transient Y.Doc serialization errors during teardown.
