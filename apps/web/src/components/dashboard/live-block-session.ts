@@ -544,10 +544,16 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const sendNow = () => {
       broadcastTimer = null;
       if (targetView.isDestroyed) return;
+      // The opening POST owns the insert after it starts. Wait for its block id
+      // before publishing further text, so it cannot reappear as a second row.
+      if (active && p.mode === "insert" && committedOnce && !boundBlockId) return;
       if (active) emittedActiveDraft = true;
       lastBroadcastAt = Date.now();
       const { from, to, head } = targetView.state.selection;
-      sendDraftRef.current(buildDraftPayload(p, targetView.state.doc, from, to, head, active));
+      const target = p.mode === "insert" && boundBlockId
+        ? { ...p, mode: "edit" as const, blockId: boundBlockId }
+        : p;
+      sendDraftRef.current(buildDraftPayload(target, targetView.state.doc, from, to, head, active));
     };
     if (!active || immediate) {
       if (broadcastTimer !== null) {
@@ -1024,7 +1030,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (propsRef.current.mode === "edit") {
       hasReceivedPostCommitSync = false;
     }
-    if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
+    if (propsRef.current.mode === "insert" && !isBoundInsert) {
+      emitDraft(false, true);
+      committedOnce = true;
+    }
     recordCommandLanding(effectiveMd);
     landBaseline(effectiveMd);
     hasUserDocChange = holdsCommands;
@@ -1133,6 +1142,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
             view.dom.setAttribute("data-live-block-id", committedId);
           }
           propsRef.current.onBindBlock?.(committedId);
+          emitDraft(true, true);
         } else if (resolvedAction === "dismiss") {
           dismissAndClose();
         }
