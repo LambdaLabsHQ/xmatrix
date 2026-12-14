@@ -63,9 +63,11 @@ export const RICH_MESSAGE_CLASS_NAME =
   `rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground ${DOCUMENT_PROSE_CONTAINER_CLASS}`;
 export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-2 whitespace-pre-wrap first:mt-0";
 
-export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_54px]";
+// The unified pane uses this same border-box height for its rows and virtual offsets.
+export const UNIFIED_FLOW_ROW_HEIGHT_PX = 54;
+export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row [contain:layout_style] [content-visibility:auto]";
 export const UNIFIED_FLOW_ROW_CLASS_NAME =
-  "relative [--app-row-min-h:54px] [--app-row-py:7.5px] [--app-channel-row-start:38px] [--app-channel-preview-start:0px] [--app-row-title-size:13.6px] [--app-row-title-weight:600] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] [--app-row-preview-box-h:17px] [&_.app-channel-agent-avatar]:opacity-80";
+  "relative [--app-row-py:7.5px] [--app-channel-row-start:38px] [--app-channel-preview-start:0px] [--app-row-title-size:13.6px] [--app-row-title-weight:600] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] [--app-row-preview-box-h:17px] [&_.app-channel-agent-avatar]:opacity-80";
 export const CHANNEL_ROW_TITLE_LINE_CLASS_NAME = "app-channel-row-title-line flex min-w-0 items-baseline gap-2";
 export const CHANNEL_ROW_TITLE_CLASS_NAME = "app-channel-row-title flex min-w-0 flex-1 items-baseline";
 export const CHANNEL_ROW_HASH_CLASS_NAME = "app-channel-row-hash shrink-0";

@@ -76,9 +76,9 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
   const press = useLongPress(onLongPress);
   const frameClass = compact
     ? flat
-      ? " [contain-intrinsic-size:auto_54px] app-unified-memory-row [--app-row-min-h:54px] [--app-row-py:7.5px] [--page-row-align:flex-start] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-create-mt:2px] [--app-row-title-size:13.4px] [--app-row-title-weight:560] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] gap-1.5"
-      : " [contain-intrinsic-size:auto_34px] app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]"
-    : " [contain-intrinsic-size:auto_56px]";
+      ? " app-unified-memory-row [--app-row-min-h:54px] [--app-row-py:7.5px] [--page-row-align:flex-start] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-create-mt:2px] [--app-row-title-size:13.4px] [--app-row-title-weight:560] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] gap-1.5"
+      : " app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]"
+    : "";
   const rowStyle: CSSProperties & {
     "--page-depth": number;
     "--page-row-start"?: string;

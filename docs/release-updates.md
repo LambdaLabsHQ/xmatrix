@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — steadier Flow and Memory scrolling
+
+Flow and Memory rows now reserve the same space before and after they
+enter view. Scrolling through a long list keeps the scroll range steady.
+The desktop Flow list also skips repeated row measurements. Phone actions
+still expand under the selected row. Web only. To roll back, revert this
+change and ship a verified Web beta.
+
 ## Unreleased — phone Flow opening and scroll position
 
 Opening a Flow link on a phone now mounts the phone layout immediately.
