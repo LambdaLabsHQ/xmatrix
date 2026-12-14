@@ -1,0 +1,2 @@
+- On Windows, uninstalling Factory Droid through xMatrix now removes the launcher from your user folder too. This keeps Droid from appearing installed after removal.
+- xMatrix checks more Windows folders for Kiro CLI and Hermes Agent and asks the Hermes installer to run without interactive prompts.
