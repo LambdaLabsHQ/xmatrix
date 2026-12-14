@@ -11,6 +11,14 @@ import {
 } from "@xmatrix/protocol";
 import type { SelectionHastNode, SelectionHastPosition } from "./collaborative-selection";
 
+/** Sentinel link href emitted only by `stabilizeStreamingMarkdownLinks` while a block is streaming. */
+export const STREAMING_PENDING_LINK_HREF = "xmatrix-streaming-link:pending";
+
+export interface PageJsonToHastOptions {
+  /** Only true when rendering a live-streaming block stabilized by `stabilizeStreamingMarkdownLinks`. */
+  readonly allowPendingStreamingLink?: boolean;
+}
+
 /** Inline HAST tag emitted for compacted unchanged stretches in rich Memory diffs. */
 export const PAGE_DOC_DIFF_ELIDED_TAG = "xmatrix-diff-elided";
 
@@ -122,7 +130,7 @@ function marksEqual(a: AnyPageMarkSpec, b: AnyPageMarkSpec): boolean {
   return true;
 }
 
-function markToElement(mark: AnyPageMarkSpec): SelectionHastNode {
+function markToElement(mark: AnyPageMarkSpec, allowPendingStreamingLink = false): SelectionHastNode {
   switch (mark.type) {
     case "inserted":
       return { type: "element", tagName: "ins", properties: {}, children: [] };
@@ -130,6 +138,14 @@ function markToElement(mark: AnyPageMarkSpec): SelectionHastNode {
       return { type: "element", tagName: "del", properties: {}, children: [] };
     case "link": {
       const rawHref = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
+      if (allowPendingStreamingLink && rawHref === STREAMING_PENDING_LINK_HREF) {
+        return {
+          type: "element",
+          tagName: "a",
+          properties: { dataStreamingLink: "pending" },
+          children: [],
+        };
+      }
       const ref = loneMessageReference(rawHref);
       const href = ref?.kind === "page" || ref?.kind === "channel" ? rawHref : messageUrlTransform(rawHref);
       const title = typeof mark.attrs?.title === "string" ? mark.attrs.title : undefined;
@@ -156,9 +172,15 @@ function nodeChangeProp(node: AnyPageJsonNode): Record<string, string> {
   return change ? { dataChange: change } : {};
 }
 
+interface HastConvertContext {
+  readonly picturedPlaces: Set<number>;
+  readonly nornRunBlocks: { count: number };
+  readonly allowPendingStreamingLink: boolean;
+}
+
 function convertInlineNodes(
   nodes: readonly AnyPageJsonNode[] | undefined,
-  picturedPlaces: Set<number>,
+  ctx: HastConvertContext,
   inBlockquote = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
@@ -181,7 +203,7 @@ function convertInlineNodes(
     stack.length = keep;
     while (stack.length < outerMarks.length) {
       const mark = outerMarks[stack.length]!;
-      const el = markToElement(mark);
+      const el = markToElement(mark, ctx.allowPendingStreamingLink);
       append(el);
       stack.push({ mark, el });
     }
@@ -222,7 +244,7 @@ function convertInlineNodes(
         append({ type: "text", value: `![${alt}](${rawSrc})`, ...(pos ? { position: pos } : {}) });
         continue;
       }
-      if (place !== null) picturedPlaces.add(place);
+      if (place !== null) ctx.picturedPlaces.add(place);
       append({
         type: "element",
         tagName: "img",
@@ -252,8 +274,7 @@ function convertInlineNodes(
 
 function convertBlockNode(
   node: AnyPageJsonNode,
-  picturedPlaces: Set<number>,
-  nornRunBlocks: { count: number },
+  ctx: HastConvertContext,
   isTopLevel: boolean,
   inBlockquote = false,
 ): SelectionHastNode | null {
@@ -267,7 +288,7 @@ function convertBlockNode(
         tagName: "p",
         ...(pos ? { position: pos } : {}),
         properties: { ...(pictureRow ? { dataPictureRow: "true" } : {}), ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, ctx, inBlockquote),
       };
     }
     case "heading": {
@@ -278,7 +299,7 @@ function convertBlockNode(
         tagName: `h${level}`,
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, ctx, inBlockquote),
       };
     }
     case "horizontal_rule":
@@ -289,13 +310,13 @@ function convertBlockNode(
         tagName: "blockquote",
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, true),
+        children: convertBlockNodes(node.content, ctx, false, true),
       };
     case "code_block": {
       const rawInfo = typeof node.attrs?.language === "string" ? node.attrs.language.trim() : "";
       const language = /^([A-Za-z0-9_+-]+)/u.exec(rawInfo)?.[1] ?? "";
       const codeText = (node.content ?? []).map((child) => child.text ?? "").join("");
-      const runIndex = isTopLevel && nornRunBlock(rawInfo) ? nornRunBlocks.count++ : null;
+      const runIndex = isTopLevel && nornRunBlock(rawInfo) ? ctx.nornRunBlocks.count++ : null;
       return {
         type: "element",
         tagName: "pre",
@@ -322,7 +343,7 @@ function convertBlockNode(
         tagName: node.type === "bullet_list" ? "ul" : "tr",
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, ctx, false, inBlockquote),
       };
     case "ordered_list": {
       const order = typeof node.attrs?.order === "number" ? node.attrs.order : 1;
@@ -331,7 +352,7 @@ function convertBlockNode(
         tagName: "ol",
         ...(pos ? { position: pos } : {}),
         properties: { ...(order !== 1 ? { start: order } : {}), ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, ctx, false, inBlockquote),
       };
     }
     case "list_item": {
@@ -344,7 +365,7 @@ function convertBlockNode(
           ...(checked === true || checked === false ? { dataChecked: String(checked) } : {}),
           ...changeProp,
         },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, ctx, false, inBlockquote),
       };
     }
     case "table":
@@ -358,7 +379,7 @@ function convertBlockNode(
             type: "element",
             tagName: "tbody",
             properties: {},
-            children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+            children: convertBlockNodes(node.content, ctx, false, inBlockquote),
           },
         ],
       };
@@ -370,7 +391,7 @@ function convertBlockNode(
         tagName: node.type === "table_header" ? "th" : "td",
         ...(pos ? { position: pos } : {}),
         properties: { ...(align ? { dataAlign: align } : {}), ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, ctx, inBlockquote),
       };
     }
     case "markdown": {
@@ -390,15 +411,14 @@ function convertBlockNode(
 
 function convertBlockNodes(
   nodes: readonly AnyPageJsonNode[] | undefined,
-  picturedPlaces: Set<number>,
-  nornRunBlocks: { count: number },
+  ctx: HastConvertContext,
   isTopLevel: boolean,
   inBlockquote = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
   for (const node of nodes) {
-    const converted = convertBlockNode(node, picturedPlaces, nornRunBlocks, isTopLevel, inBlockquote);
+    const converted = convertBlockNode(node, ctx, isTopLevel, inBlockquote);
     if (converted) out.push(converted);
   }
   return out;
@@ -413,12 +433,18 @@ export function pageJsonToHast(
   doc: AnyPageJsonNode,
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
+  options?: PageJsonToHastOptions,
 ): SelectionHastNode {
   // Reference manifests so static bundlers and reachability keep the closed-world inventory live.
   void RENDERED_PAGE_SCHEMA_NODES;
   void RENDERED_PAGE_SCHEMA_MARKS;
+  const ctx: HastConvertContext = {
+    picturedPlaces,
+    nornRunBlocks,
+    allowPendingStreamingLink: Boolean(options?.allowPendingStreamingLink),
+  };
   return {
     type: "root",
-    children: convertBlockNodes(doc.content, picturedPlaces, nornRunBlocks, true),
+    children: convertBlockNodes(doc.content, ctx, true),
   };
 }

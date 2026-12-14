@@ -992,6 +992,19 @@ function renderHastNode(
           );
         }
       }
+      if (props.dataStreamingLink === "pending") {
+        // Match finalized `<a>` font weight (`font-medium`) and underline metrics so
+        // closing `)` enables clickability with 0px width or line-wrap shift.
+        return (
+          <span
+            key={key}
+            data-streaming-link="pending"
+            className="font-medium text-primary/75 underline decoration-dotted underline-offset-2"
+          >
+            {children}
+          </span>
+        );
+      }
       if (href.startsWith(CONNECTOR_EMBED_SCHEME) && parseConnectorEmbedHref(href)) {
         return (
           <span
