@@ -33,9 +33,7 @@ function documentHtml(meta: Metadata, reader?: ReaderDocument, startup = "") {
   return `<!doctype html><html lang="en" class="font-sans light" data-app-theme="wood" style="color-scheme:light"><head>${head}</head><body class="site-canvas antialiased"><div id="root">${body}</div>${data}</body></html>`;
 }
 
-// Only invariant shell bytes are shared across requests. Readers always go
-// through the Hub before metadata or body bytes are exposed.
-let shell: string | undefined;
+// The Worker owns the settled shell cache. Readers always go through the Hub.
 export default {
   async fetch(request: Request): Promise<Response> {
     if (!["GET", "HEAD"].includes(request.method)) {
@@ -54,7 +52,7 @@ export default {
           headers.set("cache-control", "public, max-age=0, must-revalidate");
           headers.set("x-xmatrix-shell", "1");
           headers.set("etag", `"${__WEB_DIGEST__}"`);
-          return new Response(head ? null : shell ??= documentHtml(app, undefined, __STARTUP_FRAME__), { headers });
+          return new Response(head ? null : documentHtml(app, undefined, __STARTUP_FRAME__), { headers });
         }
         return new Response(head ? null : documentHtml(app), { headers });
       }

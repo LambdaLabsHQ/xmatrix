@@ -171,7 +171,7 @@ test("iOS thermal/bandwidth boundaries eliminate hidden-pane HTTP storms, unview
 test("zero-seesaw loading & mobile thermal guardrails: edge fast-paths, conditional WS focus, IDB revision short-circuit, and tiered warmup", () => {
   const worker = fs.readFileSync(path.join(webSrc, "../worker.mjs"), "utf8");
   const workerRuntime = fs.readFileSync(path.join(webSrc, "../worker-runtime.mjs"), "utf8");
-  assert.match(worker, /createWebWorker\(/u, "worker.mjs must delegate to createWebWorker");
+  assert.match(worker, /createNativeWebWorker\(/u, "worker.mjs must delegate to createNativeWebWorker");
   assert.match(workerRuntime, /tryProxyEdgeHubRequest\(/u, "worker-runtime.mjs must run direct /_hub/api/* passthrough before fallbackHandler");
   assert.match(workerRuntime, /tryServeFastNativeSession\(/u, "worker-runtime.mjs must answer unexpired native-session cookies at the edge with 0 Hub RTT");
 

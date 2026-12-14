@@ -24,11 +24,10 @@ import {
 import { tryServeRobotsOrSitemap } from "./worker/robots-sitemap.mjs";
 import { applySecurityHeaders } from "./worker/security-headers.mjs";
 
-const CANONICAL_APP_SHELL_RE =
-  /^\/app(?:\/[^/]+(?:\/(?:activity|admin|agents|apps|automation|channels(?:\/[^/]+)?|local|machines|more|pages|profile|projects|search|security|settings|status|team))?)?$/;
+import { isAppShellPath } from "./src/lib/app-shell-route.ts";
 
 function isPlainHtmlShellNavigation(request, pathname) {
-  return CANONICAL_APP_SHELL_RE.test(pathname) && isPlainHtmlNavigation(request);
+  return isAppShellPath(pathname) && isPlainHtmlNavigation(request);
 }
 
 function buildAppShellResponse(entry, request) {

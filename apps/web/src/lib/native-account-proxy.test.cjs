@@ -18,8 +18,8 @@ test("an app page's session reaches only its own account calls, nothing else on 
 });
 
 // Test the Worker's HTTP responses. Only the upstream transport is a fixture.
-const { createWebWorker } = require("../../worker-runtime.mjs");
-const { fetch: GET } = createWebWorker();
+const { createNativeWebWorker } = require("../../worker/api-router.mjs");
+const { fetch: GET } = createNativeWebWorker();
 function refreshCookie(response) {
   const header = response.headers.getSetCookie().find(item => item.startsWith(NATIVE_REFRESH_COOKIE + "="));
   assert.ok(header);

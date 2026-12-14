@@ -21,8 +21,8 @@ pointer("desktop", "stable", "3.1.0", [["latest-mac.yml", "version: 3.1.0\n"], [
 pointer("desktop", "dev", "3.1.1-beta.1", [["latest-mac.yml", "version: 3.1.1-beta.1\n"], ["latest.yml", "version: 3.1.1-beta.1\n"], ["xMatrix-3.1.1-beta.1-arm64.zip", "beta installer"], ["xMatrix-3.1.1-beta.1-arm64.zip.blockmap", "beta blockmap"], ["xMatrix-3.1.1-beta.1-x64.exe", "beta installer"]]);
 pointer("cli", "stable", "3.1.0", [["xmatrix-linux-x64", "cli"]]);
 pointer("android", "stable", "1.2.0", [["xmatrix.apk", "android"]]);
-const { createWebWorker } = require("../../worker-runtime.mjs");
-const worker = createWebWorker();
+const { createNativeWebWorker } = require("../../worker/api-router.mjs");
+const worker = createNativeWebWorker();
 function download(url) {
   return worker.fetch(new Request(url), { RELEASE_ASSETS: {
     async get(key) {

@@ -2,6 +2,7 @@ import { createRootRoute, createRoute, createRouter, lazyRouteComponent, RouterP
 import { lazy, Suspense } from "react";
 import { AppFailureScreen } from "@/components/app-failure/app-failure-screen";
 import { appDocument, type documents } from "./routes";
+import SiteFrame from "@/components/site-document";
 import { Navigation } from "./navigation";
 
 const Workspace = lazyRouteComponent(() => import("@/app/(en)/workspace/layout"));
@@ -78,5 +79,5 @@ const navigation = {
 };
 
 export default function Application() {
-  return <Navigation value={navigation}><Suspense><RouterProvider router={router} /></Suspense></Navigation>;
+  return <Navigation value={navigation}><SiteFrame><Suspense><RouterProvider router={router} /></Suspense></SiteFrame></Navigation>;
 }
