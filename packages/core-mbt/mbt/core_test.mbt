@@ -2504,16 +2504,29 @@ test "region window render: top spacer conservation and per-block reveal isolati
   assert_eq(init_short.top_spacer_after_x10, 0)
   assert_eq(init_short.spacer_retained, false)
 
-  // 3) Counterexample `hasOlder: true -> false`: 800px viewport, 300px initial (500px spacer),
-  //    last older page prepends 420px => 80px spacer retained, 0px anchor drift!
+  // 3) Only a pending page may occupy the last 80px of the viewport.
+  let pending = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 0, 1000, 4200, true, true, false,
+  )
+  assert_eq(pending.top_spacer_after_x10, 800)
+  assert_eq(pending.anchor_viewport_y_after_x10, 6000)
   let last_page_under = @core.timeline_top_spacer_anchor_step_x10(
     8000, 3000, 5000, 0, 1000, 4200, false, true, false,
   )
-  assert_eq(last_page_under.top_spacer_after_x10, 800)
+  assert_eq(last_page_under.top_spacer_after_x10, 0)
   assert_eq(last_page_under.scroll_top_after_x10, 0)
-  assert_eq(last_page_under.anchor_viewport_y_before_x10, 6000)
-  assert_eq(last_page_under.anchor_viewport_y_after_x10, 6000)
-  assert_eq(last_page_under.spacer_retained, true)
+  assert_eq(last_page_under.anchor_viewport_y_after_x10, 5200)
+  assert_eq(last_page_under.spacer_retained, false)
+  // Growth below the anchor, or a smaller viewport, cannot make the reserve scrollable.
+  let growing_reply = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 7400, 5000, 0, 1000, 0, true, true, false,
+  )
+  assert_eq(growing_reply.top_spacer_after_x10, 600)
+  assert_eq(growing_reply.scroll_top_after_x10, 0)
+  let resized = @core.timeline_top_spacer_anchor_step_x10(
+    2400, 3000, 5000, 0, 1000, 0, true, true, true,
+  )
+  assert_eq(resized.top_spacer_after_x10, 0)
 
   // 4) Cross-threshold overflow from under-filled (500px spacer, 700px prepend => 0 spacer + 200px scrollTop, 0px drift)
   let cross_overflow = @core.timeline_top_spacer_anchor_step_x10(
