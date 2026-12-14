@@ -249,8 +249,16 @@ function buildAttributedQuoteDecorationsFromEntries(
       decorations.push(
         Decoration.widget(
           match.linkStart,
-          (view) => createAttributedQuoteIconDom(view.dom.ownerDocument, match.source.kind) as HTMLElement,
-          { side: -1, key: `aq-icon:${sourceFrom}:${match.source.kind}` },
+          (view) => {
+            const doc = view.dom.ownerDocument;
+            const wrap = doc.createElement("span");
+            wrap.contentEditable = "false";
+            wrap.setAttribute("aria-hidden", "true");
+            wrap.className = "inline-flex align-baseline";
+            wrap.append(createAttributedQuoteIconDom(doc, match.source.kind));
+            return wrap;
+          },
+          { side: -1, ignoreSelection: true, key: `aq-icon:${sourceFrom}:${match.source.kind}` },
         ),
       );
       if (match.source.kind === "web") {
@@ -258,7 +266,7 @@ function buildAttributedQuoteDecorationsFromEntries(
           Decoration.widget(
             match.linkEnd,
             (view) => createAttributedQuoteSuffixDom(view.dom.ownerDocument, match.source)!,
-            { side: 1, key: `aq-suffix:${sourceFrom}:${match.source.host ?? ""}` },
+            { side: 1, ignoreSelection: true, key: `aq-suffix:${sourceFrom}:${match.source.host ?? ""}` },
           ),
         );
       }

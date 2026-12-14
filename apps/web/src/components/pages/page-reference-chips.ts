@@ -415,9 +415,15 @@ export function referenceChips(targets: () => PageReferenceTargets | undefined):
       set.push(Decoration.inline(entry.from, entry.to, { class: "page-reference-source" }));
       const summon = entry.summon;
       set.push(summon
-        ? Decoration.widget(entry.from, summon.draw, { side: -1, ignoreSelection: true, marks: [], key: summon.key,
+        ? Decoration.widget(entry.from, summon.draw, { side: -1, ignoreSelection: true, stopEvent: () => true, marks: [], key: summon.key,
           destroy: (node) => summon.destroy(node as HTMLElement) })
-        : Decoration.widget(entry.from, entry.chip.draw, { side: -1, ignoreSelection: true, marks: [], key: entry.chip.key }));
+        : Decoration.widget(entry.from, entry.chip.draw, {
+          side: -1,
+          ignoreSelection: true,
+          stopEvent: (event) => event.target instanceof Element && Boolean(event.target.closest("[role='button'], button, a")),
+          marks: [],
+          key: entry.chip.key,
+        }));
     }
     drawn = { doc: state.doc, names, touchedKey, set: DecorationSet.create(state.doc, set) };
     return drawn.set;

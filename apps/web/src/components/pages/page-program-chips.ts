@@ -2,6 +2,7 @@ import { nornRunBlock, type NornRequestOption, type PageProgramLineTrace, type P
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { formatInlineTraceSummary, lineRangeOffsets } from "@/lib/norn-trace-lines";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { pressOpens } from "./page-chip-press";
 import { drawProgramBranches, drawProgramFlow } from "./program-flow";
@@ -51,9 +52,8 @@ function drawProgramOpenCards(
   openConversation: (conversationId: string) => void,
   onAnswerOpenCard?: AnswerPageProgramCard,
 ): HTMLElement {
-  const list = document.createElement("div");
+  const list = markForeignEditorUiRoot(document.createElement("div"));
   list.className = "mt-2 flex flex-col gap-2";
-  list.contentEditable = "false";
   list.dataset.testid = "page-program-open-cards";
   const stopBubble = (event: Event) => event.stopPropagation();
   list.addEventListener("mousedown", stopBubble);
@@ -169,7 +169,7 @@ function drawProgramOpenCards(
       const input = document.createElement("input");
       input.type = "text";
       input.placeholder = "直接在这里输入回答…";
-      input.className = "h-7 min-w-0 flex-1 rounded-md border border-border bg-background/60 px-2 text-[12.5px] text-foreground placeholder:text-muted-foreground";
+      input.className = "h-7 min-w-0 flex-1 rounded-md border border-border bg-background/60 px-2 text-[12.5px] text-foreground caret-current placeholder:text-muted-foreground";
       const sendBtn = document.createElement("button");
       sendBtn.type = "submit";
       sendBtn.className = "rounded-md bg-foreground px-2.5 py-1 text-[12px] font-semibold text-background hover:opacity-90 cursor-pointer";
@@ -196,15 +196,14 @@ function steps(
   const box = document.createElement("button");
   box.className = "page-program-steps";
   box.type = "button";
-  box.contentEditable = "false";
+  markForeignEditorUiRoot(box);
   pressOpens(box, program?.channelId, "Open the conversation it works in", openConversation);
   box.append(drawProgramFlow(program, { compact: true }).root);
   const hasBranches = Boolean(program?.branches?.length);
   const hasOpenCards = Boolean(program?.openCards?.length);
   if (!hasBranches && !hasOpenCards) return box;
-  const surface = document.createElement("div");
+  const surface = markForeignEditorUiRoot(document.createElement("div"));
   surface.className = "block w-full";
-  surface.contentEditable = "false";
   surface.append(box);
   if (hasBranches) surface.append(drawProgramBranches(program!.branches!, openConversation));
   if (hasOpenCards) surface.append(drawProgramOpenCards(program!.openCards!, openConversation, onAnswerOpenCard));
@@ -311,8 +310,16 @@ function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
         }
       }
     }
+    // Keep open request card DOM mounted across minute ticks so in-progress
+    // freeform input / checkbox selections are never wiped while typing.
+    const minuteBucket = program?.openCards?.length ? "interactive" : String(Math.floor(Date.now() / 60_000));
     decorations.push(Decoration.widget(pos + node.nodeSize, () => steps(program, openConversation, onAnswerOpenCard),
-      { side: -1, ignoreSelection: true, key: `program:${block.name}:${indexKey}:${JSON.stringify(program ?? null)}:${Math.floor(Date.now() / 60_000)}` }));
+      {
+        side: -1,
+        ignoreSelection: true,
+        stopEvent: () => true,
+        key: `program:${block.name}:${indexKey}:${JSON.stringify(program ?? null)}:${minuteBucket}`,
+      }));
   });
   return DecorationSet.create(doc, decorations);
 }

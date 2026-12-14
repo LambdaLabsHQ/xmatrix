@@ -22,15 +22,25 @@ export function widgetPortals<T>(name: string) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   };
+  let flushScheduled = false;
+  const scheduleFlush = () => {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      flushScheduled = false;
+      changed();
+    });
+  };
   return {
     /** Draws into a widget; the returned function takes it down. */
     mount(element: HTMLElement, value: T): () => void {
       portals.set(element, { ...value, element, key: `${name}-${nextKey++}` });
-      changed();
-      // The editor drops a widget while React may be rendering; take it down after.
-      return () => queueMicrotask(() => {
-        if (portals.delete(element)) changed();
-      });
+      // ProseMirror calls widget `toDOM` synchronously during view update/render;
+      // coalesce portal notifications in a microtask to match LiveBlockPortalRegistry.
+      scheduleFlush();
+      return () => {
+        if (portals.delete(element)) scheduleFlush();
+      };
     },
     /** Every widget drawn into now. */
     useDrawn: (): readonly WidgetPortal<T>[] => useSyncExternalStore(subscribe, drawnNow, drawnNow),

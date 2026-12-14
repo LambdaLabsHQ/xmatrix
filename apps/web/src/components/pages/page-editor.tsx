@@ -58,6 +58,7 @@ import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popo
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
+import { isNodeInsideForeignEditorUi, isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { programsKey, type AnswerPageProgramCard } from "./page-program-chips";
 import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
@@ -1165,8 +1166,17 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         ...imeGuard.domEvents,
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused), linkDraftRef.current !== null)); return false; },
         blur: (blurred, event) => {
-          // Leaving for the page's own menus keeps them open.
-          if (frame.current?.contains(event.relatedTarget as Node | null)) return false;
+          const nextFocus = event.relatedTarget as Node | null;
+          // Leaving for the page's own menus outside the ProseMirror root keeps them open,
+          // while moving focus into a foreign widget inside `host` (inline comment box, Norn
+          // open card, GitHub embed) must settle IME and dismiss stale editor toolbars.
+          if (
+            nextFocus
+            && frame.current?.contains(nextFocus)
+            && !isNodeInsideForeignEditorUi(host.current, nextFocus)
+          ) {
+            return false;
+          }
           imeGuard.settleNow(blurred);
           showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred), linkDraftRef.current !== null));
           return false;
@@ -1184,6 +1194,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
               return true;
             }
           }
+          if (!isTargetOwnedByEditorDom(current.dom, event.target)) return false;
           const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
           if (!anchor) return false;
           event.preventDefault();

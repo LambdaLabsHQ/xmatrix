@@ -112,16 +112,18 @@ export function localHumanEditorSurfaceFocus(params: {
   return !params.activeIsNestedChrome;
 }
 
-function isNestedOwnCaretControl(active: Element): boolean {
+import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
+
+function isNestedOwnCaretControl(editorDom: HTMLElement, active: Element): boolean {
   const tag = active.tagName;
   if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return true;
-  if (active instanceof HTMLElement && active.isContentEditable) return true;
-  return Boolean(active.closest("[data-inline-comment-slot], [data-reduction-request-card]"));
+  if (typeof HTMLElement !== "undefined" && active instanceof HTMLElement && active.isContentEditable) return true;
+  return isNodeInsideForeignEditorUi(editorDom, active);
 }
 
 /**
  * True when keyboard focus is on the ProseMirror surface itself (not a nested
- * comment/composer control living inside a decoration widget).
+ * comment/composer/embed/program control living inside a decoration widget).
  */
 export function isLocalHumanEditorSurfaceFocus(
   editorDom: HTMLElement,
@@ -131,6 +133,6 @@ export function isLocalHumanEditorSurfaceFocus(
   return localHumanEditorSurfaceFocus({
     activeIsEditor: active === editorDom,
     activeInsideEditor: editorDom.contains(active),
-    activeIsNestedChrome: active !== editorDom && isNestedOwnCaretControl(active),
+    activeIsNestedChrome: active !== editorDom && isNestedOwnCaretControl(editorDom, active),
   });
 }
