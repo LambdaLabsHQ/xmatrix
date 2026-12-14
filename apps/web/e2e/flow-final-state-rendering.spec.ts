@@ -522,7 +522,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       }
     }
 
-    test("underfilled hasMore tail stays hidden behind skeleton until older history arrives, then reveals the completed Flow atomically at the top", async ({ page }) => {
+    test("underfilled hasMore tail waits for both older history and a delayed chip title before revealing the completed Flow", async ({ page }) => {
       const socket = await routeHumanSocket(page);
       await installWorkspaceStubs(page, {
         spaces: [E2E_SPACE],
@@ -552,8 +552,12 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
         pages: [{ ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3, body: undefined, accessMode: "open", position: "V" }],
       });
-      await fixtureJson(page, "chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
-        page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+      await fixtureRule(page, {
+        id: "chip-page",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+        responder: { kind: "deferred", json: {
+          page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+        } },
       });
       await fixtureJson(page, "initial-tail", "**/api/xmatrix/channels/channel-general/history**", {
         messages: tailMessages,
@@ -587,10 +591,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.getByTestId("timeline-underfilled-top-spacer")).toHaveCount(0);
       await expect(block).toBeHidden();
 
-      // Now release the final older shard (hasMore flips true -> false): the full
-      // Flow appears atomically at the normal 24px top inset.
+      // Completing history cannot unmask rows while the visible title can still reflow them.
       await releaseFixture(page, "older-shard");
       const first = page.locator('[id="message:older-1"]');
+      await expect(first).toBeAttached();
+      await waitForStableFrames(page, 6);
+      await expect(first).toBeHidden();
+      await expect(block).toBeHidden();
+      await releaseFixture(page, "chip-page");
       await expect(first.locator("img").first()).toBeVisible();
       await expect(block).toContainText("Linked Spec");
       await expect(block).toBeVisible();
