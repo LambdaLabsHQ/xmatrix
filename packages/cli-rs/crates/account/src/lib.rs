@@ -101,7 +101,7 @@ pub async fn cmd_login(
             }
             if let Err(err) = ensure_local_daemon_started(&session.hub_url, &session.token).await {
                 return Err(CliError::Launch(format!(
-                    "Login was saved, but the local daemon could not be started: {err}"
+                    "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon profile-status` to check its state."
                 )));
             }
             match wait_for_daemon_session_reload().await? {
@@ -109,7 +109,7 @@ pub async fn cmd_login(
                 | daemon_auth::DaemonSessionReloadOutcome::AlreadyCurrent => {}
                 daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
                     return Err(CliError::Auth(
-                        "Login was saved, but the local daemon did not accept the new session; no running agents were restarted"
+                        "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon profile-status` to check its state. Running agents were left in place."
                             .into(),
                     ));
                 }
@@ -126,8 +126,57 @@ pub async fn cmd_login(
     if rejoined {
         restart_profile_after_rejoin().await;
     }
-
+    report_daemon_connection().await;
     Ok(())
+}
+
+/// The OS can start a process and the local broker can accept a login before
+/// the Hub admits the control socket. Check only the selected local profile.
+/// A slow start must not undo login or trigger another service installation.
+pub async fn report_daemon_connection() {
+    let Some(profile) = config::process_profile_context() else {
+        return;
+    };
+    let root = xmatrix_cli_core::profile::InstallationRoot::discover();
+    if let Some(advice) = pending_connection_advice(&root, profile).await {
+        eprintln!("Connection not yet confirmed. {advice}");
+        eprintln!(
+            "For this profile, put `--profile={}` after `xmatrix`.",
+            profile.name
+        );
+    }
+}
+
+pub async fn pending_connection_advice(
+    root: &xmatrix_cli_core::profile::InstallationRoot,
+    profile: &xmatrix_cli_core::profile::ProfileContext,
+) -> Option<&'static str> {
+    use xmatrix_cli_core::daemon_host::{DaemonHostQueryOutcome, daemon_host_status};
+    let connected = async {
+        loop {
+            if let Ok(DaemonHostQueryOutcome::Available(status)) = daemon_host_status(root).await
+                && let Some(entry) = status.profiles.iter().find(|entry| {
+                    entry.profile_id == profile.id && entry.hub_url == profile.hub_origin
+                })
+            {
+                match entry.lifecycle.as_str() {
+                    "ready" => return None,
+                    "degraded" if entry.detail.as_deref() == Some("login required") => {
+                        return Some("Run `xmatrix login` to sign in again.");
+                    }
+                    "disabled" => return Some("Check `xmatrix profile list` and enable or start this profile."),
+                    _ => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(12), connected)
+        .await
+        .unwrap_or(Some(
+            "Run `xmatrix daemon profile-status` to see the current step. Check the network and proxy settings. \
+             If it stays offline, run `xmatrix daemon restart-profile`.",
+        ))
 }
 
 /// Logging in on a Machine its owner removed is how it comes back. A daemon

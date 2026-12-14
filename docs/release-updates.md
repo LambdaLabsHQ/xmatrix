@@ -10,6 +10,14 @@ stays silent, the browser can send one brief reminder over the live
 connection. Optional updates still wait for a pause. Web only.
 To roll back, revert this change and ship a verified Web beta.
 
+## Unreleased — confirm the first daemon connection
+
+The CLI waits for the Hub to confirm the connection before reporting the
+Machine online and starting Agent discovery. A profile restart can interrupt
+a stalled enrollment. Login and daemon setup give recovery steps if the
+connection is still pending. CLI only, with no Hub or data migration.
+To roll back, revert this change and publish a verified CLI beta.
+
 ## Unreleased — readable Memory edits in Flow
 
 Flow now keeps formatting in Memory changes, including lists, links, code
