@@ -1,0 +1,2 @@
+- Swipe up or down to browse your page list or read a page. Even a diagonal swipe keeps the page in place horizontally.
+- Swipe sideways inside a wide table or code block to see the rest of it without moving the whole page.
