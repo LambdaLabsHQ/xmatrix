@@ -93,7 +93,7 @@ export function observePeerMicrophoneLevel(
   peerConnection: PeerStatsSource,
   track: MicrophoneTrackLike | undefined,
   onLevel: (level: number | null) => void,
-  onConversationAudio?: () => void,
+  onConversationAudio?: (source: "microphone" | "remote") => void,
   onRemoteAudioLevel?: (level: number) => void,
 ): (() => void) | undefined {
   if (!track || typeof peerConnection?.getStats !== "function") return;
@@ -128,8 +128,9 @@ export function observePeerMicrophoneLevel(
           if (stopped || track.readyState !== "live") return;
           const { input, output } = readPeerAudioLevels(stats, track.id);
           const mic = track.enabled && !track.muted ? input ?? 0 : 0;
-          // Only delays optional announcements. Never gate actual call audio or change capture.
-          if (mic >= 0.02 || output >= 0.01) onConversationAudio?.();
+          // Report the source without gating call audio or changing capture.
+          if (output >= 0.01) onConversationAudio?.("remote");
+          else if (mic >= 0.02) onConversationAudio?.("microphone");
           onRemoteAudioLevel?.(output);
           emit(quantizeAudioLevel(mic));
         },

@@ -17,7 +17,8 @@ function installGlobal(t, name, value) {
   });
 }
 
-test("CodexVoiceSession captures mono speech without AudioContext, keeps remote audio active for AEC, and emits transcripts strictly once from sideband", async (t) => {
+async function startVoiceSession(t, { playTurns = false } = {}) {
+  const actions = [];
   const capturedConstraints = [];
   const audioElements = [];
   const sentDataChannelFrames = [];
@@ -157,6 +158,7 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
     const urlStr = String(url);
     if (method === "POST" && urlStr.endsWith("/voice/codex/actions")) {
       const body = JSON.parse(init.body);
+      actions.push(body);
       controlSeq += 1;
       const controlId = `ctrl-${controlSeq}`;
       if (body.action === "start") {
@@ -166,7 +168,9 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
         });
       } else if (body.action === "poll_events") {
         pollCount += 1;
-        if (pollCount === 1) {
+        if (!playTurns) {
+          actionResults.set(controlId, { status: "running" });
+        } else if (pollCount === 1) {
           actionResults.set(controlId, {
             status: "events",
             nextSeq: 2,
@@ -248,6 +252,19 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
 
   await session.start({ voice: "cove" });
 
+  t.after(() => session.stop({ notifyRemote: false }));
+  return {
+    session, actions, createdDataChannel, sentDataChannelFrames, capturedConstraints, audioElements,
+    localTrack, audioContextCreated, secondPollReady, assistantTexts, transcripts, states, voiceActivities,
+  };
+}
+
+test("CodexVoiceSession captures mono speech without AudioContext, keeps remote audio active for AEC, and emits transcripts strictly once from sideband", async (t) => {
+  const {
+    session, createdDataChannel, sentDataChannelFrames, capturedConstraints, audioElements,
+    localTrack, audioContextCreated, secondPollReady, assistantTexts, transcripts, states, voiceActivities,
+  } = await startVoiceSession(t, { playTurns: true });
+
   // Verify mono speech-optimized capture constraints and active hidden <audio> sink.
   assert.equal(audioContextCreated, false);
   assert.deepEqual(capturedConstraints, [
@@ -321,6 +338,48 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
   ]);
   assert.ok(states.some((s) => s.state === "live"));
 });
+
+async function advanceCall(t, ms) {
+  // Let the real microphone meter consume each getStats sample between clock ticks.
+  for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+    t.mock.timers.tick(100);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("steady mic energy cannot starve the greeting or fast-track an optional announcement", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_000 });
+  const { session, actions } = await startVoiceSession(t);
+  await advanceCall(t, 300);
+  const opening = session.speakProactively("Hello", undefined, "opening_greeting_sent");
+  await advanceCall(t, 3_000);
+  assert.deepEqual(actions.filter((a) => a.action === "append_speech").map((a) => a.text), ["Hello"]);
+  assert.equal(typeof await opening, "number");
+
+  const update = session.speakProactively("Optional update");
+  await advanceCall(t, 16_000);
+  assert.equal(await update, null);
+  assert.equal(actions.filter((a) => a.action === "append_speech").length, 1);
+});
+
+for (const event of [
+  { type: "input_transcript.added", item: { text: "What" } },
+  { type: "turn.created", turn: { role: "user" } },
+  { type: "input_audio_buffer.speech_started" },
+]) {
+  test(`${event.type} at pickup cancels the greeting before the first completed transcript`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_000 });
+    const { session, actions, createdDataChannel, sentDataChannelFrames } = await startVoiceSession(t);
+    const opening = session.speakProactively("Hello", undefined, "opening_greeting_sent");
+    await advanceCall(t, 100);
+    createdDataChannel.onmessage({ data: JSON.stringify(event) });
+    await advanceCall(t, 3_000);
+    assert.equal(await opening, null);
+    assert.deepEqual(sentDataChannelFrames, []);
+    assert.equal(actions.some((a) => a.action === "append_speech"), false);
+    assert.ok(session.getDiagnostics().events.some((e) => e.kind === "opening_greeting_skipped"));
+  });
+}
 
 test("handoffs stay silent and a long Chinese result triggers one spoken turn, even over the context byte limit", async () => {
   const session = new CodexVoiceSession({
