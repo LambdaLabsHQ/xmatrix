@@ -219,7 +219,9 @@ export function useChannelHistoryWarmup(input: {
           });
           const budget = activeWarmupBudget();
           const rowLimit = Math.max(1, budget.limit || WARMUP_TAIL_HISTORY_LIMIT);
-          if (ids.length > 1) {
+          // Even one target needs the same snapshot of Memory links, trail
+          // and edits. Fall back to individual reads only on older Hubs.
+          if (batchSupportedRef.current) {
             const markRead = beginHistoryTailRead();
             try {
               const batchResult = await fetchChannelHistoryTailsBatch({

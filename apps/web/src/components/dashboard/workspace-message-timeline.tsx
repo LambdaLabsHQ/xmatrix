@@ -2422,7 +2422,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           autoFillStateRef.current.count >= 2
         ) return;
         const effectiveContentHeight = timelineScrollRoot.scrollHeight;
-        if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
+        // A full screen already has a reading position. Leave the prefetched
+        // page staged until a gesture instead of remeasuring a visible tail.
+        if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 1) {
           autoFillStateRef.current.count += 1;
           stableOnNearTop();
         }

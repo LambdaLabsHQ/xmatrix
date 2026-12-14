@@ -11,6 +11,7 @@ import {
   conversationOpened,
   fixtureChannelCatalog,
   fixtureJson,
+  fixtureRequestBodies,
   installWorkspaceStubs,
   routeHumanSocket,
 } from "./workspace-fixtures";
@@ -171,14 +172,16 @@ test.describe("desktop", () => {
     expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
-  test("clicking a Flow row opens directly on the mid-document change shown in its second line", async ({ page }) => {
+  async function openFlowPreview(page: Page, target: "middle" | "tail") {
     const history = channelHistoryFixture(60, "preview-jump");
     const anchoredChange = {
       messageId: "preview-jump-anchored",
       channelId: E2E_CHANNEL.id,
       sequence: 61,
-      parentMessageId: "preview-jump-10",
-      body: "Anchored mid-document update shown in line 2",
+      // A parent alone does not change document order. Put the newest
+      // sequence between the rows at positions 44 and 45.
+      ...(target === "middle" ? { parentMessageId: "preview-jump-44", position: "00000000000000000445" } : {}),
+      body: "Latest update shown in line 2",
       sentAt: new Date(Date.parse(E2E_NOW) + 61 * 60_000).toISOString(),
       from: E2E_USER_SENDER,
     };
@@ -202,17 +205,34 @@ test.describe("desktop", () => {
     ];
     await routeHumanSocket(page, () => {});
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
-    await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
-      messages: [...history, anchoredChange],
-      hasMore: false,
+    const ordered = [...history];
+    ordered.splice(target === "middle" ? 44 : history.length, 0, anchoredChange);
+    const coverage = {
       historyHeadSequence: history.length + 1,
       contentAuthority: { protocolVersion: 1, contentRevision: 1 },
-      emptyMemoryContext: true,
+    };
+    await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
+      ...coverage, messages: ordered, hasMore: false,
+    });
+    await fixtureJson(page, "preview-jump-older", "**/api/xmatrix/channels/channel-general/history**beforePosition=**", {
+      ...coverage, messages: ordered.slice(0, -25), hasMore: false,
+    });
+    await fixtureJson(page, "preview-jump-delta", "**/api/xmatrix/channels/channel-general/history**afterSequence=61**", {
+      ...coverage, messages: [], hasMore: false,
+    });
+    await fixtureJson(page, "preview-jump-tail", "**/api/xmatrix/channels/tails", {
+      tails: [{
+        ...coverage, channelId: E2E_CHANNEL.id, messages: ordered.slice(-25), hasMore: true,
+        emptyMemoryContext: true,
+      }],
     });
     await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
     const generalRow = page.locator('[data-channel-row-id="channel-general"]');
     await expect(generalRow.locator(".app-channel-row-preview")).toContainText(anchoredChange.body);
+    await expect.poll(() => fixtureRequestBodies(page, "preview-jump-tail")).toEqual([
+      expect.objectContaining({ channelIds: [E2E_CHANNEL.id], limit: 25 }),
+    ]);
 
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
@@ -220,10 +240,24 @@ test.describe("desktop", () => {
     await expect(page.locator(`[id="${targetRowId}"]`)).toBeInViewport();
     await expect(page).not.toHaveURL(/#doc:/u);
     await conversationOpened(page);
+    // Also sample after the automatic fill check, two frames after handover.
+    await paintedTimelineFrames(page);
     const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
     expect(frames.some((frame) => !frame.opening)).toBe(true);
     expect(frames.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
     expect(paintedRowMoves(frames).filter((move) => move.row === targetRowId)).toEqual([]);
+    if (target === "middle") {
+      expect(frames[0]!.tops[targetRowId]).toBeGreaterThan(frames[0]!.tops["message:preview-jump-44"]!);
+      expect(frames[0]!.tops[targetRowId]).toBeLessThan(frames[0]!.tops["message:preview-jump-45"]!);
+    }
+  }
+
+  test("clicking a Flow row opens directly on the mid-document change shown in its second line", async ({ page }) => {
+    await openFlowPreview(page, "middle");
+  });
+
+  test("a prewarmed tail just taller than the viewport stays still after handover", async ({ page }) => {
+    await openFlowPreview(page, "tail");
   });
 
   for (const source of ["socket", "HTTP fallback"]) {
