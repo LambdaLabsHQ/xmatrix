@@ -18,8 +18,10 @@ import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
 import {
   applyChannelOpenBundleToCaches,
+  hasHydratedChannelOpenBundle,
   hydrateMissingWindowLayoutDeps,
 } from "./channel-open-bundle-cache";
+import { clearCachedPinRecordsForUser } from "./channel-pins-client";
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -318,9 +320,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
    */
   const preloadChannelHistory = useCallback((channelId: string) => {
     if (!token || !authenticatedUserId) return;
-    if (historyBook.has(channelId)) {
+    const heldWindow = historyBook.get(channelId);
+    const knownHead = realtimeChannels.get(channelId)?.historyHeadSequence ?? 0;
+    const heldTailSeq = heldWindow ? latestSequence(heldWindow.messages) : 0;
+    const windowUpToDate = Boolean(
+      heldWindow
+      && heldWindow.messages.length > 0
+      && (knownHead <= 0 || heldTailSeq >= knownHead)
+      && !(heldWindow.hasOlderMessages && heldWindow.messages.length <= 2 && knownHead >= 4),
+    );
+    if (windowUpToDate && hasHydratedChannelOpenBundle(queryClient, authenticatedUserId, channelId)) {
       void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: historyBook.messages(channelId),
+        userId: authenticatedUserId, token, channelId, messages: heldWindow!.messages,
       });
       return;
     }
@@ -1376,9 +1387,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // A reader resting on a Channel row is about to open it: read it now.
   useEffect(() => {
     let dwell: ReturnType<typeof setTimeout> | undefined;
-    const rowChannelId = (target: EventTarget | null) => target instanceof Element
-      ? target.closest("[data-channel-row-id]")?.getAttribute("data-channel-row-id") || ""
-      : "";
+    const rowChannelId = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return "";
+      const row = target.closest("[data-channel-row-id], [data-mobile-channel-row-id]");
+      return row?.getAttribute("data-channel-row-id") || row?.getAttribute("data-mobile-channel-row-id") || "";
+    };
     const onPointerOver = (event: PointerEvent) => {
       clearTimeout(dwell);
       const channelId = rowChannelId(event.target);
@@ -1842,6 +1855,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [applyChannelHistory, productTailCacheGapRef,
     productTailCacheHydratedStampsRef, recordHistoryTailBase]);
 
+  const getKnownHistoryHead = useCallback((channelId: string): number | undefined => (
+    realtimeChannels.get(channelId)?.historyHeadSequence
+  ), [realtimeChannels]);
+
   // Whether the catalog knows the selected channel; the read below needs only
   // that, not every catalog update to the channel's row.
   const selectedChannelKnown = Boolean(selectedChannel);
@@ -1854,6 +1871,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow,
     subscribeAuthoritativeRefresh: openChannelRevalidation.subscribe,
     getAuthoritativeHistoryHead,
+    getKnownHistoryHead,
     productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
     preloadChannelHistory, queryClient, userId: authenticatedUserId,
   }), [
@@ -1863,6 +1881,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     replaceChannelHistoryWindow,
     openChannelRevalidation,
     getAuthoritativeHistoryHead,
+    getKnownHistoryHead,
     beginHistoryTailRead,
     queueChannelTimelineScroll,
     historyTailContiguous,
@@ -2185,6 +2204,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       clearSharedHumanSocketUser(authenticatedUserId);
     }
     setCachedCatalogChannels([]);
+    clearCachedPinRecordsForUser(authenticatedUserId);
     await productTailCacheStoreRef.current?.clearAll();
     await clearProductMessageAttachmentMediaCache();
     releaseMessageAttachmentMediaStores();

@@ -20,6 +20,8 @@ const SPACE_CATALOG_LIMIT = 16;
 const PAGE_DOC_LIMIT = 40;
 const PAGE_REVISION_LIMIT = 40;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
+const SYNC_STARTUP_CATALOG_STORAGE_PREFIX = "xmatrix-startup-catalog-mirror:v1:";
+const SYNC_STARTUP_CATALOG_MAX_CHANNELS = 32;
 const EVICTION_CHECK_EVERY_PUTS = 25;
 const OPEN_EVICTION_DELAY_MS = 5_000;
 
@@ -81,8 +83,53 @@ function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
   const display = { ...channel };
   display.presence = undefined;
   delete display.visibleHumanMemberIds;
-  delete display.metadata;
+  if (channel.metadata && typeof channel.metadata === "object") {
+    const slim: Record<string, unknown> = {};
+    for (const key of ["kind", "threadRootChannelId", "threadRootMessageId", "dream"] as const) {
+      if (channel.metadata[key] !== undefined) slim[key] = channel.metadata[key];
+    }
+    if (Object.keys(slim).length > 0) display.metadata = slim;
+    else delete display.metadata;
+  } else {
+    delete display.metadata;
+  }
   return display;
+}
+
+function syncStartupCatalogKey(userId: string, spaceId: string | null): string {
+  return `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:${spaceId || "__all__"}`;
+}
+
+function writeSyncStartupCatalogMirror(
+  userId: string,
+  spaceId: string | null,
+  channels: readonly ChannelSnapshot[],
+): void {
+  if (!userId || channels.length === 0 || typeof window === "undefined") return;
+  try {
+    const bounded = channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk);
+    window.localStorage.setItem(
+      syncStartupCatalogKey(userId, spaceId),
+      JSON.stringify({ userId, spaceId: spaceId || null, cachedAt: Date.now(), channels: bounded }),
+    );
+  } catch {
+    // Quota or private browsing: IDB and live Hub paths continue unaffected.
+  }
+}
+
+function clearSyncStartupCatalogMirrors(userId: string): void {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    const prefix = `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(prefix)) toRemove.push(key);
+    }
+    for (const key of toRemove) window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage cleanup errors.
+  }
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -173,6 +220,37 @@ export class ProductTailCacheStore {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Synchronous <1ms cold-start presentation mirror for the first screen of a
+   * user's Space so cold launch paints immediately before IndexedDB opens.
+   */
+  static readSyncStartupCatalog(userId: string, spaceId?: string | null): ChannelSnapshot[] {
+    if (!userId || typeof window === "undefined") return [];
+    const candidates = spaceId ? [spaceId, null] : [null];
+    for (const keySpace of candidates) {
+      try {
+        const raw = window.localStorage.getItem(syncStartupCatalogKey(userId, keySpace));
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as {
+          userId?: unknown;
+          spaceId?: unknown;
+          channels?: unknown;
+        };
+        if (parsed?.userId !== userId || !Array.isArray(parsed.channels) || parsed.channels.length === 0) continue;
+        const rows = (parsed.channels as ChannelSnapshot[]).slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS);
+        if (spaceId) {
+          const scoped = rows.filter((ch) => ch && ch.spaceId === spaceId);
+          if (scoped.length > 0) return scoped;
+          continue;
+        }
+        return rows;
+      } catch {
+        continue;
+      }
+    }
+    return [];
   }
 
   /** Fast single-key read for the active route channel so cold open never waits on an 8 MB getAll(). */
@@ -282,6 +360,7 @@ export class ProductTailCacheStore {
       tx.objectStore(CATALOG_STORE).put(snapshot);
       await awaitTransaction(tx);
       window.localStorage.setItem(LAST_CATALOG_USER_STORAGE_KEY, this.userId);
+      writeSyncStartupCatalogMirror(this.userId, null, snapshot.channels);
     } catch {
       // Catalog persistence is presentation-only; the network path continues.
     }
@@ -316,6 +395,7 @@ export class ProductTailCacheStore {
       const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readwrite");
       tx.objectStore(SPACE_CATALOGS_STORE).put(snapshot);
       await awaitTransaction(tx);
+      writeSyncStartupCatalogMirror(this.userId, spaceId, snapshot.channels);
       await this.trimStoreByCachedAt(SPACE_CATALOGS_STORE, "spaceId", SPACE_CATALOG_LIMIT);
     } catch {
       // Presentation-only cache; network remains authoritative.
@@ -491,6 +571,7 @@ export class ProductTailCacheStore {
       if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
         window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
       }
+      clearSyncStartupCatalogMirrors(this.userId);
     } catch {
       this.metadataByChannel = null;
       // Logout/user-switch presentation is already closed in memory.

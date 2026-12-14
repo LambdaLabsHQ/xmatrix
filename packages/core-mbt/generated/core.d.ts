@@ -1287,6 +1287,38 @@ export function quota_retry_evaluate_readiness(quota_open: MoonBit.Bool,
 export function quota_retry_decide_choice(state: MoonBit.Int,
                                           action: MoonBit.Int): any;
 
+export function cold_start_list_paint_policy(live_loaded: MoonBit.Bool,
+                                             live_count: MoonBit.Int,
+                                             has_held_rows: MoonBit.Bool,
+                                             held_count: MoonBit.Int,
+                                             cached_count: MoonBit.Int,
+                                             loading_or_auth_pending: MoonBit.Bool,
+                                             skeleton_delay_elapsed: MoonBit.Bool,
+                                             virtual_scroll_root_ready: MoonBit.Bool,
+                                             direct_row_limit: MoonBit.Int): any;
+
+export function flow_opening_region_gate(has_rows: MoonBit.Bool,
+                                         skip_tail_opening: MoonBit.Bool,
+                                         list_already_open: MoonBit.Bool,
+                                         window_incomplete: MoonBit.Bool,
+                                         viewport_incomplete: MoonBit.Bool): any;
+
+export function flow_opening_viewport_incomplete(in_page_margin: MoonBit.Bool,
+                                                 viewport_has_height: MoonBit.Bool,
+                                                 viewport_measured: MoonBit.Bool,
+                                                 needs_local_expansion: MoonBit.Bool,
+                                                 needs_older_fetch: MoonBit.Bool,
+                                                 visible_layout_pending: MoonBit.Bool,
+                                                 read_failed_or_timed_out: MoonBit.Bool): MoonBit.Bool;
+
+export function flow_opening_window_incomplete(known_head_seq: MoonBit.Int,
+                                               window_tail_seq: MoonBit.Int,
+                                               is_sparse_tail: MoonBit.Bool,
+                                               has_opening_target: MoonBit.Bool,
+                                               target_in_rows: MoonBit.Bool,
+                                               target_seek_exhausted: MoonBit.Bool,
+                                               read_failed_or_timed_out: MoonBit.Bool): MoonBit.Bool;
+
 export function channel_block_reveal_policy(already_revealed: MoonBit.Bool,
                                             layout_deps_ready: MoonBit.Bool,
                                             dep_failed_or_timed_out: MoonBit.Bool,

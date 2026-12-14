@@ -4,6 +4,59 @@ import { hubReadResponse } from "../../lib/query/hub-read";
 
 export type PinRecord = { pinnedChannelIds: string[]; version: number };
 
+const PIN_CACHE_STORAGE_PREFIX = "xmatrix-channel-pins:v1:";
+
+function pinCacheKey(userId: string, spaceId: string): string {
+  return `${PIN_CACHE_STORAGE_PREFIX}${userId}:${spaceId}`;
+}
+
+export function readCachedPinRecord(
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+): PinRecord | undefined {
+  if (!userId || !spaceId || typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(pinCacheKey(userId, spaceId));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { pinnedChannelIds?: unknown; version?: unknown };
+    if (!Array.isArray(parsed?.pinnedChannelIds)) return undefined;
+    return {
+      pinnedChannelIds: [...new Set(parsed.pinnedChannelIds.filter((id): id is string => typeof id === "string" && id.length > 0))],
+      version: Number.isSafeInteger(parsed.version) ? Number(parsed.version) : 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeCachedPinRecord(
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  record: PinRecord,
+): void {
+  if (!userId || !spaceId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(pinCacheKey(userId, spaceId), JSON.stringify(record));
+  } catch {
+    // Best-effort presentation mirror; Hub remains authoritative.
+  }
+}
+
+export function clearCachedPinRecordsForUser(userId: string | null | undefined): void {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    const prefix = `${PIN_CACHE_STORAGE_PREFIX}${userId}:`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(prefix)) toRemove.push(key);
+    }
+    for (const key of toRemove) window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
 export async function readPins(input: {
   token: string; spaceId: string; signal?: AbortSignal; fetchImpl?: typeof fetch;
 }): Promise<PinRecord> {

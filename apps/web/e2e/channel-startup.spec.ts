@@ -533,3 +533,91 @@ test("launching the bare app reopens the conversation last open on this device, 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   await expect.poll(() => new URL(page.url()).pathname).toBe("/app/personal-sspaceperso/channels");
 });
+
+test("reloading with cached space and pinned channels never flashes a skeleton or reorders pinned channels on cold start", async ({ page }) => {
+  const alpha = {
+    ...E2E_CHANNEL,
+    id: "channel-alpha",
+    name: "alpha",
+    updatedAt: "2026-12-14T10:00:00.000Z",
+  };
+  const beta = {
+    ...E2E_CHANNEL,
+    id: "channel-beta",
+    name: "beta",
+    updatedAt: "2026-12-14T09:00:00.000Z",
+  };
+  await installRealAuthWorkspace(page);
+  await fixtureJson(page, "signed-in-session", "**/api/auth/get-session**", SIGNED_IN_SESSION, { headers: SESSION_JWT_HEADERS });
+  await fixtureJson(page, "pins-init", `**/api/xmatrix/spaces/${E2E_SPACE.id}/channel-view-preference**`, {
+    pinnedChannelIds: [beta.id],
+    version: 1,
+  });
+  await fixtureRule(page, {
+    id: "catalog-init",
+    pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+    responder: { kind: "channelCatalog", channels: [alpha, beta] },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  const sidebar = page.locator(".app-sidebar");
+  await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
+  await expect(sidebar.getByText("alpha", { exact: true })).toBeVisible();
+  // Wait for sync startup mirror + pin cache persistence.
+  await expect.poll(() => page.evaluate((spaceId) => ({
+    mirror: Boolean(window.localStorage.getItem(`xmatrix-startup-catalog-mirror:v1:e2e-user:${spaceId}`)),
+    pins: Boolean(window.localStorage.getItem(`xmatrix-channel-pins:v1:e2e-user:${spaceId}`)),
+  }), E2E_SPACE.id)).toEqual({ mirror: true, pins: true });
+
+  // Reload with deferred auth, catalog, and pins: record every painted frame from document start.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __coldListFrames?: Array<{ hasSkeleton: boolean; order: string[] }> };
+    w.__coldListFrames = [];
+    const sample = () => {
+      const aside = document.querySelector(".app-sidebar");
+      if (aside) {
+        const hasSkeleton = Boolean(aside.querySelector('[role="status"][aria-label="Loading channels"]'));
+        const order = Array.from(aside.querySelectorAll<HTMLElement>("[data-channel-row-id]"))
+          .map((el) => el.getAttribute("data-channel-row-id") ?? "")
+          .filter(Boolean);
+        w.__coldListFrames!.push({ hasSkeleton, order });
+      }
+      if (w.__coldListFrames!.length < 400) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await fixtureRule(page, {
+    id: "held-session",
+    pattern: "**/api/auth/get-session**",
+    responder: { kind: "deferred", json: SIGNED_IN_SESSION, headers: SESSION_JWT_HEADERS },
+  });
+  await fixtureRule(page, {
+    id: "held-pins",
+    pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/channel-view-preference**`,
+    responder: { kind: "deferred", json: { pinnedChannelIds: [beta.id], version: 1 } },
+  });
+  await fixtureRule(page, {
+    id: "held-catalog",
+    pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+    responder: { kind: "channelCatalog", channels: [alpha, beta], held: true },
+  });
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "held-session")).length).toBeGreaterThan(0);
+  await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
+  await releaseFixture(page, "held-session");
+  await expect.poll(async () => (await fixtureRequests(page, "held-pins")).length).toBeGreaterThan(0);
+  await releaseFixture(page, "held-pins");
+  await releaseFixture(page, "held-catalog");
+  await expect(page.getByRole("button", { name: "beta", exact: true })).toBeVisible();
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+  const frames = await page.evaluate(
+    () => (window as unknown as { __coldListFrames?: Array<{ hasSkeleton: boolean; order: string[] }> }).__coldListFrames ?? [],
+  );
+  const nonEmpty = frames.filter((f) => f.order.length >= 2);
+  expect(nonEmpty.length).toBeGreaterThan(0);
+  // Zero skeleton frames on returning cold start, and beta ALWAYS stays pinned before alpha.
+  expect(frames.filter((f) => f.hasSkeleton)).toEqual([]);
+  expect(nonEmpty.every((f) => f.order[0] === beta.id && f.order[1] === alpha.id)).toBe(true);
+});

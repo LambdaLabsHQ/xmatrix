@@ -529,7 +529,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
         hidden && "invisible pointer-events-none",
       )}
     >
-      <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden", focusIndex === null && "justify-end")}>
+      <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background", focusIndex === null && "justify-end")}>
         <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>
           {includesHeader && <div ref={headerRef}>{header}</div>}
           {children}
