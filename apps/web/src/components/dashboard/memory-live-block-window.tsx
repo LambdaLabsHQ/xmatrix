@@ -1,5 +1,6 @@
 "use client";
 
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
   createContext,
   useCallback,
@@ -269,7 +270,7 @@ export function MemoryLiveBlockWindow({
   }, []);
 
   const pageQuery = useQuery<PageDocument>({
-    queryKey: xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+    ...currentPageDocumentQuery(identity, spaceId, pageId),
     enabled: Boolean(spaceId && pageId && token && !placedBlock),
     staleTime: 15_000,
     retry: false,

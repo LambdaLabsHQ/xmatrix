@@ -1,5 +1,6 @@
 "use client";
 
+import { documentOutlineHeadings } from "../document/document-prose-dom";
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
@@ -357,19 +358,19 @@ function PagesView({
     ));
   }, [pageId]);
   const recentDiffControlRef = useRef<RecentDiffControl | null>(null);
-  const previewRecentDiffRef = useRef<{
-    pageId: string | null;
-    baseline: string | null;
-    current: number;
-    scrolled: boolean;
+  const [previewRecentDiffState, setPreviewRecentDiffState] = useState<{
+    readonly pageId: string | null;
+    readonly baseline: string | null;
+    readonly current: number;
+    readonly scrolled: boolean;
   }>({ pageId: null, baseline: null, current: 0, scrolled: false });
   const handlePreviewRecentDiffScrolled = useCallback((info: { readonly baseline: string; readonly current: number }) => {
-    previewRecentDiffRef.current = {
+    setPreviewRecentDiffState({
       pageId,
       baseline: info.baseline,
       current: info.current,
       scrolled: true,
-    };
+    });
   }, [pageId]);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -529,6 +530,8 @@ function PagesView({
 
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
 
+  const expectedHeadRevisionRef = useRef<number | null>(null);
+  expectedHeadRevisionRef.current = page?.headRevision ?? null;
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const hasToken = Boolean(token);
@@ -575,7 +578,7 @@ function PagesView({
           });
       currentLive = live;
       setSession(live);
-      setSessionState(initialPageSession(false, live));
+      setSessionState(initialPageSession(false, live, expectedHeadRevisionRef.current));
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
         if (event.type === "committed") {
@@ -926,15 +929,15 @@ function PagesView({
     });
   }, []);
   const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
+  const getPageOutlineHeadings = useCallback(() => {
+    const root = docColumn.current?.querySelector<HTMLElement>(drawn ? ".ProseMirror.page-document" : "[data-testid='page-preview']");
+    return root ? documentOutlineHeadings(root) : null;
+  }, [drawn]);
   const measurePageOutlineHeadings = useCallback(
     (container: HTMLElement): readonly OutlineHeadingSample[] => {
-      const root = docColumn.current;
-      if (!root) return [];
+      const headingEls = getPageOutlineHeadings();
+      if (!headingEls) return [];
       const containerTop = container.getBoundingClientRect().top;
-      const selector = drawn
-        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
-        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
-      const headingEls = root.querySelectorAll<HTMLElement>(selector);
       const samples: OutlineHeadingSample[] = [];
       for (const entry of pageOutlineEntries) {
         if (typeof entry.headingIndexInDocument !== "number") continue;
@@ -944,7 +947,7 @@ function PagesView({
       }
       return samples;
     },
-    [drawn, pageOutlineEntries],
+    [getPageOutlineHeadings, pageOutlineEntries],
   );
   const outlineScrollSpyEnabled = Boolean(page)
     && mode === "page"
@@ -959,12 +962,8 @@ function PagesView({
     });
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
     notifyPageOutlineJump(entry.id);
-    const root = docColumn.current;
-    if (root && typeof entry.headingIndexInDocument === "number") {
-      const selector = drawn
-        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
-        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
-      const target = root.querySelectorAll<HTMLElement>(selector)[entry.headingIndexInDocument];
+    if (typeof entry.headingIndexInDocument === "number") {
+      const target = getPageOutlineHeadings()?.[entry.headingIndexInDocument];
       if (target) {
         if (articleElement.current) {
           scrollElementIntoContainerTop(target, articleElement.current, { behavior: "smooth" });
@@ -977,7 +976,7 @@ function PagesView({
     if (drawn && entry.blockId) {
       followBlock(entry.blockId, "start");
     }
-  }, [drawn, notifyPageOutlineJump]);
+  }, [drawn, getPageOutlineHeadings, notifyPageOutlineJump]);
   const resolvedPageRestricted = page ? effectivelyRestricted(page.pageId, pages) : false;
   // Prefer the live page tree for mutable publication/slug state (the document query may serve
   // an IndexedDB copy cached under an unchanged headRevision); fall back to document only for
@@ -1120,7 +1119,7 @@ function PagesView({
   }, [pageId, queryClient, recentDiffBaseline.baselineRevision, recentDiffOpen.open, spaceId, userId]);
   useEffect(() => {
     if (!recentDiffOpen.open) {
-      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+      setPreviewRecentDiffState({ pageId, baseline: null, current: 0, scrolled: false });
     }
   }, [pageId, recentDiffOpen.open]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
@@ -1634,9 +1633,9 @@ function PagesView({
   };
   const previewRecentDiffHandedOff = Boolean(
     activeRecentDiffBaseline !== null
-    && previewRecentDiffRef.current.pageId === pageId
-    && previewRecentDiffRef.current.baseline === activeRecentDiffBaseline
-    && previewRecentDiffRef.current.scrolled,
+    && previewRecentDiffState.pageId === pageId
+    && previewRecentDiffState.baseline === activeRecentDiffBaseline
+    && previewRecentDiffState.scrolled,
   );
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
   const showPageDetailsDrawer = Boolean(page) && (canDockPageDetails || showPageDetailsOverlay);
@@ -1922,7 +1921,7 @@ function PagesView({
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
                         suggestionControl={suggestionControl}
                         recentDiffBaseline={activeRecentDiffBaseline}
-                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffRef.current.current : 0}
+                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffState.current : 0}
                         recentDiffSkipInitialScroll={previewRecentDiffHandedOff}
                         onRecentDiff={drawn ? handleRecentDiffReport : undefined}
                         recentDiffControl={drawn ? recentDiffControlRef : undefined}
@@ -1987,7 +1986,9 @@ export function PagesSurface({
   // A visit owns the scroller, Find portal, overlays and editor callbacks together.
   // Live documents stay warm above this boundary in the scoped session pool.
   const selectedPageId = isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId;
-  return <PagesView key={JSON.stringify([user?.id, page.spaceId, selectedPageId])} {...page} selectedPageId={selectedPageId} />;
+  const resolvedKeyPageId = (selectedPageId === "new" ? null : selectedPageId)
+    ?? (page.layout === "phone" || empty === page.spaceId ? null : pageChildren(tree.data ?? NO_PAGES).get(null)?.[0]?.pageId ?? null);
+  return <PagesView key={JSON.stringify([user?.id, page.spaceId, resolvedKeyPageId])} {...page} selectedPageId={selectedPageId} />;
 }
 
 function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: ReactNode }) {

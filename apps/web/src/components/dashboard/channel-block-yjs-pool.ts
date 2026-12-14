@@ -140,11 +140,16 @@ export class ChannelBlockYjsPool {
   setScope(channelId: string | null, token: string | null): void {
     if (!channelId || !token) {
       this.scope = null;
+      this.store.destroyActive({ drainFlush: true });
       this.store.clearParked({ drainFlush: true });
       return;
     }
     if (this.scope?.channelId === channelId && this.scope.token === token) return;
+    const channelChanged = this.scope !== null && this.scope.channelId !== channelId;
     this.scope = { channelId, token };
+    if (channelChanged) {
+      this.store.destroyActive({ drainFlush: true });
+    }
     this.store.clearParked({ drainFlush: true });
   }
 
@@ -198,6 +203,7 @@ export class ChannelBlockYjsPool {
         session.start();
         return session;
       },
+      meta: { token: input.token },
     });
   }
 
@@ -209,7 +215,7 @@ export class ChannelBlockYjsPool {
     options?: { readonly drainFlush?: boolean },
   ): void {
     const key = `${channelId}:${blockId}`;
-    this.store.deactivate(key, session);
+    if (this.store.deactivate(key, session) > 0) return;
     const scopeMatches = Boolean(this.scope && this.scope.channelId === channelId && this.scope.token === token);
     if (!scopeMatches || !session.canPark() || this.store.hasActive(key)) {
       session.destroy({ drainFlush: options?.drainFlush });
@@ -225,7 +231,7 @@ export class ChannelBlockYjsPool {
 
   destroyAll(options?: { readonly drainFlush?: boolean }): void {
     this.scope = null;
+    this.store.destroyActive({ drainFlush: Boolean(options?.drainFlush) });
     this.store.clearParked({ drainFlush: Boolean(options?.drainFlush) });
-    this.store.clearActive();
   }
 }

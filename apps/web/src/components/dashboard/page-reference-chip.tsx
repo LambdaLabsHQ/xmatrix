@@ -7,6 +7,7 @@
  * opens it. The header's page bookmarks are the same chip, listed under the
  * channel; this is it mid-sentence.
  */
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
@@ -427,8 +428,8 @@ export const PageReferenceChip = memo(function PageReferenceChip({
         pageReferenceSummaryQueryKey(user.id, spaceId, span.pageId),
       )
     : undefined;
-  const pageDocumentKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
-  const hasCachedDocument = Boolean(spaceId && queryClient.getQueryData<PageDocument>(pageDocumentKey));
+  const documentQuery = currentPageDocumentQuery(identity, spaceId, span.pageId);
+  const hasCachedDocument = Boolean(spaceId && queryClient.getQueryData<PageDocument>(documentQuery.queryKey));
   // Layout only requires title + section heading + revision. When a lightweight summary
   // was hydrated by the spatial region bundle, defer fetching full page prose until the
   // reader hovers/focuses the chip preview or opens the page.
@@ -439,7 +440,7 @@ export const PageReferenceChip = memo(function PageReferenceChip({
     && (!summary || previewRequested || hasCachedDocument),
   );
   const page = useQuery({
-    queryKey: pageDocumentKey,
+    ...documentQuery,
     enabled,
     staleTime: 15_000,
     refetchInterval: paneActive && enabled ? () => refetchUnlessHumanPush(30_000) : false,

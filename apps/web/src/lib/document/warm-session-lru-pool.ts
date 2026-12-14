@@ -43,12 +43,18 @@ export interface WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions = und
  * WebSocket sessions. Reused directly by both `ChannelBlockYjsPool` (Flow blocks)
  * and `DocumentSessionPool` (Memory documents) with zero duplicated lifecycle logic.
  */
+interface WarmActiveEntry<TSession, TMeta> {
+  readonly session: TSession;
+  meta: TMeta;
+  count: number;
+}
+
 export class WarmSessionLruPool<TSession, TMeta = undefined, TDestroyOptions = undefined> {
   private readonly maxParked: number;
   private readonly idleTtlMs: number;
   private readonly subscribeEvict: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>["subscribeEvict"];
   private readonly onDestroy: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>["onDestroy"];
-  private readonly activeEntries = new Map<string, TSession>();
+  private readonly activeEntries = new Map<string, WarmActiveEntry<TSession, TMeta>>();
   private readonly parkedEntries = new Map<string, WarmParkedEntry<TSession, TMeta>>();
 
   constructor(config: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>) {
@@ -70,8 +76,10 @@ export class WarmSessionLruPool<TSession, TMeta = undefined, TDestroyOptions = u
     return this.activeEntries.has(key);
   }
 
-  activeValues(): IterableIterator<TSession> {
-    return this.activeEntries.values();
+  *activeValues(): IterableIterator<TSession> {
+    for (const entry of this.activeEntries.values()) {
+      yield entry.session;
+    }
   }
 
   parkedValues(): IterableIterator<WarmParkedEntry<TSession, TMeta>> {
@@ -82,18 +90,36 @@ export class WarmSessionLruPool<TSession, TMeta = undefined, TDestroyOptions = u
     return this.parkedEntries.get(key);
   }
 
-  activate(key: string, session: TSession): void {
-    this.activeEntries.set(key, session);
+  activate(key: string, session: TSession, meta: TMeta): void {
+    const existing = this.activeEntries.get(key);
+    if (existing && existing.session === session) {
+      existing.meta = meta;
+      existing.count += 1;
+      return;
+    }
+    this.activeEntries.set(key, { session, meta, count: 1 });
   }
 
-  deactivate(key: string, session: TSession): void {
-    if (this.activeEntries.get(key) === session) {
-      this.activeEntries.delete(key);
+  deactivate(key: string, session: TSession): number {
+    const existing = this.activeEntries.get(key);
+    if (!existing || existing.session !== session) return 0;
+    if (existing.count > 1) {
+      existing.count -= 1;
+      return existing.count;
     }
+    this.activeEntries.delete(key);
+    return 0;
   }
 
   clearActive(): void {
     this.activeEntries.clear();
+  }
+
+  destroyActive(options?: TDestroyOptions): void {
+    for (const [key, entry] of Array.from(this.activeEntries.entries())) {
+      this.activeEntries.delete(key);
+      this.onDestroy(entry.session, entry.meta, "clear", options);
+    }
   }
 
   park(key: string, session: TSession, meta: TMeta): void {
@@ -148,19 +174,31 @@ export class WarmSessionLruPool<TSession, TMeta = undefined, TDestroyOptions = u
       readonly onReuse: (session: TSession, meta: TMeta) => void;
       readonly onDiscardStale: (session: TSession, meta: TMeta) => void;
       readonly createFresh: () => TSession;
+      readonly meta: TMeta;
     },
   ): { readonly session: TSession; readonly reused: boolean } {
+    const active = this.activeEntries.get(key);
+    if (active) {
+      if (options.canReuse(active.session, active.meta)) {
+        options.onReuse(active.session, active.meta);
+        active.meta = options.meta;
+        active.count += 1;
+        return { session: active.session, reused: true };
+      }
+      this.activeEntries.delete(key);
+      options.onDiscardStale(active.session, active.meta);
+    }
     const taken = this.takeParked(key);
     if (taken) {
       if (options.canReuse(taken.session, taken.meta)) {
         options.onReuse(taken.session, taken.meta);
-        this.activate(key, taken.session);
+        this.activate(key, taken.session, options.meta);
         return { session: taken.session, reused: true };
       }
       options.onDiscardStale(taken.session, taken.meta);
     }
     const session = options.createFresh();
-    this.activate(key, session);
+    this.activate(key, session, options.meta);
     return { session, reused: false };
   }
 
