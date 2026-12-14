@@ -30,12 +30,28 @@ function recordObjects(raw: unknown): Record<string, unknown>[] {
     : [];
 }
 
+export interface NotionMigrationRouteHandlers {
+  readonly prepare?: typeof prepareNotionMigration;
+  readonly discover?: typeof discoverNotionWorkspace;
+  readonly syncPages?: typeof syncNotionPagesBatch;
+  readonly importBatch?: typeof importNotionPagesBatch;
+  readonly uploadMedia?: typeof uploadNotionMigrationMedia;
+}
+
 /**
  * Full-Space Notion migration routes (creating a new Space or merging into an existing Space).
  * All durable page writes go through `PostgresPageRepository.importNotionPages` and all media
  * blobs go through `RELAY_PAYLOAD_BUCKET` + `PostgresContentRepository`.
  */
-export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): void {
+export function registerNotionMigrationRoutes(
+  app: Hono<{ Bindings: Env }>,
+  handlers: NotionMigrationRouteHandlers = {},
+): void {
+  const prepare = handlers.prepare ?? prepareNotionMigration;
+  const discover = handlers.discover ?? discoverNotionWorkspace;
+  const syncPages = handlers.syncPages ?? syncNotionPagesBatch;
+  const importBatch = handlers.importBatch ?? importNotionPagesBatch;
+  const uploadMedia = handlers.uploadMedia ?? uploadNotionMigrationMedia;
   const postAuthed = (
     path: string,
     handler: (c: Context<{ Bindings: Env }>, user: Awaited<ReturnType<typeof requireHumanAuth>>, body: Record<string, unknown>) => Promise<unknown>,
@@ -52,7 +68,7 @@ export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): voi
   };
 
   postAuthed(HUB_ROUTES.migrations_notion_prepare, (c, user, body) =>
-    prepareNotionMigration(c.env, c.req.raw, user, {
+    prepare(c.env, c.req.raw, user, {
       mode: body.mode === "existing_space" ? "existing_space" : body.mode === "new_space" ? "new_space" : ("" as never),
       spaceName: typeof body.spaceName === "string" ? body.spaceName : undefined,
       importKey: typeof body.importKey === "string" ? body.importKey : undefined,
@@ -69,7 +85,7 @@ export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): voi
     jsonErrors(c, async () => {
       const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
       const body = await jsonBody(c);
-      const result = await discoverNotionWorkspace(c.env, user, {
+      const result = await discover(c.env, user, {
         sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
         notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
         cursor: typeof body.cursor === "string" ? body.cursor : undefined,
@@ -86,8 +102,9 @@ export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): voi
         ? item.parentSourceKey.trim()
         : null,
       titleHint: typeof item.titleHint === "string" ? item.titleHint : undefined,
+      ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
     }));
-    return syncNotionPagesBatch(c.env, user, {
+    return syncPages(c.env, user, {
       targetSpaceId: typeof body.targetSpaceId === "string" ? body.targetSpaceId : "",
       sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
       notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
@@ -107,8 +124,10 @@ export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): voi
         : null,
       title: typeof item.title === "string" ? item.title : "",
       body: typeof item.body === "string" ? item.body : "",
+      ...(item.preserveExisting === true ? { preserveExisting: true } : {}),
+      ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
     }));
-    return importNotionPagesBatch(c.env, user, {
+    return importBatch(c.env, user, {
       spaceId: typeof body.spaceId === "string" ? body.spaceId : "",
       ...parseSharedWriteOptions(body),
       pages,
@@ -133,7 +152,7 @@ export function registerNotionMigrationRoutes(app: Hono<{ Bindings: Env }>): voi
         throw new NotionMigrationError("invalid_request", 400, "Attachment body must not be empty");
       }
 
-      const result = await uploadNotionMigrationMedia(c.env, user, {
+      const result = await uploadMedia(c.env, user, {
         spaceId,
         sourceKey,
         parentPageId: parentPageId?.trim() || null,

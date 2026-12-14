@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ControlError } from "@xmatrix/db";
+import { ProviderRequestError } from "../src/connectors/http.ts";
 import {
+  callWithNotionRetry,
   downloadNotionHostedMedia,
   isAllowedNotionMediaUrl,
   storeNotionMigrationAttachment,
@@ -110,4 +112,42 @@ test("storeNotionMigrationAttachment reuses committed refs on repeat uploads wit
   assert.equal(storedObjects.size, 1);
   const [savedBytes] = [...storedObjects.values()];
   assert.deepEqual(savedBytes, pngBytes);
+});
+
+test("callWithNotionRetry retries Notion 429 honoring Retry-After and stops after ceiling", async () => {
+  const slept = [];
+  let calls = 0;
+  const recovered = await callWithNotionRetry(
+    async () => {
+      calls++;
+      if (calls === 1) {
+        throw new ProviderRequestError(429, "rate limited", "http_status", 1_500);
+      }
+      return { ok: true };
+    },
+    async (ms) => {
+      slept.push(ms);
+    },
+  );
+  assert.deepEqual(recovered, { ok: true });
+  assert.equal(calls, 2);
+  assert.deepEqual(slept, [1_500]);
+
+  const sleptPersistent = [];
+  let persistentCalls = 0;
+  await assert.rejects(
+    () =>
+      callWithNotionRetry(
+        async () => {
+          persistentCalls++;
+          throw new ProviderRequestError(429, "still rate limited", "http_status", 200);
+        },
+        async (ms) => {
+          sleptPersistent.push(ms);
+        },
+      ),
+    /still rate limited/u,
+  );
+  assert.equal(persistentCalls, 4);
+  assert.deepEqual(sleptPersistent, [200, 200, 200]);
 });

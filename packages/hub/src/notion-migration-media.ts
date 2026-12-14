@@ -9,12 +9,51 @@ import {
   spaceVisibilityScope,
 } from "@xmatrix/protocol";
 import { ControlError, type PostgresContentRepository } from "@xmatrix/db";
+import { ProviderRequestError } from "./connectors/http";
 import { ServiceUnavailable } from "./error-contract";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import type { Env } from "./types";
 
 /** Maximum single Notion attachment size persisted to R2 (25 MiB). */
 export const MAX_NOTION_MIGRATION_MEDIA_BYTES = 25 * 1024 * 1024;
+
+const NOTION_RETRY_MAX_ATTEMPTS = 3;
+const NOTION_RETRY_MIN_MS = 50;
+const NOTION_RETRY_MAX_MS = 10_000;
+const NOTION_RETRY_BACKOFF_MS = [350, 1_000, 2_500] as const;
+
+function isRetryableNotionStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function notionRetryDelayMs(error: unknown, attempt: number): number | null {
+  if (!(error instanceof ProviderRequestError) || !isRetryableNotionStatus(error.status) || attempt >= NOTION_RETRY_MAX_ATTEMPTS) {
+    return null;
+  }
+  const fallback = NOTION_RETRY_BACKOFF_MS[Math.min(attempt, NOTION_RETRY_BACKOFF_MS.length - 1)]!;
+  const rawDelay = typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs)
+    ? error.retryAfterMs
+    : fallback;
+  return Math.min(Math.max(rawDelay, NOTION_RETRY_MIN_MS), NOTION_RETRY_MAX_MS);
+}
+
+/** Bounded retry wrapper for Notion API calls honoring `Retry-After` on 429 and transient 5xx. */
+export async function callWithNotionRetry<T>(
+  operation: () => Promise<T>,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await operation();
+    } catch (error) {
+      const waitMs = notionRetryDelayMs(error, attempt);
+      if (waitMs === null) throw error;
+      attempt += 1;
+      await sleep(waitMs);
+    }
+  }
+}
 
 const ALLOWED_NOTION_FILE_HOST = /(?:^|\.)(?:amazonaws\.com|notion\.so|notion-static\.com|notion\.site)$/iu;
 

@@ -241,7 +241,9 @@ async function beginMigrationSession(input: {
   readonly signal?: AbortSignal;
 }) {
   const wrapTitle = input.target.wrapInRootTitle?.trim() || undefined;
-  const wrapSourceKey = wrapTitle ? `notion-root:${input.target.importKey}` : undefined;
+  const wrapSourceKey = wrapTitle
+    ? `notion-root:${input.target.parentPageId ?? "top"}:${wrapTitle.toLowerCase()}`
+    : undefined;
   const candidateKeys = [...(wrapSourceKey ? [wrapSourceKey] : []), ...input.itemKeys];
   const tracker = createMigrationTracker(candidateKeys.length, input.warnings, input.failed, input.onProgress);
   const prepared = await prepareTarget(input.token, input.target, candidateKeys.length, candidateKeys, input.signal);

@@ -30,6 +30,7 @@ import { providerJson, ProviderRequestError } from "./connectors/http";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { productCommandId } from "./index-shared";
 import {
+  callWithNotionRetry,
   downloadNotionHostedMedia,
   storeNotionMigrationAttachment,
 } from "./notion-migration-media";
@@ -43,6 +44,10 @@ const MAX_SYNC_ITEMS_PER_REQUEST = 5;
 const MAX_BLOCK_CALLS_PER_PAGE = 40;
 const MAX_BLOCK_DEPTH = 8;
 const MAX_DB_QUERY_PAGES = 20;
+
+function notionJson(url: URL | string, init: Parameters<typeof providerJson>[1]): Promise<Record<string, unknown>> {
+  return callWithNotionRetry(() => providerJson(url, init));
+}
 
 export class NotionMigrationError extends ControlError {
   override name = "NotionMigrationError";
@@ -236,7 +241,7 @@ export async function discoverNotionWorkspace(
 
   let workspaceName: string | null = null;
   if (!input.cursor) {
-    const me = await providerJson("https://api.notion.com/v1/users/me", { headers });
+    const me = await notionJson("https://api.notion.com/v1/users/me", { headers });
     const bot = rec(me.bot);
     const rawWs = typeof bot.workspace_name === "string" ? bot.workspace_name.trim() : "";
     workspaceName = rawWs || (typeof me.name === "string" && me.name.trim() ? me.name.trim() : null);
@@ -246,7 +251,7 @@ export async function discoverNotionWorkspace(
   if (typeof input.cursor === "string" && input.cursor.trim()) {
     searchBody.start_cursor = input.cursor.trim();
   }
-  const search = await providerJson("https://api.notion.com/v1/search", {
+  const search = await notionJson("https://api.notion.com/v1/search", {
     method: "POST",
     headers,
     json: searchBody,
@@ -320,7 +325,7 @@ async function fetchNotionBlockTree(
     const url = new URL(`https://api.notion.com/v1/blocks/${blockId}/children`);
     url.searchParams.set("page_size", "100");
     if (cursor) url.searchParams.set("start_cursor", cursor);
-    const result = await providerJson(url, { headers });
+    const result = await notionJson(url, { headers });
     const rows = Array.isArray(result.results) ? result.results : [];
     for (const raw of rows) {
       const block = rec(raw) as NotionApiBlock;
@@ -428,7 +433,7 @@ export async function syncNotionPagesBatch(
 
     try {
       if (item.kind === "database") {
-        const database = await providerJson(`https://api.notion.com/v1/databases/${notionId}`, { headers });
+        const database = await notionJson(`https://api.notion.com/v1/databases/${notionId}`, { headers });
         if (database.archived === true || database.in_trash === true) {
           warnings.push(`Skipped archived Notion database: ${fallbackTitle}`);
           continue;
@@ -444,7 +449,7 @@ export async function syncNotionPagesBatch(
             break;
           }
           queryCalls++;
-          const query = await providerJson(`https://api.notion.com/v1/databases/${notionId}/query`, {
+          const query = await notionJson(`https://api.notion.com/v1/databases/${notionId}/query`, {
             method: "POST",
             headers,
             json: { page_size: 100, ...(rowCursor ? { start_cursor: rowCursor } : {}) },
@@ -484,7 +489,7 @@ export async function syncNotionPagesBatch(
       }
 
       // Page sync
-      const pageObj = await providerJson(`https://api.notion.com/v1/pages/${notionId}`, { headers });
+      const pageObj = await notionJson(`https://api.notion.com/v1/pages/${notionId}`, { headers });
       if (pageObj.archived === true || pageObj.in_trash === true) {
         warnings.push(`Skipped archived Notion page: ${fallbackTitle}`);
         continue;

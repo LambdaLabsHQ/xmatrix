@@ -165,9 +165,13 @@ async fn cmd_migrate_notion(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let wrap_source_key = wrap_title
-            .as_ref()
-            .map(|_| format!("notion-root:{stable_key}"));
+        let wrap_source_key = wrap_title.as_ref().map(|wt| {
+            format!(
+                "notion-root:{}:{}",
+                parent_page.as_deref().unwrap_or("top"),
+                wt.to_lowercase()
+            )
+        });
 
         let mut candidate_keys: Vec<String> = Vec::with_capacity(loaded.pages.len() + 1);
         if let Some(ref wk) = wrap_source_key {
@@ -203,6 +207,7 @@ async fn cmd_migrate_notion(
 
         let http_client = reqwest::Client::new();
         let mut media_uploaded = 0usize;
+        let mut attachment_failed_pages = 0usize;
         let mut warnings = Vec::new();
 
         for page in &loaded.pages {
@@ -290,6 +295,9 @@ async fn cmd_migrate_notion(
                 .clone()
                 .or_else(|| wrap_source_key.clone());
 
+            if attachment_failed {
+                attachment_failed_pages += 1;
+            }
             final_pages.push(slack_migrate::notion::NotionMigrationPagePayload {
                 source_key: page.source_key.clone(),
                 parent_source_key: effective_parent,
@@ -331,19 +339,31 @@ async fn cmd_migrate_notion(
             unchanged += res.unchanged;
         }
 
-        println!(
-            "{} Migrated Notion export into space {} ({}){}",
-            "✓".green().bold(),
-            prepared.space.name,
-            prepared.space.id.dimmed(),
-            if prepared.created_space { " [new]" } else { "" }
-        );
+        if attachment_failed_pages == 0 {
+            println!(
+                "{} Migrated Notion export into space {} ({}){}",
+                "✓".green().bold(),
+                prepared.space.name,
+                prepared.space.id.dimmed(),
+                if prepared.created_space { " [new]" } else { "" }
+            );
+        } else {
+            eprintln!(
+                "Notion export migration into space {} ({}) completed with {attachment_failed_pages} page(s) with failed attachments",
+                prepared.space.name, prepared.space.id
+            );
+        }
         println!(
             "  Pages: {created} created, {updated} updated, {} skipped/unchanged  Attachments: {media_uploaded}",
             skipped + unchanged
         );
         for w in warnings {
             eprintln!("  warning: {w}");
+        }
+        if attachment_failed_pages > 0 {
+            return Err(error::CliError::Launch(format!(
+                "Notion export migration failed {attachment_failed_pages} page attachment upload(s)"
+            )));
         }
         return Ok(());
     }
@@ -424,7 +444,11 @@ async fn cmd_migrate_notion(
 
     let mut effective_parent = prepared.parent_page_id.clone();
     if let Some(wt) = root_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let wk = format!("notion-root:{stable_key}");
+        let wk = format!(
+            "notion-root:{}:{}",
+            parent_page.as_deref().unwrap_or("top"),
+            wt.to_lowercase()
+        );
         let _: BatchResp = http::request_json(
             &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_IMPORT_BATCH),
             "POST",
@@ -541,16 +565,28 @@ async fn cmd_migrate_notion(
         }
     }
 
-    println!(
-        "{} Migrated Notion workspace into space {} ({}){}",
-        "✓".green().bold(),
-        prepared.space.name,
-        prepared.space.id.dimmed(),
-        if prepared.created_space { " [new]" } else { "" }
-    );
+    if failed_total == 0 {
+        println!(
+            "{} Migrated Notion workspace into space {} ({}){}",
+            "✓".green().bold(),
+            prepared.space.name,
+            prepared.space.id.dimmed(),
+            if prepared.created_space { " [new]" } else { "" }
+        );
+    } else {
+        eprintln!(
+            "Notion workspace migration into space {} ({}) finished with {failed_total} failed item(s)",
+            prepared.space.name, prepared.space.id
+        );
+    }
     println!(
         "  Pages: {created} created, {updated} updated, {} skipped/unchanged, {failed_total} failed  Extra traversed: {extra_traversed}  Attachments: {media_uploaded}",
         skipped + unchanged
     );
+    if failed_total > 0 {
+        return Err(error::CliError::Launch(format!(
+            "Notion workspace migration finished with {failed_total} failed item(s)"
+        )));
+    }
     Ok(())
 }
