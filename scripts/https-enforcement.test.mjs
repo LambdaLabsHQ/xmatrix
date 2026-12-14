@@ -33,9 +33,9 @@ async function webWorkerFixture(prefix, fallbackSource) {
   const dir = `${root}/apps/web`;
   await mkdir(dir, { recursive: true });
   await writeFile(`${dir}/pages.mjs`, fallbackSource);
-  await writeFile(`${dir}/worker.mjs`, `import { createWebWorker } from "./worker-runtime.mjs";
+  await writeFile(`${dir}/worker.mjs`, `import { createNativeWebWorker } from "./worker/api-router.mjs";
     import fallbackHandler from "./pages.mjs";
-    export default createWebWorker({ fallbackHandler });`);
+    export default createNativeWebWorker({ fallbackHandler });`);
   await writeFile(`${root}/package.json`, '{"type":"module"}');
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
   await writeFile(`${root}/version.json`, await readFile(new URL("../version.json", import.meta.url)));

@@ -1,4 +1,4 @@
-import { createWebWorker } from "./worker-runtime.mjs";
+import { createNativeWebWorker } from "./worker/api-router.mjs";
 import fallbackHandler from "./src/web/handler.tsx";
 import { reportWorkerError } from "./src/instrumentation.ts";
 
@@ -11,7 +11,7 @@ const publicConfig = {
   NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: process.env.NEXT_PUBLIC_XMATRIX_WEB_CHANNEL,
   NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
 };
-const worker = createWebWorker({ fallbackHandler });
+const worker = createNativeWebWorker({ fallbackHandler });
 export default {
   async fetch(request, env, ctx) {
     try {

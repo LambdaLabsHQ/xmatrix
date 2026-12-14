@@ -46,6 +46,7 @@
         "mermaid-server-stub.mjs!",
         "mermaid-browser-loader.mjs!",
         "worker.mjs!",
+        "worker/api-router.mjs!",
         "worker/*.test.mjs",
         "postcss.config.mjs",
         "src/app/**/*.{ts,tsx}!",
