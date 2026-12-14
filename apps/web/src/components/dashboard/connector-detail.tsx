@@ -6,6 +6,7 @@ import { ChevronLeft, Loader2, PlugZap, RefreshCw, Shield } from "lucide-react";
 import type {
   SerializedAppConnectorConnection,
   SerializedAppConnectorExecution,
+  SerializedSpace,
   SpaceMember,
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -34,6 +35,7 @@ import { GmailMailboxes } from "./gmail-mailboxes";
 import { GoogleChatRoomLink, chatLinkGuide } from "./googlechat-room-link";
 import { GoogleDocFileSelection } from "./google-doc-file-selection";
 import { GooglePlayReportsBucket } from "./google-play-reports-bucket";
+import { NotionMigrationPanel } from "./notion-migration-panel";
 import { ToolPaperScroll, ToolStateDot } from "./tool-split";
 import { WeComCompanyConnection } from "./wecom-company-connection";
 import { relativeTime } from "./workspace-shell-presence";
@@ -89,15 +91,17 @@ function connectorAuthorizationLabel(connector: AppConnectorManifest, connection
 }
 
 export function ConnectorDetailPage({
-  connector, Icon, connection, spaceId, token, userId, members, oauth, native,
+  connector, Icon, connection, spaceId, spaces = [], token, userId, members, oauth, native,
   executions, executionsLoading, executionsError, notice, error, connecting, checking, disconnecting, removing = false,
   onBack, onConnect, onCheck, onDisconnect, onRemove, onRefreshExecutions, onSaveMetadata, ensureConnectionRow, refreshConnections,
+  onOpenSpacePages,
   autoSyncPlayBucket = false,
 }: {
   connector: AppConnectorManifest;
   Icon: ComponentType<{ className?: string }>;
   connection?: SerializedAppConnectorConnection;
   spaceId: string;
+  spaces?: readonly SerializedSpace[];
   token: string;
   userId: string;
   members: SpaceMember[];
@@ -126,6 +130,7 @@ export function ConnectorDetailPage({
   /** Creates the unconnected row credentials and links are stored on. */
   ensureConnectionRow: () => Promise<void>;
   refreshConnections: () => Promise<void>;
+  onOpenSpacePages?: (space: SerializedSpace) => void;
   /** Automatically attempt silent Play Console bucket sync right after Google Play OAuth connect. */
   autoSyncPlayBucket?: boolean;
 }) {
@@ -253,6 +258,22 @@ export function ConnectorDetailPage({
           <ConnectorSection title="Documents"
             note="Choose a Doc or Sheet with the Google account connected to this Space; xMatrix may then read it.">
             <GoogleDocFileSelection key={spaceId} spaceId={spaceId} token={token} />
+          </ConnectorSection>
+        ) : null}
+        {connector.id === "notion" ? (
+          <ConnectorSection title="Migrate workspace to xMatrix" testId="notion-connector-migration"
+            note="Import your entire Notion workspace directly into a new xMatrix Space or merge into an existing Space, preserving hierarchy, databases, internal links, and attachments.">
+            <NotionMigrationPanel
+              key={`${spaceId}:${configured ? "connected" : "unconnected"}`}
+              token={token}
+              userId={userId}
+              spaces={spaces}
+              defaultSourceSpaceId={configured ? spaceId : undefined}
+              defaultTargetSpaceId={spaceId}
+              defaultSourceTab={configured ? "api" : "zip"}
+              defaultTargetMode="new_space"
+              onOpenSpacePages={onOpenSpacePages}
+            />
           </ConnectorSection>
         ) : null}
         {connector.id === "googleplay" && configured ? (

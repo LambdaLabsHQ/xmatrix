@@ -15,6 +15,8 @@ import {
   formatPageCommentResolveMessage,
   formatPageDiscussionResolveMessage,
   immutableContentObjectKey,
+  pageFileEntry,
+  pageFileReferences,
   pageLineDiff,
   pageMediaFile,
   pageMediaReferences,
@@ -249,6 +251,38 @@ async function pageMediaResponse(c: Context<{ Bindings: Env }>, input: { spaceId
   if (!object) return notShown();
   return r2ObjectResponse(object, ranged, new Headers({ "content-type": media.mimeType,
     "cache-control": input.cacheControl, "x-content-type-options": "nosniff", etag }));
+}
+
+/**
+ * A downloadable file attachment held for a page (`xmatrix:page-file/<sha-256>.<ext>`).
+ * Always served as `Content-Disposition: attachment` with `sandbox` CSP and `nosniff`,
+ * and only when the page's saved markdown references it and the Space holds its bytes.
+ */
+async function pageFileResponse(c: Context<{ Bindings: Env }>, input: { spaceId: string; pageId: string;
+  body: string; cacheControl: string }): Promise<Response> {
+  const entry = pageFileEntry(c.req.param("file") ?? "");
+  if (!entry) return c.json({ error: "Not a supported page file attachment", code: "invalid_request" }, 400);
+  const notFound = () => c.json({ error: "The page does not hold this file", code: "page_file_not_found" }, 404, NO_STORE);
+  if (!pageFileReferences(input.body).includes(entry.file)) return notFound();
+  const holding = await relayContentRepository(c.env).pageMediaHolding({ requestId: crypto.randomUUID(),
+    spaceId: input.spaceId, pageId: input.pageId, contentHash: entry.contentHash });
+  if (!holding.held) return notFound();
+  const bucket = c.env.RELAY_PAYLOAD_BUCKET;
+  if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Page attachments are unavailable");
+  const key = immutableContentObjectKey(spaceVisibilityScope(input.spaceId), entry.contentHash);
+  const { object, ranged } = await readR2Object(bucket, key, c.req.raw.headers);
+  if (!object) return notFound();
+  const rawName = (c.req.query("name") ?? entry.file).replace(/[\r\n"/\\]/gu, "_").trim().slice(0, 180) || entry.file;
+  const asciiName = rawName.replace(/[^\x20-\x7e]/gu, "_") || entry.file;
+  const encodedName = encodeURIComponent(rawName);
+  return r2ObjectResponse(object, ranged, new Headers({
+    "content-type": entry.mimeType,
+    "content-disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    "content-security-policy": "default-src 'none'; sandbox",
+    "cache-control": input.cacheControl,
+    "x-content-type-options": "nosniff",
+    etag: `"${entry.contentHash}"`,
+  }));
 }
 
 /** A started page's document is at most this much Yjs state. */
@@ -1156,6 +1190,16 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     try {
       const { spaceId, pageId, page } = await readAsCaller(c);
       return await pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: true,
+        cacheControl: "private, max-age=3600" });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.get(`${base}/:pageId/files/:file`, async (c) => {
+    try {
+      const { spaceId, pageId, page } = await readAsCaller(c);
+      return await pageFileResponse(c, { spaceId, pageId, body: page.body,
         cacheControl: "private, max-age=3600" });
     } catch (error) {
       return failure(c, error);
