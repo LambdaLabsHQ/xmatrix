@@ -1,5 +1,5 @@
 //! Configuration diagnostics must never export the stored login credentials.
-use std::process::Command;
+mod support;
 
 #[test]
 fn config_redacts_whole_session_and_individual_credentials_without_changing_storage() {
@@ -25,15 +25,8 @@ fn config_redacts_whole_session_and_individual_credentials_without_changing_stor
         Some("hubUrl"),
         Some("missing"),
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xmatrix"));
-        command
-            .arg("config")
-            .env("XMATRIX_CONFIG_DIR", &dir)
-            .env_remove("XMATRIX_PROFILE")
-            .env_remove("XMATRIX_RUN_PROFILE_ID")
-            .env_remove("XMATRIX_AGENT_SESSION")
-            .env_remove("XMATRIX_HEADLESS")
-            .env_remove("XMATRIX_HUB_URL");
+        let mut command = support::standalone_cli();
+        command.arg("config").env("XMATRIX_CONFIG_DIR", &dir);
         if let Some(key) = key {
             command.arg(key);
         }
