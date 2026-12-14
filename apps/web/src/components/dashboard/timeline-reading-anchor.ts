@@ -45,13 +45,35 @@ const USER_SCROLL_TAIL_MS = 200;
 
 /* The row wrapper carries the anchor id; its message content is the last child
    before any transient `[data-live-insert-slot]` editor mounted beneath the row
-   (and below any day divider the wrapper also renders). */
-function readingRowContentElement(row: HTMLElement): HTMLElement {
+   (and below any day divider the wrapper also renders). When that content wrapper
+   carries continuation-dependent top padding (`pt-3.5` headed vs `pt-0.5`
+   continuation), anchor on the inner visual body so prepending a same-author
+   message above the anchored row never shifts visible pixels by 12px. */
+export function readingRowContentElement(row: HTMLElement): HTMLElement {
+  if (typeof row.closest === "function") {
+    const fold = row.closest<HTMLElement>("[data-testid='connector-calls-fold'][data-connector-calls-expanded='false']");
+    const foldToggle = fold && typeof fold.querySelector === "function"
+      ? fold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
+  if (typeof row.querySelector === "function") {
+    const ownFold = row.querySelector<HTMLElement>(":scope > [data-testid='connector-calls-fold']");
+    const foldToggle = ownFold && typeof ownFold.querySelector === "function"
+      ? ownFold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
   let child = row.lastElementChild as HTMLElement | null;
   while (child && typeof child.hasAttribute === "function" && child.hasAttribute("data-live-insert-slot")) {
     child = child.previousElementSibling as HTMLElement | null;
   }
-  return child ?? row;
+  const target = child ?? row;
+  if (typeof target.querySelector === "function") {
+    const inner = target.querySelector<HTMLElement>("[data-message-row-content='true']");
+    if (inner) return inner;
+  }
+  return target;
 }
 
 function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | null {

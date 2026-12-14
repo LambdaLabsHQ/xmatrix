@@ -66,6 +66,49 @@ const messages = [
   message("person", 3, "Old human text."),
 ];
 
+const FOLD_AGENT_FROM = {
+  kind: "agent" as const,
+  identityId: "agent:antigravity",
+  label: "antigravity",
+  instanceId: "ins-8",
+  channelInstanceId: "8",
+  instanceLabel: "antigravity:8",
+  userId: "e2e-user",
+  email: "",
+};
+
+const foldHistoryMessage = (id: string, n: number, body: string) => ({
+  ...message(id, n, body),
+  from: FOLD_AGENT_FROM,
+  position: String(n).padStart(6, "0"),
+});
+
+type FoldToggleSample = { top: number; text: string; hasProse: boolean; spacer: number };
+
+async function observeFoldToggle(page: Page, proseId: string) {
+  await page.addInitScript((targetProseId: string) => {
+    const samples = ((window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples = []);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      const toggle = document.querySelector<HTMLElement>('[data-testid="connector-calls-fold-toggle"]');
+      if (!toggle || getComputedStyle(toggle).visibility === "hidden" || toggle.getBoundingClientRect().height <= 0) return;
+      if (samples.length < 3000) {
+        samples.push({
+          top: toggle.getBoundingClientRect().top,
+          text: toggle.textContent ?? "",
+          hasProse: Boolean(document.getElementById(`message:${targetProseId}`)),
+          spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
+        });
+      }
+    };
+    const tick = () => {
+      channel.port2.postMessage(null);
+      if (samples.length < 3000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, proseId);
+}
+
 type Mark = { x: number; y: number };
 type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; loaded: boolean };
 type Recorder = Window & { flowSamples: (Sample | null)[] };
@@ -482,6 +525,128 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         Math.abs(afterPos!.y - beforePos!.y),
         `before=${JSON.stringify(beforePos)} after=${JSON.stringify(afterPos)}`,
       ).toBeLessThanOrEqual(1);
+    });
+
+    test("under-filled trailing connector-call fold keeps auto-filling across same-row folds with <=1px per-frame drift", async ({ page }) => {
+      await observeFoldToggle(page, "prose-5");
+      await routeHumanSocket(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [
+          { ...E2E_CHANNEL, messageCount: 25, lastMessageSequence: 25, updatedAt: E2E_NOW },
+        ],
+      });
+      const initialCalls = Array.from({ length: 10 }, (_, idx) =>
+        foldHistoryMessage(`call-${16 + idx}`, 16 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${16 + idx}`));
+      const olderCalls = Array.from({ length: 10 }, (_, idx) =>
+        foldHistoryMessage(`call-${6 + idx}`, 6 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${6 + idx}`));
+      const olderProse = Array.from({ length: 5 }, (_, idx) =>
+        foldHistoryMessage(`prose-${idx + 1}`, idx + 1, `Health summary paragraph ${idx + 1}.`));
+      const openPage = (pageMessages: readonly Record<string, unknown>[], hasMore: boolean) => ({
+        json: {
+          history: {
+            messages: pageMessages,
+            hasMore,
+            contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+          },
+        },
+      });
+      await fixtureRule(page, {
+        id: "connector-fold-open",
+        method: "POST",
+        pattern: "**/api/xmatrix/channels/open",
+        responder: {
+          kind: "sequence",
+          delayMs: 120,
+          responses: [
+            openPage(initialCalls, true),
+            openPage(olderCalls, true),
+            openPage(olderProse, false),
+          ],
+        },
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      // Even though olderCalls merges into the SAME single ConnectorCallsFoldRow (rows.length stays 1)
+      // and olderProse flips the fold row from headed (pt-3.5) to continuation (pt-0.5),
+      // auto-fill MUST reach olderProse while keeping the visible fold toggle within <= 1px on every frame.
+      await expect(page.locator('[id="message:prose-5"]')).toBeVisible();
+      await expect(page.getByText("20 calls")).toBeVisible();
+      await waitForStableFrames(page);
+
+      const bodies = await fixtureRequestBodies(page, "connector-fold-open");
+      expect(bodies.length).toBeGreaterThanOrEqual(3);
+      expect((bodies[1] as { beforePosition?: string } | undefined)?.beforePosition).toBe("000016");
+      expect((bodies[2] as { beforePosition?: string } | undefined)?.beforePosition).toBe("000006");
+
+      const samples = await page.evaluate(
+        () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+      );
+      expect(samples.length).toBeGreaterThan(2);
+      const initialTop = samples[0]!.top;
+      const maxDrift = Math.max(...samples.map((s) => Math.abs(s.top - initialTop)));
+      expect(maxDrift, `initialTop=${initialTop} samples=${samples.length}`).toBeLessThanOrEqual(1);
+    });
+
+    test("fold-expanded initial open renders prose and trailing connector fold together on Frame 0 with zero top spacer", async ({ page }) => {
+      await observeFoldToggle(page, "prose-9");
+      await routeHumanSocket(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [
+          { ...E2E_CHANNEL, messageCount: 46, lastMessageSequence: 46, updatedAt: E2E_NOW },
+        ],
+      });
+      const expandedMessages = [
+        ...Array.from({ length: 9 }, (_, idx) => foldHistoryMessage(
+          `prose-${idx + 1}`,
+          idx + 1,
+          [
+            `### Health Check #${idx + 1}`,
+            `Verified service latency, error budget, and database query plans across all regions with zero regressions.`,
+            `All automated smoke checks passed cleanly after the latest rollout.`,
+          ].join("\n\n"),
+        )),
+        ...Array.from({ length: 37 }, (_, idx) => foldHistoryMessage(
+          `call-${idx + 1}`, 10 + idx, `@cloudflare:query_database:acct-123/demo-db SELECT ${idx + 1}`,
+        )),
+      ];
+      await fixtureRule(page, {
+        id: "connector-fold-expanded-open",
+        method: "POST",
+        pattern: "**/api/xmatrix/channels/open",
+        responder: {
+          kind: "static",
+          delayMs: 80,
+          json: {
+            history: {
+              messages: expandedMessages,
+              hasMore: true,
+              contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+            },
+          },
+        },
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await conversationOpened(page);
+      await expect(page.locator('[id="message:prose-9"]')).toBeVisible();
+      await expect(page.getByText("37 calls")).toBeVisible();
+      await waitForStableFrames(page);
+
+      const firstFrames = await page.evaluate(
+        () => (window as unknown as { foldToggleSamples: FoldToggleSample[] }).foldToggleSamples,
+      );
+      expect(firstFrames.length).toBeGreaterThan(0);
+      expect(firstFrames[0]?.hasProse).toBe(true);
+      expect(firstFrames[0]?.text).toContain("37 calls");
+      expect(firstFrames[0]?.spacer).toBe(0);
+      const initialTop = firstFrames[0]!.top;
+      const maxDrift = Math.max(...firstFrames.map((s) => Math.abs(s.top - initialTop)));
+      expect(maxDrift).toBeLessThanOrEqual(1);
+      const openBodies = await fixtureRequestBodies(page, "connector-fold-expanded-open");
+      expect(openBodies.filter((body) => !(body as { beforePosition?: string } | null)?.beforePosition).length).toBe(1);
     });
 
     if (device === "mobile") {
