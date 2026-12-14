@@ -109,6 +109,36 @@ test("pageJsonToHast maps all pageSchema nodes/marks, picture rows, norn run ind
   assert.equal(hast.children[7].properties.dataMarkdown, "");
 });
 
+test("pageJsonToHast maps diff marks (ins/del), diff_elided atoms, and dataChange attributes", () => {
+  const diffDoc = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        attrs: { change: "edited" },
+        content: [
+          { type: "text", text: "Topic: ", marks: [{ type: "strong" }] },
+          { type: "diff_elided", attrs: { chars: 42 } },
+          { type: "text", text: "old", marks: [{ type: "deleted" }, { type: "code" }] },
+          { type: "text", text: " " },
+          { type: "text", text: "new", marks: [{ type: "inserted" }, { type: "code" }] },
+        ],
+      },
+    ],
+  };
+  const hast = pageJsonToHast(diffDoc, new Set(), { count: 0 });
+  const p = hast.children[0];
+  assert.equal(p.tagName, "p");
+  assert.equal(p.properties.dataChange, "edited");
+  assert.equal(p.children[0].tagName, "strong");
+  assert.equal(p.children[1].tagName, "xmatrix-diff-elided");
+  assert.equal(p.children[1].properties.dataElidedChars, "42");
+  assert.equal(p.children[2].tagName, "del");
+  assert.equal(p.children[2].children[0].tagName, "code");
+  assert.equal(p.children[4].tagName, "ins");
+  assert.equal(p.children[4].children[0].tagName, "code");
+});
+
 function buildAnchoredHast(sample, selections) {
   const doc = markdownToPageJson(sample, { includeSourceSpans: true });
   const hast = pageJsonToHast(doc, new Set(), { count: 0 });

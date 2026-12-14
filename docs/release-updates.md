@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — readable Memory edits in Flow
+
+Flow now keeps formatting in Memory changes, including lists, links, code
+and tables. A thin green line marks a new passage. Small edits in long
+paragraphs highlight the changed words and let readers expand the surrounding
+text. The Diff switch still returns to the live editable section. No data
+migration is required. To roll back, revert the change and publish a verified
+Web beta.
+
 ## Unreleased — steadier Flow and Memory scrolling
 
 Flow and Memory rows now reserve the same space before and after they

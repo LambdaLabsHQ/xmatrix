@@ -9,7 +9,7 @@ import {
 
 /** Shared paper for an independent Memory window. Nested slices use the parent sheet. */
 export const MEMORY_SHEET_CLASS =
-  "rounded-[10px] bg-card text-card-foreground outline outline-1 -outline-offset-1 outline-foreground/10 px-3.5 md:px-4";
+  "rounded-[10px] bg-background text-foreground outline -outline-offset-1 outline-foreground/10 px-3.5 md:px-4";
 
 export function MemoryActivityBadge({
   activity,

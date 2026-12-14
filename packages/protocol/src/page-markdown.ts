@@ -562,6 +562,34 @@ export function pageLineDiff(before: string, after: string): PageLineDiff {
 
 const GIST_LENGTH = 160;
 
+/** Runs `stripHtmlTags` only outside backtick inline code spans so `<#seq|id|self>` inside code stays intact. */
+function stripHtmlTagsOutsideInlineCode(text: string): string {
+  if (!text.includes("`")) return stripHtmlTags(text);
+  let out = "";
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < text.length && text[tickEnd] === "`") tickEnd += 1;
+    const ticks = text.slice(i, tickEnd);
+    const close = text.indexOf(ticks, tickEnd);
+    if (close < 0) {
+      i = tickEnd;
+      continue;
+    }
+    if (i > plainStart) out += stripHtmlTags(text.slice(plainStart, i));
+    out += text.slice(tickEnd, close);
+    i = close + ticks.length;
+    plainStart = i;
+  }
+  if (plainStart < text.length) out += stripHtmlTags(text.slice(plainStart));
+  return out;
+}
+
 /** A markdown line as the words a reader sees: no list, quote, emphasis or link syntax; a table row's cells joined. */
 function plainPageLine(line: string): string {
   let text = line.trim();
@@ -569,7 +597,7 @@ function plainPageLine(line: string): string {
   if (text.startsWith("|")) {
     text = text.replace(/^\||\|$/gu, "").split("|").map((cell) => cell.trim()).filter(Boolean).join(" · ");
   }
-  return stripHtmlTags(text
+  return stripHtmlTagsOutsideInlineCode(text
     .replace(/^(?:>\s*)+/u, "")
     .replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1"))
@@ -757,21 +785,22 @@ function coalesceEditSegments(raw: readonly PageEditSegment[]): PageEditSegment[
 }
 
 /** Keep long, unchanged edges out of the quadratic word comparison. */
-function editWindow(a: readonly string[], b: readonly string[]) {
+export function pageEditWindow(a: readonly string[], b: readonly string[]) {
   const shorter = Math.min(a.length, b.length);
   let prefix = 0;
   let suffix = 0;
   while (prefix < shorter && a[prefix] === b[prefix]) prefix++;
   while (prefix + suffix < shorter && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
-  const old = a.slice(prefix, a.length - suffix);
-  const now = b.slice(prefix, b.length - suffix);
-  return { prefix, suffix, old, now, withinBudget: Math.max(old.length, now.length) <= EDIT_TOKENS };
+  return { prefix, suffix };
 }
 
 function lineSegments(before: string, after: string): PageEditSegment[] {
   const a = before.match(EDIT_TOKEN) ?? [];
   const b = after.match(EDIT_TOKEN) ?? [];
-  const { prefix, suffix, old, now, withinBudget } = editWindow(a, b);
+  const { prefix, suffix } = pageEditWindow(a, b);
+  const old = a.slice(prefix, a.length - suffix);
+  const now = b.slice(prefix, b.length - suffix);
+  const withinBudget = Math.max(old.length, now.length) <= EDIT_TOKENS;
   const segments: PageEditSegment[] = [];
   const push = (text: string, change?: PageEditSegment["change"]) => {
     if (!text) return;
@@ -795,8 +824,10 @@ function lineSegments(before: string, after: string): PageEditSegment[] {
 /** Order-sensitive LCS overlap measured against the shorter line. */
 function lcsSimilarity(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
-  const { prefix, suffix, old, now, withinBudget } = editWindow(a, b);
-  const kept = withinBudget ? diffComm(old, now).reduce((count, part) => count + (part.common?.length ?? 0), 0) : 0;
+  const { prefix, suffix } = pageEditWindow(a, b);
+  const withinBudget = Math.max(a.length, b.length) - prefix - suffix <= EDIT_TOKENS;
+  const kept = withinBudget ? diffComm(a.slice(prefix, a.length - suffix), b.slice(prefix, b.length - suffix))
+    .reduce((count, part) => count + (part.common?.length ?? 0), 0) : 0;
   return (prefix + suffix + kept) / Math.min(a.length, b.length);
 }
 
@@ -818,7 +849,7 @@ function bagSimilarity(a: readonly string[], b: readonly string[]): number {
 }
 
 /** Extracts a bullet's short topic label before the first colon, ignoring parenthetical tags. */
-function leadTopic(text: string): string {
+export function leadTopic(text: string): string {
   const colon = text.search(/[：:]/u);
   if (colon <= 0 || colon > 60) return "";
   const raw = text.slice(0, colon)
@@ -829,7 +860,7 @@ function leadTopic(text: string): string {
   return len >= 3 && len <= 30 ? raw : "";
 }
 
-function topicsAlike(aTopic: string, bTopic: string): boolean {
+export function topicsAlike(aTopic: string, bTopic: string): boolean {
   if (!aTopic || !bTopic) return false;
   if (aTopic === bTopic) return true;
   if (aTopic.startsWith(bTopic) || bTopic.startsWith(aTopic)) return true;

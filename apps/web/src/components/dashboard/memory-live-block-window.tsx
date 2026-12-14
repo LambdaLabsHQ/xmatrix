@@ -20,7 +20,7 @@ import {
   memoryTransclusionSliceMode,
   memoryTransclusionUnplaceEffect,
 } from "@xmatrix/core-mbt";
-import { pageEditGlimpses, type PageEditGlimpse } from "@xmatrix/protocol";
+import { pageRichDiffBlocks, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -57,8 +57,8 @@ import { captureTableScrollOffsets } from "./live-block-node-views";
 import { readTaskEdit, rememberTaskPress, type TaskCheckboxEdit } from "./task-checkbox-edit";
 import {
   MemoryChangeResultBanner,
-  MemoryDiffLine,
   MemoryDiffStats,
+  MemoryRichDiffBlock,
 } from "./memory-diff-lines";
 import { shouldAwaitRevisionSummary } from "./memory-diff-model";
 import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
@@ -537,14 +537,14 @@ export function MemoryLiveBlockWindow({
 
   const previousBody = typeof previousPageQuery.data === "string" ? previousPageQuery.data : null;
   const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
-  const latestDiff = useMemo<{ glimpses: readonly PageEditGlimpse[]; scopedToSection: boolean } | null>(() => {
+  const latestDiff = useMemo<{ entries: readonly PageRichDiffEntry[]; scopedToSection: boolean } | null>(() => {
     if (currentBody === null || previousBody === null) return null;
-    const all = pageEditGlimpses(previousBody, currentBody);
+    const all = pageRichDiffBlocks(previousBody, currentBody);
     if (slice?.sectionId) {
-      const inSection = all.filter((glimpse) => glimpse.blockId === slice.sectionId);
-      if (inSection.length > 0) return { glimpses: inSection, scopedToSection: true };
+      const inSection = all.filter((entry) => entry.blockId === slice.sectionId);
+      if (inSection.length > 0) return { entries: inSection, scopedToSection: true };
     }
-    return { glimpses: all, scopedToSection: false };
+    return { entries: all, scopedToSection: false };
   }, [currentBody, previousBody, slice?.sectionId]);
 
   const sectionDiffState: "unknown" | "scoped" | "unscoped" = previousBody === null
@@ -563,7 +563,7 @@ export function MemoryLiveBlockWindow({
     sectionDiffState,
   });
 
-  const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.glimpses.length === 0));
+  const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.entries.length === 0));
   const rawDiffOpen = resolveMemoryWindowDefaultDiff({
     embeddedInEditCard,
     placedBlock: Boolean(placedBlock),
@@ -617,8 +617,8 @@ export function MemoryLiveBlockWindow({
       ? revealSnapshotRef.current.frozenDiffOpen
       : (diffDepsReady ? rawDiffOpen : false);
 
-  const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
-  const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
+  const diffAddedCount = latestDiff ? latestDiff.entries.filter((entry) => entry.kind !== "removed").length : 0;
+  const diffRemovedCount = latestDiff ? latestDiff.entries.filter((entry) => entry.kind !== "added").length : 0;
   const revisionResult = !embeddedInEditCard && (diffOpen || (effectiveActivity === "updated" && sectionDiffState !== "unscoped"))
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
@@ -865,7 +865,7 @@ export function MemoryLiveBlockWindow({
           />
           <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
             <span className="font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">{resolvedTitle}</span>
-            {resolvedSectionTitle && <span className="ml-1.5 text-muted-foreground">› {resolvedSectionTitle}</span>}
+            {resolvedSectionTitle && resolvedSectionTitle !== resolvedTitle && <span className="ml-1.5 text-muted-foreground">› {resolvedSectionTitle}</span>}
           </span>
           <ArrowUpRight
             aria-hidden="true"
@@ -1031,14 +1031,14 @@ export function MemoryLiveBlockWindow({
                 <p className="text-xs text-muted-foreground">
                   Could not load diff for r{previousRevision} → r{headRevision}.
                 </p>
-              ) : latestDiff && latestDiff.glimpses.length > 0 ? (
+              ) : latestDiff && latestDiff.entries.length > 0 ? (
                 <div>
                   <p className="mb-1.5 text-[11.5px] text-muted-foreground tabular-nums">
                     r{previousRevision} → r{headRevision}
                     {!latestDiff.scopedToSection && resolvedSectionTitle ? " · latest page changes" : ""}
                   </p>
-                  {latestDiff.glimpses.map((glimpse, index) => (
-                    <MemoryDiffLine key={index} glimpse={glimpse} />
+                  {latestDiff.entries.map((entry, index) => (
+                    <MemoryRichDiffBlock key={index} entry={entry} />
                   ))}
                 </div>
               ) : (

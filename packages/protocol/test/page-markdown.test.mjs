@@ -366,6 +366,16 @@ test("pageEditGlimpses pairs reordered paragraphs, coalesces tiny islands, and m
     text: "前端合一 M2 余项：继续收敛剩余单侧能力——包括跨段连续编辑、活程序块与共写建议模式，以及在 Memory 承接协作者控制与异质活块（PR/CI 事实卡、Norn 审批卡）。",
     change: "added",
   }]);
+
+  // 4. Inline backtick code spans preserve angle-bracket placeholders like <#seq|id|self>.
+  const codePlaceholders = pageEditGlimpses(
+    "## Contract\n\nOld line.\n",
+    "## Contract\n\n- Supports `⟦doc comment:<#seq|id|self> quote:\"…\"⟧` and `<pageId>`.\n",
+  );
+  assert.ok(
+    codePlaceholders.some((g) => g.segments.some((s) => s.text.includes("<#seq|id|self>") && s.text.includes("<pageId>"))),
+    "angle-bracket tokens inside backticks must not be stripped as HTML tags",
+  );
 });
 
 test("a section is its heading and everything under it, up to the next heading of its depth", () => {

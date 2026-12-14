@@ -1,5 +1,5 @@
 import { memorySliceFocusWindow } from "@xmatrix/core-mbt";
-import { pageBlocks, pageSection, type PageEditGlimpse } from "@xmatrix/protocol";
+import { pageBlocks, pageSection, type PageEditGlimpse, type PageRichDiffEntry } from "@xmatrix/protocol";
 
 /** Default maximum prose/list blocks rendered inside a section-reference Memory slice. */
 export const DEFAULT_SECTION_SLICE_MAX_BLOCKS = 6;
@@ -519,7 +519,7 @@ export function advanceMemorySliceAfterSave(
  * or falling back to the entire page.
  */
 export function extractEditedMemorySlices(
-  glimpses: readonly PageEditGlimpse[],
+  glimpses: readonly (PageEditGlimpse | PageRichDiffEntry)[],
 ): EditedMemorySliceTarget[] {
   const order: string[] = [];
   const byBlock = new Map<string, {
@@ -542,11 +542,13 @@ export function extractEditedMemorySlices(
     }
     if (glimpse.kind !== "removed") {
       entry.hasNonRemoval = true;
-      const lineText = glimpse.segments
-        .filter((segment) => segment.change !== "removed")
-        .map((segment) => segment.text)
-        .join("")
-        .trim();
+      const lineText = "plainText" in glimpse
+        ? glimpse.plainText.trim()
+        : glimpse.segments
+          .filter((segment) => segment.change !== "removed")
+          .map((segment) => segment.text)
+          .join("")
+          .trim();
       if (lineText) {
         entry.focusTexts.push(lineText);
       }
