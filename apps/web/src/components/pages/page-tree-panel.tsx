@@ -1,5 +1,6 @@
 "use client";
 
+import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
@@ -109,7 +110,7 @@ export function pageDocumentQuery(
   knownHeadRevision?: number,
 ) {
   return {
-    queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, pageId]),
+    ...currentPageDocumentQuery({ userId: userId ?? "anonymous" }, spaceId, pageId),
     staleTime: 60_000,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       // Zero-RTT IDB short-circuit: when the authoritative Page tree already proves

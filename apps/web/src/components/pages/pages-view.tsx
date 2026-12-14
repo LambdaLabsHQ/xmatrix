@@ -1,5 +1,6 @@
 "use client";
 
+import { documentOutlineHeadings } from "../document/document-prose-dom";
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
@@ -926,15 +927,15 @@ function PagesView({
     });
   }, []);
   const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
+  const getPageOutlineHeadings = useCallback(() => {
+    const root = docColumn.current?.querySelector<HTMLElement>(drawn ? ".ProseMirror.page-document" : "[data-testid='page-preview']");
+    return root ? documentOutlineHeadings(root) : null;
+  }, [drawn]);
   const measurePageOutlineHeadings = useCallback(
     (container: HTMLElement): readonly OutlineHeadingSample[] => {
-      const root = docColumn.current;
-      if (!root) return [];
+      const headingEls = getPageOutlineHeadings();
+      if (!headingEls) return [];
       const containerTop = container.getBoundingClientRect().top;
-      const selector = drawn
-        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
-        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
-      const headingEls = root.querySelectorAll<HTMLElement>(selector);
       const samples: OutlineHeadingSample[] = [];
       for (const entry of pageOutlineEntries) {
         if (typeof entry.headingIndexInDocument !== "number") continue;
@@ -944,7 +945,7 @@ function PagesView({
       }
       return samples;
     },
-    [drawn, pageOutlineEntries],
+    [getPageOutlineHeadings, pageOutlineEntries],
   );
   const outlineScrollSpyEnabled = Boolean(page)
     && mode === "page"
@@ -959,12 +960,8 @@ function PagesView({
     });
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
     notifyPageOutlineJump(entry.id);
-    const root = docColumn.current;
-    if (root && typeof entry.headingIndexInDocument === "number") {
-      const selector = drawn
-        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
-        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
-      const target = root.querySelectorAll<HTMLElement>(selector)[entry.headingIndexInDocument];
+    if (typeof entry.headingIndexInDocument === "number") {
+      const target = getPageOutlineHeadings()?.[entry.headingIndexInDocument];
       if (target) {
         if (articleElement.current) {
           scrollElementIntoContainerTop(target, articleElement.current, { behavior: "smooth" });
@@ -977,7 +974,7 @@ function PagesView({
     if (drawn && entry.blockId) {
       followBlock(entry.blockId, "start");
     }
-  }, [drawn, notifyPageOutlineJump]);
+  }, [drawn, getPageOutlineHeadings, notifyPageOutlineJump]);
   const resolvedPageRestricted = page ? effectivelyRestricted(page.pageId, pages) : false;
   // Prefer the live page tree for mutable publication/slug state (the document query may serve
   // an IndexedDB copy cached under an unchanged headRevision); fall back to document only for
