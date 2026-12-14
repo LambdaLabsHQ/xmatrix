@@ -102,43 +102,24 @@ test("standbySlotMatchesCandidate enforces spaceId scope and 30-minute freshness
   const now = Date.parse("2026-12-14T15:00:00.000Z");
   const freshStartedAt = String(now - 5 * 60 * 1000);
   const expiredStartedAt = String(now - MACHINE_STANDBY_SLOT_TTL_MS - 60_000);
-
-  // Same Space + fresh -> ready
-  assert.equal(
-    resolveStandbyCollaboratorState(
-      [{ spaceId: "space-a", harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
-      { spaceId: "space-a", harness: "codex", agentName: "codex" },
-      now,
-    ),
-    "ready",
-  );
-  // Different Space -> must not match
-  assert.equal(
-    resolveStandbyCollaboratorState(
-      [{ spaceId: "space-b", harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
-      { spaceId: "space-a", harness: "codex", agentName: "codex" },
-      now,
-    ),
-    "online",
-  );
-  // Missing spaceId on slot when candidate is Space-scoped -> must not match
-  assert.equal(
-    resolveStandbyCollaboratorState(
-      [{ harness: "codex", agentName: "codex", phase: "ready", startedAt: freshStartedAt }],
-      { spaceId: "space-a", harness: "codex", agentName: "codex" },
-      now,
-    ),
-    "online",
-  );
-  // Expired slot (> 30 min old) -> must not match
-  assert.equal(
-    resolveStandbyCollaboratorState(
-      [{ spaceId: "space-a", harness: "codex", agentName: "codex", phase: "ready", startedAt: expiredStartedAt }],
-      { spaceId: "space-a", harness: "codex", agentName: "codex" },
-      now,
-    ),
-    "online",
-  );
+  const candidate = { spaceId: "space-a", harness: "codex", agentName: "codex" };
+  const cases = [
+    [{ spaceId: "space-a", startedAt: freshStartedAt }, "ready", "same Space and fresh"],
+    [{ spaceId: "space-b", startedAt: freshStartedAt }, "online", "different Space"],
+    [{ startedAt: freshStartedAt }, "online", "missing spaceId"],
+    [{ spaceId: "space-a", startedAt: expiredStartedAt }, "online", "expired >30m"],
+  ];
+  for (const [extra, expected, label] of cases) {
+    assert.equal(
+      resolveStandbyCollaboratorState(
+        [{ harness: "codex", agentName: "codex", phase: "ready", ...extra }],
+        candidate,
+        now,
+      ),
+      expected,
+      label,
+    );
+  }
 });
 
 test("withMachineSpawnHarness attaches harness spec on machine_warm_standby", () => {

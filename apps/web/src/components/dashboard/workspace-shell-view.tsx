@@ -1902,6 +1902,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const standbyCollaboratorHintRef = useRef(standby.collaboratorHint);
   standbyCollaboratorHintRef.current = standby.collaboratorHint;
+  const draftStandbyProps = {
+    locale: welcomeLocale,
+    collaborator: standby.collaborator,
+    candidates: standby.candidates,
+    loading: standby.loading,
+    switching: standby.switching,
+    error: standby.error,
+    loaded: standby.loaded,
+    onSelectCollaborator: standby.selectCollaborator,
+    onRetry: standby.retry,
+    onConnectAgent: () => changeAppView("machines"),
+  };
   const mainSurfaceTarget = useMemo(
     () => resolveConversationSurfaceTarget({ isMainDraftChannel, draftSession: draftChannelSession, selectedChannel }),
     [isMainDraftChannel, draftChannelSession, selectedChannel],
@@ -3324,16 +3336,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
-            locale={welcomeLocale}
-            collaborator={standby.collaborator}
-            candidates={standby.candidates}
-            loading={standby.loading}
-            switching={standby.switching}
-            error={standby.error}
-            loaded={standby.loaded}
-            onSelectCollaborator={standby.selectCollaborator}
-            onRetry={standby.retry}
-            onConnectAgent={() => changeAppView("machines")}
+            {...draftStandbyProps}
           />
         )}
         {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && (
@@ -3430,18 +3433,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       )}
       {!companion && isDraftSurface && !canDockDesktopDetails && (
         <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-4 pt-2 sm:px-6")}>
-          <DraftStandbyCollaboratorBar
-            locale={welcomeLocale}
-            collaborator={standby.collaborator}
-            candidates={standby.candidates}
-            loading={standby.loading}
-            switching={standby.switching}
-            error={standby.error}
-            loaded={standby.loaded}
-            onSelectCollaborator={standby.selectCollaborator}
-            onRetry={standby.retry}
-            onConnectAgent={() => changeAppView("machines")}
-          />
+          <DraftStandbyCollaboratorBar {...draftStandbyProps} />
         </div>
       )}
       {showingChannelHistory && selectedChannel && token ? (

@@ -112,7 +112,7 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
     displayName: "claude",
     supportsRepoCheckout: false,
     workspaceReferences: ["dir:/srv/legacy"],
-    workspaces: [{ reference: "dir:/srv/legacy", canonicalCwd: "/srv/legacy", description: "Legacy dir" }],
+    workspaces: [{ reference: "dir:/srv/legacy", machineId: "m-old", canonicalCwd: "/srv/legacy", description: "Legacy dir" }],
     firstReplyLatencies: [{ model: "", effort: "", ms: 500 }],
   });
   const modernCodex = makeCandidate({
@@ -138,6 +138,44 @@ test("registrationLaunchChooser locks preferFastReply onto preferredCollaborator
   });
   assert.equal(mixedLocked.key.harness, "codex");
   assert.equal(mixedLocked.key.machineId, "m-modern");
+
+  // Reverse direction: hand-picked older daemon Claude (with registered dir)
+  // alongside a modern Codex must stay locked on Claude even when Jev chooses
+  // the private managed directory.
+  const jevCalls = [];
+  const jevChooser = registrationLaunchChooser(async ({ questions }) => {
+    jevCalls.push(Object.keys(questions));
+    return {
+      answers: Object.fromEntries(Object.entries(questions).map(([key, question]) => {
+        if (question.type === "score") {
+          return [key, { score: 1, probabilities: { "0": 0, "1": 1 } }];
+        }
+        const selected = key === "intent" ? "summon" : Object.keys(question.criteria).at(-1);
+        return [key, {
+          choice: selected,
+          probabilities: Object.fromEntries(Object.keys(question.criteria).map((v) => [v, v === selected ? 1 : 0])),
+        }];
+      })),
+    };
+  });
+  const reverseLocked = await jevChooser({
+    message: "Help me review this architecture.",
+    tags: {},
+    candidates: [olderDaemonClaude, modernCodex],
+    managedWorkspace: true,
+    automaticHarness: true,
+    askToStart: true,
+    preferFastReply: true,
+    preferredCollaborator: {
+      ownerUserId: "user-1",
+      machineId: "m-old",
+      harness: "claude",
+      agentName: "claude",
+    },
+  });
+  assert.equal(reverseLocked.key.harness, "claude");
+  assert.equal(reverseLocked.key.machineId, "m-old");
+  assert.ok(jevCalls.every((keys) => !keys.some((k) => k.startsWith("fit_"))), "must not score other harnesses");
 });
 
 test("machine daemon hibernation attachment round-trips standbySlots cleanly", () => {

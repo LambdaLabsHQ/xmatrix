@@ -754,6 +754,17 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       models.length && models.every(option => option.native) && candidates.every(runsDefault)
         ? [runtimeDefaultPair(tags), ...models] : models;
     const unique = <T>(values: T[], key: (value: T) => string) => [...new Map(values.map(value => [key(value), value])).values()];
+    // When a person pre-selected an online standby collaborator in the New Flow
+    // panel and sent an untagged first message, narrow the candidate pool to
+    // that collaborator before evaluating workspaces/Jev so another machine's
+    // older daemon or registered directory can never hijack the chosen Agent.
+    if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length && preferredCollaborator) {
+      const preferredMatches = eligible.filter(candidate =>
+        candidate.key.ownerUserId === preferredCollaborator.ownerUserId
+        && candidate.key.machineId === preferredCollaborator.machineId
+        && candidate.key.harness === preferredCollaborator.harness);
+      if (preferredMatches.length > 0) eligible = preferredMatches;
+    }
     // Where the work happens is what it is about, so it is read first, over
     // every environment: a repository is available on each one offering it, a
     // registered directory on its own machine. A repository comes first: while
@@ -782,24 +793,11 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     if (!workspaceOptions.length) throw new Error("No registered workspace matches the explicit constraints");
     // Automatic first-reply preview with no location decision or user tags
     // (shared across regular new channels, discussions, and Chrome selections).
-    // Check an explicit pre-selected standby collaborator first so another
-    // machine's older daemon (without `run_repo_checkout_v1`) cannot hijack a
-    // hand-picked collaborator that can run directly in a managed directory.
-    const preferredPool = preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length && preferredCollaborator
-      ? eligible.filter(candidate =>
-          candidate.key.ownerUserId === preferredCollaborator.ownerUserId
-          && candidate.key.machineId === preferredCollaborator.machineId
-          && candidate.key.harness === preferredCollaborator.harness)
-      : [];
-    const preferredUsesManaged = preferredPool.length > 0 && managedWorkspace && (
-      managedOnly
-      || preferredPool.every(candidate => candidate.supportsRepoCheckout === true)
-      || preferredPool.every(candidate => located(candidate).length === 0)
-    );
-    if (preferredUsesManaged || (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
-        workspaceOptions.length === 1 && !workspaceOptions[0]!.reference)) {
-      const pool = preferredPool.length > 0 ? preferredPool : eligible;
-      const best = firstResponder(pool, candidate =>
+    // The normal claim and subsequent declarative launch still revalidate the
+    // selected registration.
+    if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
+        workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
+      const best = firstResponder(eligible, candidate =>
         [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)], now);
       const { pair } = best;
       // Name the known default in the declaration when the runtime supports

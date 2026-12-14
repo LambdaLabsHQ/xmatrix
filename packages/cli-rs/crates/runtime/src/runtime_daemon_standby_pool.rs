@@ -1016,18 +1016,17 @@ mod standby_pool_tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_claimed_slot_receives_its_run_on_stdin() {
-        let dir = std::env::temp_dir().join(format!("xm-standby-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let received = dir.join("received");
+    fn push_unix_test_slot(
+        dir: &Path,
+        shell_cmd: &str,
+        agent_name: Option<&str>,
+        prewarm_inference: bool,
+    ) -> (StandbyShape, DaemonRunFiles) {
         let mut template = std::process::Command::new("/bin/sh");
-        template
-            .args([
-                "-c",
-                &format!("read line; printf '%s' \"$line\" > '{}'", received.display()),
-            ])
-            .env("XMATRIX_ACP", "1");
+        template.args(["-c", shell_cmd]).env("XMATRIX_ACP", "1");
+        if let Some(name) = agent_name {
+            template.env("XMATRIX_AGENT_NAME", name);
+        }
         let shape = StandbyShape::of(&template).unwrap();
         let files = DaemonRunFiles {
             status_file_path: dir.join("slot.status.json"),
@@ -1043,13 +1042,28 @@ mod standby_pool_tests {
         STANDBY_POOL.lock().unwrap().slots.push(StandbySlot {
             shape: shape.clone(),
             meta: StandbySlotMeta::from_shape(&shape),
-            prewarm_inference: false,
+            prewarm_inference,
             cwd: dir.join("slot-cwd"),
             child,
             stdin,
-            files,
+            files: files.clone(),
             started: Instant::now(),
         });
+        (shape, files)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claimed_slot_receives_its_run_on_stdin() {
+        let dir = std::env::temp_dir().join(format!("xm-standby-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let received = dir.join("received");
+        let (shape, _) = push_unix_test_slot(
+            &dir,
+            &format!("read line; printf '%s' \"$line\" > '{}'", received.display()),
+            None,
+            false,
+        );
 
         let mut launch = std::process::Command::new("/bin/sh");
         launch
@@ -1103,33 +1117,7 @@ mod standby_pool_tests {
     fn prewarm_inference_slot_is_not_claimed_until_standby_ready() {
         let dir = std::env::temp_dir().join(format!("xm-standby-prewarm-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut template = std::process::Command::new("/bin/sh");
-        template
-            .args(["-c", "read line"])
-            .env("XMATRIX_ACP", "1")
-            .env("XMATRIX_AGENT_NAME", "prewarm-test");
-        let shape = StandbyShape::of(&template).unwrap();
-        let files = DaemonRunFiles {
-            status_file_path: dir.join("slot.status.json"),
-            stdout_log_path: dir.join("slot.out.log"),
-            stderr_log_path: dir.join("slot.err.log"),
-        };
-        let mut slot_command = std::process::Command::new(&shape.program);
-        slot_command
-            .args(&shape.args)
-            .stdin(std::process::Stdio::piped());
-        let mut child = slot_command.spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        STANDBY_POOL.lock().unwrap().slots.push(StandbySlot {
-            shape: shape.clone(),
-            meta: StandbySlotMeta::from_shape(&shape),
-            prewarm_inference: true,
-            cwd: dir.join("slot-cwd"),
-            child,
-            stdin,
-            files: files.clone(),
-            started: Instant::now(),
-        });
+        let (shape, files) = push_unix_test_slot(&dir, "read line", Some("prewarm-test"), true);
 
         let mut launch = std::process::Command::new("/bin/sh");
         launch
