@@ -268,6 +268,14 @@ function creditSummary(allowance: CreditAllowance, seatQuantity: number, row: Qu
   };
 }
 
+export function billingWritableSpacePlacements(database: AuthorityDatabase): WritableSpacePlacements {
+  return new WritableSpacePlacements(
+    database,
+    () => new BillingControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
+    () => new BillingControlError("space_not_found", 404, "Space not found"),
+  );
+}
+
 export class PostgresBillingRepository {
   private readonly spaces: WritableSpacePlacements;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
@@ -277,11 +285,7 @@ export class PostgresBillingRepository {
       "cached_authority_forbidden", 500, "Billing authority requires uncached PostgreSQL",
     );
     text(shardId, "shardId");
-    this.spaces = new WritableSpacePlacements(
-      database,
-      () => new BillingControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
-      () => new BillingControlError("space_not_found", 404, "Space not found"),
-    );
+    this.spaces = billingWritableSpacePlacements(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
   }
 

@@ -14,20 +14,15 @@ const placement = {
 };
 
 test("PostgreSQL preference authority rejects moving routes", () => {
-  assert.throws(
-    () => userPreferenceDatabaseContext("request-1", "preference.read", {
-      ...placement, state: "moving", targetShardId: "shard-1",
-    }),
-    (error) => error instanceof ControlError && error.code === "space_placement_unavailable" &&
-      error.status === 503 && error.retryable === true && /access is fenced/u.test(error.message),
-  );
-  assert.throws(
-    () => userPreferenceDatabaseContext("request-1", "preference.read", {
-      ...placement, targetShardId: "shard-1",
-    }),
-    (error) => error instanceof ControlError && error.code === "space_placement_unavailable" &&
-      error.status === 503 && error.retryable === true && /access is fenced/u.test(error.message),
-  );
+  const isFencedPlacement = (error) => error instanceof ControlError &&
+    error.code === "space_placement_unavailable" &&
+    error.status === 503 && error.retryable === true && /access is fenced/u.test(error.message);
+  for (const fenced of [
+    { ...placement, state: "moving", targetShardId: "shard-1" },
+    { ...placement, targetShardId: "shard-1" },
+  ]) {
+    assert.throws(() => userPreferenceDatabaseContext("request-1", "preference.read", fenced), isFencedPlacement);
+  }
   assert.deepEqual(
     userPreferenceDatabaseContext("request-1", "preference.read", placement),
     {

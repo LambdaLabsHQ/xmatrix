@@ -212,17 +212,19 @@ test("missing or moving Space placements return typed domain errors instead of D
     (error) => error === customUnavailable,
   );
 
+  const isBillingSpaceNotFound = (error) =>
+    error instanceof BillingControlError && error.code === "space_not_found" && error.status === 404;
   await assert.rejects(
     new PostgresBillingRepository(missing, "shard-0").readSpaceBilling({
       requestId: "req-3", spaceId: "space-missing", actorUserId: "user-1",
     }),
-    (error) => error instanceof BillingControlError && error.code === "space_not_found" && error.status === 404,
+    isBillingSpaceNotFound,
   );
   await assert.rejects(
     new PostgresCreditPackRepository(missing, "shard-0", { credits: { packCredits: 100 } }).create({
       requestId: "req-4", commandId: "cmd-4", spaceId: "space-missing", actorUserId: "user-1",
     }),
-    (error) => error instanceof BillingControlError && error.code === "space_not_found" && error.status === 404,
+    isBillingSpaceNotFound,
   );
   await assert.rejects(
     new PostgresChannelCatalogRepository(moving).page({
