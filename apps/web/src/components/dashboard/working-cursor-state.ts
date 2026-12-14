@@ -883,22 +883,6 @@ export function partitionWorkingCursorsByViewport(
 }
 
 /** Maps active Agent and remote Human working cursors by target `blockId`. */
-export function activeWorkingCursorsByBlock(
-  records: readonly WorkingPresenceRecord[],
-  options: { excludeUserId?: string } = {},
-): ReadonlyMap<string, readonly WorkingPresenceRecord[]> {
-  const grouped = new Map<string, WorkingPresenceRecord[]>();
-  for (const record of records) {
-    const isRestingAgent = !isActiveWorkingPresenceVerb(record.verb) && record.actor.kind === "agent";
-    if ((!isActiveWorkingPresenceVerb(record.verb) && !isRestingAgent) || !record.blockId) continue;
-    if (record.actor.kind === "user" && options.excludeUserId && record.actor.id === options.excludeUserId) continue;
-    const list = grouped.get(record.blockId);
-    if (list) list.push(record);
-    else grouped.set(record.blockId, [record]);
-  }
-  return grouped;
-}
-
 interface WorkingCursorStoreOptions {
   now?: () => number;
 }
