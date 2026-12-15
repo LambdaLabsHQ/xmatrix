@@ -701,7 +701,6 @@ export function useWorkspaceShellTailCache(deps: {
         productTailCachePageBundleCandidatesRef.current.delete(channelId);
         continue;
       }
-      const messages = admission.entry.messages as unknown as ChannelMessage[];
       const preloadedPageSnapshots = productTailCachePageBundleCandidatesRef.current.get(channelId);
       productTailCachePageBundleCandidatesRef.current.delete(channelId);
       const commitHydrated = () => {
@@ -772,34 +771,20 @@ export function useWorkspaceShellTailCache(deps: {
         // Preserve persisted authoritative `olderPositionCursor` and exact
         // `historyHeadSequence` when the disk entry was not budget-trimmed,
         // avoiding a second serial position-order history fetch or stale-head hold.
-        if (!historyBook.hydrate(
-          channelId,
-          messages,
-          admission.entry.hasOlderMessages,
-          admission.entry.cachedAt,
-          {
-            ...(admission.entry.olderPositionCursor
-              ? { olderPositionCursor: admission.entry.olderPositionCursor }
-              : {}),
-            contentRevision: entry.appliedContentRevision,
-            historyHeadSequence: admission.entry.tailSequence,
-          },
-        )) return false;
+        if (!historyBook.hydrate(admission)) return false;
         productTailCacheHydratedStampsRef.current.set(channelId, {
           appliedContentRevision: entry.appliedContentRevision,
         });
         // Appends never move the watermark, so an admitted window always
         // revalidates its tail with one afterSequence fetch (empty when fresh).
         productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);
-        syncChannelSummaryFromHistory(channelId, messages);
         return true;
       };
-      const needsPrivatePrefetch = Boolean(
-        token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages),
-      );
       if (commitHydrated()) {
+        const messages = historyBook.messages(channelId);
+        syncChannelSummaryFromHistory(channelId, messages);
         hydrated = true;
-        if (needsPrivatePrefetch) {
+        if (token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages)) {
           void prefetchChannelPrivateConnectorResults(queryClient, {
             userId, token, channelId, messages,
           });

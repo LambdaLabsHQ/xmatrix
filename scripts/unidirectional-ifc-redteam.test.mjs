@@ -2680,31 +2680,66 @@ test("TS structural boundary gate rejects L0 selection escape, unwired CRDT reje
   assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
 });
 
+function historyPortViolations(files) {
+  const { ifcViolations } = analyzeInMemoryTs(files, { checkPurity: false });
+  return ifcViolations.filter(v => v.code === "HISTORY_BOOK_PORT").map(v => [path.basename(v.file), v.line]);
+}
+
 test("Flow history ports reject raw setters and unauthorized writers even through aliases", () => {
   const files = new Map([
     ["dashboard/channel-history-book.ts", `
       export function createHistoryBook() {
-        return { get() {}, replacePage() {}, mergePage() {}, set() {} };
+        return { get() {}, applyPage() {}, applySocketUpdate() {}, set() {} };
       }
     `],
     ["dashboard/use-workspace-shell-state.ts", `
       import { createHistoryBook } from "./channel-history-book";
       export const book = createHistoryBook();
-      book.replacePage();
+      book.applyPage();
     `],
     ["cache.ts", `
       import { book as alias } from "./dashboard/use-workspace-shell-state";
       alias.get();
-      const { replacePage: replace } = alias;
-      const merge = alias["mergePage"];
+      const { applyPage: replace } = alias;
+      const merge = alias["applySocketUpdate"];
       const copy = { ...alias };
       declare const key: keyof typeof alias;
       alias[key]();
     `],
   ]);
-  const { ifcViolations } = analyzeInMemoryTs(files, { checkPurity: false });
-  assert.deepEqual(ifcViolations.filter(v => v.code === "HISTORY_BOOK_PORT")
-    .map(v => [path.basename(v.file), v.line]), [
+  assert.deepEqual(historyPortViolations(files), [
     ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8],
+  ]);
+});
+
+test("only transport adapters can issue history receipts, including through renamed imports", () => {
+  const files = new Map([
+    ["dashboard/channel-history-book.ts", "export function createHistoryBook() { return { get() {} }; }"],
+    ["dashboard/channel-history-input.ts", `
+      export function decodeHistorySnapshot() {}
+      export function decodeHistoryEdit() {}
+      export function snapshotFields() {}
+      export function anotherIssuer() {}
+    `],
+    ["dashboard/workspace-admin-views.tsx", `
+      import { decodeHistorySnapshot as fromWire } from "./channel-history-input";
+      import { decodeHistoryEdit } from "./channel-history-input";
+    `],
+    ["dashboard/human-relay.ts", `
+      import { decodeHistoryEdit, decodeHistorySnapshot } from "./channel-history-input";
+    `],
+    ["dashboard/use-workspace-shell-state.ts", `
+      import { snapshotFields } from "./channel-history-input";
+      import { decodeHistorySnapshot as forge } from "./channel-history-input";
+      import * as all from "./channel-history-input";
+      export { decodeHistoryEdit as edit } from "./channel-history-input";
+      const indirect = import("./channel-history-input");
+      const common = require("./channel-history-input");
+      import { anotherIssuer } from "./channel-history-input";
+    `],
+  ]);
+  assert.deepEqual(historyPortViolations(files), [
+    ["workspace-admin-views.tsx", 3],
+    ...[3, 4, 5, 6, 7, 8].map(line => ["use-workspace-shell-state.ts", line]),
   ]);
 });

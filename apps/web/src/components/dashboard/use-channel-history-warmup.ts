@@ -37,7 +37,7 @@ import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-sh
 
 const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
-import { earliestPositionCursor } from "./channel-history";
+import { requireSnapshot } from "./channel-history-input";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
@@ -208,11 +208,7 @@ export function useChannelHistoryWarmup(input: {
       } else if (!page.hasMore && pageMaxSequence > 0) {
         noteAuthoritativeHistoryHead(channelId, pageMaxSequence);
       }
-      historyBook.replacePage(channelId, page.messages, page.hasMore, {
-        olderPositionCursor: earliestPositionCursor(page.messages),
-        contentRevision: page.contentRevision ?? null,
-        ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
-      });
+      historyBook.applyPage(requireSnapshot(page), "rebuild");
       if (userId && page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, userId, page.openBundle, page.contentRevision);
       }
@@ -277,18 +273,7 @@ export function useChannelHistoryWarmup(input: {
             commitWarmedPage(task.channelId, bundlePage, markRead);
             const currentHeld = historyBook.get(task.channelId);
             if (bundlePage.messages.length > (currentHeld?.messages.length ?? 0)) {
-              historyBook.replacePage(
-                task.channelId,
-                bundlePage.messages,
-                bundlePage.hasMore,
-                {
-                  olderPositionCursor: earliestPositionCursor(bundlePage.messages),
-                  contentRevision: bundlePage.contentRevision ?? null,
-                  ...(typeof bundlePage.historyHeadSequence === "number"
-                    ? { historyHeadSequence: bundlePage.historyHeadSequence }
-                    : {}),
-                },
-              );
+              historyBook.applyPage(requireSnapshot(bundlePage), "rebuild");
             }
             if (userId && bundlePage.openBundle) {
               applyChannelOpenBundleToCaches(queryClient, userId, bundlePage.openBundle, bundlePage.contentRevision);

@@ -63,6 +63,7 @@ import { channelKey, reconcileRecalled } from "@/components/dashboard/composer-d
 import { createHumanSocketOpener, isSharedHumanSocketEnabled } from "@/lib/connectivity/human-socket-transport";
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-transport";
+import { decodeHistoryEdit, decodeHistoryHead, decodeHistorySnapshot } from "./channel-history-input";
 import { decodeChannelFrame } from "./channel-frame-codec";
 import {
   HUMAN_CLIENT_INSTANCE_LIVE,
@@ -96,14 +97,6 @@ export interface HumanRelayContext {
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyFocusHistory: ApplyFocusHistory;
-  applyChannelHistory: (
-    channelId: string,
-    messages: ChannelMessage[],
-    hasMore: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number | null,
-    historyHeadSequence?: number,
-  ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -189,7 +182,7 @@ export interface HumanRelayContext {
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
     applyFocusHistory, productTailCacheGapRef, productTailCacheHydratedStampsRef,
-    agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
+    agentTraceTargetRef, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, invalidateStaleChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
@@ -862,6 +855,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             invalidateStaleChannelHistory?.(message.channelId);
             break;
           }
+          const droppedRows = onlineMessages.length !== message.messages.length;
+          if (!hasConditionalBase || droppedRows) {
+            const recovering = humanHistoryFallback.recoverFromSocketPage({
+              channelId: message.channelId,
+              hasMore: message.hasMore,
+              receivedMessages: onlineMessages,
+              rawMessageCount: message.messages.length,
+              historyHeadSequence: message.historyHeadSequence,
+            });
+            if (recovering || droppedRows) break;
+          }
           if (message.openBundle) {
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
@@ -870,14 +874,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
             if (onlineMessages.length > 0) {
-              applyChannelHistory(
-                message.channelId,
-                onlineMessages,
-                false,
-                undefined,
-                socketContentRevision,
-                message.historyHeadSequence,
-              );
+              mergeAndRememberChannelHistory(message.channelId, onlineMessages);
               channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
               const activeToken = tokenRef.current;
               if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
@@ -886,8 +883,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                   timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
                 });
               }
-            } else if (typeof message.historyHeadSequence === "number") {
-              historyBook.confirmHead(message.channelId, message.historyHeadSequence);
+            }
+            if (typeof message.historyHeadSequence === "number") {
+              historyBook.confirmHead(decodeHistoryHead(message));
             }
             productTailCacheGapRef.current.delete(message.channelId);
             productTailCacheHydratedStampsRef.current.delete(message.channelId);
@@ -900,13 +898,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             };
             break;
           }
-          if (humanHistoryFallback.recoverFromSocketPage({
-            channelId: message.channelId,
-            hasMore: message.hasMore,
-            receivedMessages: onlineMessages,
-            rawMessageCount: message.messages.length,
-            historyHeadSequence: message.historyHeadSequence,
-          })) break;
           const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
           socketHistoryGeneration.set(message.channelId, generation);
           const commitChannelHistory = () => {
@@ -926,6 +917,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
             }
             applyFocusHistory(message.channelId, {
+              snapshot: decodeHistorySnapshot(message.channelId, { ...message, messages: onlineMessages }, {}),
               messages: onlineMessages,
               hasMore: message.hasMore,
               historyHeadSequence: message.historyHeadSequence,
@@ -1160,10 +1152,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             sidecarRefresh.request("page-message-edits", message.channelId);
             sidecarRefresh.request("conversation-memory-cursor-trail", message.channelId);
           }
-          const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
+          if (message.message.channelId !== message.channelId) break;
           const applyUpdate = () => {
             const previous = historyBook.get(message.channelId);
-            const current = historyBook.applySocketUpdate(message.channelId, message.message, nextContentRevision);
+            const current = historyBook.applySocketUpdate(decodeHistoryEdit(message));
             if (current && current !== previous) {
               const stamp = productTailCacheHydratedStampsRef.current.get(message.channelId);
               if (stamp && stamp.appliedContentRevision === previous?.contentRevision
