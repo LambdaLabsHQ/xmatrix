@@ -546,7 +546,9 @@ function installInterceptor({
           if (rule.responder.kind === "channelRead") {
             const { sequence, responded } = JSON.parse(body ?? "{}");
             // A passive read advances the cursor. Only an explicit response clears Needs you.
-            return jsonResponse({ readSequence: sequence, attention: responded ? null : rule.responder.attention }, 200);
+            const key = `responded:${rule.id}:${url.pathname}`;
+            if (responded) store.state[key] = true;
+            return jsonResponse({ readSequence: sequence, attention: store.state[key] ? null : rule.responder.attention }, 200);
           }
           if (rule.responder.kind === "sequence") {
             const delayMs = rule.responder.delayMs as number | undefined;
