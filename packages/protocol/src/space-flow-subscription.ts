@@ -106,7 +106,7 @@ export function spaceFlowFeedFactOf(metadata: unknown): SpaceFlowFeedFact | unde
     ? raw.items.map(parseSpaceFlowFeedItem).filter((item): item is SpaceFlowFeedItem => item !== undefined)
       .slice(0, SPACE_FLOW_FEED_MAX_ITEMS)
     : [];
-  const latest = parseSpaceFlowFeedItem(raw.latest) ?? items[0];
+  const latest = parseSpaceFlowFeedItem(raw.latest) ?? (items[0] ? { ...items[0] } : undefined);
   return {
     version: 1,
     spaceId,
@@ -211,7 +211,7 @@ export function mergeSpaceFlowFeedFact(
       spaceId: input.spaceId,
       scope: "open",
       updatedAt: input.at,
-      latest: incoming,
+      latest: { ...incoming },
       items: mergedItems,
     };
     return {
@@ -237,7 +237,7 @@ export function mergeSpaceFlowFeedFact(
     spaceId: input.spaceId,
     scope: "open",
     updatedAt: previous?.updatedAt ?? input.at,
-    ...(deduped[0] ? { latest: deduped[0] } : {}),
+    ...(deduped[0] ? { latest: { ...deduped[0] } } : {}),
     items: deduped,
   };
   const unchanged = Boolean(
