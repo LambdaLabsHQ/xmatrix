@@ -176,8 +176,34 @@ function resolveLocalAssetPath(
   const matches = lookup.byLowerBase.get(base);
   if (!matches || matches.length === 0) return null;
   if (matches.length === 1) return matches[0]!;
-  const suffix = `/${cleaned.toLowerCase()}`;
-  return matches.find((candidate) => candidate.toLowerCase().endsWith(suffix)) ?? matches[0]!;
+  if (cleaned.includes("/")) {
+    const suffix = `/${cleaned.toLowerCase()}`;
+    const suffixMatches = matches.filter((candidate) => candidate.toLowerCase().endsWith(suffix));
+    if (suffixMatches.length === 1) return suffixMatches[0]!;
+  }
+  return null;
+}
+
+function resolveAssetByIdHint(
+  idHint: string,
+  name: string,
+  lookup: ReturnType<typeof buildAssetLookup>,
+): string | null {
+  const idLower = idHint.toLowerCase();
+  const baseLower = basenamePosix(name).toLowerCase();
+  const exactSegment = lookup.assetPaths.filter((candidate) => {
+    const lower = candidate.toLowerCase();
+    return lower.includes(`/${idLower}/`) || lower.startsWith(`${idLower}/`) || basenamePosix(lower).includes(idLower);
+  });
+  const pool = exactSegment.length > 0
+    ? exactSegment
+    : lookup.assetPaths.filter((candidate) => candidate.toLowerCase().includes(idLower));
+  if (pool.length === 1) return pool[0]!;
+  if (pool.length > 1 && baseLower) {
+    const named = pool.filter((candidate) => basenamePosix(candidate).toLowerCase() === baseLower);
+    if (named.length === 1) return named[0]!;
+  }
+  return null;
 }
 
 function formatAttachmentMarkdown(
@@ -202,10 +228,11 @@ function formatAttachmentMarkdown(
     const pathHint = firstString(rec, ["local_path", "localPath", "path", "file_path", "filePath", "storagePath", "relativePath"]);
     const idHint = firstString(rec, ["id", "file_id", "attachmentId"]);
     const url = firstString(rec, ["url_private_download", "url_private", "permalink", "url", "href"]);
+    // Priority: explicit path > unique file ID > unique basename; leave original URL when ambiguous.
     const local =
       (pathHint ? resolveLocalAssetPath(pathHint, lookup, pageDir) : null)
-      ?? (resolveLocalAssetPath(name, lookup, pageDir))
-      ?? (idHint ? lookup.assetPaths.find((candidate) => candidate.toLowerCase().includes(idHint.toLowerCase())) ?? null : null);
+      ?? (idHint ? resolveAssetByIdHint(idHint, name, lookup) : null)
+      ?? resolveLocalAssetPath(name, lookup, pageDir);
     const target = local ? relativePosixPath(pageDir, local) : url;
     const isImg = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)$/iu.test(local ?? name);
     if (target) {
@@ -1622,10 +1649,12 @@ export function parseT3Export(
   }
 
   // Emit project folder pages + thread pages (preserving duplicate thread titles via thread.id!).
+  // Keep `exportPath` at root so relative attachment paths (computed with pageDir="") always resolve cleanly,
+  // while project hierarchy lives in `parentSourceKey`.
   for (const bucket of threadsById.values()) {
     const projectName = bucket.projectName || (bucket.projectId ? projectsById.get(bucket.projectId) ?? null : null);
     const parentSourceKey = ensureGroup(projectName, null);
-    const exportPath = projectName ? `${projectName}/${bucket.id}.md` : `${bucket.id}.md`;
+    const exportPath = `${bucket.id}.md`;
     drafts.push({
       sourceKey: `t3:thread:${bucket.id}`,
       parentSourceKey,
@@ -1633,7 +1662,7 @@ export function parseT3Export(
       title: bucket.title,
       rawBody: renderThreadedTimelineMarkdown(bucket.messages),
       sourceKind: "page",
-      aliasPaths: [exportPath],
+      aliasPaths: [exportPath, ...(projectName ? [`${projectName}/${bucket.id}.md`] : [])],
     });
   }
 

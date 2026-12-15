@@ -492,3 +492,66 @@ test("native CLI/SDK envelopes: Orca CommandResultOutput/AgentReadResult and Raf
   assert.match(releasePage.rawBody, /> \*\*Codex\*\*/);
   assert.doesNotMatch(releasePage.rawBody, /OUTER_SUMMARY_MUST_NOT_REPLACE_MESSAGES/);
 });
+
+test("attachment disambiguation: T3 V2 project thread attachments and Slack duplicate photo.png by file ID", async () => {
+  const { rewriteNotionMarkdownLinks } = await import("../dist/index.js");
+
+  // 1. T3 V2 thread under project "QA Data" referencing userdata/attachments/fixture-001.png
+  const v2Db = buildSqliteBytes((db) => {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_projects (id TEXT PRIMARY KEY, name TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items (id TEXT PRIMARY KEY, thread_id TEXT, kind TEXT, payload_json TEXT);
+    `);
+    db.prepare("INSERT INTO orchestration_v2_projection_projects VALUES (?, ?)").run("p-qa", "QA Data");
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)").run("t1", "p-qa", "T1");
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?)").run(
+      "i1",
+      "t1",
+      "user_message",
+      JSON.stringify({
+        role: "user",
+        text: "See screenshot",
+        attachments: [{ name: "fixture-001.png", path: "userdata/attachments/fixture-001.png" }],
+      }),
+    );
+  });
+  const t3Res = parseT3Export([
+    { path: "userdata/statev2.sqlite", bytes: v2Db },
+    { path: "userdata/attachments/fixture-001.png", bytes: new Uint8Array([137, 80, 78, 71]) },
+  ]);
+  const qaFolder = t3Res.pages.find((p) => p.sourceKind === "folder" && p.title === "QA Data");
+  const t1Page = t3Res.pages.find((p) => p.sourceKey === "t3:thread:t1");
+  assert.ok(qaFolder && t1Page);
+  assert.equal(t1Page.parentSourceKey, qaFolder.sourceKey);
+  const rewrittenT3 = rewriteNotionMarkdownLinks(t1Page.rawBody, {
+    currentPath: t1Page.exportPath,
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+  });
+  assert.deepEqual(rewrittenT3.referencedAssets, ["userdata/attachments/fixture-001.png"]);
+
+  // 2. Slack messages with files/F000/photo.png and files/F001/photo.png + ambiguous fallback preserves URL
+  const slackRes = parseSlackExport([
+    { path: "channels.json", text: JSON.stringify([{ id: "C1", name: "design" }]) },
+    { path: "files/F000/photo.png", bytes: new Uint8Array([1, 2, 3]) },
+    { path: "files/F001/photo.png", bytes: new Uint8Array([4, 5, 6]) },
+    {
+      path: "design/2026-12-15.json",
+      text: JSON.stringify([
+        { ts: "1700000001.000100", user: "U1", text: "First", files: [{ id: "F000", name: "photo.png" }] },
+        { ts: "1700000002.000100", user: "U1", text: "Second", files: [{ id: "F001", name: "photo.png" }] },
+        { ts: "1700000003.000100", user: "U1", text: "Third", files: [{ name: "photo.png", permalink: "https://slack.example/photo" }] },
+      ]),
+    },
+  ]);
+  const designPage = slackRes.pages.find((p) => p.title === "#design");
+  assert.ok(designPage);
+  const rewrittenSlack = rewriteNotionMarkdownLinks(designPage.rawBody, {
+    currentPath: designPage.exportPath,
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+  });
+  assert.deepEqual(rewrittenSlack.referencedAssets.sort(), ["files/F000/photo.png", "files/F001/photo.png"]);
+  assert.match(designPage.rawBody, /https:\/\/slack\.example\/photo/);
+});

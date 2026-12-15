@@ -606,6 +606,26 @@ export function WorkspaceImportPanel({
             </button>
           </div>
 
+          {source.kind === "export" && source.preview.warnings.length > 0 ? (
+            <div
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+              role="status"
+              data-testid="import-preview-warnings"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <ul className="space-y-0.5">
+                  {source.preview.warnings.slice(0, 6).map((warning, idx) => (
+                    <li key={`${idx}-${warning}`}>{warning}</li>
+                  ))}
+                  {source.preview.warnings.length > 6 ? (
+                    <li>…and {source.preview.warnings.length - 6} more warning(s)</li>
+                  ) : null}
+                </ul>
+              </div>
+            </div>
+          ) : null}
+
           <div className="space-y-2">
             <p className="text-xs font-medium text-muted-foreground">Choose where to import</p>
             <div className="grid gap-2.5 sm:grid-cols-2">
