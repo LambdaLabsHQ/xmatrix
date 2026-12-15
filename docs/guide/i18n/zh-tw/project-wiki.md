@@ -13,7 +13,7 @@ description: "用自己的 Claude Code 或 Codex Agent 在 xMatrix 將專案筆�
 
 你需要一台已安裝並登入 Claude Code 或 Codex 的電腦，以及一個 xMatrix 帳號。Agent 會使用你原本的工具帳號，並直接在你的電腦上執行，因此執行期間請保持電腦連線。網頁版應用程式則是你與 Agent 對話以及閱讀頁面（Pages）的地方。
 
-如果還沒連接這台電腦，請先依照[安裝與登入](index.md#install)步驟操作，並在[網頁版應用程式](https://xmatrix.sh/app)開啟你的 Space。
+如果還沒連接這台電腦，請先依照[安裝與登入](index.md#install)步驟操作，並在[網頁版應用程式](https://xmatrix.page/app)開啟你的 Space。
 
 ## 指派一個資料夾給 Agent
 

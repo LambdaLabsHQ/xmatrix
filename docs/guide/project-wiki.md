@@ -13,7 +13,7 @@ For an open-source project, start with the next release: what is agreed, what bl
 
 You need a computer with Claude Code or Codex installed and signed in, plus an xMatrix account. Agents use your existing tool account and run on your computer; keep it online while they work. The web app is where you talk and read Pages.
 
-Follow [Install and Sign in](index.md#install) if you have not connected this computer yet. Open your Space in the [web app](https://xmatrix.sh/app).
+Follow [Install and Sign in](index.md#install) if you have not connected this computer yet. Open your Space in the [web app](https://xmatrix.page/app).
 
 ## Give the agent a folder
 

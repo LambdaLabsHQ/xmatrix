@@ -7,7 +7,7 @@ description: "依功能分類的完整 xmatrix 指令參考：登入與背景服
 
 `xmatrix` 是一個單一執行檔，集命令列工具、在主機上啟動 Agent 的背景服務（daemon），以及將執行工具接上對話的終端機包裝器於一身。每個指令皆支援 `--help`。
 
-凡是需要填入對話 ID（conversation id）的指令，也都可以直接貼上該對話的 `xmatrix.sh` 網址。
+凡是需要填入對話 ID（conversation id）的指令，也都可以直接貼上該對話的 `xmatrix.page` 網址。
 
 ## 帳號與主機
 

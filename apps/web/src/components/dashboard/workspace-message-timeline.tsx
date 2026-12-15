@@ -2194,6 +2194,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => { timelineJumpRef.current = null; };
   }, [isTailRow, scrollToMessage, timelineJumpRef]);
 
+  // Cached history can finish loading before this scroll root mounts. In that
+  // case the shell deferred the jump and no further history change will wake it.
+  useLayoutEffect(() => {
+    if (timelineScrollRoot && openingJumpTarget?.messageId) stableOnJumpCanLand();
+  }, [timelineScrollRoot, openingJumpTarget?.messageId, stableOnJumpCanLand]);
+
   const olderPrefetchThresholdPx = Math.max(
     2_400,
     Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),

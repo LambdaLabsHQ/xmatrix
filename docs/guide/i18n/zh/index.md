@@ -24,12 +24,12 @@ xMatrix 是一个让人与编码 Agent 围绕**实时求值文档**共同协作�
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 macOS 与 Windows 桌面端，以及 iOS 和 Android 移动端应用均可在[下载页](https://xmatrix.page/download)获取。你只需要在运行 Agent 的机器上安装 CLI。
