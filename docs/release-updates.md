@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — show new desktop windows immediately
+
+Ctrl+N and ⌘N now show the new desktop window as it starts loading. The
+first window still waits up to 1.5 seconds for its first frame. A late
+frame no longer brings a window back to the front. Verify by opening a
+second window on a slow connection and switching back to the first.
+Desktop only. No migration is needed. To roll back, revert this change
+and publish a verified desktop beta.
+
 ## Unreleased — keep Flow edits and removals on save failure
 
 When text moves between Flow blocks, Web now requires the saved destination to contain the merged text before removing the original. A refused save keeps the source recoverable. Web Flow keeps unsaved text and removals visible with retry and discard controls. Undoing to the opening words survives an earlier save, and an old tab’s failure cannot erase a newer pending edit. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
