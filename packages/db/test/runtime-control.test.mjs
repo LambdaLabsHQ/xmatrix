@@ -1101,15 +1101,11 @@ test("markRunResting replays once on 55P03 and pre-COMMIT loss, never replays an
     resting: true,
     windowMs: 30 * 60 * 1000,
   };
-  const makeDb = (onLock) => database(query => {
-    if (query.name === "channel_space_directory_resolve_v2") {
-      return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
-    }
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_idle_sleep_run_lock_v1") return onLock();
-    if (query.name === "runtime_idle_sleep_mark_v2") return [{ idle_sleep_at: dueAt }];
-    return [];
-  });
+  const makeDb = (onLock) => database((query) => placedChannel(query) ?? (
+    query.name === "runtime_idle_sleep_run_lock_v1" ? onLock()
+      : query.name === "runtime_idle_sleep_mark_v2" ? [{ idle_sleep_at: dueAt }]
+        : []
+  ));
   const resumableRow = [{
     status: "running",
     metadata_json: { machineId: "m1", executionKey: "e1", resumeSessionKey: "s1" },
