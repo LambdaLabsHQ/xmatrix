@@ -1,69 +1,63 @@
+import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, installWorkspaceStubs } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
-test.use(E2E_DESKTOP_CONTEXT);
-
 /* A list resize whose item list is no longer inside [data-virtuoso-scroller]
-   threw `Cannot read properties of null (reading 'dataset')` from the
-   ResizeObserver (WEB-T). The timeline and the channel lists scroll a parent
-   outside Virtuoso, so that walk is not what they measure with. Growing a row
-   must still publish its height, and removing the marker must not throw. */
-
-test("a virtuoso list resize without its scroller marker still measures", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  // Exceed both direct-row thresholds (>15 unified desktop, >40 sectioned mobile)
-  // so the sidebar channel list mounts Virtuoso and exercises its ResizeObserver.
-  const space = workingAgentsSpace(42, "scroller");
-  await openWorkingAgentsSpace(
-    page,
-    space,
-    channelHistory(8, "scroller-message", (row) => `Row ${row}.`),
-    "Row 8.",
-  );
-  await page.waitForFunction(() => {
-    const list = document.querySelector<HTMLElement>(".app-message-timeline [data-testid='virtuoso-item-list']");
-    return list !== null && getComputedStyle(list).visibility !== "hidden" && list.querySelector("[data-index]") !== null;
+   threw "Cannot read properties of null (reading 'dataset')" from the
+   ResizeObserver (WEB-T). Exercise both variable-height lists with and
+   without the marker. The unified desktop sidebar has fixed offsets. */
+async function checkResize(list: Locator) {
+  const item = list.locator("[data-index]").first();
+  await expect(item).toBeVisible();
+  const knownSize = async () => Number(await item.getAttribute("data-known-size"));
+  await expect.poll(knownSize).toBeGreaterThan(0);
+  const grow = async () => {
+    const before = await knownSize();
+    await item.evaluate((row, size) => {
+      row.style.minHeight = `${Math.max(row.getBoundingClientRect().height, size) + 40}px`;
+    }, before);
+    await expect.poll(knownSize).toBeGreaterThan(before);
+  };
+  await grow();
+  await list.evaluate((element) => {
+    const scroller = element.closest<HTMLElement>("[data-virtuoso-scroller]");
+    if (!scroller) throw new Error("scroller marker missing before the resize");
+    delete scroller.dataset.virtuosoScroller;
   });
+  await grow();
+  expect(await list.evaluate((element) => element.closest("[data-virtuoso-scroller]") === null)).toBe(true);
+}
 
-  errors.length = 0;
-  const measured = await page.evaluate(async () => {
-    const frames = (count: number) => new Promise<void>((resolve) => {
-      const step = (left: number) => {
-        if (left === 0) resolve();
-        else requestAnimationFrame(() => step(left - 1));
-      };
-      step(count);
-    });
-    const grow = async (list: HTMLElement) => {
-      const item = list.querySelector<HTMLElement>("[data-index]");
-      if (!item) throw new Error("virtuoso item missing");
-      const before = Number(item.dataset.knownSize ?? "0");
-      const height = item.getBoundingClientRect().height;
-      item.style.minHeight = `${Math.max(height, before) + 40}px`;
-      await frames(4);
-      return { before, after: Number(item.dataset.knownSize ?? "0") };
-    };
-    const exercise = async (list: HTMLElement) => {
-      const scroller = list.closest<HTMLElement>("[data-virtuoso-scroller]");
-      if (!scroller) throw new Error("scroller marker missing before the resize");
-      const withMarker = await grow(list);
-      delete scroller.dataset.virtuosoScroller;
-      const markerGone = list.closest("[data-virtuoso-scroller]") === null;
-      const withoutMarker = await grow(list);
-      return { withMarker, markerGone, withoutMarker };
-    };
-    const timeline = document.querySelector<HTMLElement>(".app-message-timeline [data-testid='virtuoso-item-list']");
-    const sidebar = document.querySelector<HTMLElement>(".app-sidebar [data-testid='virtuoso-item-list']");
-    if (!timeline || !sidebar) throw new Error("timeline or channel list missing");
-    return { timeline: await exercise(timeline), sidebar: await exercise(sidebar) };
+test.describe("desktop", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+  test("a virtuoso list resize without its scroller marker still measures", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await openWorkingAgentsSpace(
+      page,
+      workingAgentsSpace(42, "scroller"),
+      channelHistory(8, "scroller-message", (row) => `Row ${row}.`),
+      "Row 8.",
+    );
+    await checkResize(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']"));
+    const row = page.locator(".app-sidebar [data-testid='virtuoso-item-list'] [data-index]").first();
+    await expect(row).toHaveAttribute("data-known-size", "54");
+    expect(await row.evaluate((element) => element.getBoundingClientRect().height)).toBe(54);
+    expect(errors, "list resize must not throw").toEqual([]);
   });
+});
 
-  expect(errors, "list resize must not throw").toEqual([]);
-  for (const list of [measured.timeline, measured.sidebar]) {
-    expect(list.markerGone).toBe(true);
-    expect(list.withMarker.after).toBeGreaterThan(list.withMarker.before);
-    expect(list.withoutMarker.after).toBeGreaterThan(list.withoutMarker.before);
-  }
+test.describe("mobile", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+  test("the channel list still measures after its scroller marker is removed", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    // More than 40 channels selects the variable-height virtual section.
+    const { channels } = workingAgentsSpace(42, "scroller");
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
+    await page.goto("/app/personal-sspaceperso/channels");
+    await checkResize(page.locator(".app-mobile-chat-list [data-testid='virtuoso-item-list']").first());
+    expect(errors, "list resize must not throw").toEqual([]);
+  });
 });

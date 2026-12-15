@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 import {
-  E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, openWorkspaceWithStubs, routeHumanSocket,
+  E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, installWorkspaceStubs, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -15,8 +15,8 @@ const card = (nornRequest: Record<string, unknown>, extra: Record<string, unknow
   body: "@E2E Tester Ship release 4.2 to everyone?\n\nAnswer on this card: Yes or No. A program asks.",
   metadata: { nornRequest, xmatrixSystemNotice: true, xmatrixProvenance: "system_fact" }, ...extra });
 
-async function openCard(page: Parameters<typeof openWorkspaceWithStubs>[0], message: ReturnType<typeof card>) {
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+async function openCard(page: Parameters<typeof installWorkspaceStubs>[0], message: ReturnType<typeof card>) {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { messages: [message], hasMore: false });
   await fixtureJson(page, "answer", `**/api/xmatrix/channels/${CHANNEL.id}/norn-requests/rabcdefgh23/answer`,
     { status: "running" }, { method: "POST" });
@@ -149,7 +149,7 @@ test("a request of an Agent reads as the request, without the Agent's copy of th
   const asked = "@claude repo:acme/app\n\n**Request** `request:rabcdefgh23`";
   const answering = "\n\n```text\nRecord why the next iOS build needs a device recording.\nKeep the whole task here.\n```\n\n"
     + "The request is from a program. End this turn with exactly one of these:\n\n- `xmatrix reply rabcdefgh23 '<answer>'` when it is done.";
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { hasMore: false, messages: [
     { messageId: "norn:rabcdefgh23:0", channelId: CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: XMATRIX,
       body: asked + answering, metadata: { nornAnswerFrom: asked.length } },
@@ -176,7 +176,7 @@ test("a scheduled Instance mention shows missing execution and its own attempt's
   const asked = `${address}\n\n**Request** \`request:rabcdefgh23\``;
   const messageIds = ["norn:rabcdefgh23:0", "norn:rabcdefgh23:1"];
   const channel = { ...CHANNEL, messageCount: 2, lastMessageSequence: 2 };
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${channel.id}/history**`, { hasMore: false,
     messages: messageIds.map((messageId, index) => ({ messageId, sequence: index + 1, channelId: channel.id,
       sentAt: E2E_NOW, from: XMATRIX, body: `${asked}\n\nThe request is from a program.`,
@@ -207,7 +207,7 @@ test("a scheduled Instance mention shows missing execution and its own attempt's
 test("an Agent's answer to a request shows the request answered at once, without waiting for its next read", async ({ page }) => {
   const asked = "@claude repo:acme/app\n\n**Request** `request:rabcdefgh23`";
   const socket = await routeHumanSocket(page, () => {});
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { hasMore: false, messages: [
     { messageId: "norn:rabcdefgh23:0", channelId: CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: XMATRIX,
       body: `${asked}\n\nThe request is from a program.`, metadata: { nornAnswerFrom: asked.length } }] });
@@ -228,7 +228,7 @@ test("an Agent's answer to a request shows the request answered at once, without
 });
 
 test("a request's reference in a message reads as the request: what is asked, of whom, how it stands", async ({ page }) => {
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { messages: [{ messageId: "delivery",
     channelId: CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: XMATRIX,
     body: "@codex\n\n**Request** `request:rabcdefgh23` from a program. Your answer goes back to the program." }], hasMore: false });
@@ -246,7 +246,7 @@ test("a long task is read in full as paragraphs, not as a chip or a cut line", a
   const first = "按「搜索与候选」做每周供应商池维护。榜单在管理页（独立持久化）：先用 CLI `admin aggregate pool get` 读最新快照与 revision，不从 Page 读逐站名单。"
     + "主任务是逐家复查池内所有站点和待办，未完成覆盖前不优先找新站。".repeat(8);
   const second = "维护完成后再看新站：有空位、或证据不弱且可比条件明确地优于旧项时才入池。最终报告显式发到本轮会话。";
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { messages: [{ messageId: "delivery",
     channelId: CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: XMATRIX,
     body: "@codex\n\n**Request** `request:rabcdefgh23`" }], hasMore: false });
@@ -269,7 +269,7 @@ test("a question an Agent asked with a command is one card: it names the asker, 
   const question = "数据库里两张没人用的旧定时表，要删吗？删的话我先改一道安全检查并发版，再请你点一次工作流；不删就留着，对用户没有影响。";
   const asked = request({ verb: "choose", options: ["DropTables", "KeepTables"], about: null, text: question, asker: "claude:2",
     otherwise: "KeepTables" });
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [{ ...CHANNEL, messageCount: 3, lastMessageSequence: 3 }] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...CHANNEL, messageCount: 3, lastMessageSequence: 3 }] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { hasMore: false, messages: [
     { messageId: "norn-ask:0b5e", channelId: CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: XMATRIX,
       body: `claude asks E2E Tester:\n\n\`\`\`norn run\ntype choice = DropTables | KeepTables\nswitch choose(@E2E Tester, "${question}", [DropTables, KeepTables], ~by=1d)->wait {\n| NoReply => Answered(KeepTables)\n| other => other\n}\n\`\`\`` },
@@ -329,7 +329,7 @@ test("a settled routine card with a long AI report never overflows a phone viewp
       },
     },
   );
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { messages: [routineMessage], hasMore: false });
   await fixtureJson(page, "page-read", `**/api/xmatrix/spaces/*/pages/${targetPageId}**`, {
     page: {
@@ -389,7 +389,7 @@ test("live agent thinking cursor renders below an open Norn card on mobile witho
     { messageId: "norn:rlayout99:0" },
   );
   const socket = await routeHumanSocket(page, () => {});
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
     messages: [richMessage],
     hasMore: false,
@@ -456,14 +456,14 @@ const CARD_VIEWPORTS = [
 ] as const;
 
 async function openCardAtViewport(
-  page: Parameters<typeof openWorkspaceWithStubs>[0],
+  page: Parameters<typeof installWorkspaceStubs>[0],
   viewport: (typeof CARD_VIEWPORTS)[number],
   channel: typeof CHANNEL,
   messages: unknown[],
   tag: string,
 ) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
   await fixtureJson(page, `history-${tag}-${viewport.name}`, `**/api/xmatrix/channels/${channel.id}/history**`, {
     messages,
     hasMore: false,

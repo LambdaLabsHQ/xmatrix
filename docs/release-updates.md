@@ -9,6 +9,14 @@ new Agent messages still need matching edit coverage. This adds no disk
 data or wire changes. To roll back, revert the Web change and publish a
 verified Web beta.
 
+## Unreleased — keep the first picture visible in a new Flow
+
+Web keeps pending pictures on screen while a new Flow opens. On request
+cards, the live cursor label now clears the bottom edge of the card.
+Existing Flows retain their history checks and scroll anchors. This change
+requires no migration or protocol update. To roll back, revert the Web
+change and publish a verified Web beta.
+
 ## Unreleased — zero-RTT cold-start Flow bundle and Memory snapshot hydration
 
 Web now persists each Flow's non-sensitive opening bundle (Memory links,
