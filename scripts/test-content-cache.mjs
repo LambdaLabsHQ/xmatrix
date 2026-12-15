@@ -564,7 +564,8 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
   };
 }
 
-function createTestHasher(rootDir) {
+function createTestHasher(rawRootDir) {
+  const rootDir = path.resolve(rawRootDir);
   const fileHashCache = new Map();
   const manifestHashCache = new Map();
   const relPosixCache = new Map();
@@ -1416,6 +1417,93 @@ function createTestHasher(rootDir) {
   return { computeTestInputHash };
 }
 
+export function writeTestContentCachePlan(plan, planFile) {
+  if (!plan?.enabled || !planFile) return false;
+  try {
+    mkdirSync(path.dirname(planFile), { recursive: true });
+    const payload = JSON.stringify({
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      scope: plan.scope ?? "",
+      cacheFile: plan.cacheFile,
+      files: [...plan.cachedFiles, ...plan.uncachedFiles],
+      cachedFiles: plan.cachedFiles,
+      uncachedFiles: plan.uncachedFiles,
+      uncacheableFiles: plan.uncacheableFiles,
+      hashes: Object.fromEntries(plan.hashes.entries()),
+    });
+    const tmp = `${planFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, payload, "utf8");
+    renameSync(tmp, planFile);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildPartitionResult({ scope, cacheFile, hashes, cachedFiles, uncachedFiles, uncacheableFiles, existingEntries }) {
+  return {
+    enabled: true,
+    scope,
+    cacheFile,
+    hashes,
+    cachedFiles,
+    uncachedFiles,
+    uncacheableFiles,
+    existingEntries,
+    recordPassed(passedFiles = uncachedFiles) {
+      const next = new Map(existingEntries);
+      for (const file of passedFiles) {
+        const key = toPosix(file);
+        const digest = hashes.get(key);
+        if (digest) next.set(key, digest);
+      }
+      saveTestContentCache(cacheFile, next);
+    },
+  };
+}
+
+function loadPrecomputedTestContentCachePlan(planFile, { scope, cacheFile, files, writeOnly }) {
+  if (!planFile || writeOnly || !existsSync(planFile)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(planFile, "utf8"));
+    if (
+      parsed?.schemaVersion !== CACHE_SCHEMA_VERSION
+      || parsed.scope !== scope
+      || parsed.cacheFile !== cacheFile
+      || !Array.isArray(parsed.cachedFiles)
+      || !Array.isArray(parsed.uncachedFiles)
+      || !Array.isArray(parsed.uncacheableFiles)
+      || typeof parsed.hashes !== "object"
+      || !parsed.hashes
+    ) {
+      return null;
+    }
+    const expectedKeys = new Set(files.map((file) => toPosix(file)));
+    const plannedFiles = [...parsed.cachedFiles, ...parsed.uncachedFiles];
+    if (plannedFiles.length !== files.length) return null;
+    for (const file of plannedFiles) {
+      if (typeof file !== "string" || !expectedKeys.has(toPosix(file))) return null;
+    }
+    const hashes = new Map();
+    for (const [key, digest] of Object.entries(parsed.hashes)) {
+      if (typeof digest === "string" && digest.length === 64) {
+        hashes.set(key, digest);
+      }
+    }
+    return buildPartitionResult({
+      scope,
+      cacheFile,
+      hashes,
+      cachedFiles: parsed.cachedFiles,
+      uncachedFiles: parsed.uncachedFiles,
+      uncacheableFiles: parsed.uncacheableFiles,
+      existingEntries: loadTestContentCache(cacheFile),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function partitionCachedTests({
   rootDir,
   scope,
@@ -1424,12 +1512,14 @@ export function partitionCachedTests({
   forcePostgres = false,
   skipOpaqueIo = false,
   ignoreOpaqueFiles = [],
+  planFile = "",
   env = process.env,
 }) {
   const cacheFile = resolveTestContentCacheFile(scope, env);
   if (!cacheFile) {
     return {
       enabled: false,
+      scope,
       cacheFile: null,
       hashes: new Map(),
       cachedFiles: [],
@@ -1440,6 +1530,13 @@ export function partitionCachedTests({
     };
   }
   const writeOnly = env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only";
+  const precomputed = loadPrecomputedTestContentCachePlan(planFile, {
+    scope,
+    cacheFile,
+    files,
+    writeOnly,
+  });
+  if (precomputed) return precomputed;
   const existingEntries = writeOnly ? new Map() : loadTestContentCache(cacheFile);
   const hasher = createTestHasher(rootDir);
   const hashes = new Map();
@@ -1466,22 +1563,13 @@ export function partitionCachedTests({
       uncachedFiles.push(file);
     }
   }
-  return {
-    enabled: true,
+  return buildPartitionResult({
+    scope,
     cacheFile,
     hashes,
     cachedFiles,
     uncachedFiles,
     uncacheableFiles,
     existingEntries,
-    recordPassed(passedFiles = uncachedFiles) {
-      const next = new Map(existingEntries);
-      for (const file of passedFiles) {
-        const key = toPosix(file);
-        const digest = hashes.get(key);
-        if (digest) next.set(key, digest);
-      }
-      saveTestContentCache(cacheFile, next);
-    },
-  };
+  });
 }

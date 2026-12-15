@@ -4,12 +4,17 @@
 // evaluates: every cloudflare:* specifier resolves to a stub whose platform
 // classes throw if an injected test port ever constructs them.
 import { readFileSync, statSync } from "node:fs";
-import Module, { createRequire, register } from "node:module";
+import Module, { createRequire, register, registerHooks } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { loadSync, resolveSync } from "./platform-preload-hooks.mjs";
 
-register(new URL("./platform-preload-hooks.mjs", import.meta.url));
+if (typeof registerHooks === "function") {
+  registerHooks({ resolve: resolveSync, load: loadSync });
+} else {
+  register(new URL("./platform-preload-hooks.mjs", import.meta.url));
+}
 
 // When Hub sources are pre-transpiled (`XMATRIX_HUB_PRETRANSPILED_SRC`), the
 // suite runs without `--import tsx`. Support the handful of tests that use

@@ -1,17 +1,35 @@
-import { existsSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-// ESM resolve hook for platform-preload.mjs. Async module.register hooks leave
-// CommonJS require() and require.cache untouched (miniflare depends on them).
+// Module loader hooks for platform-preload.mjs. Used synchronously in-thread via
+// Node 22.15+ `module.registerHooks()` when available (eliminating worker-thread
+// IPC across thousands of Hub test imports), with async `module.register()`
+// exports retained as a fallback.
 const stub = new URL("./unexpected-platform-construction.mjs", import.meta.url).href;
 const hubSrcDir = fileURLToPath(new URL("../../src", import.meta.url));
-const hubSrcPrefix = `${hubSrcDir}${path.sep}`;
+const dbSrcDir = fileURLToPath(new URL("../../../db/src", import.meta.url));
+const protocolSrcDir = fileURLToPath(new URL("../../../protocol/src", import.meta.url));
 const pretranspiledSrc = process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() || "";
-const pretranspiledPrefix = pretranspiledSrc ? `${pretranspiledSrc}${path.sep}` : "";
+const pretranspiledDbSrc = process.env.XMATRIX_HUB_PRETRANSPILED_DB_SRC?.trim() || "";
+const pretranspiledProtocolSrc = process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim() || "";
+const pretranspiledRoots = [
+  { srcDir: hubSrcDir, outDir: pretranspiledSrc },
+  { srcDir: dbSrcDir, outDir: pretranspiledDbSrc },
+  { srcDir: protocolSrcDir, outDir: pretranspiledProtocolSrc },
+].filter((entry) => Boolean(entry.outDir)).map((entry) => ({
+  srcDir: entry.srcDir,
+  srcPrefix: `${entry.srcDir}${path.sep}`,
+  outDir: entry.outDir,
+  outPrefix: `${entry.outDir}${path.sep}`,
+}));
+const pretranspiledDbIndex = pretranspiledDbSrc
+  ? path.join(pretranspiledDbSrc, "index.js")
+  : "";
+const hasPretranspiledDbIndex = Boolean(pretranspiledDbIndex && existsSync(pretranspiledDbIndex));
+const pretranspiledDbIndexUrl = hasPretranspiledDbIndex ? pathToFileURL(pretranspiledDbIndex).href : "";
 
 let cachedEsbuild;
 function loadEsbuild() {
@@ -52,25 +70,50 @@ function resolveSourceCandidate(candidate) {
 }
 
 function mapPretranspiledParentPath(parentUrl) {
-  if (!parentUrl || !parentUrl.startsWith("file:")) return { parentPath: null, logicalParentPath: null, fromPretranspiled: false };
+  if (!parentUrl || !parentUrl.startsWith("file:")) {
+    return { parentPath: null, logicalParentPath: null, fromPretranspiled: false };
+  }
   const parentPath = fileURLToPath(parentUrl);
-  if (pretranspiledPrefix && parentPath.startsWith(pretranspiledPrefix)) {
-    const relativeParent = parentPath.slice(pretranspiledPrefix.length);
-    return {
-      parentPath,
-      logicalParentPath: path.join(hubSrcDir, relativeParent),
-      fromPretranspiled: true,
-    };
+  for (const root of pretranspiledRoots) {
+    if (parentPath.startsWith(root.outPrefix)) {
+      const relativeParent = parentPath.slice(root.outPrefix.length);
+      return {
+        parentPath,
+        logicalParentPath: path.join(root.srcDir, relativeParent),
+        fromPretranspiled: true,
+      };
+    }
   }
   return { parentPath, logicalParentPath: parentPath, fromPretranspiled: false };
 }
 
-export async function resolve(specifier, context, nextResolve) {
+function mapSourceToPretranspiled(resolvedSource) {
+  for (const root of pretranspiledRoots) {
+    if (resolvedSource.startsWith(root.srcPrefix)) {
+      const transpiledPath = path.join(
+        root.outDir,
+        resolvedSource.slice(root.srcPrefix.length).replace(/\.ts$/u, ".js"),
+      );
+      if (existsSync(transpiledPath)) return transpiledPath;
+    }
+  }
+  return null;
+}
+
+function isNodeModulesUrl(url) {
+  return Boolean(url && (url.includes("/node_modules/") || url.includes("\\node_modules\\")));
+}
+
+export function resolveSync(specifier, context, nextResolve) {
   if (specifier.startsWith("cloudflare:")) return { shortCircuit: true, url: stub };
+  if (specifier === "@xmatrix/db" && pretranspiledDbIndexUrl) {
+    return { shortCircuit: true, url: pretranspiledDbIndexUrl, format: "module" };
+  }
   if (specifier.startsWith("file:") && specifier.includes("/xmatrix-hub-prebundle-")) {
     return { shortCircuit: true, url: specifier, format: "module" };
   }
-  if (!pretranspiledSrc) return nextResolve(specifier, context);
+  if (pretranspiledRoots.length === 0) return nextResolve(specifier, context);
+  if (isNodeModulesUrl(context.parentURL)) return nextResolve(specifier, context);
 
   const { logicalParentPath, fromPretranspiled } = mapPretranspiledParentPath(context.parentURL);
   const isPathLike = specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("file:");
@@ -92,14 +135,9 @@ export async function resolve(specifier, context, nextResolve) {
 
   const resolvedSource = resolveSourceCandidate(candidate);
   if (resolvedSource && resolvedSource.endsWith(".ts") && !resolvedSource.endsWith(".d.ts")) {
-    if (resolvedSource.startsWith(hubSrcPrefix)) {
-      const transpiledPath = path.join(
-        pretranspiledSrc,
-        resolvedSource.slice(hubSrcPrefix.length).replace(/\.ts$/u, ".js"),
-      );
-      if (existsSync(transpiledPath)) {
-        return { shortCircuit: true, url: pathToFileURL(transpiledPath).href, format: "module" };
-      }
+    const transpiledPath = mapSourceToPretranspiled(resolvedSource);
+    if (transpiledPath) {
+      return { shortCircuit: true, url: pathToFileURL(transpiledPath).href, format: "module" };
     }
     return { shortCircuit: true, url: pathToFileURL(resolvedSource).href, format: "module" };
   }
@@ -112,10 +150,11 @@ export async function resolve(specifier, context, nextResolve) {
 // Wrangler imports the repository prompt documents as Text modules (both from
 // source under `/crates/core/prompts/` and `/packages/hub/prompts/`, and inside
 // prebundled test workers).
-// Prebundled test worker `.js`/`.mjs` files and pre-transpiled Hub sources are
-// already valid ESM; load them directly without spawning `tsx` in every worker.
-export async function load(url, context, nextLoad) {
-  if (url.startsWith("file:")) {
+// Prebundled test worker `.js`/`.mjs` files and pre-transpiled Hub/DB/Protocol
+// sources are already valid ESM; load them directly without spawning `tsx` or
+// per-worker `esbuild` transpiles.
+export function loadSync(url, context, nextLoad) {
+  if (url.startsWith("file:") && !isNodeModulesUrl(url)) {
     const pathname = fileURLToPath(url);
     if (
       pathname.endsWith(".md") && (
@@ -128,26 +167,26 @@ export async function load(url, context, nextLoad) {
       return {
         shortCircuit: true,
         format: "module",
-        source: `export default ${JSON.stringify(await readFile(pathname, "utf8"))};`,
+        source: `export default ${JSON.stringify(readFileSync(pathname, "utf8"))};`,
       };
     }
     if ((pathname.endsWith(".mjs") || pathname.endsWith(".js")) && (pathname.includes("/xmatrix-hub-prebundle-") || pathname.includes("\\xmatrix-hub-prebundle-"))) {
       return {
         shortCircuit: true,
         format: "module",
-        source: await readFile(pathname, "utf8"),
+        source: readFileSync(pathname, "utf8"),
       };
     }
-    if (pretranspiledSrc) {
+    if (pretranspiledRoots.length > 0) {
       if (pathname.endsWith(".json") && context.importAttributes?.type !== "json") {
         return {
           shortCircuit: true,
           format: "module",
-          source: `export default ${await readFile(pathname, "utf8")};`,
+          source: `export default ${readFileSync(pathname, "utf8")};`,
         };
       }
       if (pathname.endsWith(".ts") && !pathname.endsWith(".d.ts")) {
-        const source = await readFile(pathname, "utf8");
+        const source = readFileSync(pathname, "utf8");
         const { code } = loadEsbuild().transformSync(source, {
           loader: "ts",
           format: "esm",
@@ -159,4 +198,12 @@ export async function load(url, context, nextLoad) {
     }
   }
   return nextLoad(url, context);
+}
+
+export async function resolve(specifier, context, nextResolve) {
+  return resolveSync(specifier, context, nextResolve);
+}
+
+export async function load(url, context, nextLoad) {
+  return loadSync(url, context, nextLoad);
 }
