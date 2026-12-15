@@ -241,3 +241,46 @@ test("projectChannelDocumentComments projects Phase 2 annotations outside channe
     [2, "Phase 3", "# Roadmap\nOverview.\n\n".length],
   ]);
 });
+
+test("planChannelDocumentPatch preserves attachment-bearing chunks by editing to empty instead of recalling", () => {
+  const chunks = [
+    {
+      messageId: "m-videos",
+      sequence: 1,
+      body: "Please edit these two videos",
+      attachments: [{ id: "vid-1" }, { id: "vid-2" }],
+    },
+    { messageId: "m-text", sequence: 2, body: "Make the intro punchier" },
+    {
+      messageId: "m-more-media",
+      sequence: 3,
+      body: "Extra clip instructions",
+      hasAttachments: true,
+    },
+  ];
+  const win = projectChannelDocumentWindow("ch-media", chunks, false);
+
+  // Emptying a single chunk that carries attachments must edit, never recall.
+  const singleEmpty = planChannelDocumentPatch(win, {
+    mode: "patch",
+    oldText: "Please edit these two videos",
+    newText: "",
+  });
+  assert.equal(singleEmpty.ok, true);
+  assert.deepEqual(singleEmpty.operations, [
+    { kind: "edit", chunkId: "m-videos", previousBody: "Please edit these two videos", nextBody: "" },
+  ]);
+
+  // Cross-chunk deletion across attachment-bearing and text-only chunks only recalls text-only chunks.
+  const crossAll = planChannelDocumentPatch(win, {
+    mode: "patch",
+    oldText: win.view.text,
+    newText: "",
+  });
+  assert.equal(crossAll.ok, true);
+  assert.deepEqual(crossAll.operations, [
+    { kind: "edit", chunkId: "m-videos", previousBody: "Please edit these two videos", nextBody: "" },
+    { kind: "recall", chunkId: "m-text" },
+    { kind: "edit", chunkId: "m-more-media", previousBody: "Extra clip instructions", nextBody: "" },
+  ]);
+});

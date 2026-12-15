@@ -212,11 +212,22 @@ export function reconcileUnresolvedAttachmentRefs(
   }
 
   const remainingCanonical = newCanonicalAll.filter((_, i) => !usedIncoming.has(i));
-  const uniqueRemainingRefs = new Set(remainingUnresolved.map((m) => m.ref));
-  if (uniqueRemainingRefs.size === 1 && remainingCanonical.length === 1) {
-    const fallbackPlace = remainingCanonical[0]!.ref;
+  const orderedRemainingRefs: string[] = [];
+  for (const match of remainingUnresolved) {
+    if (!orderedRemainingRefs.includes(match.ref)) {
+      orderedRemainingRefs.push(match.ref);
+    }
+  }
+  if (orderedRemainingRefs.length > 0 && orderedRemainingRefs.length === remainingCanonical.length) {
+    const fallbackByRef = new Map<string, string>();
+    for (let i = 0; i < orderedRemainingRefs.length; i += 1) {
+      fallbackByRef.set(orderedRemainingRefs[i]!, remainingCanonical[i]!.ref);
+    }
     for (const match of remainingUnresolved) {
-      replacements.push({ start: match.start, end: match.end, text: `![${match.alt}](attachment:${fallbackPlace})` });
+      const fallbackPlace = fallbackByRef.get(match.ref);
+      if (fallbackPlace) {
+        replacements.push({ start: match.start, end: match.end, text: `![${match.alt}](attachment:${fallbackPlace})` });
+      }
     }
   }
 

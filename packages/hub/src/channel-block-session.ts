@@ -85,6 +85,7 @@ export interface ChannelBlockSessionClient {
 export interface ChannelBlockLoadedHead {
   readonly body: string;
   readonly entityVersion: number;
+  readonly hasAttachments?: boolean;
 }
 
 export interface ChannelBlockCommitResult {
@@ -231,6 +232,7 @@ export interface ChannelBlockPersistedState {
   readonly entityVersion: number;
   readonly dirty: boolean;
   readonly unnotifiedCommit?: boolean;
+  readonly hasAttachments?: boolean;
   readonly crdtEpoch?: string;
   readonly lastEditor?: ChannelBlockSessionPrincipal;
   readonly pendingFlushRecoveryOps?: ChannelBlockPendingFlushRecoveryOps;
@@ -246,6 +248,7 @@ export interface ChannelBlockExternalEditInput {
   readonly authorId?: string;
   /** True when the external edit already notified Agents; false for silent server backfills so pending Human wakes stay armed. */
   readonly notifyAgents?: boolean;
+  readonly hasAttachments?: boolean;
 }
 
 export interface ChannelBlockExternalEditOutcome {
@@ -2774,6 +2777,7 @@ export class ChannelBlockSession {
   private entityVersion = 0;
   private liveRev = 0;
   private unpersisted = false;
+  private hasAttachments = false;
   private activeAgentStream: ActiveAgentBlockStream | null = null;
   private crdtEpoch = "";
   private dirty = false;
@@ -2856,7 +2860,7 @@ export class ChannelBlockSession {
     const live = this.currentMarkdown();
     if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return true;
     if (live.trim().length === 0) {
-      return !(options?.allowTombstoneEmpty === true && Boolean(this.ports.tombstoneBlock));
+      return !(options?.allowTombstoneEmpty === true && !this.hasAttachments && Boolean(this.ports.tombstoneBlock));
     }
     const plan = resolveBlockFlushPlan("idle", this.committedBody, live);
     if (plan.action !== "commit") return true;
@@ -2899,6 +2903,7 @@ export class ChannelBlockSession {
           this.entityVersion = persisted.entityVersion;
           this.liveRev = 0;
           this.unpersisted = false;
+          this.hasAttachments = persisted.hasAttachments === true || prefetchedHead?.hasAttachments === true;
           this.dirty = persisted.dirty;
           this.unnotifiedCommit = persisted.unnotifiedCommit === true || this.lastNotifiedBody !== this.committedBody;
           this.lastEditor = persisted.lastEditor;
@@ -2984,6 +2989,7 @@ export class ChannelBlockSession {
           this.entityVersion = head.entityVersion;
           this.liveRev = 0;
           this.unpersisted = false;
+          this.hasAttachments = head.hasAttachments === true;
           this.dirty = false;
           this.unnotifiedCommit = false;
           this.lastEditor = undefined;
@@ -3417,6 +3423,8 @@ export class ChannelBlockSession {
         if (this.clients.size > 0) {
           await this.persistSnapshot();
           this.emitExternalSyncNotice(nextVersion, stream.authorLabel);
+        } else if (this.ports.persist) {
+          await this.persistSnapshot();
         }
         return {
           ok: true,
@@ -4087,7 +4095,8 @@ export class ChannelBlockSession {
     const flushReason: BlockFlushReason = options.reason ?? "pause";
     const isBlankLive = live.trim().length === 0;
     const allowTombstoneEmpty =
-      Boolean(this.ports.tombstoneBlock)
+      !this.hasAttachments
+      && Boolean(this.ports.tombstoneBlock)
       && (flushReason === "blur" || flushReason === "shortcut" || flushReason === "navigate" || flushReason === "disconnect");
     const deferEmptyWhileEditing = flushReason === "pause" || flushReason === "idle";
     let body: string;
@@ -4444,6 +4453,9 @@ export class ChannelBlockSession {
       this.lastNotifiedBody = incomingBody;
     }
     this.entityVersion = input.entityVersion;
+    if (input.hasAttachments !== undefined) {
+      this.hasAttachments = input.hasAttachments;
+    }
     this.unnotifiedCommit = blockSessionExternalUnnotifiedAfter(this.unnotifiedCommit, incomingNotifies);
     this.dirty = nextBody !== incomingBody;
     await this.persistSnapshot();
@@ -4654,6 +4666,7 @@ export class ChannelBlockSession {
     this.entityVersion = 0;
     this.liveRev = 0;
     this.unpersisted = false;
+    this.hasAttachments = false;
     this.activeAgentStream = null;
     this.crdtEpoch = "";
     this.dirty = false;
@@ -4694,6 +4707,7 @@ export class ChannelBlockSession {
           entityVersion: this.entityVersion,
           dirty: this.dirty,
           unnotifiedCommit: this.unnotifiedCommit,
+          ...(this.hasAttachments ? { hasAttachments: true } : {}),
           crdtEpoch: this.crdtEpoch,
           ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
           ...(this.pendingFlushRecoveryOps
