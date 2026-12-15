@@ -494,6 +494,91 @@ test("native CLI/SDK envelopes: Orca CommandResultOutput/AgentReadResult and Raf
   assert.doesNotMatch(releasePage.rawBody, /OUTER_SUMMARY_MUST_NOT_REPLACE_MESSAGES/);
 });
 
+test("Orca uses the agent for an untitled session without conflating sessions from that agent", () => {
+  const sessions = ["a", "b", "c"].map((id) => ({
+    ok: true,
+    result: {
+      orcaSessionId: id,
+      agent: "Coder",
+      ...(id === "c" ? { title: "Named session" } : {}),
+      entries: [{ role: "user", text: `Question ${id}` }],
+    },
+  }));
+  const { pages } = parseOrcaExport([{ path: "read.json", text: JSON.stringify(sessions) }]);
+  assert.deepEqual(pages.map((p) => [p.sourceKey, p.title]), [
+    ["orca:session:a", "Coder"],
+    ["orca:session:b", "Coder"],
+    ["orca:session:c", "Named session"],
+  ]);
+  assert.match(pages[1].rawBody, /Question b/);
+});
+
+test("Raft preserves flat message authors while preferring an explicit sender name", () => {
+  const { pages } = parseRaftExport([{
+    path: "api.json",
+    text: JSON.stringify({
+      target: "#general",
+      messages: [
+        { id: "m1", sender_name: "Robin", content: "First" },
+        { id: "m2", sender: { name: "Lee" }, sender_name: "old", text: "Second" },
+      ],
+    }),
+  }]);
+  assert.equal(pages[0].rawBody, "**Robin**\nFirst\n\n**Lee**\nSecond");
+});
+
+test("Raft flags a partial history in preview without treating every SDK next step as pagination", () => {
+  const history = (path, next, flags = {}) => ({
+    path,
+    text: JSON.stringify({
+      ok: true,
+      state: "page",
+      data: { target: "#general", messages: [{ id: path, text: `From ${path}` }], ...flags },
+      next,
+    }),
+  });
+  const result = parseRaftExport([
+    history("first.json", { kind: "read_newer", command: "not for display" }, { hasNewer: true }),
+    history("second.json", { kind: "read_older" }),
+  ]);
+  assert.equal(result.warnings?.length, 1);
+  assert.match(result.warnings[0], /#general/);
+  assert.doesNotMatch(result.warnings.join(" "), /not for display/);
+  assert.equal(result.pages.length, 1);
+  assert.match(result.pages[0].rawBody, /From first\.json/);
+  assert.match(result.pages[0].rawBody, /From second\.json/);
+  assert.equal(parseRaftExport([history("next.json", { kind: "read_newer" })]).warnings?.length, 1);
+  assert.equal(parseRaftExport([history("older.json", null, { hasOlder: true })]).warnings?.length, 1);
+  assert.equal(parseRaftExport([history("all.json", null)]).warnings, undefined);
+  assert.equal(parseRaftExport([history("other.json", { kind: "run_inbox_check" })]).warnings, undefined);
+});
+
+test("Raft joins overlapping history pages by target and directory before resolving replies", () => {
+  const root = { message_id: "root", sender_name: "A", text: "First", timestamp: 1 };
+  const reply = { id: "answer", senderName: "B", text: "Second", replyTo: "root", timestamp: 2 };
+  const thread = { id: "note", thread: { id: "task" }, text: "Thread note" };
+  const page = (path, target, messages) => ({ path, text: JSON.stringify({ target, messages }) });
+  const { pages } = parseRaftExport([
+    page("a/new.json", "#general", [reply, { text: "No id" }, thread]),
+    page("a/old.json", "#general", [root, reply, { text: "No id" }]),
+    page("a/other.json", "#other", [{ id: "answer", text: "Other chat" }]),
+    page("b/new.json", "#general", [{ id: "answer", text: "Other workspace" }, thread]),
+  ]);
+  const byPath = new Map(pages.filter((p) => p.sourceKind === "page").map((p) => [p.exportPath, p.rawBody]));
+  assert.equal(byPath.size, 5);
+  for (const dir of ["a", "b"]) {
+    const parent = pages.find((p) => p.exportPath === `${dir}/#general.md`);
+    const child = pages.find((p) => p.exportPath === `${dir}/#general/task.md`);
+    assert.equal(child.parentSourceKey, parent.sourceKey);
+  }
+  const general = byPath.get("a/#general.md");
+  assert.match(general, /First\n\n> \*\*B\*\*/);
+  assert.equal(general.match(/Second/g)?.length, 1);
+  assert.equal(general.match(/No id/g)?.length, 2);
+  assert.match(byPath.get("a/#other.md"), /Other chat/);
+  assert.match(byPath.get("b/#general.md"), /Other workspace/);
+});
+
 test("attachment disambiguation: T3 V2 project thread attachments and Slack duplicate photo.png by file ID", async () => {
   const { rewriteNotionMarkdownLinks } = await import("../dist/index.js");
 
