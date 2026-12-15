@@ -659,7 +659,7 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "mention.v1"; text: string; target: Target; token?: string }
   | { presentationRef: "interrupt.v1"; text: string; interrupts: readonly CommandResultInterrupt[] };
 
-export interface MessageLaunchMatches {
+interface MessageLaunchMatches {
   /** Launch matched to an unbound summon starting at this exact offset in the source text. */
   readonly launchByStart: ReadonlyMap<number, SerializedAgentLaunch>;
   /** Rejection matched to an unbound summon starting at this exact offset in the source text. */
@@ -675,7 +675,7 @@ export interface MessageLaunchMatches {
  * other paragraphs, and prevents a single rejection from painting multiple
  * identical mentions as failed.
  */
-export function matchMessageLaunches(
+function matchMessageLaunches(
   sourceBody: string,
   launches: readonly SerializedAgentLaunch[],
   rejections: readonly SerializedAgentInvocationRejection[],

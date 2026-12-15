@@ -1,34 +1,22 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
-const { evalTypeScriptModule, installTypeScriptRequire } = require("./typescript-require.cjs");
-installTypeScriptRequire();
+require("./typescript-require.cjs").installTypeScriptRequire();
 const { splitStreamingMarkdownBlocks } = require("./streaming-markdown-blocks.ts");
+const { commentPassageAttribute, mentionSourceAbsoluteOffsets } = require("./mention-source-offsets.ts");
 
-function loadMentionSourceOffsets() {
-  return evalTypeScriptModule(
-    fs.readFileSync(path.join(__dirname, "mention-source-offsets.ts"), "utf8"),
-    {
-      fileName: path.join(__dirname, "mention-source-offsets.ts"),
-      mocks: {
-        "@xmatrix/protocol": {
-          literalMentionSourceOffsets(raw, rendered) {
-            if (raw !== rendered) return undefined;
-            const positions = new Map();
-            for (let i = 0; i < rendered.length; i += 1) {
-              if (rendered[i] === "@" || rendered[i] === "＠") positions.set(i, i);
-            }
-            return positions;
-          },
-        },
-      },
-    },
-  );
-}
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+
+const { markdownToPageJson } = require("@xmatrix/protocol");
+const { pageJsonToHast } = require("./page-doc-hast.ts");
+const { renderPageHastToReact } = require("./page-doc-react-renderer.tsx");
+const {
+  buildMentionReadMessageScope,
+  MarkdownSourceBaseOffsetProvider,
+  MentionReadMessageScopeProvider,
+} = require("./mention-read-chip.tsx");
 
 test("chunk-local AST offsets map back onto the full birthplace body", () => {
-  const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
   const sourceBody = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:devbox-alpha model:gemini-4-neon";
   const split = splitStreamingMarkdownBlocks(sourceBody);
   assert.equal(split.activeTail, "@antigravity:1 machine:devbox-alpha model:gemini-4-neon");
@@ -55,7 +43,6 @@ test("chunk-local AST offsets map back onto the full birthplace body", () => {
 });
 
 test("full-document offsets stay identity-mapped when chunk base is 0", () => {
-  const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
   const sourceBody = "@antigravity:1 machine:devbox-alpha model:gemini-4-neon";
   const mapped = mentionSourceAbsoluteOffsets(
     sourceBody,
@@ -68,7 +55,6 @@ test("full-document offsets stay identity-mapped when chunk base is 0", () => {
 });
 
 test("CRLF and leading blank lines map middle and trailing chunk mentions to exact source offsets", () => {
-  const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
   const sourceBody = "\r\n\r\nIntro prose\r\n\r\nMiddle @codex repo:LambdaLabsHQ/xmatrix\r\n\r\n@antigravity:1 machine:devbox-alpha";
   const split = splitStreamingMarkdownBlocks(sourceBody);
   assert.equal(split.stableBlocks.length, 2);
@@ -95,7 +81,6 @@ test("CRLF and leading blank lines map middle and trailing chunk mentions to exa
 });
 
 test("commentPassageAttribute shifts chunk-local AST offsets by chunkBaseOffset", () => {
-  const { commentPassageAttribute } = loadMentionSourceOffsets();
   const sourceBody = "Repeated paragraph\n\nSecond paragraph\n\nRepeated paragraph";
   const split = splitStreamingMarkdownBlocks(sourceBody);
   assert.equal(split.stableBlocks.length, 2);
@@ -110,4 +95,32 @@ test("commentPassageAttribute shifts chunk-local AST offsets by chunkBaseOffset"
   assert.equal(third["data-comment-passage"], `${thirdStart}:${thirdStart + "Repeated paragraph".length}`);
   assert.deepEqual({ ...commentPassageAttribute(undefined, 10) }, {});
   assert.deepEqual({ ...commentPassageAttribute({ start: { offset: 5 }, end: { offset: 5 } }, 10) }, {});
+});
+
+function renderChunk(body, start = 0, end = body.length, receipts = {}) {
+  const scope = buildMentionReadMessageScope({ displayBody: body, ...receipts });
+  const doc = markdownToPageJson(body.slice(start, end), { includeSourceSpans: true });
+  return renderToStaticMarkup(
+    createElement(MentionReadMessageScopeProvider, { scope },
+      createElement(MarkdownSourceBaseOffsetProvider, { offset: start }, renderPageHastToReact(pageJsonToHast(doc)))),
+  );
+}
+
+test("Markdown leaves cannot turn a partial name or a decoded character into a summon", () => {
+  for (const source of ["@clau&#100;e", "@claude&#63;", "**@claude**？", String.raw`\@claude`]) {
+    assert.doesNotMatch(renderChunk(source), /app-mention-chip/u, source);
+  }
+});
+
+test("only the literal summon gets a chip across chunks with identical rendered names", () => {
+  const first = "😀 @clau&#100;e";
+  const body = first + "\n\n&amp; @claude review";
+  const receipts = { reusedInstances: [{
+    sourceMention: "@claude", instanceId: "ch:1", agentName: "claude", channelInstanceId: "1", mode: "live",
+  }] };
+  assert.doesNotMatch(renderChunk(body, 0, first.length, receipts), /app-mention-chip/u);
+  const valid = renderChunk(body, first.length + 2, body.length, receipts);
+  assert.match(valid, /data-reused-instance="ch:1"/u);
+  assert.match(valid, /&amp; /u);
+  assert.match(valid, / review/u);
 });
