@@ -4,6 +4,7 @@ const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyChannelOpenBundleToCaches,
+  buildAdmittedOpenBundleFromDisk,
   hasMissingWindowLayoutDeps,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
@@ -13,6 +14,7 @@ const {
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
+  snapshotPersistedOpenBundleFromCaches,
 } = require("./channel-open-bundle-cache.ts");
 const { currentPageDocumentQuery, pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
 const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
@@ -403,5 +405,75 @@ test("a fresh document at the wrong Page revision cannot satisfy an inline embed
   assert.equal(needs("See `page:" + pageId + "#intro`"), false);
   const same = { ...stale, headRevision: 3, title: "Current" };
   assert.deepEqual(pageReferenceSnapshot(same, summary), { document: same, summary });
+  queryClient.clear();
+});
+
+test("snapshotPersistedOpenBundleFromCaches and buildAdmittedOpenBundleFromDisk enforce Z3 revision & tail rules", () => {
+  const queryClient = new QueryClient();
+  const pageId = "33333333-3333-3333-3333-333333333333";
+  const doc = { pageId, title: "Release Handbook", headRevision: 4, body: "# Release\n\nReady." };
+  const rev3 = { pageId, title: "Release Handbook", headRevision: 4, body: "# Release\n\nOld." };
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    linkedPages: [{ pageId, source: "edit", title: "Release Handbook" }],
+    memoryCursorTrail: [{ pageId, blockId: "sec-1", verb: "editing", actorKind: "agent", actorId: "a1", actorName: "codex" }],
+    pageSummaries: { [pageId]: { pageId, title: "Release Handbook", headRevision: 4, sections: { "sec-1": "Status" } } },
+    pageDocuments: { [pageId]: doc },
+    pageRevisions: { [`${pageId}:3`]: rev3 },
+    pageEdits: { spaceId: "sp-1", messageIds: ["m10"], edits: [{ messageId: "m10", pageId, title: "Release Handbook", revisions: [{ revision: 4, basedOnRevision: 3 }] }] },
+    agentLaunches: { sourceMessageIds: ["m9"], page: { launches: [], nextCursor: null } },
+    privateConnectorResults: { m8: { status: "ok", detail: "SECRET_SHOULD_NOT_PERSIST" } },
+    connectorActionRequests: [{ requestId: "req-1", providerId: "github", actionId: "pr.create" }],
+  }, 12);
+
+  const snapshot = snapshotPersistedOpenBundleFromCaches({
+    queryClient,
+    userId: "user-1",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    contentRevision: 12,
+    tailSequence: 40,
+    messages: [{ messageId: "m10", body: `Updated \`page:${pageId}#sec-1\`` }],
+  });
+  assert.ok(snapshot);
+  assert.equal("privateConnectorResults" in snapshot.openBundle, false);
+  assert.equal("connectorActionRequests" in snapshot.openBundle, false);
+  assert.deepEqual(snapshot.openBundle.pageDocIds, [pageId]);
+  assert.deepEqual(snapshot.openBundle.pageRevisionRefs, [{ pageId, revision: 3 }, { pageId, revision: 4 }]);
+  assert.equal(snapshot.docs.length, 1);
+  assert.equal(snapshot.revisions.length, 2);
+
+  // Exact match admits all 4 categories including pageEdits & agentLaunches.
+  const exactArgs = {
+    userId: "user-1",
+    entryUserId: "user-1",
+    channelId: "ch-1",
+    entryChannelId: "ch-1",
+    spaceId: "sp-1",
+    entryRevision: 12,
+    catalogRevision: 12,
+    entryTailSeq: 40,
+    catalogHeadSeq: 40,
+    persisted: snapshot.openBundle,
+    pageDocuments: { [pageId]: doc },
+    pageRevisions: { [`${pageId}:3`]: rev3 },
+  };
+  const exact = buildAdmittedOpenBundleFromDisk(exactArgs);
+  assert.ok(exact?.pageEdits);
+  assert.ok(exact?.agentLaunches);
+  assert.ok(exact?.pageDocuments?.[pageId]);
+  assert.ok(exact?.pageRevisions?.[`${pageId}:3`]);
+
+  // Appended message (catalogHeadSeq > entryTailSeq) withholds window-scoped pageEdits/agentLaunches.
+  const appended = buildAdmittedOpenBundleFromDisk({ ...exactArgs, catalogHeadSeq: 42 });
+  assert.ok(appended?.linkedPages);
+  assert.equal(appended?.pageEdits, undefined);
+  assert.equal(appended?.agentLaunches, undefined);
+
+  // Moved contentRevision or wrong user/space fails closed completely.
+  assert.equal(buildAdmittedOpenBundleFromDisk({ ...exactArgs, catalogRevision: 13 }), null);
+  assert.equal(buildAdmittedOpenBundleFromDisk({ ...exactArgs, entryUserId: "user-2" }), null);
+  assert.equal(buildAdmittedOpenBundleFromDisk({ ...exactArgs, spaceId: "sp-other" }), null);
   queryClient.clear();
 });

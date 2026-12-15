@@ -23,8 +23,8 @@ const PAGE_REVISIONS_STORE = "page_revisions";
 const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
 const SPACE_CATALOG_LIMIT = 16;
-const PAGE_DOC_LIMIT = 40;
-const PAGE_REVISION_LIMIT = 40;
+const PAGE_DOC_LIMIT = 48;
+const PAGE_REVISION_LIMIT = 80;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const SYNC_STARTUP_CATALOG_STORAGE_PREFIX = "xmatrix-startup-catalog-mirror:v1:";
 const SYNC_STARTUP_CATALOG_MAX_CHANNELS = 32;
@@ -75,6 +75,7 @@ interface ProductPageRevisionSnapshot {
   userId: string;
   cachedAt: number;
   body: string;
+  page?: PageDocument;
 }
 
 function pageDocKey(spaceId: string, pageId: string): string {
@@ -466,8 +467,11 @@ export class ProductTailCacheStore {
     }
   }
 
-  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
-  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
+  private async readAdmittedPageRevisionSnapshot(
+    spaceId: string,
+    pageId: string,
+    revision: number,
+  ): Promise<ProductPageRevisionSnapshot | null> {
     if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return null;
     try {
       const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readonly");
@@ -481,14 +485,19 @@ export class ProductTailCacheStore {
         knownServerRevision: revision,
         cachedRevision: row.revision,
       });
-      return admitted ? row.body : null;
+      return admitted ? row : null;
     } catch {
       return null;
     }
   }
 
-  /** Write-through persistence for an immutable page revision body. */
-  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
+  private async writePageRevisionSnapshot(
+    spaceId: string,
+    pageId: string,
+    revision: number,
+    body: string,
+    page?: PageDocument,
+  ): Promise<void> {
     if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return;
     try {
       const snapshot: ProductPageRevisionSnapshot = {
@@ -499,11 +508,136 @@ export class ProductTailCacheStore {
         userId: this.userId,
         cachedAt: Date.now(),
         body,
+        ...(page ? { page } : {}),
       };
       const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readwrite");
       tx.objectStore(PAGE_REVISIONS_STORE).put(snapshot);
       await awaitTransaction(tx);
       await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
+  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
+  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
+    const row = await this.readAdmittedPageRevisionSnapshot(spaceId, pageId, revision);
+    return row ? row.body : null;
+  }
+
+  /** Write-through persistence for an immutable page revision body. */
+  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
+    await this.writePageRevisionSnapshot(spaceId, pageId, revision, body);
+  }
+
+  /** Single-transaction batch read of PageDocuments and immutable PageRevisions for a Flow open bundle. */
+  async readPageBundleSnapshots(
+    spaceId: string,
+    docPageIds: readonly string[],
+    revisionRefs: ReadonlyArray<{ readonly pageId: string; readonly revision: number }>,
+    knownHeadRevisions?: Readonly<Record<string, number>>,
+  ): Promise<{ pageDocuments: Record<string, PageDocument>; pageRevisions: Record<string, PageDocument> }> {
+    const pageDocuments: Record<string, PageDocument> = {};
+    const pageRevisions: Record<string, PageDocument> = {};
+    if (!spaceId || (docPageIds.length === 0 && revisionRefs.length === 0)) {
+      return { pageDocuments, pageRevisions };
+    }
+    try {
+      const uniqueDocs = [...new Set(docPageIds.filter((id) => typeof id === "string" && id.length > 0))];
+      const uniqueRevs = new Map<string, { pageId: string; revision: number }>();
+      for (const ref of revisionRefs) {
+        if (!ref?.pageId || !Number.isSafeInteger(ref.revision) || ref.revision < 1) continue;
+        uniqueRevs.set(`${ref.pageId}:${ref.revision}`, { pageId: ref.pageId, revision: ref.revision });
+      }
+      const tx = this.db.transaction([PAGE_DOCS_STORE, PAGE_REVISIONS_STORE], "readonly");
+      const docStore = tx.objectStore(PAGE_DOCS_STORE);
+      const revStore = tx.objectStore(PAGE_REVISIONS_STORE);
+      const [docRows, revRows] = await Promise.all([
+        Promise.all(uniqueDocs.map((pageId) =>
+          request(docStore.get(pageDocKey(spaceId, pageId))).then(
+            (row) => [pageId, row as ProductPageDocumentSnapshot | undefined] as const,
+          ),
+        )),
+        Promise.all([...uniqueRevs.entries()].map(([bundleKey, ref]) =>
+          request(revStore.get(pageRevisionKey(spaceId, ref.pageId, ref.revision))).then(
+            (row) => [bundleKey, ref, row as ProductPageRevisionSnapshot | undefined] as const,
+          ),
+        )),
+      ]);
+      for (const [pageId, row] of docRows) {
+        if (!row?.page) continue;
+        const knownRev = knownHeadRevisions?.[pageId];
+        const admitted = pageCacheAdmitted({
+          ownerMatch: row.userId === this.userId,
+          spaceMatch: row.spaceId === spaceId,
+          pageMatch: row.pageId === pageId && row.page.pageId === pageId,
+          knownServerRevision: knownRev,
+          cachedRevision: row.page.headRevision ?? 0,
+        });
+        if (admitted) pageDocuments[pageId] = row.page;
+      }
+      for (const [bundleKey, ref, row] of revRows) {
+        if (!row?.page || row.page.pageId !== ref.pageId) continue;
+        const admitted = pageCacheAdmitted({
+          ownerMatch: row.userId === this.userId,
+          spaceMatch: row.spaceId === spaceId,
+          pageMatch: row.pageId === ref.pageId && row.revision === ref.revision,
+          knownServerRevision: ref.revision,
+          cachedRevision: row.revision,
+        });
+        if (admitted) pageRevisions[bundleKey] = row.page;
+      }
+    } catch {
+      // Presentation-only cache.
+    }
+    return { pageDocuments, pageRevisions };
+  }
+
+  /** Single-transaction write-through for PageDocuments and immutable PageRevisions from an open bundle. */
+  async putPageBundleSnapshots(
+    spaceId: string,
+    docs: ReadonlyArray<PageDocument>,
+    revisions: ReadonlyArray<{ readonly pageId: string; readonly revision: number; readonly page: PageDocument }>,
+  ): Promise<void> {
+    if (!spaceId || (docs.length === 0 && revisions.length === 0)) return;
+    try {
+      const now = Date.now();
+      const tx = this.db.transaction([PAGE_DOCS_STORE, PAGE_REVISIONS_STORE], "readwrite");
+      const docStore = tx.objectStore(PAGE_DOCS_STORE);
+      const revStore = tx.objectStore(PAGE_REVISIONS_STORE);
+      let wroteDocs = false;
+      let wroteRevs = false;
+      for (const page of docs) {
+        if (!page?.pageId) continue;
+        docStore.put({
+          key: pageDocKey(spaceId, page.pageId),
+          spaceId,
+          pageId: page.pageId,
+          userId: this.userId,
+          cachedAt: now,
+          page,
+        } satisfies ProductPageDocumentSnapshot);
+        wroteDocs = true;
+      }
+      for (const item of revisions) {
+        if (!item?.pageId || !item.page?.pageId || item.page.pageId !== item.pageId || !Number.isSafeInteger(item.revision) || item.revision < 1) {
+          continue;
+        }
+        revStore.put({
+          key: pageRevisionKey(spaceId, item.pageId, item.revision),
+          spaceId,
+          pageId: item.pageId,
+          revision: item.revision,
+          userId: this.userId,
+          cachedAt: now,
+          body: item.page.body,
+          page: item.page,
+        } satisfies ProductPageRevisionSnapshot);
+        wroteRevs = true;
+      }
+      await awaitTransaction(tx);
+      if (wroteDocs) await this.trimStoreByCachedAt(PAGE_DOCS_STORE, "key", PAGE_DOC_LIMIT);
+      if (wroteRevs) await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
     } catch {
       // Presentation-only cache.
     }

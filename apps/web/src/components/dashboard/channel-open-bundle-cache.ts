@@ -1,10 +1,13 @@
+import { coldStartOpenBundleAdmission } from "@xmatrix/core-mbt";
 import { pageEditsScopeKey } from "./page-message-edits-hold";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
+import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   messageReferenceSpans,
   type AgentInvocationQueryPage,
+  type BlockEvaluationTraceRecord,
   type ChannelMessage,
   type ChannelOpenBundle,
   type ChannelOpenBundlePageSummary,
@@ -605,4 +608,227 @@ export async function hydrateMissingWindowLayoutDeps(
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+}
+
+function collectEditRevisionNumbers(edit: PageMessageEdit): number[] {
+  const endpoints = edit.revisions.reduce<Array<[number, number]>>((acc, item) => {
+    const start = item.basedOnRevision ?? item.revision - 1;
+    const prev = acc[acc.length - 1];
+    if (prev && prev[1] === start) prev[1] = item.revision;
+    else acc.push([start, item.revision]);
+    return acc;
+  }, []);
+  return [...new Set(endpoints.flat().filter((rev) => rev > 0))];
+}
+
+export interface OpenBundleDiskSnapshot {
+  readonly openBundle: PersistedChannelOpenBundle;
+  readonly docs: readonly PageDocument[];
+  readonly revisions: ReadonlyArray<{ readonly pageId: string; readonly revision: number; readonly page: PageDocument }>;
+}
+
+/**
+ * Extracts a compact, revision-stamped `PersistedChannelOpenBundle` plus any
+ * referenced `PageDocument`s / immutable `PageDocument` revisions from React
+ * Query for durable cold-start persistence. Strictly omits sensitive private
+ * connector results and mutable approval cards.
+ */
+export function snapshotPersistedOpenBundleFromCaches(input: {
+  readonly queryClient: QueryClient;
+  readonly userId: string;
+  readonly spaceId: string;
+  readonly channelId: string;
+  readonly contentRevision: number;
+  readonly tailSequence: number;
+  readonly messages: readonly Pick<ChannelMessage, "messageId" | "body" | "recalledAt">[];
+}): OpenBundleDiskSnapshot | null {
+  const { queryClient, userId, spaceId, channelId, contentRevision, tailSequence, messages } = input;
+  if (!userId || !spaceId || !channelId) return null;
+  if (!Number.isSafeInteger(contentRevision) || contentRevision < 0) return null;
+  if (!Number.isSafeInteger(tailSequence) || tailSequence < 0) return null;
+  const identity = { userId };
+
+  const linkedPages = queryClient.getQueryData<PageLink[]>(
+    xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]),
+  );
+  const trailData = queryClient.getQueryData<{ spaceId: string; entries: PageCursorTrailEntry[] }>(
+    xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]),
+  );
+  const memoryCursorTrail = trailData?.spaceId === spaceId ? trailData.entries : undefined;
+  const evaluationTraces = queryClient.getQueryData<BlockEvaluationTraceRecord[]>(
+    ["channel-evaluation-traces", channelId],
+  );
+  const bundledEdits = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
+  const pageEdits = bundledEdits && bundledEdits.spaceId === spaceId && bundledEdits.contentRevision === contentRevision
+    ? { spaceId: bundledEdits.spaceId, messageIds: [...bundledEdits.messageIds], edits: [...bundledEdits.edits] }
+    : undefined;
+  const bundledLaunches = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
+  const agentLaunches = bundledLaunches
+    ? { sourceMessageIds: [...bundledLaunches.sourceMessageIds], page: bundledLaunches.page }
+    : undefined;
+
+  const docPageIds = new Set<string>();
+  const summaryPageIds = new Set<string>();
+  const revRefMap = new Map<string, { pageId: string; revision: number }>();
+  const addRevRef = (pageId: string, revision: number) => {
+    if (!pageId || !Number.isSafeInteger(revision) || revision < 1 || revRefMap.size >= 32) return;
+    revRefMap.set(`${pageId}:${revision}`, { pageId, revision });
+  };
+
+  for (const link of linkedPages ?? []) {
+    summaryPageIds.add(link.pageId);
+    if (link.source !== "read" || link.anchor?.quote) docPageIds.add(link.pageId);
+  }
+  for (const entry of memoryCursorTrail ?? []) {
+    summaryPageIds.add(entry.pageId);
+    if (entry.blockId?.trim()) docPageIds.add(entry.pageId);
+  }
+  for (const edit of pageEdits?.edits ?? []) {
+    summaryPageIds.add(edit.pageId);
+    docPageIds.add(edit.pageId);
+    for (const rev of collectEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
+    for (const span of messageReferenceSpans(msg.body)) {
+      if (span.kind !== "page") continue;
+      summaryPageIds.add(span.pageId);
+      if (span.blockId?.trim()) docPageIds.add(span.pageId);
+    }
+  }
+
+  const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
+  for (const pageId of summaryPageIds) {
+    const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+      pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+    );
+    if (summary && isPageSummaryRecord(summary) && summary.pageId === pageId) {
+      pageSummaries[pageId] = summary;
+    }
+  }
+
+  const docs: PageDocument[] = [];
+  const persistedDocIds: string[] = [];
+  for (const pageId of docPageIds) {
+    if (docs.length >= 24) break;
+    const doc = queryClient.getQueryData<PageDocument>(
+      xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+    );
+    if (!doc || !isPageDocumentRecord(doc) || doc.pageId !== pageId) continue;
+    docs.push(doc);
+    persistedDocIds.push(pageId);
+    if (doc.headRevision > 1) {
+      const prevRev = doc.headRevision - 1;
+      const prevDoc = queryClient.getQueryData<PageDocument>(
+        xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, prevRev]),
+      );
+      if (prevDoc && isPageDocumentRecord(prevDoc) && prevDoc.pageId === pageId) {
+        addRevRef(pageId, prevRev);
+      }
+    }
+  }
+
+  const revisions: Array<{ pageId: string; revision: number; page: PageDocument }> = [];
+  const persistedRevRefs: Array<{ pageId: string; revision: number }> = [];
+  for (const ref of revRefMap.values()) {
+    const revDoc = queryClient.getQueryData<PageDocument>(
+      xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, ref.pageId, ref.revision]),
+    );
+    if (!revDoc || !isPageDocumentRecord(revDoc) || revDoc.pageId !== ref.pageId) continue;
+    revisions.push({ pageId: ref.pageId, revision: ref.revision, page: revDoc });
+    persistedRevRefs.push(ref);
+  }
+
+  const hasAny = Boolean(
+    linkedPages !== undefined
+    || memoryCursorTrail !== undefined
+    || pageEdits !== undefined
+    || agentLaunches !== undefined
+    || evaluationTraces !== undefined
+    || Object.keys(pageSummaries).length > 0
+    || persistedDocIds.length > 0
+    || persistedRevRefs.length > 0,
+  );
+  if (!hasAny) return null;
+
+  return {
+    openBundle: {
+      spaceId,
+      contentRevision,
+      tailSequence,
+      ...(linkedPages !== undefined ? { linkedPages } : {}),
+      ...(memoryCursorTrail !== undefined ? { memoryCursorTrail } : {}),
+      ...(Object.keys(pageSummaries).length > 0 ? { pageSummaries } : {}),
+      ...(pageEdits !== undefined ? { pageEdits } : {}),
+      ...(agentLaunches !== undefined ? { agentLaunches } : {}),
+      ...(evaluationTraces !== undefined ? { evaluationTraces } : {}),
+      ...(persistedDocIds.length > 0 ? { pageDocIds: persistedDocIds } : {}),
+      ...(persistedRevRefs.length > 0 ? { pageRevisionRefs: persistedRevRefs } : {}),
+    },
+    docs,
+    revisions,
+  };
+}
+
+/**
+ * Applies the Z3-proved `coldStartOpenBundleAdmission` gate to a persisted
+ * `PersistedChannelOpenBundle` + pre-read page snapshots, returning a safe
+ * `ChannelOpenBundle` (or `null` when fail-closed denies admission).
+ */
+export function buildAdmittedOpenBundleFromDisk(input: {
+  readonly userId: string;
+  readonly entryUserId: string;
+  readonly channelId: string;
+  readonly entryChannelId: string;
+  readonly spaceId: string;
+  readonly entryRevision: number;
+  readonly catalogRevision: number;
+  readonly entryTailSeq: number;
+  readonly catalogHeadSeq: number;
+  readonly persisted: PersistedChannelOpenBundle | undefined;
+  readonly pageDocuments?: Readonly<Record<string, PageDocument>>;
+  readonly pageRevisions?: Readonly<Record<string, PageDocument>>;
+}): ChannelOpenBundle | null {
+  const { persisted } = input;
+  if (!persisted) return null;
+  const gate = coldStartOpenBundleAdmission({
+    ownerMatch: Boolean(input.userId) && input.entryUserId === input.userId,
+    channelMatch: Boolean(input.channelId) && input.entryChannelId === input.channelId,
+    spaceMatch: Boolean(input.spaceId) && persisted.spaceId === input.spaceId,
+    entryRevision: input.entryRevision,
+    bundleRevision: persisted.contentRevision,
+    catalogRevision: input.catalogRevision,
+    entryTailSeq: input.entryTailSeq,
+    bundleTailSeq: persisted.tailSequence,
+    catalogHeadSeq: input.catalogHeadSeq,
+  });
+  if (
+    !gate.admitChannelMetadata
+    && !gate.admitWindowSidecars
+    && !gate.admitImmutableRevisions
+    && !gate.admitPageDocuments
+  ) {
+    return null;
+  }
+  return {
+    channelId: input.channelId,
+    spaceId: input.spaceId,
+    ...(gate.admitChannelMetadata && persisted.linkedPages !== undefined ? { linkedPages: persisted.linkedPages } : {}),
+    ...(gate.admitChannelMetadata && persisted.memoryCursorTrail !== undefined
+      ? { memoryCursorTrail: persisted.memoryCursorTrail }
+      : {}),
+    ...(gate.admitChannelMetadata && persisted.pageSummaries ? { pageSummaries: persisted.pageSummaries } : {}),
+    ...(gate.admitChannelMetadata && persisted.evaluationTraces !== undefined
+      ? { evaluationTraces: persisted.evaluationTraces }
+      : {}),
+    ...(gate.admitWindowSidecars && persisted.pageEdits ? { pageEdits: persisted.pageEdits } : {}),
+    ...(gate.admitWindowSidecars && persisted.agentLaunches ? { agentLaunches: persisted.agentLaunches } : {}),
+    ...(gate.admitPageDocuments && input.pageDocuments && Object.keys(input.pageDocuments).length > 0
+      ? { pageDocuments: input.pageDocuments }
+      : {}),
+    ...(gate.admitImmutableRevisions && input.pageRevisions && Object.keys(input.pageRevisions).length > 0
+      ? { pageRevisions: input.pageRevisions }
+      : {}),
+  };
 }
