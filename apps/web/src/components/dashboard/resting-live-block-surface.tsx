@@ -52,7 +52,7 @@ import {
   loadHighlighter,
   loadedHighlighter,
 } from "./code-highlight";
-import { armPointerDownEditIntent, clearPointerDownEditIntent, isCrossDocumentPointerIntent, resolveMarkdownCaretOffsetInSlice } from "./live-block-dom-helpers";
+import { armPointerDownEditIntent, clearPointerDownEditIntent, isAppleContextMenuCtrlClick, isCrossDocumentPointerIntent, resolveMarkdownCaretOffsetInSlice } from "./live-block-dom-helpers";
 import { editableMarkdownOf } from "./live-block-editor-helpers";
 import { buildInitialDoc } from "./live-block-editor-utils";
 import {
@@ -419,10 +419,6 @@ function collectRestingTrailingCursorSpecs(
     });
   }
   return specs;
-}
-
-function isAppleContextMenuCtrlClick(event: ReactMouseEvent<HTMLDivElement>): boolean {
-  return event.ctrlKey && typeof navigator !== "undefined" && /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
 }
 
 export function RestingLiveBlockSurface({

@@ -112,6 +112,7 @@ import {
   captureReadCaretAnchor,
   resolveClickEditCaretTarget,
   hasNonEmptyDocumentSelection,
+  isAppleContextMenuCtrlClick,
   isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
 import { useBlockEditPrewarmHandlers } from "./use-channel-block-yjs-pool";
@@ -1262,11 +1263,23 @@ export const MessageRow = memo(function MessageRow({
 
   /* A fine pointer reaches a block's provenance and actions by right-click, never by hover. A selection, a
      link, media or a field keeps the browser's own menu, and so does a second right-click on an open menu. */
-  function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+  function canOpenRowMenu(event: ReactMouseEvent<HTMLDivElement>): boolean {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return;
-    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) return;
-    if (window.getSelection()?.isCollapsed === false) return;
+    if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return false;
+    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) return false;
+    if (window.getSelection()?.isCollapsed === false) return false;
+    return true;
+  }
+
+  function handleRowMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+    if (event.button !== 2 && !(event.button === 0 && isAppleContextMenuCtrlClick(event))) return;
+    // Focusing a live editor changes the virtualized range. Keep the pressed
+    // row under the pointer until the browser sends its contextmenu event.
+    if (canOpenRowMenu(event)) event.preventDefault();
+  }
+
+  function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+    if (!canOpenRowMenu(event)) return;
     event.preventDefault();
     const fromKeyboard = event.clientX === 0 && event.clientY === 0;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -2272,7 +2285,7 @@ export const MessageRow = memo(function MessageRow({
   );
 
   return (
-    <div ref={actionsRef} onClick={handleRowClick} onContextMenu={handleRowContextMenu}
+    <div ref={actionsRef} onClick={handleRowClick} onMouseDown={handleRowMouseDown} onContextMenu={handleRowContextMenu}
       data-actions-open={contextMenu ? true : undefined}
       data-continuation={message.continuation ? "true" : undefined}
       data-has-card-body={hasCardBody ? "true" : undefined}

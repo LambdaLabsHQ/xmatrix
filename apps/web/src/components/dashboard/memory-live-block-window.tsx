@@ -806,19 +806,22 @@ export function MemoryLiveBlockWindow({
     openInlineEdit(resolution.caret, resolved.targetSlice);
   }, [canDirectEditDiff, editing, memoryDiffEditIntentKey, openInlineEdit, resolveDiffClickTarget]);
 
+  const isCompact = Boolean(compactByDefault && !expanded && !editing);
   const handleBodyPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
     rememberTaskPress(event.target, displayMarkdown);
     if (isInlineEditBypassTarget(event.target)) return;
-    const anchor = captureReadCaretAnchor(event.currentTarget, displayMarkdown, event.clientX, event.clientY);
+    // A compact preview flattens Markdown and omits text. Its coordinates
+    // cannot locate a caret in the full document, but the press still owns the tap.
+    const anchor = isCompact ? null : captureReadCaretAnchor(event.currentTarget, displayMarkdown, event.clientX, event.clientY);
     armPointerDownEditIntent({
       targetKey: memoryEditIntentKey,
       anchor,
       clientX: event.clientX,
       clientY: event.clientY,
     }, event.currentTarget.ownerDocument);
-  }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, slice]);
+  }, [displayMarkdown, editAuthority, editing, isCompact, memoryEditIntentKey, slice]);
 
   const commitTaskEdit = useCallback((edit: TaskCheckboxEdit) => {
     if (editAuthority !== "direct_edit" || !slice || edit.baseBody !== displayMarkdown) return;
@@ -859,8 +862,8 @@ export function MemoryLiveBlockWindow({
     if (resolution.action === "abort") return;
 
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    openInlineEdit(resolution.caret);
-  }, [commitTaskEdit, displayMarkdown, editAuthority, editing, memoryEditIntentKey, openInlineEdit, slice]);
+    openInlineEdit(isCompact ? undefined : resolution.caret);
+  }, [commitTaskEdit, displayMarkdown, editAuthority, editing, isCompact, memoryEditIntentKey, openInlineEdit, slice]);
 
   const handleLiveFocusChange = useCallback((focused: boolean) => {
     setEditing(focused);
@@ -970,7 +973,6 @@ export function MemoryLiveBlockWindow({
     );
   }
 
-  const isCompact = Boolean(compactByDefault && !expanded && !editing);
   const compactPreview = isCompact && slice ? compactMemoryPreviewText(displayMarkdown) : null;
   const compactDiffLimit = 2;
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
@@ -1257,12 +1259,8 @@ export function MemoryLiveBlockWindow({
                     data-testid="memory-live-window-body"
                     data-memory-compact="true"
                     data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
-                    onClick={() => {
-                      setExpanded(true);
-                      if (editAuthority === "direct_edit") {
-                        openInlineEdit();
-                      }
-                    }}
+                    onPointerDown={handleBodyPointerDown}
+                    onClick={editAuthority === "direct_edit" ? handleBodyClick : () => setExpanded(true)}
                     className={cn(
                       "text-[13px] leading-[1.45] text-foreground/85",
                       editAuthority === "direct_edit" ? "cursor-text" : "cursor-pointer",

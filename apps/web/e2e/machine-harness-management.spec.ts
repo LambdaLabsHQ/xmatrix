@@ -292,7 +292,7 @@ test("turning it off disables it in this Space only", async ({ page }) => {
   await fixtureJson(page, "registration-catalog-off", CATALOG, catalogOf([spaceRegistration("codex", "disabled")]));
   await codex.click();
   await expect(codex).toHaveAttribute("aria-checked", "false");
-  expect(await fixtureRequestBodies(page, "space-command")).toEqual([
+  await expect.poll(() => fixtureRequestBodies(page, "space-command")).toEqual([
     expect.objectContaining({ key: spaceKey("codex"), action: "space-state", state: "disabled", expectedRevision: 4 }),
   ]);
 });
