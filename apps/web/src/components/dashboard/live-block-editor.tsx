@@ -172,6 +172,7 @@ export interface LiveBlockEditorProps {
   readonly externalCursors?: readonly BlockAttachedCursorItem[];
   readonly onExternalCursorClick?: (cursor: BlockAttachedCursorItem, event: MouseEvent) => void;
   readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly commentPreviousBody?: string;
   readonly renderCommentSlot?: (
     ids: readonly string[],
     anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
@@ -400,7 +401,12 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     decorationsFor: commentDecorations,
     notifyDocChanged: notifyCommentDocChanged,
     portals: commentPortals,
-  } = useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
+  } = useLiveBlockComments(
+    editorView,
+    props.commentAnchors,
+    props.renderCommentSlot,
+    props.commentPreviousBody,
+  );
   const commentDecorationsRef = useRef(commentDecorations);
   commentDecorationsRef.current = commentDecorations;
   const notifyCommentDocChangedRef = useRef(notifyCommentDocChanged);

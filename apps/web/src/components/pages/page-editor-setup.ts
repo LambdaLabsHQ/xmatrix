@@ -1,4 +1,5 @@
 import { documentNativeKeyProps } from "../document/document-native-input";
+import { markdownCursorOffsetsOf } from "../dashboard/live-block-editor-helpers";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema,
 } from "@xmatrix/protocol/page-document";
@@ -508,7 +509,12 @@ export function selectionAnchor(state: EditorState, fragment: Y.XmlFragment): Di
   return empty ? null : rangeAnchor(state, fragment, from, to);
 }
 
-type DiscussionAnchor = { quote: string; from: unknown; to: unknown };
+type DiscussionAnchor = {
+  quote: string;
+  from: unknown;
+  to: unknown;
+  range?: { start: number; end: number };
+};
 
 /** The paragraph (or other text block) the caret is in, as a discussion anchor. */
 export function caretBlockAnchor(state: EditorState, fragment: Y.XmlFragment): DiscussionAnchor | null {
@@ -528,10 +534,15 @@ function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: number, 
   if (!mapping) return null;
   const quote = state.doc.textBetween(from, to, " ", " ").trim();
   if (!quote) return null;
+  const mdOffsets = markdownCursorOffsetsOf(state.doc, from, to, to);
+  const range = mdOffsets.selectionEnd > mdOffsets.selectionStart
+    ? { start: mdOffsets.selectionStart, end: mdOffsets.selectionEnd }
+    : undefined;
   return {
     quote: quote.slice(0, 1000),
     from: Y.relativePositionToJSON(absolutePositionToRelativePosition(from, fragment, mapping as never)),
     to: Y.relativePositionToJSON(absolutePositionToRelativePosition(to, fragment, mapping as never)),
+    ...(range ? { range } : {}),
   };
 }
 

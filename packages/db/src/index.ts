@@ -71,6 +71,14 @@ export {
   type DatabaseRequestContext,
 } from "./context.js";
 export type { MessagePreview } from "./message-preview.js";
+export {
+  listTargetInlineCommentCandidates,
+  reanchorDocumentCommentAnnotations,
+  reanchorDocumentCommentAnnotationsInTx,
+  updateInlineCommentAnchorMessage,
+  type InlineCommentCandidate,
+  type ReanchorInlineCommentMessageResult,
+} from "./message-comment-reanchor.js";
 export type { MessageMoveRecord, MovedChildTransition } from "./message-move.js";
 export {
   DatabaseCommitUnknownError,

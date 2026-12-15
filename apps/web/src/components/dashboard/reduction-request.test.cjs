@@ -855,3 +855,37 @@ test("commentThreadVisibleWindow defaults to showing only the last 2 entries and
     hiddenCount: 0,
   });
 });
+
+test("resolveLiveCommentAnchorRange re-anchors via previousBody across partial deletion, replacement, and degrades on full deletion", () => {
+  const { resolveLiveCommentAnchorRange } = require("./reduction-request.ts");
+  const before = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前";
+  const after = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`，3h 前";
+  const start = before.indexOf("夜调 1 次");
+  const end = before.indexOf("，3h 前");
+
+  const reanchored = resolveLiveCommentAnchorRange({
+    body: after,
+    quote: "夜调 1 次 claude-fable-5-2（Key deepseek-v4.1-flash）",
+    range: { start, end },
+    previousBody: before,
+  });
+  assert.ok(reanchored, "partial deletion must re-anchor onto surviving text");
+  assert.equal(after.slice(reanchored.start, reanchored.end), "夜调 1 次 `claude-fable-5-2`");
+
+  // 1-char verified persisted range matches cleanly
+  assert.deepEqual(
+    findAnchorQuoteRange("方案 X 已上线", "X", { start: 3, end: 4 }),
+    { start: 3, end: 4 },
+  );
+
+  // Pure full deletion degrades to null
+  assert.equal(
+    resolveLiveCommentAnchorRange({
+      body: "Keep head.\nKeep tail.",
+      quote: "Removed paragraph.",
+      range: { start: 11, end: 29 },
+      previousBody: "Keep head.\nRemoved paragraph.\nKeep tail.",
+    }),
+    null,
+  );
+});

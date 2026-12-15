@@ -31,6 +31,7 @@ import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, sync
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
+import { notifyWorkspaceResource } from "./workspace-resource-notification";
 
 /**
  * One Durable Object per page hosts its live session (page-session.ts). It
@@ -333,6 +334,14 @@ export class RelayPageSession extends DurableObject<Env> {
           if (result.revision.kind !== "suggestion") {
             this.programsChanged(principal, input.body);
             if (input.factsChanged) this.factsChanged(principal);
+            if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
+              this.later(
+                notifyWorkspaceResource(this.env, {
+                  spaceId: this.need("space"),
+                  resource: "page_comments",
+                }).catch(() => undefined),
+              );
+            }
             if (result.editedBlocks && result.editedBlocks.length > 0) {
               this.later(
                 fanoutEditedPageBlocks(this.env, {

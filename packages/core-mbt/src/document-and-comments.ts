@@ -1711,3 +1711,55 @@ export function commentCrystallizeTransition(i: {
   };
 }
 
+export type CommentAnchorTransformStatus = "preserved" | "updated" | "deleted";
+
+export interface CommentAnchorTransformResult {
+  readonly status: CommentAnchorTransformStatus;
+  readonly nextStart: number;
+  readonly nextEnd: number;
+}
+
+const COMMENT_ANCHOR_TRANSFORM_STATUSES: readonly CommentAnchorTransformStatus[] = [
+  "preserved",
+  "updated",
+  "deleted",
+];
+
+/**
+ * Z3-proved range transform for an inline comment anchor `[anchorStart, anchorEnd)`
+ * across one atomic text edit `[editStart, editStart + delLen) -> insLen`.
+ */
+export function commentAnchorTransformEdit(i: {
+  readonly anchorStart: number;
+  readonly anchorEnd: number;
+  readonly editStart: number;
+  readonly delLen: number;
+  readonly insLen: number;
+  readonly oldLen: number;
+}): CommentAnchorTransformResult {
+  const safeOldLen = Math.max(1, Math.min(100_000_000, Math.floor(i.oldLen)));
+  const safeAnchorStart = Math.max(0, Math.min(safeOldLen - 1, Math.floor(i.anchorStart)));
+  const safeAnchorEnd = Math.max(safeAnchorStart + 1, Math.min(safeOldLen, Math.floor(i.anchorEnd)));
+  const safeEditStart = Math.max(0, Math.min(safeOldLen, Math.floor(i.editStart)));
+  const safeDelLen = Math.max(0, Math.min(safeOldLen - safeEditStart, Math.floor(i.delLen)));
+  const safeInsLen = Math.max(0, Math.min(100_000_000, Math.floor(i.insLen)));
+  const raw = mbt.comment_anchor_transform_edit(
+    safeAnchorStart,
+    safeAnchorEnd,
+    safeEditStart,
+    safeDelLen,
+    safeInsLen,
+    safeOldLen,
+  ) as {
+    status: number;
+    next_start: number;
+    next_end: number;
+  };
+  return {
+    status: COMMENT_ANCHOR_TRANSFORM_STATUSES[raw.status] ?? "deleted",
+    nextStart: raw.next_start,
+    nextEnd: raw.next_end,
+  };
+}
+
+

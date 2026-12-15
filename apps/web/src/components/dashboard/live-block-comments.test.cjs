@@ -361,3 +361,58 @@ test("a caret on the previous line at a soft wrap does not add a glyph above the
   };
   assert.equal(findProseMirrorVisualLineEndPos(withWidget, 2, text.length + 1, line(0)), 4);
 });
+
+test("liveBlockCommentDecorationList re-anchors inline across live partial delete, replacement, undo, and only drops on complete deletion", () => {
+  const tracker = new Map();
+  const initialBody = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前\n\nSecond paragraph.";
+  const doc1 = markdownToPageDoc(initialBody);
+  const md1 = editableMarkdownOf(doc1);
+  const start = md1.indexOf("夜调 1 次");
+  const end = md1.indexOf("，3h 前");
+  const anchor = {
+    commentMessageId: "c-reanchor",
+    quote: "夜调 1 次 claude-fable-5-2（Key deepseek-v4.1-flash）",
+    range: { start, end },
+  };
+  const mounts = [{ anchor, element: { nodeType: 1 } }];
+
+  const decs1 = DecorationSet.create(doc1, liveBlockCommentDecorationList(doc1, mounts, { current: null }, undefined, tracker)).find();
+  const hl1 = decs1.find((d) => d.from < d.to);
+  const w1 = decs1.find((d) => d.from === d.to);
+  assert.ok(hl1 && w1, "initial anchor must be highlighted inline");
+  assert.ok(w1.from < doc1.content.size, "initial comment must sit under first paragraph, not bottom");
+
+  // Step 1: Partial suffix delete (Daniel's exact repro) keeps comment pinned to surviving text under first paragraph.
+  const partialBody = initialBody.replace("（Key `deepseek-v4.1-flash`）", "");
+  const doc2 = markdownToPageDoc(partialBody);
+  const decs2 = DecorationSet.create(doc2, liveBlockCommentDecorationList(doc2, mounts, { current: null }, undefined, tracker)).find();
+  const hl2 = decs2.find((d) => d.from < d.to);
+  const w2 = decs2.find((d) => d.from === d.to);
+  assert.ok(hl2 && w2, "partial deletion must retain inline highlight and widget");
+  assert.equal(doc2.textBetween(hl2.from, hl2.to, "", ""), "夜调 1 次 claude-fable-5-2");
+  assert.ok(w2.from < doc2.content.size, "re-anchored comment must NOT fall to bottom of message block");
+
+  // Step 2: Replace surviving phrase with new wording keeps comment pinned directly to the replacement text.
+  const replacedBody = partialBody.replace("夜调 1 次 `claude-fable-5-2`", "改用 `gemini-4-neon`");
+  const doc3 = markdownToPageDoc(replacedBody);
+  const decs3 = DecorationSet.create(doc3, liveBlockCommentDecorationList(doc3, mounts, { current: null }, undefined, tracker)).find();
+  const hl3 = decs3.find((d) => d.from < d.to);
+  const w3 = decs3.find((d) => d.from === d.to);
+  assert.ok(hl3 && w3, "full replacement must keep comment highlighted on replacement text");
+  assert.equal(doc3.textBetween(hl3.from, hl3.to, "", ""), "改用 gemini-4-neon");
+  assert.ok(w3.from < doc3.content.size, "replaced anchor must stay under first paragraph");
+
+  // Step 3: Complete deletion with zero replacement gracefully falls back to doc end.
+  const deletedBody = replacedBody.replace("改用 `gemini-4-neon`", "");
+  const doc4 = markdownToPageDoc(deletedBody);
+  const decs4 = DecorationSet.create(doc4, liveBlockCommentDecorationList(doc4, mounts, { current: null }, undefined, tracker)).find();
+  assert.equal(decs4.find((d) => d.from < d.to), undefined, "complete deletion with zero replacement clears inline highlight");
+  const w4 = decs4.find((d) => d.from === d.to);
+  assert.ok(w4 && w4.from === doc4.content.size, "complete deletion falls back cleanly to block end");
+
+  // Step 4: Undo back to original text immediately restores inline highlight & slot position.
+  const decsUndo = DecorationSet.create(doc1, liveBlockCommentDecorationList(doc1, mounts, { current: null }, undefined, tracker)).find();
+  const hlUndo = decsUndo.find((d) => d.from < d.to);
+  const wUndo = decsUndo.find((d) => d.from === d.to);
+  assert.ok(hlUndo && wUndo && wUndo.from < doc1.content.size, "undo must restore inline anchor immediately");
+});
