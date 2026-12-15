@@ -300,6 +300,67 @@ test("direct mobile edits resolve 229 and drain queued decorations even when a b
   guard.destroy();
 });
 
+test("createDocumentImeGuard protects focused active typing and mobile voice dictation, defers remote decorations, and flushes on idle or blur", async () => {
+  let focused = true;
+  const view = {
+    isDestroyed: false,
+    composing: false,
+    hasFocus: () => focused,
+  };
+  const idleFlushes = [];
+  const guard = createDocumentImeGuard({
+    getView: () => view,
+    settleMs: 10,
+    inputProtectMs: 25,
+    dictationProtectMs: 60,
+    onInputIdle: (activeView, metas) => {
+      idleFlushes.push({ view: activeView, metas: [...metas] });
+    },
+  });
+
+  // Non-composing iOS/mobile voice dictation arms the longer dictation protection window.
+  assert.equal(guard.isInputProtected(view), false);
+  guard.domEvents.beforeinput(view, { inputType: "insertFromDictation", isComposing: false });
+  assert.equal(guard.isBusy(view), false, "non-composing dictation does not lock composing isBusy");
+  assert.equal(guard.isInputProtected(view), true, "dictation must arm active input protection");
+
+  // Remote AI cursor / overlay decoration transactions defer during dictation protection.
+  const deferred = guard.deferTransaction(
+    fakeTransaction({ overlayKey: { cursor: "ai" }, taskPlanKey: { active: true } }),
+    view,
+    ["overlayKey", "taskPlanKey"],
+  );
+  assert.equal(deferred, true);
+
+  // Mid-dictation follow-up word extends the protection window without flushing early.
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(guard.isInputProtected(view), true, "dictation window must stay open past short pause");
+  guard.domEvents.input(view, { inputType: "insertReplacementText", isComposing: false });
+  assert.equal(idleFlushes.length, 0);
+
+  // After dictation pauses past dictationProtectMs, onInputIdle flushes deferred metas.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(guard.isInputProtected(view), false);
+  assert.equal(idleFlushes.length, 1);
+  assert.equal(idleFlushes[0].view, view);
+  assert.deepEqual(idleFlushes[0].metas, [
+    ["overlayKey", { cursor: "ai" }],
+    ["taskPlanKey", { active: true }],
+  ]);
+
+  // Blur / releaseInputProtection immediately ends protection and flushes buffered work.
+  guard.domEvents.beforeinput(view, { inputType: "insertText", isComposing: false });
+  assert.equal(guard.isInputProtected(view), true);
+  assert.equal(guard.deferTransaction(fakeTransaction({ overlayKey: { cursor: "ai2" } }), view, ["overlayKey"]), true);
+  focused = false;
+  guard.releaseInputProtection(view);
+  assert.equal(guard.isInputProtected(view), false);
+  assert.equal(idleFlushes.length, 2);
+  assert.deepEqual(idleFlushes[1].metas, [["overlayKey", { cursor: "ai2" }]]);
+
+  guard.destroy();
+});
+
 test("the shared guard keeps an unsettled editor candidate busy until confirmation", () => {
   let phase = "composing";
   const guard = createDocumentImeGuard({ getView: () => null, getCandidatePhase: () => phase });

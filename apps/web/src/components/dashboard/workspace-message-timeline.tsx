@@ -2074,6 +2074,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (Math.abs(nextClientHeight - lastClientHeight) < 1) return;
       lastClientHeight = nextClientHeight;
       if (!wasNearBottomRef.current) return;
+      if (inlineEditingActiveRef.current) return;
+      const activeRow = typeof document !== "undefined" && document.activeElement instanceof Element
+        ? document.activeElement.closest("[id^='message:']")
+        : null;
+      if (activeRow) return;
       if (timelineUserGestureRef.current && !isTimelineNearBottom(timelineScrollRoot)) return;
       timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
       scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
@@ -3879,7 +3884,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelPendingTailPinRef.current?.();
     cancelPendingTailPinRef.current = cancelPendingTailPin;
     const pinTailInView = (force = false) => {
-      if (cancelled || !wasNearBottomRef.current) return;
+      if (cancelled || !wasNearBottomRef.current || inlineEditingActiveRef.current) return;
+      const activeRow = typeof document !== "undefined" && document.activeElement instanceof Element
+        ? document.activeElement.closest("[id^='message:']")
+        : null;
+      if (activeRow) return;
       const root = timelineScrollRef.current;
       if (!root) return;
       const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
@@ -4541,7 +4550,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                     initialTopMostItemIndex={openingLocalOutbox ? 0 : { index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
                     initialItemCount={openingLocalOutbox ? listRows.length : 0}
                     heightEstimates={timelineHeightEstimates}
-                    increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
+                    increaseViewportBy={
+                      (compactLayout || timelineScrollRoot.clientWidth < 768)
+                      && !focusedLiveBlockId
+                      && !activeLiveEdit
+                      && !activeLiveInsert
+                        ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX
+                        : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
+                    }
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}
                     atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
                     itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
