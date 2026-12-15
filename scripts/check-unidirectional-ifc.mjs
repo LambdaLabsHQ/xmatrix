@@ -1739,6 +1739,309 @@ export function analyzeInMemoryTs(filesMap, options = {}) {
 }
 
 // ============================================================================
+// 2b. Structural Unidirectional Boundary Gates (Editor, Attachments, Hub DO)
+// ============================================================================
+
+function astContainsIdentifier(node, name) {
+  let found = false;
+  function walk(n) {
+    if (found) return;
+    if (ts.isIdentifier(n) && n.text === name) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  }
+  walk(node);
+  return found;
+}
+
+function astContainsPropertyAccess(node, propName) {
+  let found = false;
+  function walk(n) {
+    if (found) return;
+    if (ts.isPropertyAccessExpression(n) && n.name.text === propName) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  }
+  walk(node);
+  return found;
+}
+
+function astContainsCallTo(node, methodOrFnName) {
+  let found = false;
+  function walk(n) {
+    if (found) return;
+    if (ts.isCallExpression(n)) {
+      const expr = n.expression;
+      if (
+        (ts.isIdentifier(expr) && expr.text === methodOrFnName)
+        || (ts.isPropertyAccessExpression(expr) && expr.name.text === methodOrFnName)
+      ) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  }
+  walk(node);
+  return found;
+}
+
+/**
+ * Verifies five structural unidirectional boundaries across Web document/CRDT
+ * adapters and Hub DO / document-patch persistence owners using real TypeScript
+ * AST traversal (zero brittle regex blacklists):
+ *   1. `use-flow-selection-delete.ts`: `buildPlanFromDomSelection` enforces
+ *      strict container containment (`commonAncestorContainer`) and forbids
+ *      `intersectsNode(container)` fallback (blocks `L0 -> L3` whole-page wipe).
+ *   2. `use-channel-block-yjs-pool.ts`: `new ChannelBlockYjsPool({...})` wires
+ *      both `onSessionCommitted` and `onSessionRejected` (no silent swallow).
+ *   3. `channel-block-do-host.ts`: every `ensureLoaded(...)` call inside
+ *      `ChannelBlockDoHost` goes strictly through `loadPersistedAndReconcile`,
+ *      which invokes `blockSessionDormantReloadAction`.
+ *   4. `channel-block-session.ts`: `closeAgentStream` persists snapshots on the
+ *      0-client path as well as active-client paths, and both `performFlush`
+ *      and `shouldDeferIdleFlush` gate empty tombstones on `hasAttachments`.
+ *   5. `channel-document-adapter.ts`: every `{ kind: "recall" }` emitted by
+ *      `planChannelDocumentPatch` sits under an `if` branch checking `hasAttachments`.
+ */
+export function analyzeUnidirectionalEditorHubBoundaries(program, targetFilePaths) {
+  const violations = [];
+  const add = (code, sf, node, message) => {
+    violations.push({
+      code,
+      file: sf.fileName,
+      line: getLine(sf, node),
+      message,
+    });
+  };
+
+  for (const filePath of targetFilePaths) {
+    const sf = program.getSourceFile(filePath);
+    if (!sf) continue;
+    const base = path.basename(filePath);
+
+    if (base === "use-flow-selection-delete.ts") {
+      function visitSelection(node) {
+        if (
+          ts.isVariableDeclaration(node)
+          && ts.isIdentifier(node.name)
+          && node.name.text === "buildPlanFromDomSelection"
+          && node.initializer
+        ) {
+          let sawContainerContains = false;
+          function walkBody(n) {
+            if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+              const method = n.expression.name.text;
+              if (method === "intersectsNode" && n.arguments.length === 1 && astContainsIdentifier(n.arguments[0], "container")) {
+                add(
+                  "L0_SELECTION_ESCAPE_CONTAINMENT",
+                  sf,
+                  n,
+                  "buildPlanFromDomSelection must not accept selections merely intersecting `container` (allows unfocused browser Cmd/Ctrl+A to wipe Flow text).",
+                );
+              }
+              if (
+                method === "contains"
+                && astContainsIdentifier(n.expression.expression, "container")
+                && n.arguments.length === 1
+                && astContainsPropertyAccess(n.arguments[0], "commonAncestorContainer")
+              ) {
+                sawContainerContains = true;
+              }
+            }
+            ts.forEachChild(n, walkBody);
+          }
+          walkBody(node.initializer);
+          if (!sawContainerContains) {
+            add(
+              "L0_SELECTION_ESCAPE_CONTAINMENT",
+              sf,
+              node,
+              "buildPlanFromDomSelection must require `container.contains(range.commonAncestorContainer)` before mutating Flow blocks.",
+            );
+          }
+        }
+        ts.forEachChild(node, visitSelection);
+      }
+      visitSelection(sf);
+    }
+
+    if (base === "use-channel-block-yjs-pool.ts") {
+      function visitPool(node) {
+        if (
+          ts.isNewExpression(node)
+          && ts.isIdentifier(node.expression)
+          && node.expression.text === "ChannelBlockYjsPool"
+          && node.arguments?.[0]
+          && ts.isObjectLiteralExpression(node.arguments[0])
+        ) {
+          const propNames = new Set();
+          for (const prop of node.arguments[0].properties) {
+            if ((ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) && ts.isIdentifier(prop.name)) {
+              propNames.add(prop.name.text);
+            }
+          }
+          if (!propNames.has("onSessionCommitted") || !propNames.has("onSessionRejected")) {
+            add(
+              "CRDT_POOL_MISSING_REJECTION_HANDLER",
+              sf,
+              node,
+              "useChannelBlockYjsPool must wire both `onSessionCommitted` and `onSessionRejected` so late CRDT flush rejections clear optimistic local commits.",
+            );
+          }
+        }
+        ts.forEachChild(node, visitPool);
+      }
+      visitPool(sf);
+    }
+
+    if (base === "channel-block-do-host.ts") {
+      let sawReconcileMethod = false;
+      function visitDoHost(node, enclosingMethod) {
+        let nextEnclosing = enclosingMethod;
+        if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+          nextEnclosing = node.name.text;
+          if (node.name.text === "loadPersistedAndReconcile") {
+            sawReconcileMethod = true;
+            if (!node.body || !astContainsCallTo(node.body, "blockSessionDormantReloadAction")) {
+              add(
+                "DO_HOST_BYPASS_DORMANT_RECONCILE",
+                sf,
+                node,
+                "ChannelBlockDoHost.loadPersistedAndReconcile must verify dormant snapshots via `blockSessionDormantReloadAction`.",
+              );
+            }
+          }
+        }
+        if (
+          ts.isCallExpression(node)
+          && ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === "ensureLoaded"
+        ) {
+          if (nextEnclosing !== "loadPersistedAndReconcile") {
+            add(
+              "DO_HOST_BYPASS_DORMANT_RECONCILE",
+              sf,
+              node,
+              `ChannelBlockDoHost.${nextEnclosing ?? "<anonymous>"} must not call ensureLoaded() directly; route all cold and post-hibernation reloads through loadPersistedAndReconcile().`,
+            );
+          }
+        }
+        ts.forEachChild(node, (child) => visitDoHost(child, nextEnclosing));
+      }
+      visitDoHost(sf, null);
+      if (!sawReconcileMethod) {
+        add(
+          "DO_HOST_BYPASS_DORMANT_RECONCILE",
+          sf,
+          sf,
+          "ChannelBlockDoHost must define `loadPersistedAndReconcile` as the single dormant reload gate.",
+        );
+      }
+    }
+
+    if (base === "channel-block-session.ts") {
+      function visitSession(node) {
+        if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && node.body) {
+          const name = node.name.text;
+          if (name === "shouldDeferIdleFlush" || name === "performFlush") {
+            if (!astContainsPropertyAccess(node.body, "hasAttachments")) {
+              add(
+                "DO_SESSION_ATTACHMENT_TOMBSTONE_UNGUARDED",
+                sf,
+                node,
+                `ChannelBlockSession.${name} must check \`this.hasAttachments\` before allowing empty-block tombstoning.`,
+              );
+            }
+          }
+          if (name === "closeAgentStream") {
+            let hasZeroClientPersist = false;
+            function walkClose(n, insideClientsPositiveIf) {
+              if (ts.isIfStatement(n)) {
+                const isClientsPositive =
+                  astContainsPropertyAccess(n.expression, "clients")
+                  && astContainsPropertyAccess(n.expression, "size")
+                  && n.expression.getText(sf).includes("> 0");
+                walkClose(n.thenStatement, insideClientsPositiveIf || isClientsPositive);
+                if (n.elseStatement) {
+                  walkClose(n.elseStatement, insideClientsPositiveIf);
+                }
+                return;
+              }
+              if (
+                ts.isCallExpression(n)
+                && ts.isPropertyAccessExpression(n.expression)
+                && n.expression.name.text === "persistSnapshot"
+                && !insideClientsPositiveIf
+              ) {
+                hasZeroClientPersist = true;
+              }
+              ts.forEachChild(n, (child) => walkClose(child, insideClientsPositiveIf));
+            }
+            walkClose(node.body, false);
+            if (!hasZeroClientPersist) {
+              add(
+                "DO_SESSION_ZERO_CLIENT_STREAM_UNPERSISTED",
+                sf,
+                node,
+                "ChannelBlockSession.closeAgentStream must persist the updated snapshot even when 0 human Yjs clients are connected.",
+              );
+            }
+          }
+        }
+        ts.forEachChild(node, visitSession);
+      }
+      visitSession(sf);
+    }
+
+    if (base === "channel-document-adapter.ts") {
+      function visitAdapter(node) {
+        if (ts.isFunctionDeclaration(node) && node.name?.text === "planChannelDocumentPatch" && node.body) {
+          function walkPatch(n, guardedByAttachments) {
+            if (ts.isIfStatement(n)) {
+              const checksAtt = astContainsPropertyAccess(n.expression, "hasAttachments");
+              walkPatch(n.thenStatement, guardedByAttachments || checksAtt);
+              if (n.elseStatement) {
+                walkPatch(n.elseStatement, guardedByAttachments || checksAtt);
+              }
+              return;
+            }
+            if (ts.isObjectLiteralExpression(n)) {
+              const isRecallLiteral = n.properties.some(
+                (p) =>
+                  ts.isPropertyAssignment(p)
+                  && ts.isIdentifier(p.name)
+                  && p.name.text === "kind"
+                  && ts.isStringLiteral(p.initializer)
+                  && p.initializer.text === "recall",
+              );
+              if (isRecallLiteral && !guardedByAttachments) {
+                add(
+                  "DOC_PATCH_UNGUARDED_ATTACHMENT_RECALL",
+                  sf,
+                  n,
+                  "planChannelDocumentPatch must guard every `{ kind: \"recall\" }` emission on `hasAttachments` so attachment-bearing chunks are edited instead of recalled.",
+                );
+              }
+            }
+            ts.forEachChild(n, (child) => walkPatch(child, guardedByAttachments));
+          }
+          walkPatch(node.body, false);
+        }
+        ts.forEachChild(node, visitAdapter);
+      }
+      visitAdapter(sf);
+    }
+  }
+
+  return violations;
+}
+
+// ============================================================================
 // 3. Whole-Directory Repository CLI Runner (Zero Hardcoded 4-File Allowlist)
 // ============================================================================
 
@@ -1758,6 +2061,7 @@ function walkTsFiles(dir, out) {
 function runRepoCheck() {
   const scanDirs = [
     path.join(rootDir, "apps/web/src/components/dashboard"),
+    path.join(rootDir, "apps/web/src/components/document"),
     path.join(rootDir, "apps/web/src/components/pages"),
   ];
   const productionFiles = [];
@@ -1781,9 +2085,24 @@ function runRepoCheck() {
     skipLibCheck: true,
   });
 
+  const hubBoundaryFiles = [
+    path.join(rootDir, "packages/hub/src/channel-block-do-host.ts"),
+    path.join(rootDir, "packages/hub/src/channel-block-session.ts"),
+    path.join(rootDir, "packages/hub/src/channel-document-adapter.ts"),
+  ].filter((file) => fs.existsSync(file));
+  const hubProgram = ts.createProgram(hubBoundaryFiles, {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    noEmit: true,
+    skipLibCheck: true,
+  });
+
   const purityViolations = analyzePurity(program, pureFiles);
   const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles);
-  const all = [...purityViolations, ...ifcViolations];
+  const webBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(program, productionFiles);
+  const hubBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(hubProgram, hubBoundaryFiles);
+  const all = [...purityViolations, ...ifcViolations, ...webBoundaryViolations, ...hubBoundaryViolations];
 
   if (all.length > 0) {
     console.error(`Unidirectional IFC / Purity gate failed (${all.length} violation(s)):`);
@@ -1794,7 +2113,7 @@ function runRepoCheck() {
   }
 
   console.log(
-    `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production dashboard/pages module(s) scanned).`,
+    `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production Web dashboard/document/pages module(s) + ${hubBoundaryFiles.length} Hub boundary module(s) scanned).`,
   );
 }
 

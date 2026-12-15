@@ -118,11 +118,7 @@ export class ChannelBlockYjsPool {
           body: event.body,
           entityVersion: event.entityVersion,
         });
-      } else if (
-        event.type === "error"
-        && forwardRejected
-        && (event.rejectedIncomingBody !== undefined || (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0))
-      ) {
+      } else if (event.type === "error" && forwardRejected) {
         forwardRejected({
           channelId,
           blockId,

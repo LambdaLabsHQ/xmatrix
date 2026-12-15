@@ -1,7 +1,7 @@
 import type React from "react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
-import { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
+import { ChannelBlockYjsPool, type ChannelBlockYjsPoolRejectedEvent } from "./channel-block-yjs-pool";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
 import { ChannelBlockStreamContext } from "./use-channel-live";
@@ -15,6 +15,7 @@ export interface UseChannelBlockYjsPoolInput {
   readonly viewerUserId: string | null | undefined;
   readonly viewerDisplayName: string;
   readonly localCrdtUserColor: string;
+  readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
 }
 
 /**
@@ -43,6 +44,10 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
             body,
             entityVersion,
           });
+        },
+        onSessionRejected: (event) => {
+          blockStreamStoreRef.current?.clearLocalCommit(event.blockId);
+          latestRef.current.onSessionRejected?.(event);
         },
       }),
   );
