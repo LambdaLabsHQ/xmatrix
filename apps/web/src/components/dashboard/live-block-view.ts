@@ -548,9 +548,18 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const navigateAcrossBoundary = (direction: "up" | "down", goalX: number): boolean => {
     if (!propsRef.current.onNavigateAdjacent) return false;
     const md = currentMarkdown();
+    const hasUnsentWork = md.trim().length > 0 || attachedFilesRef.current.length > 0 || uploadingCountRef.current > 0;
+    if (hasUnsentWork && (uploadingCountRef.current > 0 || isImeBusy())) {
+      return false;
+    }
+    if (hasUnsentWork) {
+      commitIfDirty("navigate", false);
+    }
     const moved = propsRef.current.onNavigateAdjacent(direction, goalX, md);
     if (!moved) return false;
-    commitIfDirty("navigate", false);
+    if (!hasUnsentWork) {
+      commitIfDirty("navigate", false);
+    }
     if (isPersistentEdit()) {
       settlePersistentIdle(false);
     } else {
@@ -1894,10 +1903,18 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       if (event.type === "committed") {
         const currentMd = currentMarkdown();
+        const prevConfirmedBody = session.lastConfirmedServerBody;
+        const isStalePreHttpCommit =
+          session.hasLocalHttpCommit
+          && !session.hasReceivedPostCommitSync
+          && event.body.trim() !== prevConfirmedBody.trim();
         const isStaleCommitNotice =
-          !session.hasUserDocChange
-          && event.body.trim() !== currentMd.trim()
-          && session.baselineMarkdown.trim() === currentMd.trim();
+          isStalePreHttpCommit
+          || (
+            !session.hasUserDocChange
+            && event.body.trim() !== currentMd.trim()
+            && session.baselineMarkdown.trim() === currentMd.trim()
+          );
         if (!isStaleCommitNotice) {
           session.lastConfirmedServerBody = event.body;
           if (!session.hasUserDocChange) {
@@ -1907,7 +1924,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           }
         }
         if (!session.crdtAttached && session.pendingCrdtAttach) {
-          if (!session.hasLocalHttpCommit || event.body.trim() === session.lastConfirmedServerBody.trim()) {
+          if (!session.hasLocalHttpCommit || event.body.trim() === prevConfirmedBody.trim()) {
             session.hasReceivedPostCommitSync = true;
           }
           scheduleCrdtAttach();
@@ -2032,7 +2049,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   }
   focusEditorAtRef.current = (caret?: LiveBlockCaretTarget, bodyOverride?: string, baselineBody?: string) => {
     if (session.dismissed || view.isDestroyed) return;
-    if (bodyOverride !== undefined) {
+    if (bodyOverride !== undefined && !session.crdtAttached) {
       const nextDoc = buildInitialDoc(bodyOverride);
       const nextMd = editableMarkdownOf(nextDoc);
       const diffTr = minimalDocDiffTransaction(view.state, nextDoc);
@@ -2043,8 +2060,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       const resolvedBase = baselineBody !== undefined ? editableMarkdownOf(buildInitialDoc(baselineBody)) : nextMd;
       landBaseline(resolvedBase);
-      session.lastConfirmedServerBody = nextMd;
-      session.lastNotifiedServerBody = nextMd;
+      session.lastConfirmedServerBody = resolvedBase;
+      session.lastNotifiedServerBody = resolvedBase;
       session.preHttpCommitServerBody = resolvedBase;
       session.hasUserDocChange = nextMd.trim() !== resolvedBase.trim();
       setDraftText(nextMd);
@@ -2058,13 +2075,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     session.ensureCrdtSession();
   };
 
-  syncExternalBodyRef.current = (nextBody: string) => {
-    if (!isPersistentEdit() || session.dismissed || view.isDestroyed) return;
-    if (view.hasFocus() || session.hasUserDocChange || session.crdtAttached || writeLoop.isInFlight()) return;
+  syncExternalBodyRef.current = (nextBody: string): boolean => {
+    if (!isPersistentEdit() || session.dismissed || view.isDestroyed) return false;
+    if (view.hasFocus() || session.hasUserDocChange || session.crdtAttached || writeLoop.isInFlight()) return false;
     const nextDoc = buildInitialDoc(nextBody, docCacheRef.current);
     const nextMd = editableMarkdownOf(nextDoc);
     const currentMd = editableMarkdownOf(view.state.doc);
-    if (nextMd === currentMd && nextDoc.eq(view.state.doc)) return;
+    if (nextMd === currentMd && nextDoc.eq(view.state.doc)) return true;
     const diffTr = minimalDocDiffTransaction(view.state, nextDoc);
     if (diffTr) {
       diffTr.setMeta("liveBlockIdleRefresh", true);
@@ -2078,6 +2095,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     session.preHttpCommitServerBody = nextMd;
     setDraftText(nextMd);
     setIsEmptyDoc(nextMd.trim().length === 0);
+    return true;
   };
 
   if (propsRef.current.mode === "edit" && propsRef.current.blockId) {

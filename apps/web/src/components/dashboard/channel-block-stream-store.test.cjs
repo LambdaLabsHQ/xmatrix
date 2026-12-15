@@ -551,3 +551,63 @@ test("redials and a partial replay preserve every writer, including queued text 
   drain();
   assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing resumed");
 });
+
+test("pre-stream history at same entityVersion does not clear awaitingHistorySync during active live stream, and versionless localCommit supersedes on server 3-way merge without lowering confirmed floor", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  // Active in-place stream on top of v2: (2, 1) -> (2, 2).
+  store.receive(stateFrame("m-edit", 2, 1, "streaming", { body: "v3 drafting" }));
+  store.receive(stateFrame("m-edit", 2, 2, "streaming", { baseLiveRev: 1, append: " more" }));
+  drain();
+
+  // Lagging history reconciliation still delivers v2 (pre-stream snapshot).
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-edit",
+    channelId: "ch-1",
+    body: "v2 old",
+    entityVersion: 2,
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  }]);
+  assert.equal(store.entry("m-edit")?.awaitingHistorySync, true);
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-edit"), 2), {
+    text: "v3 drafting more",
+    streaming: true,
+  });
+
+  // Confirmed local commit at v5 must NOT have its version floor erased by a subsequent versionless recordLocalCommit.
+  store.recordLocalCommit({
+    channelId: "ch-1",
+    blockId: "m-local",
+    body: "confirmed v5",
+    entityVersion: 5,
+    token: "tok-5",
+  });
+  store.recordLocalCommit({
+    channelId: "ch-1",
+    blockId: "m-local",
+    body: "optimistic v6",
+    baseEntityVersion: 5,
+    token: "tok-6",
+  });
+  // Stale v4 history must NOT supersede the confirmed v5 floor.
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-local",
+    channelId: "ch-1",
+    body: "stale v4",
+    entityVersion: 4,
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  }]);
+  assert.equal(store.localCommit("m-local")?.body, "optimistic v6");
+  // Server 3-way merge produces v6 (> baseEntityVersion 5) with merged body -> MUST supersede optimistic overlay.
+  store.committed({
+    messageId: "m-local",
+    channelId: "ch-1",
+    body: "server 3-way merged v6",
+    entityVersion: 6,
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(store.localCommit("m-local"), undefined);
+});

@@ -718,6 +718,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates,
   renderConnectorGroup,
   liveEditActive = false,
+  liveEditFocused = false,
   liveEditCaret,
   liveEditInitialBody,
   liveEditBaselineBody,
@@ -803,6 +804,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
+  liveEditFocused?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditBaselineBody?: string;
@@ -1665,7 +1667,7 @@ export const MessageRow = memo(function MessageRow({
   // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    (isAlwaysLiveSurface || liveEditActive)
+    (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -1751,7 +1753,14 @@ export const MessageRow = memo(function MessageRow({
       ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
       : undefined;
     if (token && channelId && blockId) {
-      blockStreamStore?.recordLocalCommit({ channelId, blockId, body, token });
+      const baseEntityVersion = blockStreamProjection.authoritativeEntityVersion ?? message.entityVersion;
+      blockStreamStore?.recordLocalCommit({
+        channelId,
+        blockId,
+        body,
+        ...(typeof baseEntityVersion === "number" ? { baseEntityVersion } : {}),
+        token,
+      });
     }
     return onEdit(message, body, options)?.catch((error) => {
       if (token && blockId) blockStreamStore?.clearLocalCommit(blockId, token);
@@ -2326,7 +2335,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
+              initialBody={liveEditInitialBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2393,10 +2402,12 @@ export const MessageRow = memo(function MessageRow({
                   !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
+                    const baseEntityVersion = blockStreamProjection.authoritativeEntityVersion ?? message.entityVersion;
                     blockStreamStore?.recordLocalCommit({
                       channelId: targetChannelId,
                       blockId: message.messageId,
                       body: trimmed,
+                      ...(typeof baseEntityVersion === "number" ? { baseEntityVersion } : {}),
                     });
                   }
                 } else if (
