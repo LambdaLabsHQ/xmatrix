@@ -59,6 +59,10 @@ test("Flow inline comment CJK IME, reply box, resize layout measurement, and win
   const firstItem = targetMsg.locator("li").first();
   await expect(firstItem).toBeVisible();
 
+  // The drag uses text range coordinates. Let the mixed CJK/Latin line
+  // finish reflowing before measuring either end of the quote.
+  await page.evaluate(() => document.fonts.ready);
+  await firstItem.hover({ trial: true });
   await dragSelectSnippet(firstItem, quote);
   const selectionMenu = page.getByTestId("live-block-selection-menu");
   await expect(selectionMenu).toBeVisible();

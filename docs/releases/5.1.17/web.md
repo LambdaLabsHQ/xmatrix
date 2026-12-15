@@ -1,10 +1,11 @@
 - On desktop, use Back and Forward to move between Flows, Memory pages and Settings. Right-click Back to jump to a recent view.
-- Turn on Space Flows in a Flow’s subscriptions to follow updates from other open Flows in the Space.
+- Turn on Space Flows to send updates from other open Flows to active agents in this Flow. Updates arrive in the background without adding messages to the conversation.
 - Inline comments in Flows and Memory stay attached to the passage when you edit the quoted text.
 - Memory updates in a Flow now show a compact summary. Choose Show live to see the current text. Linked sections start with a two-line preview that you can expand in place. Reopening a Flow no longer connects to every cached Memory page at once.
 - You can see a collaborator’s draft as they type. Clicking the paragraph and leaving it unchanged no longer saves their draft on their behalf.
 - Selecting the entire web page and then typing or pressing Backspace outside the editor no longer changes messages in the Flow. You can still select text across blocks in the editor to replace or delete it.
-- If a Memory preview moves under your finger during a tap in a Flow, you won’t start editing it by accident. On desktop, right-clicking a paragraph keeps Write here on that paragraph.
+- If a Memory preview moves under your finger during a tap in a Flow, you won’t start editing it by accident. On desktop, right-clicking a paragraph keeps Write here on that paragraph. You can navigate the menu with the arrow keys.
+- On mobile, you can pinch to zoom and pan across an image more smoothly.
 - When you add several videos on one line, xMatrix keeps them in order with their caption. Clearing the caption leaves the attachments in place.
 - If an edit fails to save, you can reopen the Flow and review your changes. Retry when available or discard the edit.
 - When you return to a Flow, new messages and edits stay visible even if an older refresh finishes later. A delayed update from another tab can no longer bring back a deleted message.
