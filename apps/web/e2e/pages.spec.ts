@@ -1770,7 +1770,8 @@ test("busy desktop Flow list stays bounded, pins only top 3 Needs you, and never
   const freshMemory = { ...page("p-relay", null, "Relay", "V"), headRevision: 4, readRevision: 2 };
   await stubPages(browser, [freshMemory], [E2E_CHANNEL, freshRecent, ...busyFlows]);
   await servePageSession(browser, pageDocument(BODY));
-  await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  // Keep the selected row in the first virtual window. Opening the oldest Flow scrolls the pinned rows out of it.
+  await browser.goto(`/app/${E2E_SPACE.id}/channels/${freshRecent.id}`, { waitUntil: "domcontentloaded" });
 
   const flowPane = browser.getByTestId("flow-sidebar-pane");
   const memoryHeader = browser.getByTestId("memory-section-header");
