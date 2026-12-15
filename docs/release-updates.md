@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — faster returns to Flows with Memory edits
+
+Web reuses the comparison between two cached Memory revisions when
+you return to a Flow. This avoids parsing two full documents for every
+unchanged edit card. Replacing either document refreshes the comparison.
+Revert the Web change and deploy a verified beta to roll back.
+
 ## Unreleased — keep Flow messages visible on slow frames
 
 Web keeps the first screen of messages in place until the scrolling list
