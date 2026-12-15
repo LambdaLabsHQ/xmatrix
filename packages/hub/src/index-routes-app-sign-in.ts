@@ -1,18 +1,34 @@
 import type { Context, Hono } from "hono";
-import { deriveHumanConnectionUrl, HUB_ROUTES } from "@xmatrix/protocol";
+import { CLIENT_COMPATIBILITY_HEADERS, deriveHumanConnectionUrl, HUB_ROUTES } from "@xmatrix/protocol";
 import {
   APP_SIGN_IN_PROVIDERS,
   appSignInCallback,
   appSignInRedirectUri,
+  CHROME_EXTENSION_ORIGIN,
   isAppSignInState,
+  isChromeExtensionOrigin,
   isPkceChallenge,
   type AppSignInProvider,
 } from "./app-sign-in";
-import { betterAuthUserFromCookies, startBetterAuthSocialRedirect } from "./better-auth";
+import { hasBetterAuthConfig, InvalidAuthTokenError, readBearerToken } from "./auth";
+import { SESSION_LABELS } from "./auth-sessions";
+import {
+  accessTokenSessionAlive,
+  betterAuthUserFromCookies,
+  createBetterAuthSessionForUser,
+  startBetterAuthSocialRedirect,
+} from "./better-auth";
 import { escapeHtml } from "./email-delivery";
-import { browserAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, browserAuthBaseUrl } from "./deployment-origins";
 import { logAuthMetric } from "./auth-observability";
-import { getDeviceAuthBroker, hubOrigin, internalClientHeaders, requestFailure } from "./index-shared";
+import {
+  getDeviceAuthBroker,
+  hubOrigin,
+  internalClientHeaders,
+  requestFailure,
+  requireAuth,
+  requireHumanAuth,
+} from "./index-shared";
 import { failureResponse } from "./error-contract";
 import type { Env } from "./types";
 
@@ -105,6 +121,119 @@ export function registerAppSignInRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.json({ ...session, hubUrl: canonicalHub, relayUrl: deriveHumanConnectionUrl(canonicalHub) },
       200, { "cache-control": "no-store" });
   });
+
+  app.options(HUB_ROUTES.extension_sign_in_session, (c) => {
+    if (!isChromeExtensionOrigin(c.req.header("origin"))) {
+      return new Response(null, { status: 403 });
+    }
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...extensionSessionCorsHeaders(),
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": c.req.header("access-control-request-headers")
+          || ["content-type", ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", "),
+        "access-control-max-age": "86400",
+      },
+    });
+  });
+
+  app.post(HUB_ROUTES.extension_sign_in_session, async (c) => {
+    const origin = c.req.header("origin");
+    const platform = c.req.header(CLIENT_COMPATIBILITY_HEADERS.platform);
+    if (!isChromeExtensionOrigin(origin) || platform !== "chrome-extension") {
+      await logAuthMetric({ routeGroup: "extension_sign_in_session", status: 403, outcome: "forbidden_origin" });
+      return c.json({ error: "Only the xMatrix Chrome extension may use this route" }, 403, { "cache-control": "no-store" });
+    }
+
+    const corsHeaders = extensionSessionCorsHeaders();
+    const loginUrl = new URL("/login", appOrigin(c.env)).toString();
+    const body = (await c.req.json<{ silent?: unknown }>().catch(() => ({}))) as { silent?: unknown };
+    if (body.silent === false || !hasBetterAuthConfig(c.env)) {
+      return c.json({ signedIn: false, loginUrl }, 200, corsHeaders);
+    }
+
+    try {
+      const existing = await betterAuthUserFromCookies(c.env, c.req.header("cookie") ?? null);
+      if (!existing?.user) {
+        await logAuthMetric({ routeGroup: "extension_sign_in_session", status: 200, outcome: "sign_in_required" });
+        return c.json({ signedIn: false, loginUrl }, 200, corsHeaders);
+      }
+      const session = await createBetterAuthSessionForUser(c.env, existing.user, SESSION_LABELS.extension);
+      const canonicalHub = hubOrigin(c.req.raw, c.env);
+      await logAuthMetric({
+        routeGroup: "extension_sign_in_session",
+        status: 200,
+        outcome: "existing_session",
+        authProvider: session.authProvider,
+        userId: session.user.id,
+      });
+      await logAuthMetric({
+        routeGroup: "session_created",
+        status: 200,
+        outcome: "extension_cookie",
+        authProvider: session.authProvider,
+        userId: session.user.id,
+      });
+      return c.json({
+        signedIn: true,
+        token: session.token,
+        refreshToken: session.refreshToken,
+        authProvider: session.authProvider,
+        user: session.user,
+        hubUrl: canonicalHub,
+        relayUrl: deriveHumanConnectionUrl(canonicalHub),
+      }, 200, corsHeaders);
+    } catch (error) {
+      const response = failureResponse(requestFailure(error));
+      const headers = new Headers(response.headers);
+      for (const [key, value] of Object.entries(corsHeaders)) headers.set(key, value);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    }
+  });
+
+  app.post(HUB_ROUTES.extension_sign_in_authorize, async (c) => {
+    try {
+      const bearer = readBearerToken(c.req.header("authorization"));
+      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+      if (bearer && !await accessTokenSessionAlive(c.env, bearer)) {
+        throw new InvalidAuthTokenError();
+      }
+      const body = (await c.req.json<{
+        codeChallenge?: unknown; codeChallengeMethod?: unknown; state?: unknown;
+      }>().catch(() => ({}))) as {
+        codeChallenge?: unknown; codeChallengeMethod?: unknown; state?: unknown;
+      };
+      const challenge = typeof body.codeChallenge === "string" ? body.codeChallenge : undefined;
+      const state = typeof body.state === "string" ? body.state : undefined;
+      if (body.codeChallengeMethod !== "S256" || !isPkceChallenge(challenge) || !isAppSignInState(state)) {
+        await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 400, outcome: "invalid_request", userId: authUser.id });
+        return c.json({ error: "Invalid Chrome extension sign-in parameters" }, 400, { "cache-control": "no-store" });
+      }
+      const authorized = await brokerJson<{ code: string; state: string }>(c, "authorize", {
+        challenge,
+        state,
+        user: authUser,
+        sessionLabel: SESSION_LABELS.extension,
+      });
+      if (!authorized?.code) {
+        return c.json({ error: "xMatrix couldn't finish the extension sign-in. Try again." }, 503, { "cache-control": "no-store" });
+      }
+      await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 200, outcome: "authorized", userId: authUser.id });
+      return c.json({ code: authorized.code, state: authorized.state }, 200, { "cache-control": "no-store" });
+    } catch (error) {
+      return failureResponse(requestFailure(error));
+    }
+  });
+}
+
+function extensionSessionCorsHeaders(): Record<string, string> {
+  return {
+    "access-control-allow-origin": CHROME_EXTENSION_ORIGIN,
+    "access-control-allow-credentials": "true",
+    vary: "Origin",
+    "cache-control": "no-store",
+  };
 }
 
 /** Hands the app its code for the browser's current account, or says there is none. */
@@ -126,7 +255,7 @@ async function answerAppSignIn(
     answer.code ? { code: answer.code, newAccount } : { error: "sign_in_required" }), 302);
 }
 
-async function brokerJson<T>(c: Context<{ Bindings: Env }>, action: "start" | "answer", body: object): Promise<T | null> {
+async function brokerJson<T>(c: Context<{ Bindings: Env }>, action: "start" | "answer" | "authorize", body: object): Promise<T | null> {
   const response = await getDeviceAuthBroker(c.env).fetch(new Request(
     new URL(`/internal/app-sign-in/${action}`, c.req.url).toString(),
     { method: "POST", headers: internalClientHeaders(c.req.raw), body: JSON.stringify(body) },

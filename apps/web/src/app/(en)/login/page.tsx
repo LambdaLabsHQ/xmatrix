@@ -56,6 +56,7 @@ import {
   type NativeLoginClient,
 } from "@/lib/native-login-client";
 import { errorFromResponse, isTransientFailure, xmatrixRawResponse, XMatrixApiError, unexpectedResponse } from "@/lib/query/api-client";
+import { deliverExtensionSignInCode } from "@/lib/extension-embed";
 import { isAbort, userErrorMessage } from "@/lib/user-facing-error";
 import { authBaseUrl, isTransientAuthSessionError, type SocialSignInProvider } from "@/lib/auth-client";
 
@@ -191,6 +192,11 @@ function LoginContent() {
   const otpFormRef = useRef<HTMLFormElement>(null);
   const secondFactorFormRef = useRef<HTMLFormElement>(null);
   const [cliComplete, setCliComplete] = useState(false);
+  const [extensionComplete, setExtensionComplete] = useState(false);
+  const [extensionAccountConfirmed, setExtensionAccountConfirmed] = useState(false);
+  const [extensionHandoffError, setExtensionHandoffError] = useState("");
+  const [extensionRetrySeq, setExtensionRetrySeq] = useState(0);
+  const extensionAuthorizeSubmittedRef = useRef(false);
   /* A device sign-in hands this account's session to whoever started it, so
      it is approved only by an explicit click after the person compares the
      code, never by opening a link while signed in. */
@@ -222,6 +228,19 @@ function LoginContent() {
   const deviceCode = searchParams.get("device_code");
   const userCode = searchParams.get("user_code");
   const deviceClient = searchParams.get("client");
+  const extensionAuthParam = searchParams.get("extension_auth");
+  const extensionCodeChallenge = searchParams.get("code_challenge");
+  const extensionCodeChallengeMethod = searchParams.get("code_challenge_method");
+  const extensionState = searchParams.get("state");
+  const extensionSwitchAccount = searchParams.get("switch_account") === "1";
+  const extensionAuthParsed = parseExtensionAuthContext(
+    extensionAuthParam,
+    extensionCodeChallenge,
+    extensionCodeChallengeMethod,
+    extensionState,
+  );
+  const extensionAuthContext = isExtensionAuthContext(extensionAuthParsed) ? extensionAuthParsed : null;
+  const extensionAuthError = extensionAuthParsed?.error ?? "";
   const authError = searchParams.get("auth_error") || "";
   // Better Auth returns OAuth failures as `?error=<code>` on the URL it was
   // told to fall back to, so they land here instead of the Hub's error page.
@@ -230,8 +249,13 @@ function LoginContent() {
   const legacyCliContext = parseCliLoginContext(cliCallback, cliState, cliHub);
   const cliCallbackContext = isCliCallbackContext(legacyCliContext) ? legacyCliContext : null;
   const cliError = legacyCliContext?.error ?? "";
-  const formError = cliError || error || authError || (oauthError ? socialSignInFailure(oauthError) : "");
+  const formError = extensionAuthError || extensionHandoffError || cliError || error || authError || (oauthError ? socialSignInFailure(oauthError) : "");
   const cliMode = Boolean(deviceCode || legacyCliContext);
+  const extensionAuthMode = Boolean(extensionAuthContext);
+  const awaitingExtensionAccountChoice = Boolean(
+    step !== "two_factor" && session?.access_token && extensionAuthContext && extensionSwitchAccount
+    && !extensionAccountConfirmed && !extensionComplete,
+  );
   const awaitingDeviceConfirmation = Boolean(
     step !== "two_factor" && session?.access_token && deviceCode && userCode && !deviceApprovalConfirmed && !cliComplete,
   );
@@ -602,6 +626,57 @@ function LoginContent() {
       });
     }
 
+    async function completeExtensionAuth() {
+      if (
+        !session?.access_token ||
+        !extensionAuthContext ||
+        (extensionSwitchAccount && !extensionAccountConfirmed) ||
+        extensionComplete ||
+        extensionAuthorizeSubmittedRef.current
+      ) {
+        return;
+      }
+
+      extensionAuthorizeSubmittedRef.current = true;
+      setExtensionHandoffError("");
+      setError("");
+      const accessToken = session.access_token;
+      const context = extensionAuthContext;
+      await runStep(async () => {
+        try {
+          const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.extension_sign_in_authorize, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              codeChallenge: context.codeChallenge,
+              codeChallengeMethod: "S256",
+              state: context.state,
+            }),
+          });
+          if (!response.ok) throw await errorFromResponse(response);
+          const payload = (await response.json().catch(() => ({}))) as { code?: unknown; state?: unknown };
+          if (typeof payload.code !== "string" || !payload.code || payload.state !== context.state) {
+            throw unexpectedResponse("The Chrome extension sign-in code");
+          }
+          const delivered = await deliverExtensionSignInCode({ code: payload.code, state: payload.state });
+          if (!delivered.ok) {
+            extensionAuthorizeSubmittedRef.current = false;
+            setExtensionHandoffError(delivered.error || "Couldn't reach the xMatrix Chrome extension in this browser.");
+            return "done";
+          }
+          setExtensionComplete(true);
+          window.close();
+        } catch (nextError) {
+          extensionAuthorizeSubmittedRef.current = false;
+          setExtensionHandoffError(userErrorMessage(nextError, "Couldn't sign you in") ?? "");
+        }
+        return "done";
+      });
+    }
+
     if (deviceCode) {
       void approveDeviceLogin();
       return;
@@ -609,6 +684,11 @@ function LoginContent() {
 
     if (legacyCliContext) {
       void completeLegacyCliLogin();
+      return;
+    }
+
+    if (extensionAuthContext) {
+      void completeExtensionAuth();
       return;
     }
 
@@ -621,6 +701,11 @@ function LoginContent() {
     runStep,
     cliCallbackContext,
     continueAfterSecondFactor,
+    extensionAccountConfirmed,
+    extensionAuthContext,
+    extensionComplete,
+    extensionRetrySeq,
+    extensionSwitchAccount,
     legacyApprovalConfirmed,
     deviceApprovalConfirmed,
     deviceCode,
@@ -692,7 +777,12 @@ function LoginContent() {
     rememberSignInMethod(provider);
     await runProvider(provider, async () => {
       try {
-        await signInWithSocial(provider, cliMode ? window.location.href : nextPath || undefined);
+        const returnTo = extensionAuthMode
+          ? extensionAuthReturnHref(window.location.href)
+          : cliMode
+            ? window.location.href
+            : nextPath || undefined;
+        await signInWithSocial(provider, returnTo);
         return "leaving";
       } catch (nextError) {
         setError(formatLoginError(nextError));
@@ -859,7 +949,7 @@ function LoginContent() {
   async function switchAccount() {
     await runStep(async () => {
     const query = new URLSearchParams(searchParams);
-    for (const name of ["error", "error_description", "auth_error", "two_factor"]) query.delete(name);
+    for (const name of ["error", "error_description", "auth_error", "two_factor", "switch_account"]) query.delete(name);
     // Starting over abandons this app handoff, even if sign-out gets no answer.
     if (step === "two_factor") query.delete("continue");
     await logout({ redirectTo: `/login?${query}` });
@@ -879,8 +969,74 @@ function LoginContent() {
   const signingInAs = user?.email ? <>Signing in as <strong>{user.email}</strong></> : null;
 
   return (
-    <AuthShell legal={!cliComplete && !cliError}>
-      {cliComplete ? (
+    <AuthShell legal={!cliComplete && !cliError && !extensionComplete && !extensionAuthError}>
+      {extensionComplete ? (
+        <>
+          <AuthHeading title="You're signed in">
+            The xMatrix Chrome extension is connected. You can close this window and return to your page.
+          </AuthHeading>
+          <div className={AUTH_STACK_CLASS}>
+            <AuthPrimaryButton onClick={() => window.close()}>Close this window</AuthPrimaryButton>
+            <AuthSecondaryButton onClick={() => router.push("/app")}>Open xMatrix here</AuthSecondaryButton>
+          </div>
+        </>
+      ) : extensionAuthError ? (
+        <>
+          <AuthHeading title="This sign-in link isn't valid">
+            {extensionAuthError}
+          </AuthHeading>
+          <div className={AUTH_STACK_CLASS}>
+            <AuthPrimaryButton onClick={() => window.close()}>Close this window</AuthPrimaryButton>
+          </div>
+        </>
+      ) : awaitingExtensionAccountChoice ? (
+        <>
+          <AuthHeading title="Continue to xMatrix Chrome extension">
+            Choose the account for the Chrome extension.
+          </AuthHeading>
+          <AuthRequest icon={<ShieldCheck className="size-4" />} title="Signed in on this browser">
+            {signingInAs}
+          </AuthRequest>
+          <AuthError>{formError}</AuthError>
+          <div className={AUTH_STACK_CLASS}>
+            <AuthPrimaryButton
+              disabled={loading}
+              onClick={() => {
+                setExtensionHandoffError("");
+                setExtensionAccountConfirmed(true);
+              }}
+            >
+              {loading ? <Spinner /> : null}
+              {user?.name ? `Continue as ${user.name}` : "Continue with this account"}
+            </AuthPrimaryButton>
+            <AuthSecondaryButton disabled={loading} onClick={() => void switchAccount()}>
+              Use another account
+            </AuthSecondaryButton>
+          </div>
+        </>
+      ) : extensionAuthMode && session?.access_token && extensionHandoffError ? (
+        <>
+          <AuthHeading title="Couldn't connect the Chrome extension">
+            Make sure the xMatrix Chrome extension is enabled in this browser, then try again.
+          </AuthHeading>
+          <AuthError>{extensionHandoffError}</AuthError>
+          <div className={AUTH_STACK_CLASS}>
+            <AuthPrimaryButton
+              disabled={loading}
+              onClick={() => {
+                extensionAuthorizeSubmittedRef.current = false;
+                setExtensionHandoffError("");
+                setExtensionRetrySeq((current) => current + 1);
+              }}
+            >
+              Try again
+            </AuthPrimaryButton>
+            <AuthSecondaryButton onClick={() => router.push("/app")}>Open xMatrix here</AuthSecondaryButton>
+          </div>
+        </>
+      ) : extensionAuthMode && session?.access_token && step !== "two_factor" ? (
+        <AuthRequest icon={<Spinner />} title="Connecting Chrome extension…" />
+      ) : cliComplete ? (
         <>
           <AuthHeading title="You're signed in">
             {deviceClient === "desktop"
@@ -1015,10 +1171,20 @@ function LoginContent() {
           }} />
       ) : step === "email" ? (
         <>
-          <AuthHeading title={cliMode ? `Sign in to approve ${productName}` : "Welcome to xMatrix"}>
+          <AuthHeading
+            title={
+              cliMode
+                ? `Sign in to approve ${productName}`
+                : extensionAuthMode
+                  ? "Sign in to xMatrix"
+                  : "Welcome to xMatrix"
+            }
+          >
             {cliMode
               ? `Your ${deviceClientLabel} is waiting. After you sign in, you'll confirm its code before anything is shared.`
-              : "Sign in or create your account. New accounts start free."}
+              : extensionAuthMode
+                ? "Sign in to connect the xMatrix Chrome extension."
+                : "Sign in or create your account. New accounts start free."}
           </AuthHeading>
           {cliMode && deviceCode ? (
             <AuthRequest icon={<ShieldCheck className="size-4" />} title={`${productName} is asking to sign in`}>
@@ -1192,7 +1358,9 @@ function LoginContent() {
             <p id="login-otp-hint" className={AUTH_HINT_CLASS}>
               {cliMode
                 ? `After this, you'll confirm the ${deviceClientLabel} sign-in.`
-                : "The code works for 5 minutes. Not there? Check spam."}
+                : extensionAuthMode
+                  ? "After this, the xMatrix Chrome extension connects automatically."
+                  : "The code works for 5 minutes. Not there? Check spam."}
             </p>
             <AuthError>{formError}</AuthError>
             {notice ? <p role="status" className={AUTH_HINT_CLASS}>{notice}</p> : null}
@@ -1586,4 +1754,35 @@ function isCliCallbackContext(
   hubHost: string | null;
 } {
   return Boolean(context && "callbackUrl" in context);
+}
+
+function parseExtensionAuthContext(
+  extensionAuth: string | null,
+  codeChallenge: string | null,
+  codeChallengeMethod: string | null,
+  state: string | null,
+): { codeChallenge: string; state: string; error?: undefined } | { error: string } | null {
+  if (extensionAuth !== "1") return null;
+  const challengeValid = typeof codeChallenge === "string" && /^[A-Za-z0-9_-]{43}$/u.test(codeChallenge);
+  const stateValid = typeof state === "string" && /^[A-Za-z0-9_-]{16,128}$/u.test(state);
+  if (codeChallengeMethod !== "S256" || !challengeValid || !stateValid) {
+    return { error: "Start a fresh sign-in from the xMatrix Chrome extension." };
+  }
+  return { codeChallenge, state };
+}
+
+function isExtensionAuthContext(
+  context: ReturnType<typeof parseExtensionAuthContext>,
+): context is { codeChallenge: string; state: string } {
+  return Boolean(context && "codeChallenge" in context);
+}
+
+function extensionAuthReturnHref(href: string): string {
+  try {
+    const url = new URL(href);
+    url.searchParams.delete("switch_account");
+    return url.toString();
+  } catch {
+    return href;
+  }
 }

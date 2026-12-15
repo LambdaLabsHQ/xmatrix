@@ -576,11 +576,11 @@ export function buildSpaceDreamFlowPrompt(input: {
 }
 
 /**
- * True for expected 4xx registration launch refusals (offline machines, exhausted quotas,
- * missing registrations) that should defer a scheduled Memory Dream rather than fail the
- * hourly cron pass. 5xx routing/configuration errors still surface.
+ * Whether a registration error reflects an expected Space availability refusal
+ * (e.g. offline daemon, exhausted quota, outdated harness, or no eligible machine)
+ * rather than a Hub routing or infrastructure fault.
  */
-export function isScheduledDreamDeferrableRegistrationError(error: unknown): error is RegistrationAccessError {
+export function isExpectedDreamRegistrationRefusal(error: unknown): error is RegistrationAccessError {
   return error instanceof RegistrationAccessError && error.status < 500;
 }
 

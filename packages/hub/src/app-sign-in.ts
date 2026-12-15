@@ -20,6 +20,17 @@ export type AppSignInProvider = (typeof APP_SIGN_IN_PROVIDERS)[number];
 /** Where a phone app is called back: its registered scheme, intercepted by the sign-in sheet. */
 const APP_SCHEME_CALLBACK = "xmatrix://auth";
 
+/** The xMatrix Chrome extension's fixed ID (pinned by its CWS key and dev manifest key). */
+export const CHROME_EXTENSION_ID = "kaickfjmldmlelnfijaahialjpnebnak";
+export const CHROME_EXTENSION_ORIGIN = `chrome-extension://${CHROME_EXTENSION_ID}`;
+/** Logical callback marker for Chrome extension PKCE flows (delivered via externally_connectable). */
+export const CHROME_EXTENSION_CALLBACK = `${CHROME_EXTENSION_ORIGIN}/auth`;
+
+/** Only the xMatrix Chrome extension's exact origin may exchange browser cookies for an extension session. */
+export function isChromeExtensionOrigin(origin: string | null | undefined): boolean {
+  return origin === CHROME_EXTENSION_ORIGIN;
+}
+
 /**
  * The address the code goes back to. Only the app's own scheme, or a loopback
  * port on the computer the desktop app runs on; anything else could hand the

@@ -46,7 +46,7 @@ import {
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
-  isScheduledDreamDeferrableRegistrationError,
+  isExpectedDreamRegistrationRefusal,
   isTrulyEmptyPageBody,
   mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
@@ -437,14 +437,16 @@ export async function triggerSpaceDream(
         body: flowPrompt,
       });
     } catch (error) {
-      if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
-        throw mapDreamRegistrationError(error);
-      }
-      if (input.triggerKind === "scheduled" && isScheduledDreamDeferrableRegistrationError(error)) {
-        return {
-          started: false,
-          read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
-        };
+      if (error instanceof RegistrationAccessError) {
+        if (input.triggerKind === "manual") {
+          throw mapDreamRegistrationError(error);
+        }
+        if (isExpectedDreamRegistrationRefusal(error)) {
+          return {
+            started: false,
+            read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+          };
+        }
       }
       throw error;
     }
@@ -615,14 +617,16 @@ export async function triggerSpaceDream(
       report: null,
       errorText: error instanceof Error ? sliceCodeUnitsSafe(error.message, 400) : "dream_dispatch_failed",
     }).catch(() => undefined);
-    if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
-      throw mapDreamRegistrationError(error);
-    }
-    if (input.triggerKind === "scheduled" && isScheduledDreamDeferrableRegistrationError(error)) {
-      return {
-        started: false,
-        read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
-      };
+    if (error instanceof RegistrationAccessError) {
+      if (input.triggerKind === "manual") {
+        throw mapDreamRegistrationError(error);
+      }
+      if (isExpectedDreamRegistrationRefusal(error)) {
+        return {
+          started: false,
+          read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+        };
+      }
     }
     throw error;
   }
@@ -975,16 +979,26 @@ export async function markSpaceDreamProposal(
  * Hourly background pass (scheduled-minute.ts): dispatches Space Dream consolidation
  * for active Spaces whose open Memory tree changed and cleared the 24h interval.
  */
-export async function runDueSpaceDreams(env: Env): Promise<void> {
+export async function runDueSpaceDreams(
+  env: Env,
+  ports: {
+    readonly shards?: ReturnType<typeof createPostgresAuthorityFleet>["physicalShards"];
+    readonly listDue?: typeof dueSpaceDreamCandidates;
+    readonly trigger?: typeof triggerSpaceDream;
+  } = {},
+): Promise<void> {
   const errors: unknown[] = [];
-  for (const shard of createPostgresAuthorityFleet(env, {
+  const shards = ports.shards ?? createPostgresAuthorityFleet(env, {
     applicationName: "xmatrix-space-dream",
     statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000,
     lockTimeoutMs: 2_000,
-  }).physicalShards) {
+  }).physicalShards;
+  const listDue = ports.listDue ?? dueSpaceDreamCandidates;
+  const trigger = ports.trigger ?? triggerSpaceDream;
+  for (const shard of shards) {
     try {
-      const due = await dueSpaceDreamCandidates(shard.database, {
+      const due = await listDue(shard.database, {
         requestId: crypto.randomUUID(),
         shardId: shard.shardId,
         limit: DUE_DREAM_SPACES_PER_PASS,
@@ -992,13 +1006,13 @@ export async function runDueSpaceDreams(env: Env): Promise<void> {
       });
       for (const candidate of due) {
         try {
-          await triggerSpaceDream(env, {
+          await trigger(env, {
             spaceId: candidate.spaceId,
             userId: candidate.readerUserId,
             triggerKind: "scheduled",
           });
         } catch (error) {
-          if (error instanceof PageControlError) continue;
+          if (error instanceof PageControlError || isExpectedDreamRegistrationRefusal(error)) continue;
           errors.push(error);
         }
       }

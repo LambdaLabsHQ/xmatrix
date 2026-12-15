@@ -48,7 +48,7 @@ async function readJson(response) {
   }
 }
 
-async function request(deps, path, { method = "GET", body, token, headers: extraHeaders } = {}) {
+async function request(deps, path, { method = "GET", body, token, headers: extraHeaders, credentials = "omit" } = {}) {
   const headers = { ...clientHeaders(deps.version), accept: "application/json", ...extraHeaders };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (token) headers.authorization = `Bearer ${token}`;
@@ -56,7 +56,7 @@ async function request(deps, path, { method = "GET", body, token, headers: extra
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: "omit",
+    credentials,
     cache: "no-store",
   });
   const json = await readJson(response);
@@ -95,22 +95,53 @@ async function idempotentRequest(deps, path, options, { attempts = 3, sleep } = 
   }
 }
 
-/** Starts a device sign-in: the person approves `verificationUriComplete` in their browser. */
-export async function startDeviceSignIn(deps) {
-  const json = await request(deps, "/api/auth/cli/device/start", {
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+}
+
+/** Generates an RFC 7636 PKCE S256 verifier/challenge pair and anti-CSRF state for extension sign-in. */
+export async function createPkcePair(cryptoApi = globalThis.crypto) {
+  const verifierBytes = new Uint8Array(32);
+  const stateBytes = new Uint8Array(16);
+  cryptoApi.getRandomValues(verifierBytes);
+  cryptoApi.getRandomValues(stateBytes);
+  const codeVerifier = base64Url(verifierBytes);
+  const digest = await cryptoApi.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
+  return {
+    codeVerifier,
+    codeChallenge: base64Url(new Uint8Array(digest)),
+    state: base64Url(stateBytes),
+  };
+}
+
+/**
+ * Attempts a zero-click sign-in using the browser's existing xMatrix web session cookie.
+ * When `silent: false`, skips cookie exchange and only asks the Hub for its canonical Web `/login` URL.
+ */
+export async function tryExtensionCookieSignIn(deps, { silent = true } = {}) {
+  const json = await request(deps, "/api/auth/extension/session", {
     method: "POST",
-    body: { hostname: "Chrome extension", platform: "chrome-extension" },
+    body: { silent },
+    credentials: "include",
   });
-  if (typeof json.deviceCode !== "string" || typeof json.verificationUriComplete !== "string") {
-    throw new HubError(502, "xMatrix did not start the sign-in.");
+  if (json.signedIn === true) {
+    return { signedIn: true, session: sessionFrom(json, deps.hubUrl) };
   }
   return {
-    deviceCode: json.deviceCode,
-    userCode: json.userCode,
-    verificationUri: json.verificationUriComplete,
-    intervalMs: Math.max(1, Number(json.interval) || 5) * 1000,
-    expiresAt: Date.now() + Math.max(1, Number(json.expiresIn) || 600) * 1000,
+    signedIn: false,
+    loginUrl: typeof json.loginUrl === "string" && json.loginUrl ? json.loginUrl : null,
   };
+}
+
+/** Redeems a one-time PKCE authorization code from Web `/login` for an extension session. */
+export async function redeemAppSignInCode(deps, { code, codeVerifier }) {
+  const json = await request(deps, "/api/auth/app/token", {
+    method: "POST",
+    body: { code, codeVerifier },
+  });
+  return sessionFrom(json, deps.hubUrl);
 }
 
 /**
@@ -133,20 +164,6 @@ function sessionFrom(json, hubUrl) {
     user: accountFrom(json.user),
     hubUrl,
   };
-}
-
-/**
- * Asks once whether the person approved the sign-in. Returns the session when
- * approved, `{ pending: true, intervalMs }` while waiting, and throws once the
- * request expired or was declined.
- */
-export async function pollDeviceSignIn(deps, deviceCode) {
-  const json = await request(deps, "/api/auth/cli/device/token", { method: "POST", body: { deviceCode } });
-  if (json.status === "approved") return { session: sessionFrom(json, deps.hubUrl) };
-  if (json.status === "pending") {
-    return { pending: true, intervalMs: Math.max(1, Number(json.interval) || 5) * 1000 };
-  }
-  throw new HubError(410, typeof json.error === "string" ? json.error : "The sign-in request ended.");
 }
 
 /** Renews the one-hour access token with the session's refresh token. */

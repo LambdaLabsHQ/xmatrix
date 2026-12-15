@@ -101,6 +101,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["account-deletion/leave-space", P, HUB_ROUTES.account_deletion_leave, { POST: "account" }],
   ["account-deletion/status", P, HUB_ROUTES.account_deletion_status, { POST: "account" }],
   ["app-sign-in/token", P, HUB_ROUTES.app_sign_in_token, { POST: "account" }],
+  ["extension-sign-in/authorize", P, HUB_ROUTES.extension_sign_in_authorize, { POST: "account" }],
   ["assistant-memory", GP, HUB_ROUTES.assistant_memory, WEB_POST],
   ["login", P, HUB_ROUTES.login, { POST: "account" }],
   ["otp-verify", P, HUB_ROUTES.otp_verify, { POST: "account" }],

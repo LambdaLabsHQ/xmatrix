@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { RegistrationAccessError, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { PageControlError, RegistrationAccessError, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { runDueSpaceDreams } from "../src/space-dream";
+import type { Env } from "../src/types";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
@@ -9,7 +11,7 @@ import {
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
-  isScheduledDreamDeferrableRegistrationError,
+  isExpectedDreamRegistrationRefusal,
   isTrulyEmptyPageBody,
   mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
@@ -456,34 +458,6 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.ok(launchIdx < appendIdx, "launchConversationAgent must be defined/invoked before dispatchProductMessageAppend");
     assert.match(src, /xmatrixProvenance:\s*"system_fact"/, "header block must be marked system_fact so live peers are not woken");
     assert.match(src, /captureServerErrorDiagnostic\("space_dream\.find_reusable_instance"/, "reusable instance lookup failures must be reported, not silently swallowed");
-    assert.match(src, /isScheduledDreamDeferrableRegistrationError\(error\)/, "scheduled Memory Dream must defer cleanly on 4xx RegistrationAccessError during precheck and fallback dispatch");
-  });
-
-  it("defers scheduled Memory Dream on 4xx registration refusals while surfacing 5xx routing errors", () => {
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_daemon_offline", 409)),
-      true,
-    );
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_quota_exhausted", 409)),
-      true,
-    );
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_not_found", 404)),
-      true,
-    );
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_environment_selection_failed", 503)),
-      false,
-    );
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_selection_unconfigured", 503)),
-      false,
-    );
-    assert.equal(
-      isScheduledDreamDeferrableRegistrationError(new Error("registration_daemon_offline")),
-      false,
-    );
   });
 
   it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {
@@ -500,5 +474,83 @@ describe("space-dream policy & Z3 guardrails", () => {
     const routing = mapDreamRegistrationError(new RegistrationAccessError("registration_environment_selection_failed", 503));
     assert.equal(routing.code, "registration_environment_selection_failed");
     assert.equal(routing.status, 503);
+  });
+
+  it("treats 4xx registration refusals as expected scheduled skips while preserving 5xx routing faults", () => {
+    assert.equal(
+      isExpectedDreamRegistrationRefusal(new RegistrationAccessError("registration_daemon_offline", 409)),
+      true,
+    );
+    assert.equal(
+      isExpectedDreamRegistrationRefusal(new RegistrationAccessError("registration_quota_exhausted", 409)),
+      true,
+    );
+    assert.equal(
+      isExpectedDreamRegistrationRefusal(new RegistrationAccessError("registration_not_found", 404)),
+      true,
+    );
+    assert.equal(
+      isExpectedDreamRegistrationRefusal(new RegistrationAccessError("registration_selection_unconfigured", 503)),
+      false,
+    );
+    assert.equal(
+      isExpectedDreamRegistrationRefusal(new RegistrationAccessError("registration_environment_selection_failed", 503)),
+      false,
+    );
+    assert.equal(isExpectedDreamRegistrationRefusal(new Error("boom")), false);
+  });
+
+  it("runDueSpaceDreams skips offline/quota 4xx registration refusals without throwing AggregateError and still reports 5xx faults", async () => {
+    const dispatched: string[] = [];
+    const fakeShard = { shardId: "shard-1", database: {} as never };
+    const fakeEnv = {} as Env;
+
+    await runDueSpaceDreams(fakeEnv, {
+      shards: [fakeShard] as never,
+      listDue: async () => [
+        { spaceId: "space-offline", readerUserId: "u-1" },
+        { spaceId: "space-quota", readerUserId: "u-2" },
+        { spaceId: "space-page-err", readerUserId: "u-3" },
+        { spaceId: "space-ok", readerUserId: "u-4" },
+      ],
+      trigger: async (_env, input) => {
+        dispatched.push(input.spaceId);
+        if (input.spaceId === "space-offline") {
+          throw new RegistrationAccessError("registration_daemon_offline", 409, undefined, [{ machineId: "m-1" }]);
+        }
+        if (input.spaceId === "space-quota") {
+          throw new RegistrationAccessError("registration_quota_exhausted", 409);
+        }
+        if (input.spaceId === "space-page-err") {
+          throw new PageControlError("dream_no_machine_available", 409, "No online machine");
+        }
+        return { started: true, read: {} as never };
+      },
+    });
+    assert.deepEqual(dispatched, ["space-offline", "space-quota", "space-page-err", "space-ok"]);
+
+    await assert.rejects(
+      () => runDueSpaceDreams(fakeEnv, {
+        shards: [fakeShard] as never,
+        listDue: async () => [
+          { spaceId: "space-offline", readerUserId: "u-1" },
+          { spaceId: "space-503", readerUserId: "u-2" },
+        ],
+        trigger: async (_env, input) => {
+          if (input.spaceId === "space-offline") {
+            throw new RegistrationAccessError("registration_daemon_offline", 409);
+          }
+          throw new RegistrationAccessError("registration_environment_selection_failed", 503);
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.message, "Due Space Dreams did not all dispatch");
+        assert.equal(error.errors.length, 1);
+        assert.ok(error.errors[0] instanceof RegistrationAccessError);
+        assert.equal(error.errors[0].status, 503);
+        return true;
+      },
+    );
   });
 });

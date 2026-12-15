@@ -51,22 +51,20 @@ export function decideSignedOutPresentation({ appLoaded, explicitSignOut, signIn
     if (signIn) {
       return {
         keepAppMounted: true,
-        barTitle: "Approve sign-in in the new tab",
-        barDetail: "Your draft stays here and unlocks once approved.",
+        barTitle: "Finish signing in",
+        barDetail: "Your draft stays here and unlocks automatically once you sign in.",
         actionLabel: "Waiting…",
         actionDisabled: true,
         showCancel: true,
-        userCode: signIn.userCode ?? "",
       };
     }
     return {
       keepAppMounted: true,
       barTitle: "Your session has ended",
-      barDetail: "Sign in in a new tab to keep working — your draft stays here.",
+      barDetail: "Sign in to keep working — your draft stays here.",
       actionLabel: "Sign in",
       actionDisabled: false,
       showCancel: false,
-      userCode: "",
     };
   }
   return {
