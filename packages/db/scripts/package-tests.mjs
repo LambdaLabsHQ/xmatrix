@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -8,6 +8,12 @@ import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 
 import { runIfInvoked } from "./cli.mjs";
+import {
+  distributeTestBuckets,
+  reportFailedWorkerResults,
+  runSharedWorkerBatch,
+  spawnCapturedNode,
+} from "../../../scripts/shared-test-workers.mjs";
 import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -132,70 +138,21 @@ function commandChunks(files) {
   return chunks;
 }
 
-function spawnWorker(files) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [scriptPath, "--worker", ...files], {
-      cwd: packageRoot,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      resolve({ code: code ?? 1, signal, stdout, stderr });
-    });
-  });
-}
-
-async function runSharedUnitFilesInProcess(files, { quiet = false } = {}) {
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
-  const failures = [];
+async function runSharedUnitFilesInProcess(files) {
+  let failed = false;
   const stream = run({
     files: files.map((file) => join(packageRoot, file)),
     isolation: "none",
     concurrency: 1,
   });
-  if (quiet) {
-    for await (const event of stream) {
-      if (event.type === "test:pass") {
-        if (event.data.skip) skipped += 1;
-        else passed += 1;
-      } else if (event.type === "test:fail") {
-        failed += 1;
-        const cause = event.data.details?.error;
-        failures.push({
-          file: event.data.file ?? "",
-          name: event.data.name,
-          message: cause?.stack ?? cause?.message ?? String(cause ?? "test failed"),
-        });
-      }
-    }
-    for (const failure of failures) {
-      console.error(`FAIL ${failure.file} :: ${failure.name}\n${failure.message}`);
-    }
-    process.stdout.write(
-      `[db-unit-batch] files=${files.length} pass=${passed} fail=${failed} skip=${skipped}\n`,
-    );
-    if (failed > 0) process.exit(1);
-    return;
-  }
   stream.on("test:fail", () => {
-    failed += 1;
+    failed = true;
   });
   const reported = stream.compose(new spec());
   for await (const chunk of reported) {
     process.stdout.write(chunk);
   }
-  if (failed > 0) process.exit(1);
+  if (failed) process.exit(1);
 }
 
 async function runSharedUnitFiles(files) {
@@ -206,27 +163,11 @@ async function runSharedUnitFiles(files) {
   }
   const startedAt = Date.now();
   const workerCount = Math.min(maxWorkers, files.length);
-  const buckets = Array.from({ length: workerCount }, () => []);
-  const ordered = [...files].sort((left, right) => {
-    const heavyLeft = HEAVY_UNIT_FILES.has(left) ? 0 : 1;
-    const heavyRight = HEAVY_UNIT_FILES.has(right) ? 0 : 1;
-    if (heavyLeft !== heavyRight) return heavyLeft - heavyRight;
-    return left.localeCompare(right);
-  });
-  for (let index = 0; index < ordered.length; index += 1) {
-    buckets[index % workerCount].push(ordered[index]);
-  }
+  const buckets = distributeTestBuckets(files, workerCount, (file) => HEAVY_UNIT_FILES.has(file));
   const results = await Promise.all(
-    buckets.filter((bucket) => bucket.length > 0).map((bucket) => spawnWorker(bucket)),
+    buckets.map((bucket) => spawnCapturedNode([scriptPath, "--worker", ...bucket], { cwd: packageRoot })),
   );
-  let hasFailure = false;
-  for (const result of results) {
-    if (result.code !== 0) {
-      hasFailure = true;
-      if (result.stdout) process.stdout.write(result.stdout);
-      if (result.stderr) process.stderr.write(result.stderr);
-    }
-  }
+  const hasFailure = reportFailedWorkerResults(results);
   const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
   console.log(
     `[db-unit] ${files.length} files (${results.length} shared workers) ${hasFailure ? "FAILED" : "PASSED"} in ${seconds}s`,
@@ -237,8 +178,13 @@ async function runSharedUnitFiles(files) {
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--worker") {
-    await runSharedUnitFilesInProcess(args.slice(1), { quiet: true });
-    return;
+    const { failed } = await runSharedWorkerBatch({
+      files: args.slice(1).map((file) => join(packageRoot, file)),
+      label: "db-unit-batch",
+      baseDir: packageRoot,
+      concurrency: 1,
+    });
+    process.exit(failed > 0 ? 1 : 0);
   }
   const files = packageTestFiles();
   if (files.length === 0) throw new Error("No package tests selected");
