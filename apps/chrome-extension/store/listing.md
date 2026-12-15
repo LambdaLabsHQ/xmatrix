@@ -1,6 +1,6 @@
 # Chrome Web Store listing
 
-The text and answers to paste into the Chrome Web Store developer dashboard for the xMatrix extension. The publisher is the MadeByRobot, LLC developer account, declared as a trader. The images in this folder are the screenshots and the small promo tile; they still show the earlier popup and are re-taken from the side panel before the next submission. Their data is made up.
+The text and answers to paste into the Chrome Web Store developer dashboard for the xMatrix extension. The publisher is the MadeByRobot, LLC developer account, declared as a trader. The images in this folder are the four 1280×800 v2 screenshots (`screenshot-1-inline-ask.png`, `screenshot-2-sidepanel.png`, `screenshot-3-multitab.png`, `screenshot-4-signin.png`) and the 440×280 small promo tile (`promo-small-440x280.png`). All data shown in the screenshots is fictional.
 
 ## Store listing
 
