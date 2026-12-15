@@ -340,12 +340,22 @@ test("the draft paints exactly the mentions the sent message will chip", () => {
   const spans = (text) => composerMentionSpans(text, INDEX, "user:u-yiming")
     .map(({ start, end, kind, self }) => ({ text: text.slice(start, end), kind, ...(self ? { self } : {}) }));
   // A member name ends where the name ends: CJK text, full-width punctuation
-  // and the CJK brackets around it are not part of the mention.
+  // and the CJK brackets around it are not part of the mention. Because `@codex`
+  // is a harness preset and spaceless CJK text closes summons too, it paints as
+  // a summon just like `@codex 的输出`.
   assert.deepEqual(spans("请 @legend，看（@codex-mba）和 @codex的输出。"), [
     { text: "@legend", kind: "user" },
     { text: "@codex-mba", kind: "agent" },
-    { text: "@codex", kind: "agent" },
+    { text: "@codex", kind: "summon" },
   ]);
+  // Markdown bold/emphasis and CJK brackets summon cleanly; fullwidth `？` and
+  // RFC 6531 emails stay plain text.
+  assert.deepEqual(spans("**@cursor**、（@grok）请@claude看下"), [
+    { text: "@cursor", kind: "summon" },
+    { text: "@grok", kind: "summon" },
+    { text: "@claude", kind: "summon" },
+  ]);
+  assert.deepEqual(spans("**@claude**？ 要不要叫 @claude？ 用户@claude.com @claude*"), []);
   // Full-width ＠ addresses the same member; the viewer's own mention is marked.
   assert.deepEqual(spans("＠yiming-hu 看"), [{ text: "＠yiming-hu", kind: "user", self: true }]);
   // Unknown names, e-mail addresses, code spans and quotes never become chips.

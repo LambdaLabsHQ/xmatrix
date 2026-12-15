@@ -22,7 +22,7 @@ import type {
   ChannelSnapshot,
   LiveChannel,
 } from "@xmatrix/protocol";
-import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentGoalInvocations, parseAgentInterruptInvocation, parseAgentStopInvocation, parseAutoLaunchMentions, parseBoundCollaboratorDeclarations,
+import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionSpan, mentionAddressTokens, operationalMentionContext, parseAgentControlInvocations, parseAgentGoalInvocations, parseAgentInterruptInvocation, parseAgentStopInvocation, parseAutoLaunchMentions, parseBoundCollaboratorDeclarations,
   parseHandoffInstanceMentions, parseHarnessCapabilityMentions, parseRebornInstanceMentions, scanMentionAddresses } from "@xmatrix/protocol";
 
 import type { MentionCandidate, MentionInstanceTargetScope } from "./mention-complete";
@@ -424,12 +424,12 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
     !parseAgentInterruptInvocation(text) &&
     parseAgentControlInvocations(text).length === 0 &&
     parseAgentGoalInvocations(text).length === 0;
-  const ranges = nonOperationalMentionRanges(text);
+  const opContext = operationalMentionContext(text);
   const written = withWrittenInvocationTargets(index ?? { tokens: [], byToken: new Map() }, text);
   if (written.tokens.length) {
     for (const match of scanMentionAddresses(text, written.tokens)) {
       const target = written.byToken.get(match.token);
-      if (!target || !isOperationalMentionStart(match.start, ranges)) continue;
+      if (!target || !isOperationalMentionSpan(text, match.start, match.end, opContext)) continue;
       if (spans.some(span => span.start < match.end && match.start < span.end)) continue;
       const address = text.slice(match.start, match.end);
       const interrupt = canInterrupt && target.kind === "agent" && busyInstances.some((instance) =>
@@ -442,7 +442,7 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
   if (canInterrupt) {
     const broadcastTokens = mentionAddressTokens(MENTION_BROADCAST_NAMES);
     for (const match of scanMentionAddresses(text, broadcastTokens)) {
-      if (!isOperationalMentionStart(match.start, ranges)) continue;
+      if (!isOperationalMentionSpan(text, match.start, match.end, opContext)) continue;
       if (spans.some(span => span.start < match.end && match.start < span.end)) continue;
       spans.push({ start: match.start, end: match.end, kind: "agent", interrupt: true });
     }

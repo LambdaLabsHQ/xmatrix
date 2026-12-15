@@ -276,7 +276,7 @@ function hasReuseHarnessSummon(body: string): boolean {
   return filterOperationalMentions(body, parseHarnessCapabilityMentions(body)).some(
     (mention) =>
       mention.reuse !== undefined ||
-      launchReusePolicy(parseLaunchConditions(body, mention.end).tags) !== undefined,
+      launchReusePolicy(parseLaunchConditions(body, mention.end, mention.start).tags) !== undefined,
   );
 }
 

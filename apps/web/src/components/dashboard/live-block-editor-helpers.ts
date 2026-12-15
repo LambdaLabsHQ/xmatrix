@@ -3,6 +3,7 @@ import { Selection, TextSelection, type EditorState, type Transaction } from "pr
 import { trailingAsciiSpaces, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import {
   hasIncompleteAgentDeclaration,
+  isMentionOpenBoundary,
   landedCommandProjection,
   mergePageConverging,
   mergePageWords,
@@ -283,7 +284,8 @@ function isBareLiveTrigger(markdown: string): boolean {
   if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(markdown)) return true;
   const trimmedEnd = markdown.trimEnd();
   if (!trimmedEnd) return false;
-  if (/(?:^|[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[@＠]$/u.test(trimmedEnd)) return true;
+  const lastChar = trimmedEnd[trimmedEnd.length - 1];
+  if ((lastChar === "@" || lastChar === "＠") && isMentionOpenBoundary(trimmedEnd, trimmedEnd.length - 1)) return true;
   if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmedEnd)) return true;
   return /(?:^|\n)[ \t]*\/$/u.test(trimmedEnd);
 }
@@ -1528,9 +1530,11 @@ export function detectActiveMentionQuery(doc: DocNode, pos: number): ActiveMenti
   if (!$pos.parent.isTextblock || $pos.parent.type.spec.code) return null;
   const blockStart = $pos.start();
   const textBefore = doc.textBetween(blockStart, pos, "\n", "\uFFFC");
-  const match = /(?:^|[\s([{"'“”‘’（）【】《》「」『』,，;；:：、。！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[@＠]([^\s@＠()[\]{}.,;:!?/\\]{0,40})$/u.exec(textBefore);
+  const match = /[@＠]([^\s@＠*()[\]{}.,;:!?/\\]{0,40})$/u.exec(textBefore);
   if (!match) return null;
   const query = match[1] ?? "";
+  const atIndex = textBefore.length - query.length - 1;
+  if (!isMentionOpenBoundary(textBefore, atIndex)) return null;
   const from = pos - query.length - 1;
   if (from < blockStart) return null;
   return { from, to: pos, query };

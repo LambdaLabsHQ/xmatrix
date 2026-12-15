@@ -14,11 +14,22 @@ struct Grammar {
     #[serde(rename = "schemaVersion")]
     version: u8,
     limits: Limits,
+    #[serde(rename = "mentionBoundary")]
+    mention_boundary: MentionBoundary,
     rules: Vec<Rule>,
     #[serde(rename = "argumentFormats")]
     argument_formats: HashMap<String, String>,
     #[serde(rename = "launchFields")]
     launch_fields: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MentionBoundary {
+    brackets_and_quotes: String,
+    scripts: String,
+    open_punctuation: String,
+    close_punctuation: String,
 }
 
 #[derive(Deserialize)]
@@ -34,8 +45,6 @@ struct Rule {
     id: String,
     operation: String,
     mode: String,
-    #[serde(default)]
-    boundary: Option<String>,
     #[serde(default)]
     retired: bool,
     terms: Vec<Term>,
@@ -58,6 +67,8 @@ struct CompiledRule {
 
 struct CompiledGrammar {
     body_length_limit: usize,
+    open_char: Regex,
+    close_char: Regex,
     launch_fields: Vec<String>,
     rules: Vec<CompiledRule>,
     by_id: HashMap<String, usize>,
@@ -77,20 +88,14 @@ const JS_WS_CLASS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2
 fn is_js_whitespace(ch: char) -> bool {
     matches!(
         ch,
-        '\t' | '\n'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -177,7 +182,7 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
             0,
         );
         let regex_source = if rule.mode == "mention" {
-            format!(r"(?iu)(?:^|[{JS_WS_CLASS}(\[\{{])(?P<invocation>{source})")
+            format!(r"(?iu)(?P<invocation>{source})")
         } else {
             format!(r"(?iu)^[{JS_WS_CLASS}]*(?P<invocation>{source})[{JS_WS_CLASS}]*$")
         };
@@ -191,7 +196,17 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
         });
     }
 
+    let boundary = grammar.mention_boundary;
+    let char_class = |punctuation: &str| {
+        Regex::new(&format!(
+            r"^[{JS_WS_CLASS}{}{}{}&&[^\p{{N}}]]$",
+            boundary.brackets_and_quotes, boundary.scripts, punctuation
+        ))
+        .expect("valid mention boundary character class")
+    };
     CompiledGrammar {
+        open_char: char_class(&boundary.open_punctuation),
+        close_char: char_class(&boundary.close_punctuation),
         body_length_limit: grammar.limits.body_length,
         launch_fields: grammar.launch_fields,
         rules,
@@ -203,18 +218,44 @@ fn utf16_offset(s: &str, byte_idx: usize) -> usize {
     s[..byte_idx].encode_utf16().count()
 }
 
-fn close_boundary_ok(boundary: Option<&str>, tail: &str) -> bool {
-    let Some(next) = tail.chars().next() else {
+static DOMAIN_OR_ID_CONT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_]$").expect("valid domain continuation regex"));
+
+fn open_boundary_ok(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end_matches(['*', '_']);
+    let Some(prev) = trimmed.chars().next_back() else {
         return true;
     };
-    if boundary == Some("space") {
-        return is_js_whitespace(next) || next == '(';
+    let mut buf = [0u8; 4];
+    GRAMMAR.open_char.is_match(prev.encode_utf8(&mut buf))
+}
+
+fn close_boundary_ok(tail: &str) -> bool {
+    let trimmed = tail.trim_start_matches(['*', '_']);
+    let mut chars = trimmed.chars();
+    let Some(next) = chars.next() else {
+        return true;
+    };
+    if next == '[' || next == '{' {
+        return false;
     }
-    is_js_whitespace(next)
-        || matches!(
-            next,
-            ']' | '}' | ')' | '，' | '。' | '！' | '？' | '；' | '、' | '）' | '】' | '》' | '」' | '』'
-        )
+    if next == '.' {
+        return match chars.next() {
+            None => true,
+            Some(after) => {
+                let mut buf = [0u8; 4];
+                !DOMAIN_OR_ID_CONT_RE.is_match(after.encode_utf8(&mut buf))
+            }
+        };
+    }
+    if next == ':' {
+        return match chars.next() {
+            None => true,
+            Some(after) => is_js_whitespace(after),
+        };
+    }
+    let mut buf = [0u8; 4];
+    GRAMMAR.close_char.is_match(next.encode_utf8(&mut buf))
 }
 
 fn build_match(
@@ -256,7 +297,7 @@ pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGr
             };
             let inv = caps.name("invocation").expect("invocation capture");
             let full = caps.get(0).expect("full match");
-            if close_boundary_ok(compiled.rule.boundary.as_deref(), &body[inv.end()..]) {
+            if open_boundary_ok(&body[..inv.start()]) && close_boundary_ok(&body[inv.end()..]) {
                 matches.push(build_match(body, compiled, &caps));
                 cursor = full.end().max(cursor + 1);
             } else {

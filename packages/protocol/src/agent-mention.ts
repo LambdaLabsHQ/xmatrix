@@ -9,26 +9,26 @@
  * Every surface that reads or writes this grammar imports from here.
  */
 
-import { interactionMentionScanner } from "./message-interaction-grammar.js";
+import { interactionMentionScanner, matchInteractionGrammar } from "./message-interaction-grammar.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { trimEnd } from "./field-validation.js";
+import { MENTION_BASE_OPEN_CHAR_SOURCE } from "./mention-boundary.js";
 /** Raw fragment so surfaces that embed the name in a larger pattern share this definition. */
 export const AGENT_NAME_SOURCE = "[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}";
 export const AGENT_NAME_PATTERN = new RegExp(`^${AGENT_NAME_SOURCE}$`, "u");
 export const REPO_OWNER_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/u;
 
-/** A mention opens at the start of a message or after whitespace or an opening bracket. */
-const MENTION_OPEN = "(?:^|[\\s([{])";
+/** A mention opens at the start of a message or after a shared open boundary (or emphasis delimiter validated by AST). */
+const MENTION_OPEN = `(?:^|[${MENTION_BASE_OPEN_CHAR_SOURCE}*_])`;
 /** Lazy so the shortest name that still reaches a start action wins. */
 const MENTION_TARGET = "[^\\s\\]})]+?";
 const CREATE_ACTION = ":(?:new|once)!?";
 /**
- * Whitespace, a closing bracket, or sentence punctuation closes a mention. ASCII
- * sentence separators stay out: they occur inside Windows paths and dotted names.
- * Full-width punctuation (the separator a CJK sentence actually uses) ends the
- * mention so `@agent:new:owner/repo，继续` does not absorb the following prose.
+ * Whitespace, a closing bracket, Markdown emphasis `*`, or full-width sentence
+ * punctuation closes a mention. ASCII sentence separators stay out: they occur
+ * inside Windows paths and dotted names.
  */
-const MENTION_TERMINATOR = "\\s\\]})，。！？；、）】》」』";
+const MENTION_TERMINATOR = "\\s\\]})*，。！？；、）】》」』";
 /** A quoted tail carries a path containing whitespace; a doubled quote is one literal quote. */
 const WORKSPACE_TAIL = `(?::(?:"(?:[^"]|"")*"|[^${MENTION_TERMINATOR}]+))?`;
 /** A mention closes at end of message or before whitespace, a bracket, or sentence punctuation. */
@@ -100,23 +100,15 @@ export function parseHarnessCapabilityMentions(body: string): Array<{
   harness: string; start: number; end: number; text: string; reuse?: "idle";
 }> {
   const mentions: Array<{ harness: string; start: number; end: number; text: string; reuse?: "idle" }> = [];
-  const scanner = new RegExp(`${MENTION_OPEN}([@＠])([a-zA-Z][a-zA-Z0-9_-]{0,79})(\\?)?(?=[\\s\\]})(]|$)`, "gu");
-  for (const match of body.matchAll(scanner)) {
-    const at = match[1]!;
-    const name = match[2]!;
-    const reuseSuffix = match[3] ?? "";
-    const start = (match.index ?? 0) + match[0].indexOf(at);
-    const end = start + at.length + name.length + reuseSuffix.length;
-    const tail = body.slice(end);
-    if (!reuseSuffix && /^:(?:[1-9]\d*|new|once|handoff|reborn)\b/iu.test(tail)) continue;
-    const preset = agentPresetForLauncher(name);
+  for (const { start, end, arguments: args } of matchInteractionGrammar("launch.address.v1", body)) {
+    const preset = agentPresetForLauncher(args.name!);
     if (!preset) continue;
     mentions.push({
       harness: preset.id,
       start,
       end,
-      text: `${at}${name}${reuseSuffix}`,
-      ...(reuseSuffix ? { reuse: "idle" as const } : {}),
+      text: body.slice(start, end),
+      ...(args.reuse ? { reuse: "idle" as const } : {}),
     });
   }
   return mentions;
