@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  FolderOpen,
   FolderPlus,
   Layers,
   Loader2,
@@ -12,10 +13,13 @@ import {
 } from "lucide-react";
 import {
   APP_VIEW_SELECTION_FIELDS,
+  WORKSPACE_IMPORT_SOURCES,
   type NotionDiscoveredItem,
   type NotionMigrationAccessMode,
   type NotionMigrationConflictPolicy,
   type SerializedSpace,
+  type WorkspaceImportSourceDescriptor,
+  type WorkspaceImportSourceId,
 } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -25,7 +29,6 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import {
   clearPendingNotionImportSession,
   discoverAllNotionItems,
-  previewNotionExportFiles,
   readPendingNotionImportSession,
   runNotionApiMigration,
   runNotionExportMigration,
@@ -33,7 +36,14 @@ import {
   type NotionMigrationProgress,
   type PendingNotionImportSession,
 } from "@/lib/notion-migration-client";
-import type { UnpackedNotionExport } from "@/lib/notion-zip-reader";
+import {
+  previewWorkspaceImportFiles,
+  type WorkspaceImportPreview,
+} from "@/lib/workspace-import-client";
+import {
+  WORKSPACE_DOCX_TO_MARKDOWN,
+  WORKSPACE_SOURCE_PARSERS,
+} from "@/lib/workspace-import-parsers-registry";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { appRouteInfo } from "./workspace-shell-navigation";
 import { spaceRoleFor } from "./workspace-shell-recovered";
@@ -43,20 +53,29 @@ type DestinationChoice = "new_space" | "existing_space" | null;
 type PreparedImportSource =
   | {
     readonly kind: "oauth";
+    readonly sourceId: "notion";
+    readonly sourceLabel: "Notion";
     readonly session: PendingNotionImportSession;
     readonly workspaceName: string;
     readonly items: readonly NotionDiscoveredItem[];
     readonly pageCount: number;
     readonly databaseCount: number;
+    readonly sampleTitles: readonly string[];
+    readonly warnings: readonly string[];
   }
   | {
-    readonly kind: "zip";
-    readonly unpacked: UnpackedNotionExport;
+    readonly kind: "export";
+    readonly preview: WorkspaceImportPreview;
     readonly workspaceName: string;
-    readonly pageCount: number;
-    readonly databaseCount: number;
-    readonly assetCount: number;
   };
+
+const SOURCE_GUIDANCE: Partial<Record<WorkspaceImportSourceId, string>> = {
+  t3: "Select your ~/.t3/userdata folder (statev2.sqlite / state.sqlite), or a T3 Chat threads-export.json / CSV file.",
+  slack: "Upload a Slack workspace export .zip containing channels.json, users.json, and daily channel folders.",
+  multica: "Upload a Multica issue list .csv, CLI JSON export, or workspace Markdown archive.",
+  orca: "Upload Orca CLI conversation JSON, worktree review JSON, or exported Markdown notes.",
+  raft: "Upload Raft workspace JSON or Markdown export files.",
+};
 
 function hasNotionImportQueryFlag(flag: "cancelled" | "ready"): boolean {
   if (typeof window === "undefined") return false;
@@ -80,18 +99,20 @@ function stripNotionImportQueryParam(flag: "cancelled" | "ready"): void {
   }
 }
 
-export function NotionMigrationPanel({
+export function WorkspaceImportPanel({
   token,
   userId,
   spaces,
-  returnView = "team",
-  returnSelection = "new",
+  mode = "all",
+  returnView = "import",
+  returnSelection,
   onOpenSpacePages,
 }: {
   readonly token?: string;
   readonly userId: string;
   readonly spaces: readonly SerializedSpace[];
-  readonly returnView?: "team" | "apps";
+  readonly mode?: "all" | "notion";
+  readonly returnView?: "import" | "apps";
   readonly returnSelection?: string;
   readonly onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
@@ -101,6 +122,7 @@ export function NotionMigrationPanel({
     return role === "owner" || role === "admin";
   });
 
+  const [selectedSourceId, setSelectedSourceId] = useState<WorkspaceImportSourceId>("notion");
   const [authorizing, setAuthorizing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanLabel, setScanLabel] = useState("Reading authorized Notion pages…");
@@ -121,13 +143,19 @@ export function NotionMigrationPanel({
   const [progress, setProgress] = useState<NotionMigrationProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const importKeyRef = useRef<string>(`notion-web-${crypto.randomUUID()}`);
+  const importKeyRef = useRef<string>(`import-web-${crypto.randomUUID()}`);
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const actionPanelRef = useRef<HTMLDivElement | null>(null);
   const hydratedSessionRef = useRef<string | null>(null);
 
+  const activeDescriptor: WorkspaceImportSourceDescriptor =
+    WORKSPACE_IMPORT_SOURCES.find((item) => item.id === (mode === "notion" ? "notion" : selectedSourceId))
+    ?? WORKSPACE_IMPORT_SOURCES[0]!;
+
   const resetSessionKey = () => {
-    importKeyRef.current = `notion-web-${crypto.randomUUID()}`;
+    importKeyRef.current = `import-web-${crypto.randomUUID()}`;
   };
 
   function resetToIdle() {
@@ -146,6 +174,7 @@ export function NotionMigrationPanel({
     setProgress(null);
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (folderInputRef.current) folderInputRef.current.value = "";
     resetSessionKey();
   }
 
@@ -195,11 +224,15 @@ export function NotionMigrationPanel({
       const pageCount = result.items.length - databaseCount;
       setSource({
         kind: "oauth",
+        sourceId: "notion",
+        sourceLabel: "Notion",
         session: pending,
         workspaceName: wsName,
         items: result.items,
         pageCount,
         databaseCount,
+        sampleTitles: result.items.slice(0, 6).map((item) => item.title),
+        warnings: [],
       });
       setNewSpaceName(wsName);
       resetSessionKey();
@@ -226,7 +259,6 @@ export function NotionMigrationPanel({
     setError(null);
     try {
       const desktop = getDesktopBridge();
-      const selectionField = APP_VIEW_SELECTION_FIELDS[returnView];
       const currentRoute = appRouteInfo(`${window.location.pathname}${window.location.search}`);
       const returnUrl = new URL(
         currentRoute.spaceKey ? window.location.pathname : "/app",
@@ -235,8 +267,8 @@ export function NotionMigrationPanel({
       if (!currentRoute.spaceKey) {
         returnUrl.searchParams.set("view", returnView);
       }
-      if (returnSelection) {
-        returnUrl.searchParams.set(selectionField, returnSelection);
+      if (returnView === "apps" && returnSelection) {
+        returnUrl.searchParams.set(APP_VIEW_SELECTION_FIELDS.apps, returnSelection);
       }
       const returnPath = `${returnUrl.pathname}${returnUrl.search}`;
       const { url } = await startNotionImportOAuth({
@@ -257,11 +289,12 @@ export function NotionMigrationPanel({
     }
   }
 
-  async function handleZipFiles(files: FileList | null) {
+  async function handleExportFiles(files: FileList | null, sourceId: WorkspaceImportSourceId) {
     if (!files || files.length === 0) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const descriptor = WORKSPACE_IMPORT_SOURCES.find((item) => item.id === sourceId) ?? activeDescriptor;
     setCancelledNotice(false);
     setEmptyAuthMessage(null);
     setError(null);
@@ -269,19 +302,21 @@ export function NotionMigrationPanel({
     setDestination(null);
     setTargetSpaceId("");
     setScanning(true);
-    setScanLabel("Reading Notion export archive…");
+    setScanLabel(`Reading ${descriptor.label} export…`);
     clearPendingNotionImportSession(userId);
     resetSessionKey();
     try {
-      const preview = await previewNotionExportFiles([...files]);
+      const preview = await previewWorkspaceImportFiles(
+        sourceId,
+        [...files],
+        WORKSPACE_SOURCE_PARSERS,
+        WORKSPACE_DOCX_TO_MARKDOWN,
+      );
       if (controller.signal.aborted || abortRef.current !== controller) return;
       setSource({
-        kind: "zip",
-        unpacked: preview.unpacked,
+        kind: "export",
+        preview,
         workspaceName: preview.workspaceName,
-        pageCount: preview.pageCount,
-        databaseCount: preview.databaseCount,
-        assetCount: preview.assetCount,
       });
       setNewSpaceName(preview.workspaceName);
     } catch (err) {
@@ -294,6 +329,7 @@ export function NotionMigrationPanel({
         setScanning(false);
       }
       if (fileInputRef.current) fileInputRef.current.value = "";
+      if (folderInputRef.current) folderInputRef.current.value = "";
     }
   }
 
@@ -329,10 +365,13 @@ export function NotionMigrationPanel({
     setError(null);
 
     try {
-      const finalProgress = source.kind === "zip"
+      const finalProgress = source.kind === "export"
         ? await runNotionExportMigration({
           token,
-          unpacked: source.unpacked,
+          parsed: source.preview.parsed,
+          binaryByPath: source.preview.binaryByPath,
+          warnings: source.preview.warnings,
+          sourceLabel: source.preview.sourceLabel,
           defaultWorkspaceName: source.workspaceName,
           target: targetConfig,
           onProgress: setProgress,
@@ -369,46 +408,135 @@ export function NotionMigrationPanel({
   );
   const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
 
+  const knowledgeSources = WORKSPACE_IMPORT_SOURCES.filter((item) => item.category === "knowledge");
+  const chatAndAgentSources = WORKSPACE_IMPORT_SOURCES.filter((item) => item.category === "chat_and_agents");
+
+  const renderSourceGroup = (heading: string, items: readonly WorkspaceImportSourceDescriptor[]) => (
+    <div className="space-y-2">
+      <p className="text-xs font-medium text-muted-foreground">{heading}</p>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {items.map((item) => {
+          const selected = activeDescriptor.id === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => {
+                setSelectedSourceId(item.id);
+                setError(null);
+                window.requestAnimationFrame(() => {
+                  actionPanelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+                });
+              }}
+              data-testid={`import-source-${item.id}`}
+              className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                selected
+                  ? "border-foreground bg-muted/40"
+                  : "border-border/80 hover:border-foreground/40"
+              }`}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">{item.label}</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {item.authKind === "oauth_or_file" ? "OAuth · File" : "Export file"}
+                </span>
+              </div>
+              <span className="text-xs leading-snug text-muted-foreground">{item.summary}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-4" data-testid="notion-migration-panel">
       <input
         ref={fileInputRef}
         type="file"
-        accept=".zip,application/zip"
+        accept={activeDescriptor.acceptedExtensions}
         multiple
         disabled={running || scanning}
-        onChange={(event) => void handleZipFiles(event.target.files)}
+        onChange={(event) => void handleExportFiles(event.target.files, activeDescriptor.id)}
         className="sr-only"
         data-testid="notion-zip-file-input"
       />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        disabled={running || scanning}
+        onChange={(event) => void handleExportFiles(event.target.files, activeDescriptor.id)}
+        className="sr-only"
+        data-testid="import-folder-input"
+        {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+      />
 
-      {/* Stage 1: Clean single-button entry (Space-independent) */}
+      {/* Stage 1: Space-independent source selection — action bar stays visible above the fold on mobile */}
       {!source && !scanning ? (
-        <div className="space-y-3" data-testid="notion-import-idle">
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={!token || authorizing}
-              onClick={() => void handleStartNotionOAuth()}
-              className={actionClass({ variant: "primary" })}
-              data-testid="notion-import-connect-btn"
-            >
-              {authorizing ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Layers className="size-4" />}
-              {authorizing ? "Opening Notion…" : "Import from Notion"}
-            </button>
+        <div className="space-y-4" data-testid="notion-import-idle">
+          <div ref={actionPanelRef} className="scroll-mt-[calc(var(--mobile-topbar-space,3.75rem)+0.75rem)] md:scroll-mt-6">
+            {activeDescriptor.id === "notion" ? (
+              <div className={mode === "all" ? "space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3.5" : "space-y-3"}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={!token || authorizing}
+                    onClick={() => void handleStartNotionOAuth()}
+                    className={actionClass({ variant: "primary" })}
+                    data-testid="notion-import-connect-btn"
+                  >
+                    {authorizing ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Layers className="size-4" />}
+                    {authorizing ? "Opening Notion…" : "Import from Notion"}
+                  </button>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    disabled={!token || authorizing}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    data-testid="notion-import-zip-trigger"
+                  >
+                    <Upload className="size-3.5" />
+                    Or upload a Notion .zip export
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!token}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={actionClass({ variant: "primary" })}
+                    data-testid="import-choose-files-btn"
+                  >
+                    <Upload className="size-4" />
+                    Choose {activeDescriptor.label} export file
+                  </button>
+                  {activeDescriptor.supportsFolder ? (
+                    <button
+                      type="button"
+                      disabled={!token}
+                      onClick={() => folderInputRef.current?.click()}
+                      className={actionClass({ variant: "secondary" })}
+                      data-testid="import-choose-folder-btn"
+                    >
+                      <FolderOpen className="size-4" />
+                      Choose folder
+                    </button>
+                  ) : null}
+                </div>
+                {SOURCE_GUIDANCE[activeDescriptor.id] ? (
+                  <p className="text-xs text-muted-foreground">{SOURCE_GUIDANCE[activeDescriptor.id]}</p>
+                ) : null}
+              </div>
+            )}
           </div>
-          <div>
-            <button
-              type="button"
-              disabled={!token || authorizing}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-              data-testid="notion-import-zip-trigger"
-            >
-              <Upload className="size-3.5" />
-              Or upload a Notion .zip export
-            </button>
-          </div>
+
           {cancelledNotice ? (
             <p className={noticeClass("settled", "text-xs")} data-testid="notion-import-cancelled-notice">
               Notion authorization was cancelled. No Space was created.
@@ -418,6 +546,13 @@ export function NotionMigrationPanel({
             <p className={noticeClass("attention", "text-xs")} data-testid="notion-import-empty-notice">
               {emptyAuthMessage}
             </p>
+          ) : null}
+
+          {mode === "all" ? (
+            <div className="space-y-4">
+              {renderSourceGroup("Knowledge & docs", knowledgeSources)}
+              {renderSourceGroup("Chat & agent workspaces", chatAndAgentSources)}
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -443,13 +578,23 @@ export function NotionMigrationPanel({
       {source && !scanning && !progress ? (
         <div className="space-y-4 rounded-lg border border-border/70 p-4" data-testid="notion-import-preview">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <p className="text-sm font-semibold text-foreground">{source.workspaceName}</p>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold text-foreground">{source.workspaceName}</p>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {source.kind === "export" ? source.preview.sourceLabel : source.sourceLabel}
+                </span>
+              </div>
               <p className="text-xs text-muted-foreground">
-                {source.kind === "zip"
-                  ? `${source.pageCount} page(s), ${source.databaseCount} database(s), and ${source.assetCount} attachment(s) ready to import.`
+                {source.kind === "export"
+                  ? `${source.preview.pageCount} page(s), ${source.preview.databaseCount} table(s), and ${source.preview.assetCount} attachment(s) ready to import.`
                   : `${source.pageCount} page(s) and ${source.databaseCount} database(s) authorized. Nested child pages and database rows will also be included.`}
               </p>
+              {(source.kind === "export" ? source.preview.sampleTitles : source.sampleTitles).length > 0 ? (
+                <p className="text-[11px] text-muted-foreground/80">
+                  Preview: {(source.kind === "export" ? source.preview.sampleTitles : source.sampleTitles).join(" · ")}
+                </p>
+              ) : null}
             </div>
             <button
               type="button"
@@ -460,6 +605,26 @@ export function NotionMigrationPanel({
               Cancel
             </button>
           </div>
+
+          {source.kind === "export" && source.preview.warnings.length > 0 ? (
+            <div
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+              role="status"
+              data-testid="import-preview-warnings"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <ul className="space-y-0.5">
+                  {source.preview.warnings.slice(0, 6).map((warning, idx) => (
+                    <li key={`${idx}-${warning}`}>{warning}</li>
+                  ))}
+                  {source.preview.warnings.length > 6 ? (
+                    <li>…and {source.preview.warnings.length - 6} more warning(s)</li>
+                  ) : null}
+                </ul>
+              </div>
+            </div>
+          ) : null}
 
           <div className="space-y-2">
             <p className="text-xs font-medium text-muted-foreground">Choose where to import</p>
@@ -717,4 +882,16 @@ export function NotionMigrationPanel({
       ) : null}
     </div>
   );
+}
+
+/** Single-source Notion wrapper used inside Apps → Notion. */
+export function NotionMigrationPanel(props: {
+  readonly token?: string;
+  readonly userId: string;
+  readonly spaces: readonly SerializedSpace[];
+  readonly returnView?: "import" | "apps";
+  readonly returnSelection?: string;
+  readonly onOpenSpacePages?: (space: SerializedSpace) => void;
+}) {
+  return <WorkspaceImportPanel {...props} mode="notion" returnView={props.returnView ?? "apps"} />;
 }

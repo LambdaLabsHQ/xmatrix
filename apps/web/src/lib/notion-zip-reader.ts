@@ -54,12 +54,12 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream.readable).arrayBuffer());
 }
 
-interface RawZipFile {
+export interface RawZipFile {
   readonly path: string;
   readonly bytes: Uint8Array;
 }
 
-async function extractZipBuffer(bytes: Uint8Array): Promise<RawZipFile[]> {
+export async function extractZipBuffer(bytes: Uint8Array): Promise<RawZipFile[]> {
   const eocdOffset = findEocdOffset(bytes);
   if (eocdOffset < 0) throw new Error("Not a valid ZIP archive (missing End of Central Directory)");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
