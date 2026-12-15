@@ -8,6 +8,7 @@
 - If an edit fails to save, you can reopen the Flow and review your changes. Retry when available or discard the edit.
 - When you return to a Flow, new messages and edits stay visible even if an older refresh finishes later. A delayed update from another tab can no longer bring back a deleted message.
 - Pressing Backspace at the start of an autosaved paragraph joins it to the previous one without leaving a second copy. You can keep typing after the merge without losing line breaks.
+- In Flow and Memory, pressing Enter right after moving the cursor starts a new paragraph at the new position. On mobile, edits from an agent no longer interrupt your typing or dictation.
 - On Android, you can press Backspace repeatedly in a Flow without deleted characters reappearing. Moving to another field keeps the cursor there.
 - When a short Flow contains many folded tool calls, refreshing it keeps earlier paragraphs in place while the updated text loads.
 - Reopening a link to a question highlights the right card even when the Flow loads from a saved copy.

@@ -72,6 +72,15 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
     hardwareKey = undefined;
     return false;
   };
+  const captureEnter = (view: EditorView, event: Event) => {
+    // End or an arrow can move the native caret before selectionchange reaches
+    // ProseMirror. Let its observer read the selection before either the split
+    // command or the deferred Enter snapshot uses the previous position.
+    if (!event.defaultPrevented && view.editable && view.hasFocus() && !handlers.isBusy?.(view)) {
+      flushViewDomObserver(view);
+    }
+    enter = { view, state: view.state, event };
+  };
   const consumeEnter = (view: EditorView): boolean => {
     const origin = enter;
     enter = undefined;
@@ -115,7 +124,7 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
         if (event.keyCode === 229 || event.isComposing || view.composing) return event.key === "Enter";
         hardwareKey = event;
         if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !handlers.isBusy?.(view)) {
-          enter = { view, state: view.state, event };
+          captureEnter(view, event);
         }
         return false;
       },
@@ -137,7 +146,7 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
         // After compositionend, publishing and shortcuts can still be
         // settling. An explicit non-composing break is already a new edit.
         if (key !== "Enter" && handlers.isBusy?.(view)) return backward;
-        if (key === "Enter") enter = { view, state: view.state, event };
+        if (key === "Enter") captureEnter(view, event);
         if (!event.cancelable) return backward;
         if (key !== "Enter" && previousKey?.key === key) return backward;
         // Chrome on Android can skip keydown bindings for Enter/13. Only
