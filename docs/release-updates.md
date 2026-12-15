@@ -1,8 +1,16 @@
 # Release Updates
 
+## Unreleased — enforce unidirectional IFC & boundary gates across Flow document, CRDT rejections, and Hub DO
+
+Web `ChannelBlockYjsPool` and `useChannelBlockYjsPool` now forward all late CRDT flush rejection notices and clear stale optimistic `localCommit` overlays in `ChannelBlockStreamStore`. The static unidirectional IFC gate (`scripts/check-unidirectional-ifc.mjs`) now also scans `apps/web/src/components/document` and enforces five AST structural boundaries across Web and Hub: Flow DOM selection containment, `useChannelBlockYjsPool` rejection wiring, Hub `ChannelBlockDoHost` routing every `ensureLoaded` through `loadPersistedAndReconcile`, Hub `ChannelBlockSession` persisting 0-client stream closes and guarding empty tombstones on `hasAttachments`, and `planChannelDocumentPatch` guarding every chunk `recall` on `hasAttachments`. Web and CI gate only; no schema or wire change. Verify with `pnpm check:unidirectional-ifc`, `scripts/unidirectional-ifc-redteam.test.mjs`, and `channel-block-yjs-client.test.cjs`. To roll back, revert this change and deploy a verified Web beta.
+
 ## Unreleased — protect Flow text across selection delete, multi-video uploads, and DO hibernation
 
 Web cross-block selection deletion now requires the DOM selection common ancestor to stay inside the Flow timeline container, preventing an unfocused browser-wide select-all followed by Backspace, Delete, or a printable key from recalling every text block while leaving only attachment-bearing rows. Web inline attachment canonicalization now handles multiple videos or images on one line, live-block empty checks keep blocks with existing media attachments, bound-insert Escape reverts to the committed baseline instead of an empty body, and CRDT fallback detaches `ySyncPlugin` and flushes diverged text over HTTP. Hub `ChannelBlockDoHost` now reconciles dormant persisted snapshots against newer Postgres heads on warm post-hibernation reloads, `ChannelBlockSession` persists 0-client Agent stream closes and propagates `hasAttachments` so attachment-bearing blocks cannot auto-tombstone on empty text, `reconcileUnresolvedAttachmentRefs` reconciles multi-video order-matched refs, and `planChannelDocumentPatch` edits attachment-bearing chunks instead of recalling them. Web and Hub only; no schema or protocol change. Verify with `inline-attachments.test.cjs`, `flow-single-state-selection-delete.spec.ts`, `channel-block-yjs-session.test.mjs`, and `channel-document-adapter.test.mjs`. To roll back, revert this change and deploy verified Hub and Web betas.
+
+## Unreleased — save a cleared attachment caption in Flow
+
+Clearing the last character of a saved caption now sends the empty edit when Flow uses HTTP to save. The message and its existing files stay in place. Attaching a new file without typing more text still keeps the old caption.
 
 ## Unreleased — Android Backspace in Flow editors
 
@@ -20,6 +28,15 @@ a change. Soft keyboard deletion and line breaks use the same editor
 commands as hardware keys, while composition keeps control of pre-edit text.
 This is a Web-only change. No data migration is required. Roll back by
 redeploying the previous verified Web beta.
+
+## Unreleased — keep Flow history and its revision together
+
+Web now records an applied revision only with its history window. A delayed
+page, preview from another tab or failed edit cannot replace newer confirmed
+text. CI checks which adapters can change history and scans the document
+editor for reverse data flows. Verify by switching tabs while a Flow refresh
+is pending and checking both the latest text and any deletions. No migration
+is needed. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — preserve live messages during Flow refresh
 

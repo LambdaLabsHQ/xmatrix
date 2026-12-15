@@ -17,7 +17,7 @@ const PAGE_ID = "44444444-4444-4444-4444-444444444444";
 
 test.use({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
 
-async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string }) {
+async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string; patchBody?: string }) {
   const channel = {
     ...E2E_CHANNEL,
     messageCount: messages.length,
@@ -80,7 +80,7 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
       page,
       `patch-${id}`,
       `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${id}**`,
-      { message: { ...msg, entityVersion: 2 } },
+      { message: { ...msg, body: options?.patchBody ?? msg.body, entityVersion: 2 } },
       { method: "PATCH" },
     );
     await fixtureJson(
@@ -131,6 +131,37 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     const patchBody = (await fixtureRequestBodies(page, "patch-single-1")).at(-1) as { body?: string };
     expect(patchBody.body).toBe("Alpha Omega");
     await expect(editor).toBeVisible();
+  });
+
+  test("clearing only a video caption saves an empty edit and keeps both files", async ({ page }) => {
+    const caption = "Two clips";
+    await openFlow(page, [{
+      channelId: E2E_CHANNEL.id,
+      messageId: "video-caption",
+      sequence: 1,
+      entityVersion: 1,
+      from: E2E_USER_SENDER,
+      sentAt: E2E_NOW,
+      body: caption,
+      attachments: [
+        { id: "v1", name: "clip1.mp4", mimeType: "video/mp4", kind: "video" },
+        { id: "v2", name: "clip2.mp4", mimeType: "video/mp4", kind: "video" },
+      ],
+    }], { patchBody: "" });
+
+    const row = page.locator('[id="message:video-caption"]');
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await dragSelectSnippet(editor, caption);
+    await page.keyboard.press("Backspace");
+    await expect(editor).toHaveText("");
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+
+    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-video-caption")).at(-1))
+      .toMatchObject({ body: "", baseBody: caption });
+    expect(await fixtureRequests(page, "delete-video-caption")).toEqual([]);
+    await expect(row.getByRole("button", { name: "Open clip1.mp4" })).toBeVisible();
+    await expect(row.getByRole("button", { name: "Open clip2.mp4" })).toBeVisible();
+    await expect(row).not.toContainText(caption);
   });
 
   test("cross-block drag-select + Backspace deletes across multiple Flow blocks and merges surviving ends", async ({ page }) => {

@@ -423,6 +423,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     selectedChannel,
     historyRenderAuthorized,
     openingFrameVersion,
+    historyBook,
     renderableHistory,
     currentSpaceId,
     currentSpace,
@@ -3464,6 +3465,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             {(deferredDetailsChannel, deferredDetailsTimeline, deferredDetailsRenderableHistory) => (
               <ChannelDetails
                 channel={deferredDetailsChannel}
+                appliedRev={historyBook.get(deferredDetailsChannel?.id)?.contentRevision}
                 space={currentSpace}
                 workspaces={projects}
                 token={token}

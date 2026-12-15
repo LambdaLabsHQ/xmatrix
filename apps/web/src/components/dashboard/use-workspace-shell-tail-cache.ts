@@ -30,9 +30,6 @@ import {
 } from "@/lib/relay-v2/shared-workspace-broadcast";
 import {
   channelCatalogContentRevision,
-  clearChannelContentRevision,
-  latestChannelContentRevision,
-  noteChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
 import {
   applyChannelOpenBundleToCaches,
@@ -257,10 +254,9 @@ export function useWorkspaceShellTailCache(deps: {
       const userId = productTailCacheUserIdRef.current;
       if (!userId) return { ready: false, entry: null };
       const channel = lookupChannelRef.current(channelId);
-      const cached = historyBook.get(channelId);
+      const cached = historyBook.snapshot(channelId);
       if (!channel || !cached) return { ready: false, entry: null };
-      const contentRevision = latestChannelContentRevision(channelId) ??
-        channelCatalogContentRevision(channel);
+      const contentRevision = cached.contentRevision;
       if (contentRevision === undefined) return { ready: false, entry: null };
       let tailSequence = 0;
       for (const message of cached.messages) {
@@ -367,18 +363,14 @@ export function useWorkspaceShellTailCache(deps: {
     clientMessageId?: string,
   ) => {
     if (messages.length === 0) return;
-    const channel = lookupChannel(channelId);
-    const contentRevision = latestChannelContentRevision(channelId) ??
-      (channel ? channelCatalogContentRevision(channel) : undefined);
     broadcastRef.current?.post({
       type: "history-messages",
       channelId,
       messages,
       ...(hasOlderMessages !== undefined ? { hasOlderMessages } : {}),
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
       ...(clientMessageId ? { clientMessageId } : {}),
     });
-  }, [lookupChannel]);
+  }, []);
 
   const purgeProductTailCacheChannel = useCallback((channelId?: string) => {
     if (channelId === undefined) {
@@ -409,7 +401,6 @@ export function useWorkspaceShellTailCache(deps: {
       previousStore?.close();
     }
     if (previousUserId !== nextUserId) {
-      clearChannelContentRevision();
       closeCachedPagePresentationStore();
     }
     broadcastRef.current?.close();
@@ -439,14 +430,12 @@ export function useWorkspaceShellTailCache(deps: {
       if (event.type === "snapshot-request") {
         const channel = lookupChannelRef.current(event.channelId);
         if (!channel) return;
-        const cached = historyBook.get(event.channelId);
+        const cached = historyBook.snapshot(event.channelId);
         const messages = cached?.messages ?? [];
         const hasOlderMessages = cached?.hasOlderMessages ?? false;
         const outgoing = outgoingMessagesRef.current
           .filter((item) => item.channelId === event.channelId)
           .map((item) => outgoingToShared(userId, item));
-        const contentRevision = latestChannelContentRevision(event.channelId) ??
-          channelCatalogContentRevision(channel);
         broadcastRef.current?.post({
           type: "snapshot-reply",
           targetSenderId: event.senderId,
@@ -454,14 +443,11 @@ export function useWorkspaceShellTailCache(deps: {
           channel: snapshotChannelForBroadcast(channel),
           messages,
           hasOlderMessages,
-          ...(contentRevision !== undefined ? { contentRevision } : {}),
           outgoing,
         });
       } else if (event.type === "snapshot-reply") {
-        setChannels((current) => replaceChannel(current, event.channel));
-        if (event.contentRevision !== undefined) {
-          noteChannelContentRevision(event.channel.id, event.contentRevision);
-        }
+        setChannels((current) => current.some(item => item.id === event.channel.id)
+          ? current : replaceChannel(current, event.channel));
         if (event.messages.length > 0) {
           onRemoteHistoryMessagesRef.current?.(
             event.channel.id,
@@ -491,9 +477,6 @@ export function useWorkspaceShellTailCache(deps: {
       } else if (event.type === "channel-delete") {
         onRemoteChannelDeletedRef.current?.(event.channelId);
       } else if (event.type === "history-messages") {
-        if (event.contentRevision !== undefined) {
-          noteChannelContentRevision(event.channelId, event.contentRevision);
-        }
         onRemoteHistoryMessagesRef.current?.(
           event.channelId,
           event.messages,
@@ -789,7 +772,7 @@ export function useWorkspaceShellTailCache(deps: {
         // Preserve persisted authoritative `olderPositionCursor` and exact
         // `historyHeadSequence` when the disk entry was not budget-trimmed,
         // avoiding a second serial position-order history fetch or stale-head hold.
-        historyBook.set(
+        if (!historyBook.hydrate(
           channelId,
           messages,
           admission.entry.hasOlderMessages,
@@ -801,13 +784,10 @@ export function useWorkspaceShellTailCache(deps: {
             contentRevision: entry.appliedContentRevision,
             historyHeadSequence: admission.entry.tailSequence,
           },
-        );
+        )) return false;
         productTailCacheHydratedStampsRef.current.set(channelId, {
           appliedContentRevision: entry.appliedContentRevision,
         });
-        // These bytes now ARE the applied revision; later persists inherit it
-        // even when the session never fetches this channel's history over HTTP.
-        noteChannelContentRevision(channelId, entry.appliedContentRevision);
         // Appends never move the watermark, so an admitted window always
         // revalidates its tail with one afterSequence fetch (empty when fresh).
         productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);

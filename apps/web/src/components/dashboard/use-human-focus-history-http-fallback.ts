@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import type { HistoryBook } from "./channel-history-book";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { fetchChannelHistory, type ChannelHistoryPage } from "./workspace-admin-views";
 import { useAuth } from "@/lib/auth-context";
@@ -21,6 +21,7 @@ type Input = {
   selectedChannelIdRef: MutableRefObject<string | null>;
   historyChannelIdRef: MutableRefObject<string | null>;
   channelsRef: MutableRefObject<ChannelSnapshot[]>;
+  historyBook: Pick<HistoryBook, "get">;
   applyHistory: ApplyFocusHistory;
   recordTailBase(channelId: string): void;
   onChannelNotFound?: (channelId: string) => void;
@@ -64,7 +65,7 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
     void (async () => {
       try {
         // Compare against what was on screen when this recovery started.
-        const heldRevision = latestChannelContentRevision(channelId);
+        const heldRevision = current.historyBook.get(channelId)?.contentRevision;
         const knownHead = current.channelsRef.current.find((item) => item.id === channelId)
           ?.historyHeadSequence ?? 0;
         const onlinePage = await queryClient.fetchQuery({

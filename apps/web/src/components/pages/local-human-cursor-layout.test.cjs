@@ -6,6 +6,7 @@ const {
   computeLocalHumanCursorLayout,
   localHumanEditorSurfaceFocus,
   shouldShowLocalHumanCursor,
+  shouldShowLocalHumanCursorFlag,
   shouldUseCustomLocalCaret,
 } = require("./local-human-cursor-layout.ts");
 
@@ -109,6 +110,18 @@ test("shouldShowLocalHumanCursor and shouldUseCustomLocalCaret preserve native c
   );
   assert.equal(
     shouldUseCustomLocalCaret({ focused: true, editable: true, composing: false, finePointer: false }),
+    false,
+  );
+  assert.equal(
+    shouldShowLocalHumanCursorFlag({ focused: true, editable: true, finePointer: true }),
+    true,
+  );
+  assert.equal(
+    shouldShowLocalHumanCursorFlag({ focused: true, editable: true, finePointer: false }),
+    false,
+  );
+  assert.equal(
+    shouldShowLocalHumanCursorFlag({ focused: false, editable: true, finePointer: true }),
     false,
   );
 });

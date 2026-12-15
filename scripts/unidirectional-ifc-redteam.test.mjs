@@ -32,7 +32,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { compileIfcDsl, IfcCompileError } from "./compile-ifc-dsl.mjs";
-import { analyzeInMemoryTs } from "./check-unidirectional-ifc.mjs";
+import { analyzeInMemoryTs, analyzeUnidirectionalEditorHubBoundaries } from "./check-unidirectional-ifc.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -2496,4 +2496,215 @@ test("TS IFC gate rejects conditional UI-state cutoff of unidirectional stream h
     cleanViolations.filter((v) => v.code === "STREAM_PROJECTION_GATED"),
     [],
   );
+});
+
+test("TS structural boundary gate rejects L0 selection escape, unwired CRDT rejection, DO dormant bypass, unpersisted 0-client stream, and unguarded attachment recall", () => {
+  const analyzeVirtualBoundaries = (entries) => {
+    const files = new Map(entries);
+    const compilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      noEmit: true,
+      skipLibCheck: true,
+      noLib: true,
+    };
+    const host = {
+      getSourceFile: (fileName) => {
+        const src = files.get(fileName);
+        return src !== undefined ? ts.createSourceFile(fileName, src, ts.ScriptTarget.ES2022, true) : undefined;
+      },
+      writeFile: () => {},
+      getCurrentDirectory: () => "/",
+      getDirectories: () => [],
+      fileExists: (fileName) => files.has(fileName),
+      readFile: (fileName) => files.get(fileName),
+      getCanonicalFileName: (f) => f,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => "\n",
+      getDefaultLibFileName: () => "lib.d.ts",
+    };
+    const names = [...files.keys()];
+    const program = ts.createProgram(names, compilerOptions, host);
+    return analyzeUnidirectionalEditorHubBoundaries(program, names);
+  };
+
+  // Bad versions of all 5 boundaries MUST fail deterministically.
+  const bad = analyzeVirtualBoundaries([
+    [
+      "apps/web/src/components/document/use-flow-selection-delete.ts",
+      `
+      export function hook(container: any) {
+        const buildPlanFromDomSelection = (replacement: string) => {
+          const range = window.getSelection()!.getRangeAt(0);
+          if (!container.contains(range.commonAncestorContainer) && !range.intersectsNode(container)) return null;
+          return replacement;
+        };
+        return buildPlanFromDomSelection;
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts",
+      `
+      declare class ChannelBlockYjsPool { constructor(opts: any); }
+      export function usePool() {
+        return new ChannelBlockYjsPool({ onSessionCommitted: () => {} });
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-block-do-host.ts",
+      `
+      export class ChannelBlockDoHost {
+        session: any;
+        async ready(p: any) {
+          await this.session.ensureLoaded(p, null);
+        }
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-block-session.ts",
+      `
+      export class ChannelBlockSession {
+        clients = new Map();
+        shouldDeferIdleFlush() { return false; }
+        performFlush() { return null; }
+        async closeAgentStream() {
+          if (this.clients.size > 0) {
+            await this.persistSnapshot();
+          }
+        }
+        async persistSnapshot() {}
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-document-adapter.ts",
+      `
+      export function planChannelDocumentPatch(win: any) {
+        const operations: any[] = [];
+        if (win.empty) {
+          operations.push({ kind: "recall", chunkId: "m1" });
+        }
+        return operations;
+      }
+      `,
+    ],
+  ]);
+
+  const badCodes = new Set(bad.map((v) => v.code));
+  for (const expected of [
+    "L0_SELECTION_ESCAPE_CONTAINMENT",
+    "CRDT_POOL_MISSING_REJECTION_HANDLER",
+    "DO_HOST_BYPASS_DORMANT_RECONCILE",
+    "DO_SESSION_ATTACHMENT_TOMBSTONE_UNGUARDED",
+    "DO_SESSION_ZERO_CLIENT_STREAM_UNPERSISTED",
+    "DOC_PATCH_UNGUARDED_ATTACHMENT_RECALL",
+  ]) {
+    assert.ok(badCodes.has(expected), `expected boundary gate to report ${expected}, got ${JSON.stringify(bad, null, 2)}`);
+  }
+
+  // Clean versions of all 5 boundaries MUST pass with 0 violations.
+  const good = analyzeVirtualBoundaries([
+    [
+      "apps/web/src/components/document/use-flow-selection-delete.ts",
+      `
+      export function hook(container: any) {
+        const buildPlanFromDomSelection = (replacement: string) => {
+          const range = window.getSelection()!.getRangeAt(0);
+          if (!container.contains(range.commonAncestorContainer)) return null;
+          return replacement;
+        };
+        return buildPlanFromDomSelection;
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts",
+      `
+      declare class ChannelBlockYjsPool { constructor(opts: any); }
+      export function usePool() {
+        return new ChannelBlockYjsPool({ onSessionCommitted: () => {}, onSessionRejected: () => {} });
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-block-do-host.ts",
+      `
+      declare function blockSessionDormantReloadAction(x: any): string;
+      export class ChannelBlockDoHost {
+        session: any;
+        async loadPersistedAndReconcile(p: any) {
+          blockSessionDormantReloadAction({});
+          await this.session.ensureLoaded(p, null);
+        }
+        async ready(p: any) {
+          await this.loadPersistedAndReconcile(p);
+        }
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-block-session.ts",
+      `
+      export class ChannelBlockSession {
+        clients = new Map();
+        hasAttachments = false;
+        shouldDeferIdleFlush() { return this.hasAttachments; }
+        performFlush() { return !this.hasAttachments; }
+        async closeAgentStream() {
+          if (this.clients.size > 0) {
+            await this.persistSnapshot();
+          } else {
+            await this.persistSnapshot();
+          }
+        }
+        async persistSnapshot() {}
+      }
+      `,
+    ],
+    [
+      "packages/hub/src/channel-document-adapter.ts",
+      `
+      export function planChannelDocumentPatch(chunk: any) {
+        const operations: any[] = [];
+        if (chunk.nextBody.length === 0 && !chunk.hasAttachments) {
+          operations.push({ kind: "recall", chunkId: chunk.chunkId });
+        }
+        return operations;
+      }
+      `,
+    ],
+  ]);
+  assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
+});
+
+test("Flow history ports reject raw setters and unauthorized writers even through aliases", () => {
+  const files = new Map([
+    ["dashboard/channel-history-book.ts", `
+      export function createHistoryBook() {
+        return { get() {}, replacePage() {}, mergePage() {}, set() {} };
+      }
+    `],
+    ["dashboard/use-workspace-shell-state.ts", `
+      import { createHistoryBook } from "./channel-history-book";
+      export const book = createHistoryBook();
+      book.replacePage();
+    `],
+    ["cache.ts", `
+      import { book as alias } from "./dashboard/use-workspace-shell-state";
+      alias.get();
+      const { replacePage: replace } = alias;
+      const merge = alias["mergePage"];
+      const copy = { ...alias };
+      declare const key: keyof typeof alias;
+      alias[key]();
+    `],
+  ]);
+  const { ifcViolations } = analyzeInMemoryTs(files, { checkPurity: false });
+  assert.deepEqual(ifcViolations.filter(v => v.code === "HISTORY_BOOK_PORT")
+    .map(v => [path.basename(v.file), v.line]), [
+    ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8],
+  ]);
 });

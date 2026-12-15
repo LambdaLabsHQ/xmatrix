@@ -34,7 +34,7 @@ import { updateComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { applyDocumentTransaction } from "@/components/document/document-transaction";
 import { decideCrdtAttach, detectActiveMentionQuery, editableMarkdownOf, isLiveBlockCodeSelection, LIVE_BLOCK_CRDT_ATTACH_QUIET_MS, LIVE_BLOCK_CRDT_SYNC_WAIT_MS, markdownCursorOffsetsOf, minimalDocDiffTransaction, proseMirrorPosOfMarkdownOffset, reconcileCrdtAttachBody, remapMarkdownOffsetAcrossDiff, shouldKeepLiveBlockOpenOnBlur, textblockMayActivateCompletion } from "./live-block-editor-helpers";
-import { caretLineHoldsEditingCommand, commandFenceDecorations, landHintDecoration, liveBlockCommandState, type LiveBlockCommandState } from "./live-block-command-state";
+import { caretLineHoldsEditingCommand, commandFenceDecorations, liveBlockCommandState, type LiveBlockCommandState } from "./live-block-command-state";
 import { buildMentionReadMessageScope } from "./mention-read-chip";
 import { adjacentInvocationSpanForDelete, computeInvocationSpanRemovalRange, computeLiveBlockInvocationSpans, selectionEntersInvocationSpan, stepIntoInvocationSpan, type LiveBlockInvocationSpan } from "./live-block-invocation-spans";
 import { createLiveBlockCollaborativeOverlayPlugin, resolveLiveBlockTaskPlanState } from "./live-block-collaborative-decorations";
@@ -70,7 +70,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     completionFieldRef, anyCompletionPopoverOpenRef, syncCaretRectRef, setMentionQuery,
     setMentionIndex, armedDeleteRef, invocationSpanActionsRef, mentionOpenRef, filteredMentionsRef,
     mentionIndexRef, applyMentionRef, setArmedDeleteState, decorationInputsRef, viewRef,
-    invocationScopeRef, localLandedAtRef, invocationPortals, mentionFacePortals, readerLocaleRef,
+    invocationScopeRef, localLandedAtRef, invocationPortals, mentionFacePortals, commandActionsRef, wrapRef,
     referenceTargetsRef, collabCursorRegistry, setIsEmptyDoc, setDraftText, authUserRef,
     setLandedDraft, imageResolverRef, imageViewsRef, attachmentPortals, commentDecorationsRef,
     setEditorFocused, setEditorView, reportHumanCursorRef, syncSelectionBarRef, setSelectionBar,
@@ -703,38 +703,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         set,
       };
     }
-    if (
-      (commands.inline.length === 0 && commands.fences.length === 0 && !commands.hasDeletedCommand)
-      || !currentView
-      || currentView.isDestroyed
-      || !currentView.hasFocus()
-    ) {
-      return set;
-    }
-    const text = editableMarkdownOf(state.doc);
-    const hint = landHintDecoration(
-      caretLineOf(state),
-      commands,
-      (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
-      text,
-      {
-        locale: readerLocaleRef.current,
-        onConfirm: () => {
-          if (view.isDestroyed) return;
-          if (!landCommandOnEnter()) {
-            const sendsMessage = propsRef.current.mode === "insert" && session.boundBlockId === null
-              && propsRef.current.onEditBoundBlock === undefined;
-            commitIfDirty("shortcut", sendsMessage);
-          }
-        },
-        onCancel: () => {
-          if (view.isDestroyed) return;
-          dropPendingCommands();
-          view.focus();
-        },
-      },
-    );
-    return hint ? set.add(state.doc, [hint]) : set;
+    return set;
   };
 
   const resolveInvocationSpan = (spanKey: string): LiveBlockInvocationSpan | undefined => {
@@ -756,6 +725,33 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       editable: true,
     });
     return spans.find((span) => span.key === spanKey);
+  };
+
+  commandActionsRef.current = {
+    onConfirm: (options) => {
+      if (view.isDestroyed) return;
+      let committed = landCommandOnEnter();
+      if (!committed) {
+        const sendsMessage = propsRef.current.mode === "insert" && session.boundBlockId === null
+          && propsRef.current.onEditBoundBlock === undefined;
+        committed = commitIfDirty("shortcut", sendsMessage);
+      }
+      if (committed && options?.blurAfter && !view.isDestroyed) {
+        view.dom.blur();
+        const active = view.dom.ownerDocument.activeElement;
+        if (active instanceof HTMLElement && wrapRef.current?.contains(active)) {
+          active.blur();
+        }
+      }
+    },
+    onCancel: () => {
+      if (view.isDestroyed) return;
+      const wasFocused = view.hasFocus();
+      dropPendingCommands();
+      if (wasFocused && !view.isDestroyed) {
+        view.focus();
+      }
+    },
   };
 
   invocationSpanActionsRef.current = {

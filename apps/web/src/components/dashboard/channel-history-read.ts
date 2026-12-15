@@ -21,7 +21,6 @@ import type { MobileListFixture } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
 import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
 import { listenForForegroundRefresh } from "./foreground-refresh";
@@ -99,7 +98,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       const fixtureHistory = mobileListFixture.history[selectedChannelId];
       if (fixtureHistory) {
         historyChannelIdRef.current = selectedChannelId;
-        historyBook.set(selectedChannelId, fixtureHistory, false);
+        historyBook.merge(selectedChannelId, fixtureHistory, false);
         setHistoryError(null);
         setLoadingHistory(false);
         return;
@@ -269,7 +268,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
-          const heldRevision = latestChannelContentRevision(channelId);
+          const heldRevision = heldWindow?.contentRevision;
           const diskRevision = productTailCacheHydratedStampsRef.current.get(channelId)?.appliedContentRevision;
           const conditional = openingReplica && !forceRefresh && !needsPositionCursor &&
             diskRevision !== undefined && diskRevision === heldRevision;

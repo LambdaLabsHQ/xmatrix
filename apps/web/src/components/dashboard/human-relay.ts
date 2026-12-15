@@ -33,7 +33,6 @@ import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
 import {
   commandResultHistoryMessage,
-  editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
   type HistoryPositionCursor,
@@ -77,8 +76,6 @@ import {
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
 import {
-  latestChannelContentRevision,
-  noteChannelContentRevision,
   parseChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
 import {
@@ -142,6 +139,7 @@ export interface HumanRelayContext {
   noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
   observeCatalogHighWater?: (channel: ChannelSnapshot) => void;
   observeChannelReadSequence: (channelId: string, sequence: number) => void;
+  syncChannelSummaryFromHistory: (channelId: string, messages: ChannelMessage[]) => void;
   scheduleProductTailCachePersist?: (channelId: string) => void;
   outboundClientIdsByMessageIdRef: React.RefObject<Map<string, string>>;
   outboundPreviewByClientIdRef: React.RefObject<Map<string, { sentAt: string; attachments: ChannelAttachment[]; }>>;
@@ -201,7 +199,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
     relayReconnectAttemptRef, tailContiguity, relaySocketProbeRef, relaySocketRef,
-    requestedLiveChannelIdRef, routeSpaceIdRef, scheduleProductTailCachePersist, selectedChannelIdRef, setAgentsError,
+    requestedLiveChannelIdRef, routeSpaceIdRef, scheduleProductTailCachePersist, syncChannelSummaryFromHistory, selectedChannelIdRef, setAgentsError,
     setAgentTraceHistoryBootstrapRevision, setAgentTraceHistoryPanelState, setAgentTraceReplicas,
     setAgentTraceTarget, setBrowserPath, setChannels, setConnectedSocket, setEventsState, setHistoryError,
     setLoadingHistory, setOutgoingMessages, setSelectedChannelId, setSpaces, setView, spacesRef, tokenRef, user,
@@ -854,12 +852,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.messages.filter(isValidChannelMessage),
           );
           const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
-          const heldRevision = latestChannelContentRevision(message.channelId);
+          const heldRevision = historyBook.get(message.channelId)?.contentRevision;
           if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
+          // The conditional focus request may outlive its base window. A
+          // delta cannot certify another window after eviction or invalidation.
+          const hasConditionalBase = message.unchanged === true && historyBook.has(message.channelId);
+          if (message.unchanged === true && (!hasConditionalBase || socketContentRevision === undefined
+            || socketContentRevision !== heldRevision)) {
+            invalidateStaleChannelHistory?.(message.channelId);
+            break;
+          }
           if (message.openBundle) {
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
-          if (message.unchanged === true && historyBook.has(message.channelId)) {
+          if (hasConditionalBase) {
             if (typeof message.historyHeadSequence === "number") {
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
@@ -880,20 +886,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                   timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
                 });
               }
-            } else if (socketContentRevision !== undefined || typeof message.historyHeadSequence === "number") {
-              const heldWindow = historyBook.get(message.channelId);
-              if (heldWindow) {
-                historyBook.set(
-                  message.channelId,
-                  heldWindow.messages,
-                  heldWindow.hasOlderMessages,
-                  heldWindow.cachedAt,
-                  {
-                    ...(socketContentRevision !== undefined ? { contentRevision: socketContentRevision } : {}),
-                    ...(typeof message.historyHeadSequence === "number" ? { historyHeadSequence: message.historyHeadSequence } : {}),
-                  },
-                );
-              }
+            } else if (typeof message.historyHeadSequence === "number") {
+              historyBook.confirmHead(message.channelId, message.historyHeadSequence);
             }
             productTailCacheGapRef.current.delete(message.channelId);
             productTailCacheHydratedStampsRef.current.delete(message.channelId);
@@ -1167,31 +1161,21 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             sidecarRefresh.request("conversation-memory-cursor-trail", message.channelId);
           }
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
-          const advanceContentRevisionIfContiguous = (): boolean => {
-            if (nextContentRevision === undefined) return false;
-            const heldRevision = latestChannelContentRevision(message.channelId);
-            if (heldRevision === undefined || nextContentRevision !== heldRevision + 1) return false;
-            noteChannelContentRevision(message.channelId, nextContentRevision);
-            const hydratedStamp = productTailCacheHydratedStampsRef.current.get(message.channelId);
-            if (hydratedStamp && hydratedStamp.appliedContentRevision === heldRevision) {
-              productTailCacheHydratedStampsRef.current.set(message.channelId, {
-                appliedContentRevision: nextContentRevision,
-              });
+          const applyUpdate = () => {
+            const previous = historyBook.get(message.channelId);
+            const current = historyBook.applySocketUpdate(message.channelId, message.message, nextContentRevision);
+            if (current && current !== previous) {
+              const stamp = productTailCacheHydratedStampsRef.current.get(message.channelId);
+              if (stamp && stamp.appliedContentRevision === previous?.contentRevision
+                && current.contentRevision !== undefined && current.contentRevision !== previous?.contentRevision) {
+                productTailCacheHydratedStampsRef.current.set(message.channelId, {
+                  appliedContentRevision: current.contentRevision,
+                });
+              }
+              syncChannelSummaryFromHistory(message.channelId, current.messages);
+              scheduleProductTailCachePersist?.(message.channelId);
             }
-            return true;
-          };
-          const stampAdvancedHistoryRevision = () => {
-            if (nextContentRevision === undefined) return;
-            const heldWindow = historyBook.get(message.channelId);
-            if (!heldWindow) return;
-            historyBook.set(
-              message.channelId,
-              heldWindow.messages,
-              heldWindow.hasOlderMessages,
-              heldWindow.cachedAt,
-              { contentRevision: nextContentRevision },
-            );
-            scheduleProductTailCachePersist?.(message.channelId);
+            return current?.messages.find(row => row.messageId === message.message.messageId);
           };
           if (message.message.deletedAt || message.message.recalledAt) {
             composerDraftAtom.updateChannel(
@@ -1201,20 +1185,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             );
             // A recall is applied to its own Channel's window, if held; nothing else is re-read or hidden.
             if (message.message.recalledAt && !message.message.deletedAt) {
-              const recalled = message.message;
-              const advanced = advanceContentRevisionIfContiguous();
-              if (historyBook.messages(message.channelId).some((held) => held.messageId === recalled.messageId)) {
-                mergeAndRememberChannelHistory(
-                  message.channelId,
-                  [recalled],
-                  undefined,
-                  true,
-                  undefined,
-                  advanced ? nextContentRevision : undefined,
-                );
-              } else if (advanced) {
-                stampAdvancedHistoryRevision();
-              }
+              applyUpdate();
             } else if (invalidateStaleChannelHistory) {
               invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
             } else {
@@ -1226,28 +1197,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           // An edit (a person's, or the Hub's to its own note/work trace) replaces
           // the copy this reader holds; a message not held is read with its window.
-          const advanced = advanceContentRevisionIfContiguous();
-          const currentChannelMessages = historyBook.messages(message.channelId);
-          const edited = editedHistoryMessage(currentChannelMessages, message.message);
-          if (edited) {
-            mergeAndRememberChannelHistory(
-              message.channelId,
-              [edited],
-              undefined,
-              true,
-              undefined,
-              advanced ? nextContentRevision : undefined,
-            );
-            channelLive.blockStream.committed(edited);
-          } else {
-            if (advanced) {
-              stampAdvancedHistoryRevision();
-            }
-            const held = currentChannelMessages.find((item) => item.messageId === message.message.messageId);
-            if (held) {
-              channelLive.blockStream.committed(held);
-            }
-          }
+          const committed = applyUpdate();
+          if (committed) channelLive.blockStream.committed(committed);
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
             channelLive.store.committedWork(message.message.messageId);

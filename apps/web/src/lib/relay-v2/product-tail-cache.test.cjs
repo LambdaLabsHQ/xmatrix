@@ -178,21 +178,17 @@ test("eviction plan removes least-recently-accessed channels until the budget fi
 });
 
 test("contiguous live revision advancement keeps edited tails admissible on reload while gaps stay fail-closed", () => {
-  const {
-    clearChannelContentRevision,
-    latestChannelContentRevision,
-    noteChannelContentRevision,
-  } = require("./channel-content-revision.ts");
-  clearChannelContentRevision();
-  noteChannelContentRevision("c1", 12);
-  // Contiguous WS update (12 -> 13) keeps persisted revision aligned with catalog.
-  const held = latestChannelContentRevision("c1");
-  assert.equal(held, 12);
-  const next = 13;
-  if (held !== undefined && next === held + 1) noteChannelContentRevision("c1", next);
+  const { createHistoryBook } = require("../../components/dashboard/channel-history-book.ts");
+  const book = createHistoryBook({ maxMessages: 5, maxChannels: 2, maxAgeMs: 60_000 });
+  const row = { ...message(5), channelId: "c1", sentAt: "2026-06-01T00:00:00Z", entityVersion: 1 };
+  book.replacePage("c1", [row], false, { contentRevision: 12 });
+  const edited = { ...row, editedAt: "2026-06-01T01:00:00Z", entityVersion: 2, body: "body B (live edited)" };
+  book.applySocketUpdate("c1", edited, 13);
+  assert.equal(book.get("c1").contentRevision, 13);
+  assert.equal(book.messages("c1")[0].body, edited.body);
   const entry = build({
-    messages: [message(4), { ...message(5), body: "body B (live edited)" }],
-    contentRevision: latestChannelContentRevision("c1"),
+    messages: book.messages("c1"),
+    contentRevision: book.get("c1").contentRevision,
   });
   assert.equal(
     decideProductTailCacheAdmission(entry, { channelId: "c1", historyHeadSequence: 5, contentRevision: 13 }, "user-1")
@@ -200,14 +196,12 @@ test("contiguous live revision advancement keeps edited tails admissible on relo
     "open",
   );
   // A non-contiguous revision jump (13 -> 15) must NOT advance applied revision, so reload purges.
-  const jumped = 15;
-  if (latestChannelContentRevision("c1") === jumped - 1) noteChannelContentRevision("c1", jumped);
-  assert.equal(latestChannelContentRevision("c1"), 13);
+  book.applySocketUpdate("c1", { ...edited, messageId: "off-screen" }, 15);
+  assert.equal(book.get("c1").contentRevision, 13);
   assert.deepEqual(
     decideProductTailCacheAdmission(entry, { channelId: "c1", historyHeadSequence: 5, contentRevision: 15 }, "user-1"),
     { decision: "purge", reason: "content_revision_moved" },
   );
-  clearChannelContentRevision();
 });
 
 test("build preserves olderPositionCursor when untrimmed and drops it when trimmed for budget", () => {
