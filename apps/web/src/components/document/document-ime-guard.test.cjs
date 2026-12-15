@@ -126,6 +126,20 @@ test("createDocumentImeGuard clears bare Process key grace immediately on direct
   guard.destroy();
 });
 
+test("Android Backspace releases a Process key before key bindings run but preserves active composition", () => {
+  const view = { isDestroyed: false, composing: false };
+  const guard = createDocumentImeGuard({ getView: () => view });
+  const event = { inputType: "deleteContentBackward", isComposing: false };
+  guard.handleKeyDown({ key: "Process", keyCode: 229, isComposing: false });
+  guard.domEvents.beforeinput(view, event);
+  assert.equal(guard.isBusy(), false);
+  guard.domEvents.compositionstart();
+  guard.handleKeyDown({ key: "Process", keyCode: 229, isComposing: false });
+  guard.domEvents.beforeinput(view, event);
+  assert.equal(guard.isComposing(), true);
+  guard.destroy();
+});
+
 test("createDocumentImeGuard defers composition settle until an overlapping bare Process key grace finishes", async () => {
   const view = { isDestroyed: false, composing: false };
   const busyRef = { current: false };
