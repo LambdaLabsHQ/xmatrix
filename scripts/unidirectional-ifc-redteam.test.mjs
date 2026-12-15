@@ -2103,6 +2103,11 @@ async function buildGuardedEditorBundle() {
           doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("prefix")])]),
           plugins: [
             createTcbInputGuardPlugin({
+              onKeyDown: (_view, event) => {
+                if (event.key !== "Enter" || !window.__pendingCompletion) return false;
+                window.__pendingCompletion = false;
+                return true;
+              },
               onRejectedTransaction: (r) => window.__rejected.push(r),
               onTamperRejected: (d) => window.__tampers.push(d),
             }),
@@ -2218,11 +2223,16 @@ for (const [engine, device] of [["chromium", "Pixel 7"], ["webkit", "iPhone 13"]
       assert.deepEqual(await read(), ["prefix中文", "prefix中文", 1, 1]);
       await page.keyboard.press("Backspace");
       assert.deepEqual(await read(), ["prefix中", "prefix中", 1, 2]);
+      // Mobile keyboards also emit ordinary Enter/13. A completion menu
+      // must not see it, even if PM replays the key after a delay.
+      await page.evaluate(() => { window.__pendingCompletion = true; });
       await page.keyboard.press("Enter");
       assert.deepEqual(await read(), ["prefix中", "prefix中", 2, 3]);
       await page.keyboard.insertText("后");
       await page.waitForTimeout(270);
       assert.deepEqual(await read(), ["prefix中后", "prefix中后", 2, 4]);
+
+      assert.equal(await page.evaluate(() => window.__pendingCompletion), true);
 
       // A later PM filter may refuse an edit even after native validation.
       await page.evaluate(() => { window.__refuseEdit = true; });
