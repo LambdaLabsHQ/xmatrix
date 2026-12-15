@@ -12,6 +12,15 @@ key. A canceled edit or Backspace at the start of a document leaves the next
 input focused. This Web change requires no migration. To roll back, revert the
 change and deploy a verified Web beta.
 
+## Unreleased — keep Flow history and its revision together
+
+Web now records an applied revision only with its history window. A delayed
+page, preview from another tab or failed edit cannot replace newer confirmed
+text. CI checks which adapters can change history and scans the document
+editor for reverse data flows. Verify by switching tabs while a Flow refresh
+is pending and checking both the latest text and any deletions. No migration
+is needed. To roll back, revert this change and deploy a verified Web beta.
+
 ## Unreleased — preserve live messages during Flow refresh
 
 A delayed Web history page could hide text that arrived after the page was

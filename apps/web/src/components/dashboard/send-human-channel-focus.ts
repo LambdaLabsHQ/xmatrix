@@ -1,7 +1,6 @@
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { MutableRefObject } from "react";
 
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import type { HistoryBook } from "./channel-history-book";
 import type { ChannelLive } from "./channel-live";
 import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
@@ -35,7 +34,7 @@ export function resolveCachedFocusHistoryWatermark(input: {
   if (!cached || cached.messages.length === 0) return undefined;
   const isSparseTail = cached.hasOlderMessages && cached.messages.length < WARMUP_TAIL_HISTORY_LIMIT;
   if (isSparseTail) return undefined;
-  const knownContentRevision = latestChannelContentRevision(channelId);
+  const knownContentRevision = cached.contentRevision;
   const knownHeadSequence = getAuthoritativeHistoryHead(channelId);
   if (
     knownContentRevision === undefined

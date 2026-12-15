@@ -50,7 +50,6 @@ test("openSharedWorkspaceBroadcast syncs live events and targeted snapshot reque
         channel: { id: "ch-1", spaceId: "sp-1", name: "Pool Notes", mode: "open" },
         messages: [{ messageId: "m1", channelId: "ch-1", sequence: 1, body: "first msg" }],
         hasOlderMessages: false,
-        contentRevision: 0,
         outgoing: [{
           clientMessageId: "cm-2",
           userId: "u1",
