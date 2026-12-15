@@ -2771,15 +2771,17 @@ test("only transport adapters can issue history receipts, including through rena
     ["dashboard/channel-history-input.ts", `
       export function decodeHistorySnapshot() {}
       export function decodeHistoryEdit() {}
+      export function decodeHistoryRemoval() {}
       export function snapshotFields() {}
       export function anotherIssuer() {}
     `],
     ["dashboard/workspace-admin-views.tsx", `
       import { decodeHistorySnapshot as fromWire } from "./channel-history-input";
       import { decodeHistoryEdit } from "./channel-history-input";
+      import { decodeHistoryRemoval as remove } from "./channel-history-input";
     `],
     ["dashboard/human-relay.ts", `
-      import { decodeHistoryEdit, decodeHistorySnapshot } from "./channel-history-input";
+      import { decodeHistoryEdit, decodeHistoryRemoval, decodeHistorySnapshot } from "./channel-history-input";
     `],
     ["dashboard/use-workspace-shell-state.ts", `
       import { snapshotFields } from "./channel-history-input";
@@ -2793,6 +2795,7 @@ test("only transport adapters can issue history receipts, including through rena
   ]);
   assert.deepEqual(historyPortViolations(files), [
     ["workspace-admin-views.tsx", 3],
+    ["workspace-admin-views.tsx", 4],
     ...[3, 4, 5, 6, 7, 8].map(line => ["use-workspace-shell-state.ts", line]),
   ]);
 });

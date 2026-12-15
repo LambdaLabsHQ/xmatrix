@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { snapshot, rebuild, mergePage, edit: socketEdit, admitted } = require("./history-input-fixtures.cjs");
-const { decodeHistoryEdit, decodeHistoryHead, decodeHistorySnapshot, requireSnapshot, snapshotFields } = require("./channel-history-input.ts");
+const { decodeHistoryRemoval, decodeHistoryEdit, decodeHistoryHead, decodeHistorySnapshot, requireSnapshot, snapshotFields } = require("./channel-history-input.ts");
 const { createHistoryBook } = require("./channel-history-book.ts");
 
 const limits = { maxMessages: 3, maxChannels: 2, maxAgeMs: 1_000 };
@@ -170,6 +170,57 @@ test("a cross-tab preview cannot certify, undo or resurrect an authoritative row
   assert.equal(book.hydrate(admitted("a", [original], 6)), false);
   assert.equal(book.get("a"), current);
   assert.equal(book.get("a").contentRevision, 5);
+});
+
+const removal = (id, sequence, contentRevision) => decodeHistoryRemoval({
+  type: "channel_message_updated", channelId: id,
+  message: { ...row(id, sequence), deletedAt: "2026-07-01T04:00:00Z" },
+  contentAuthority: { protocolVersion: 1, contentRevision },
+});
+
+test("invalidation suspends certification without forgetting the minimum replacement revision", () => {
+  const book = createHistoryBook(limits);
+  rebuild(book, "a", rows("a", 1, 2, 3), false, { contentRevision: 5 });
+  book.invalidate("a", removal("a", 2, 7));
+  book.invalidate("a");
+  const base = book.baseAtRead("a");
+  assert.equal(base.acceptsDelta({ contentRevision: 7 }), false);
+  book.merge("a", rows("a", 4, 5)); // compaction and live appends must retain the bound
+  const pending = book.get("a");
+  assert.equal(pending.contentRevision, undefined);
+  assert.equal(pending.pendingRevision, 7);
+  assert.deepEqual(pending.messages.map(m => m.sequence), [3, 4, 5]);
+  for (const revision of [undefined, 5, 6]) {
+    const page = snapshot("a", rows("a", 1, 2), false, { contentRevision: revision, historyHeadSequence: 5 });
+    assert.equal(book.applyPage(page, "rebuild"), pending);
+    assert.equal(book.applyPage(page, "merge"), pending);
+    assert.equal(book.warmPage(page), false);
+  }
+  book.invalidate("a", removal("a", 3, 6));
+  assert.equal(book.get("a"), pending);
+  assert.equal(book.merge("a", rows("a", 2), false, { sourceRevision: 6 }), pending);
+  const fresh = rebuild(book, "a", rows("a", 4, 5), false, { contentRevision: 7 });
+  assert.equal(fresh.pendingRevision, undefined);
+  assert.equal(fresh.contentRevision, 7);
+  assert.deepEqual(fresh.messages.map(m => m.sequence), [4, 5]);
+  assert.equal(book.baseAtRead("a").acceptsDelta({ contentRevision: 7 }), true);
+});
+
+test("only a matching deletion receipt may withdraw a row, including on legacy windows", () => {
+  const book = createHistoryBook(limits);
+  const current = book.merge("a", rows("a", 1, 2));
+  assert.throws(() => book.invalidate("a", "a-1"), TypeError);
+  assert.throws(() => book.invalidate("a", removal("b", 1, 2)), TypeError);
+  assert.throws(() => book.invalidate("a", { ...removal("a", 1, 2) }), TypeError);
+  assert.throws(() => decodeHistoryRemoval({ type: "channel_message_updated", channelId: "a", message: row("a", 1) }), TypeError);
+  assert.equal(book.get("a"), current);
+  book.invalidate("a", removal("a", 1, 0));
+  assert.equal(book.get("a").pendingRevision, 0);
+  assert.equal(rebuild(book, "a", [], false).messages[0].sequence, 2);
+  book.delete("a");
+  assert.equal(rebuild(book, "a", rows("a", 3), false).messages[0].sequence, 3);
+  book.invalidate("a");
+  assert.equal(rebuild(book, "a", rows("a", 4), false, { historyHeadSequence: 4 }).messages[0].sequence, 4);
 });
 
 test("eviction, invalidation and account switches leave no free-floating applied revision", () => {
