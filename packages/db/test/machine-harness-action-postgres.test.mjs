@@ -206,6 +206,37 @@ integration("a remote sign-in needs a login-capable daemon, delivers the pasted 
     await connect(["machine_harness_action_v1"]);
     await assert.rejects(issue(id()), error => error.code === "harness_action_unavailable");
     let connected = await connect(["machine_harness_action_v1", "machine_harness_login_v1"]);
+    const account = { presetId: "opencode", action: "login_start_account" };
+    await assert.rejects(issue(id(), account), error => error.code === "harness_action_unavailable");
+    const loginCaps = ["machine_harness_action_v1", "machine_harness_login_v1"];
+    const accountCaps = [...loginCaps, "machine_harness_login_account_v1"];
+    await connect(accountCaps);
+    await assert.rejects(issue(id(), { ...account, presetId: "claude" }), error => error.code === "invalid_harness_action");
+    const accountId = id();
+    await issue(accountId, account);
+    assert.equal((await claim(await connect(loginCaps))).commands.length, 0, "no fallback to a different provider");
+    const accountDaemon = await controls.command({ ...machine, commandId: randomUUID(), action: "connect",
+      principal, capabilities: accountCaps, payload: {}, metadata: { harnesses: {
+        schemaVersion: 1, capturedAt: new Date().toISOString(), items: [] } } });
+    const accountStart = await claim(accountDaemon);
+    assert.equal(accountStart.commands[0].payload.action, "login_start_account");
+    assert.equal(accountStart.commands[0].payload.requestId, accountId);
+    const completeOpenCode = (requestId, leased, result) => controls.command({ ...machine, commandId: randomUUID(),
+      action: "complete", principal, connectionEpoch: accountDaemon.connectionEpoch, controlId: requestId,
+      eventType: "machine_harness_action_result", relayLease: leased.commands[0].payload.relayLease,
+      payload: { type: "machine_harness_action_result", requestId, result: { presetId: "opencode", status: "succeeded", ...result } } });
+    await completeOpenCode(accountId, accountStart, { action: account.action, login: { state: "awaiting_user",
+      flow: "device_code", verificationUri: "https://opencode.ai/console/auth/device" } });
+    const loginId = id();
+    await issue(loginId, { presetId: "opencode", action: "login_finish" });
+    await completeOpenCode(loginId, await claim(accountDaemon), { action: "login_finish",
+      login: { state: "signed_in", flow: "device_code" }, item: { id: "opencode", installed: true,
+        probeStatus: "ok", version: "2.5.1", login: "signed_in", modelIds: ["vendor/new"] } });
+    const { rows: [marker] } = await client.query(`SELECT metadata_json->>'opencodeSignedInAt' AS at,
+      metadata_json->'harnesses'->'items'->0 AS item FROM data.machine_daemons WHERE machine_id=$1`, [machine.machineId]);
+    assert.ok(Number.isFinite(Date.parse(marker.at)));
+    assert.equal(marker.at, marker.item.observedAt);
+    assert.deepEqual(marker.item.modelIds, ["vendor/new"]);
     // No official headless sign-in for this preset; a code belongs to login_finish only.
     await assert.rejects(issue(id(), { presetId: "goose" }), error => error.code === "invalid_harness_action");
     await assert.rejects(issue(id(), { code: "abc" }), error => error.code === "invalid_harness_action");

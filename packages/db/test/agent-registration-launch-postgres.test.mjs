@@ -1747,6 +1747,15 @@ integration("launch survives a hostname change with stale Workspace metadata and
       [firstOpen.prepared[0].instanceId, { modelsObservedAt: new Date().toISOString(), models: [{ model: "vendor/other" }] }]);
     assert.equal((await start("open-session", model, model)).prepared.length, 0, "never supplement a session catalog");
 
+    // Signing in on the Machine invalidates the old account's report, even
+    // while that Instance is running. The fresh inventory replaces it whole.
+    const connectedAt = new Date().toISOString();
+    await sql(`UPDATE data.machine_daemons SET metadata_json=jsonb_set(
+      jsonb_set(metadata_json,'{opencodeSignedInAt}',to_jsonb($1::text)),
+      '{harnesses,items,0,observedAt}',to_jsonb($1::text)) WHERE machine_id='machine'`, [connectedAt]);
+    const afterLogin = await start("open-signed-in", model, model);
+    assert.equal(afterLogin.prepared.length, 1, "the new account can launch before another session reports");
+
     await sql(`UPDATE data.instances SET presentation_json='{"models":[]}' WHERE instance_id=$1`, [firstOpen.prepared[0].instanceId]);
     assert.equal((await start("open-empty", model, model)).prepared.length, 0, "respect an explicit catalog withdrawal");
 

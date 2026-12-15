@@ -163,7 +163,10 @@ and harness, the Hub can read the same installation's native model IDs from
 the online daemon's [inventory](../harness-management.md). These observations
 expire after 24 hours. Completion, selection and validation of the author's
 `model:` use the same IDs. A recent session catalog stands on its own,
-including a withdrawal. The inventory provides no default, aliases, effort
+including a withdrawal. A confirmed remote OpenCode sign-in records
+`opencodeSignedInAt` on the machine. Earlier dated reports expire at that point,
+so new launches see the post-login inventory until a new session reports.
+A reconnect preserves the Hub's sign-in timestamp. The inventory provides no default, aliases, effort
 levels or grants. A custom launcher with different settings still requires
 a session report. Older daemons continue to supply session catalogs alone.
 

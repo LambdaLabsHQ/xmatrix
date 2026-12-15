@@ -114,7 +114,7 @@ there reads the code's text without the program's name.
 
 `HARNESS_ACTIONS` are `install`, `update`, `uninstall`, `auto_update_on`,
 `auto_update_off`, `refresh`, `release`, `check`, `logout`, and the sign-in actions `login_start`,
-`login_finish` and `login_cancel` (see [Remote sign-in](#remote-sign-in)). `harnessActionAvailable` says whether a preset has an official
+`login_start_account`, `login_finish` and `login_cancel` (see [Remote sign-in](#remote-sign-in)). `harnessActionAvailable` says whether a preset has an official
 recipe or control for one; anything else is refused when issued.
 
 `check` asks one preset's program, now, whether it is installed and signed in,
@@ -285,13 +285,21 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   characters are removed; `rejectedRegex` marks a refused pasted code; `status`
   is a read-only check (exit 0, and `signedInRegex` if set, means signed in);
   `logout` (optional) is the harness's official non-interactive sign-out argv.
-- **Actions.** `login_start`, `login_finish`, `login_cancel` and `logout` are harness
+- **OpenCode 2 accounts.** The owner can connect their [OpenCode account](https://opencode.ai/docs/providers/)
+  to use an existing Go subscription. The separate ChatGPT button keeps the original
+  `login_start` flow. The OpenCode button sends `login_start_account`, which runs
+  `management.accountLogin` and requires `machine_harness_login_account_v1` at
+  issue and lease. An older daemon shows an update hint. The daemon keeps the
+  chosen recipe through completion and checks for the stored OpenCode integration
+  via `opencode auth list --format json`. It re-probes models on successful sign-in.
+  The Hub marks earlier model observations stale across the machine's Spaces.
+- **Actions.** `login_start`, `login_start_account`, `login_finish`, `login_cancel` and `logout` are harness
   actions on the same command path. Only `login_finish` may carry `code`, one
   printable line of at most 2,048 characters; machine control drops it from the
   stored command once the daemon answers. `login_*` actions are issued and leased only to
   daemons advertising `machine_harness_login_v1`; `logout` requires
   `machine_harness_logout_v1`.
-- **On the daemon.** `login_start` replaces any sign-in waiting for that preset,
+- **On the daemon.** Either start action replaces any sign-in waiting for that preset,
   runs `start` from the home directory with piped stdin, or in a pseudo-terminal
   when the recipe sets `terminal` (its prompt refuses a pipe; a pasted code is
   typed in as a line), and answers within 45

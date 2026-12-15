@@ -30,6 +30,14 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   // Clear stored quota on a successful reset too so `mergeRoutingQuotaWindows`
   // never clamps a newly-reset window back up to a pre-reset used percent.
   const accountChanged = signedIn || quotaResetSucceeded || (result.status === "succeeded" && result.action === "logout");
+  if (signedIn && result.presetId === "opencode") {
+    // The same Hub timestamp dates the new inventory item and invalidates
+    // session reports made by the previous account, across Spaces.
+    await tx.query({ name: "machine_opencode_login_v1", text: `UPDATE data.machine_daemons
+      SET metadata_json=jsonb_set(metadata_json,'{opencodeSignedInAt}',to_jsonb($3::text))
+      WHERE owner_user_id=$1 AND machine_id=$2`,
+    values: [ownerUserId, machineId, new Date(input.at).toISOString()], maxRows: 0 });
+  }
   const folded = await foldHarnessActionInventory(tx, input);
   const detected = folded?.next
     ? detectHarnessInventoryAccountChanges(folded.previous, folded.next)
@@ -297,7 +305,7 @@ function errorSummaryLine(outputTail: string | undefined): string | undefined {
 function boundedError(result: HarnessActionResult): string {
   if (result.status === "unsupported") return "This harness has no official recipe for that action on this platform";
   const last = errorSummaryLine(result.outputTail);
-  if (result.action === "login_start") {
+  if (result.action === "login_start" || result.action === "login_start_account") {
     const timeout = last?.match(/^\[?no sign-in link after (\d+) seconds\]?\.?$/iu);
     if (timeout) return `The sign-in command did not print a sign-in link within ${timeout[1]} seconds.`;
     if (result.exitCode === 0 || result.outputTail?.includes("Commands available in print mode:") ||
