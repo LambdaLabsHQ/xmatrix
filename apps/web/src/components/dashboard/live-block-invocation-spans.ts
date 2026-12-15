@@ -11,7 +11,6 @@ import {
   type MentionReadMessageScope,
 } from "./mention-invocation-scope";
 import {
-  matchMessageLaunches,
   segmentMessageInteraction,
   type InteractionSegment,
 } from "./mention-invocation-state";
@@ -229,6 +228,39 @@ export function invocationSpanTargetSummary(
   return { stopsInstance: false, targetLabel: fallbackToken };
 }
 
+/** Resolve the original Markdown once, before a renderer splits its text
+ * into leaves or decodes character references. Read and Edit use the same
+ * spans, including which occurrence owns each receipt. */
+export function segmentMentionBody(
+  text: string,
+  scope: MentionReadMessageScope | null,
+  mentionIndex?: MentionReadIndex | null,
+): InteractionSegment<MentionReadTarget>[] {
+  if (!/[@＠]/u.test(text)) return [{ presentationRef: null, text }];
+  const nonOperationalRanges = scope?.sourceBody === text && scope.nonOperationalRanges
+    ? scope.nonOperationalRanges
+    : nonOperationalMentionRanges(text);
+  const literalStarts = scope?.sourceBody === text ? scope.literalMentionStarts : undefined;
+  const allowed = (start: number) =>
+    (!literalStarts || literalStarts.has(start))
+    && isMentionAddressStart(text, start) && isOperationalMentionStart(start, nonOperationalRanges);
+  const launches = scope?.launches ?? [];
+  const resolveMentionIndex = mentionIndex || launches.length > 0
+    ? (run: string) =>
+        withWrittenInvocationTargets(
+          withInvocationMentionTargets(mentionIndex ?? { tokens: [], byToken: new Map() }, launches),
+          run,
+        )
+    : null;
+  const records = buildMessageInteractionRecords<MentionReadTarget>(
+    { ...scope, sourceBody: text, nonOperationalRanges },
+    resolveMentionIndex
+      ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
+      : undefined,
+  );
+  return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
+}
+
 /**
  * Segments operational invocation spans in Markdown text using the exact same
  * `segmentMessageInteraction` + `matchMessageLaunches` pipeline as Read mode
@@ -246,35 +278,7 @@ export function collectLiveBlockInvocationSegments(
   readonly segment: InteractionSegment<MentionReadTarget>;
 }> {
   if (!text || !/[@＠]/u.test(text) || !scope) return [];
-  const nonOperationalRanges = scope.sourceBody === text && scope.nonOperationalRanges
-    ? scope.nonOperationalRanges
-    : nonOperationalMentionRanges(text);
-  const literalStarts = scope.sourceBody === text ? scope.literalMentionStarts : undefined;
-  const allowed = (start: number) =>
-    (!literalStarts || literalStarts.has(start))
-    && isMentionAddressStart(text, start) && isOperationalMentionStart(start, nonOperationalRanges);
-  const launches = scope.launches ?? [];
-  const rejections = scope.rejections ?? [];
-  const launchMatches = launches.length > 0 || rejections.length > 0
-    ? matchMessageLaunches(text, launches, rejections, allowed)
-    : undefined;
-  const resolveMentionIndex = mentionIndex || launches.length > 0
-    ? (run: string) =>
-        withWrittenInvocationTargets(
-          withInvocationMentionTargets(mentionIndex ?? { tokens: [], byToken: new Map() }, launches),
-          run,
-        )
-    : null;
-  const records = buildMessageInteractionRecords<MentionReadTarget>(
-    { ...scope, sourceBody: text, nonOperationalRanges },
-    {
-      ...(launchMatches ? { launchMatches, sourceOffset: (start) => start } : {}),
-      ...(resolveMentionIndex
-        ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
-        : {}),
-    },
-  );
-  const segments = segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
+  const segments = segmentMentionBody(text, scope, mentionIndex);
   const results: Array<{
     readonly key: string;
     readonly start: number;
