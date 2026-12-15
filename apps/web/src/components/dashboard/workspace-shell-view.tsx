@@ -2,6 +2,7 @@
 
 import dynamic from "@/web/dynamic";
 import { AnimationActivityScope } from "@/components/ui/decoration-animation";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { ChannelDeletionDialog } from "./channel-deletion-dialog";
 import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
@@ -371,9 +372,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     renamingChannelId,
     updatingChannelVisibilityId,
     error,
+    setError,
     historyError,
+    setHistoryError,
     agentsError,
     spacesError,
+    setSpacesError,
+    spaceCreateError,
+    setSpaceCreateError,
     mobileChannelDetailsOpen,
     desktopContext,
     desktopDaemonStatus,
@@ -2477,6 +2483,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   /* The conversation list is memoized: its handlers stay the same object and
      act on what the shell holds when they are called. */
   const renameSidebarSpace = useStableCallback((spaceId: string, name: string) => void renameSpace(spaceId, name));
+  const dismissSidebarError = useStableCallback(() => setError(null));
+  const dismissSidebarSpacesError = useStableCallback(() => setSpacesError(null));
+  const dismissTimelineError = useStableCallback(() => setHistoryError(null));
   const manageSidebarSpaces = useStableCallback(() => changeAppView("team"));
   const toggleSidebarPin = useStableCallback((channelId: string) => toggleChannelPinned(channelId));
   const markSidebarDone = useStableCallback((channelId: string) => void markChannelResponded(channelId));
@@ -2932,7 +2941,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
             {isDraftTarget && newConversationError && (
-              <p className="mb-3 text-sm font-medium text-destructive">{newConversationError}</p>
+              <ErrorSlip
+                density="compact"
+                className="mb-3"
+                message={newConversationError}
+                onDismiss={() => setNewConversationError(null)}
+              />
             )}
             {activeStagedQuote && activeStagedQuote.position === "before" ? (
               <StagedQuoteSlip
@@ -3290,7 +3304,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {showZeroSpaceStart ? (
         <ZeroSpaceStartScreen
           creatingSpace={creatingSpace}
-          error={spacesError}
+          error={spaceCreateError?.text ?? null}
+          onClearError={() => setSpaceCreateError(null)}
           onCreateBlankSpace={startBlankSpace}
           onOpenImport={() => changeAppView("import")}
         />
@@ -3556,26 +3571,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         />
       )}
       {!companion && !isDraftSurface && selectedChannel && dreamActionError && isSpaceDreamChannel(selectedChannel) && (
-        <div
-          role="alert"
-          data-testid="dream-flow-error"
-          className="mx-6 mt-2 flex items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2 text-[13px] text-destructive lg:mx-12"
-        >
-          <span className="min-w-0 flex-1">{dreamActionError}</span>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            onClick={() => setDreamActionError(null)}
-            className="shrink-0 rounded p-1 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
-          >
-            <X className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
+        <ErrorSlip
+          testId="dream-flow-error"
+          className="mx-6 mt-2 lg:mx-12"
+          message={dreamActionError}
+          onDismiss={() => setDreamActionError(null)}
+        />
       )}
       {!isDraftSurface && showZeroSpaceStart && (
         <ZeroSpaceStartScreen
           creatingSpace={creatingSpace}
-          error={spacesError}
+          error={spaceCreateError?.text ?? null}
+          onClearError={() => setSpaceCreateError(null)}
           onCreateBlankSpace={startBlankSpace}
           onOpenImport={() => changeAppView("import")}
         />
@@ -3626,6 +3633,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         olderLoading={!isDraftSurface && olderLoading}
         olderLoadFailed={!isDraftSurface && olderLoadFailed}
         error={isDraftSurface ? null : historyError}
+        onDismissError={dismissTimelineError}
         timelineScrollRef={timelineScrollRef}
         timelineJumpRef={timelineJumpRef}
         onJumpCanLand={bumpMessageJumpRevision}
@@ -4004,6 +4012,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 currentUserId={user.id}
                 renamingSpaceId={renamingSpaceId}
                 spacesError={spacesError}
+                onDismissError={dismissSidebarError}
+                onDismissSpacesError={dismissSidebarSpacesError}
                 onRenameSpace={renameSidebarSpace}
                 onManageSpaces={manageSidebarSpaces}
                 onTogglePinned={toggleSidebarPin}
@@ -4064,21 +4074,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         >
           <ConnectionStatus />
           {dreamActionError && (!selectedChannel || !isSpaceDreamChannel(selectedChannel) || view !== "messages") && (
-            <div
-              role="alert"
-              data-testid="dream-flow-error"
-              className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2 text-[13px] text-destructive"
-            >
-              <span className="min-w-0 flex-1">{dreamActionError}</span>
-              <button
-                type="button"
-                aria-label="Dismiss error"
-                onClick={() => setDreamActionError(null)}
-                className="shrink-0 rounded p-1 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            </div>
+            <ErrorSlip
+              testId="dream-flow-error"
+              className="mx-4 mt-2"
+              message={dreamActionError}
+              onDismiss={() => setDreamActionError(null)}
+            />
           )}
           {companion && companionBar ? (
             !inlinePopover ? (

@@ -55,7 +55,7 @@ import { registrationTupleId, useRegistrationCommand } from "./use-registration-
 import {
   ToolDetail, ToolDetailSection, ToolFact, ToolFacts, ToolStateDot,
 } from "./tool-split";
-import { ErrorNotice } from "@/components/ui/error-notice";
+import { ErrorNotice, ErrorSlip } from "@/components/ui/error-notice";
 
 const ACTION_ICON: Record<MyAgentAction, LucideIcon> = {
   restore: RotateCcw,
@@ -208,9 +208,11 @@ export function AgentPaper({
         })()}
       </> : undefined}
     >
-      {fleet.error && <p role="alert" className={noticeClass("alert", "rounded-lg p-3")}>{fleet.error}</p>}
+      {fleet.error && <ErrorSlip message={fleet.error} />}
       {command.notice && (
-        <p role="status" className={noticeClass(command.notice.error ? "alert" : "settled", "rounded-lg p-3")}>{command.notice.text}</p>
+        command.notice.error
+          ? <ErrorSlip message={command.notice.text} />
+          : <p role="status" className={noticeClass("settled", "p-3")}>{command.notice.text}</p>
       )}
       {settingsMode !== "none" && token && (
         <ToolDetailSection title="Settings">
@@ -342,7 +344,7 @@ function RegistrationSettings({
     retry: false,
   });
   if (details.isError) {
-    return <ErrorNotice error={details.error} action="Couldn't load this agent" className={noticeClass("alert", "mt-2")}
+    return <ErrorNotice variant="banner" error={details.error} action="Couldn't load this agent" className="mt-2"
       onRetry={() => void details.refetch()} />;
   }
   if (!details.data) {

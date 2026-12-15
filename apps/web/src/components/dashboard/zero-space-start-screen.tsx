@@ -5,6 +5,7 @@ import { Download, Loader2, PlusCircle } from "lucide-react";
 import { WORKSPACE_IMPORT_SOURCES, type SerializedSpace } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { Input } from "@/components/ui/input";
 
 /**
@@ -15,11 +16,13 @@ import { Input } from "@/components/ui/input";
 export function ZeroSpaceStartScreen({
   creatingSpace,
   error,
+  onClearError,
   onCreateBlankSpace,
   onOpenImport,
 }: {
   readonly creatingSpace: boolean;
   readonly error: string | null;
+  readonly onClearError?: () => void;
   readonly onCreateBlankSpace: (name?: string) => Promise<SerializedSpace | undefined>;
   readonly onOpenImport: () => void;
 }) {
@@ -63,7 +66,10 @@ export function ZeroSpaceStartScreen({
               </p>
               <Input
                 value={workspaceName}
-                onChange={(event) => setWorkspaceName(event.target.value)}
+                onChange={(event) => {
+                  setWorkspaceName(event.target.value);
+                  if (error) onClearError?.();
+                }}
                 disabled={creatingSpace}
                 placeholder="My workspace"
                 aria-label="Workspace name"
@@ -110,9 +116,7 @@ export function ZeroSpaceStartScreen({
         </div>
 
         {error ? (
-          <p className="text-sm font-medium text-destructive" role="alert">
-            {error}
-          </p>
+          <ErrorSlip testId="zero-space-error" message={error} onDismiss={onClearError} />
         ) : null}
       </div>
     </div>

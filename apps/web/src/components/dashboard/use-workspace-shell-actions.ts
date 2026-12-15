@@ -215,7 +215,7 @@ import { createSenderDirectory, useRealtimeChannelValue } from "./realtime-chann
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationSpaceCommand } from "./registration-space-command";
 import { errorFromResponse, xmatrixApiRequest, requireResponseOk, unexpectedResponse } from "@/lib/query/api-client";
-import { UserFacingProblem, userErrorMessage } from "../../lib/user-facing-error";
+import { describeError, UserFacingProblem, userErrorMessage } from "../../lib/user-facing-error";
 import { confirmAccessForAdd } from "./agent-access";
 import type { WorkspaceShellState } from "./use-workspace-shell-state";
 import { spaceMemberCanCreate } from "./space-member-permissions";
@@ -276,6 +276,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setHistoryError,
     setAgentsError,
     setSpacesError,
+    setSpaceCreateError,
     setMobileChannelDetailsOpen,
     setDesktopContext,
     setDesktopDaemonStatus,
@@ -2609,12 +2610,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!s.token || s.creatingSpace) return;
     const name = (nameOverride ?? s.newSpaceName).trim();
     if (!name) {
-      setSpacesError("Workspace name is required");
+      setSpaceCreateError({ text: "Workspace name is required." });
       return;
     }
 
     setCreatingSpace(true);
-    setSpacesError(null);
+    setSpaceCreateError(null);
     try {
       const res = await fetch(WEB_PROXY_ROUTES.spaces, {
         method: "POST",
@@ -2634,7 +2635,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       if (!nameOverride) setNewSpaceName("");
       return payload.space;
     } catch (err) {
-      setSpacesError(userErrorMessage(err, "Couldn't create the Space"));
+      const failure = describeError(err, "Couldn't create the Space");
+      setSpaceCreateError(failure ? { text: failure.message, code: failure.reference } : null);
     } finally {
       setCreatingSpace(false);
     }
@@ -2649,17 +2651,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return created;
     }
     setCreatingSpace(true);
-    setSpacesError(null);
+    setSpaceCreateError(null);
     try {
       const created = await createPersonalSpaceForStart(s.token);
       if (created) {
         adoptCreatedSpace(created, true);
       } else {
-        setSpacesError("Enter a workspace name to create a new Space.");
+        setSpaceCreateError({ text: "Enter a workspace name to create a new Space." });
       }
       return created ?? undefined;
     } catch (err) {
-      setSpacesError(userErrorMessage(err, "Couldn't create the Space"));
+      const failure = describeError(err, "Couldn't create the Space");
+      setSpaceCreateError(failure ? { text: failure.message, code: failure.reference } : null);
       return undefined;
     } finally {
       setCreatingSpace(false);
