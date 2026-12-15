@@ -10,7 +10,9 @@ Carry a change on this repository all the way: open its pull request, merge it o
 
 ## Branches
 
-Branches on this repository are created at the tip of the default branch (`beta` after the rename) via `xmatrix secret exec --secret XMATRIX_BRANCH_CREATOR_PRIVATE_KEY -- node scripts/new-branch.mjs <branch>` (fallback: `gh workflow run new-branch.yml -f name=<branch>`); a push cannot create one. A branch then moves only by fast-forward, so merge updates from the default branch and never force push. This keeps a checkout that still holds the private history from publishing it.
+Branches on this repository are created at the tip of `beta` via `xmatrix secret exec --secret XMATRIX_BRANCH_CREATOR_PRIVATE_KEY -- node scripts/new-branch.mjs <branch>` (fallback: `gh workflow run new-branch.yml -f name=<branch>`); a push cannot create one. A branch then moves only by fast-forward, so merge updates from the default branch and never force push. This keeps a checkout that still holds the private history from publishing it.
+
+The protected `stable` branch tracks the source of the latest successful stable release. Only the [stable sync workflow](docs/operations/release-branches.md) can advance it. Regular pull requests target `beta`.
 
 Maintainers and their Agents use those upstream branches for implementation pull requests. If branch creation or a push is refused, resolve that workflow or permission failure; do not fall back to a personal fork, whose pull requests are closed as external contributions.
 
