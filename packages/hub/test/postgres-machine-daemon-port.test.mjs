@@ -674,6 +674,11 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /⟦doc edit:<#seq\|id>/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /live-evaluated document/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /Advance a complete thought on turn 1/);
+  for (const text of [withTexts.bootstrapPrompts.channelContract, withTexts.bootstrapPrompts.texts["channel-contract-marked"],
+    withTexts.bootstrapPrompts.texts["channel-turn-marked"]]) {
+    assert.match(text, /Recheck placement after edits or concurrent writes/);
+  }
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /Use `move:` on your own block only/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /still typing/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /living progress block|durable substance|problem diagnosis/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /xmatrix send|xmatrix channel edit-message|xmatrix confirm\|choose\|ask/);

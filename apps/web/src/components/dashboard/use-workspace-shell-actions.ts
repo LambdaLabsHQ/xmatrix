@@ -696,7 +696,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const settleTimelineBottom = useCallback((channelId: string, hash: string, opening = true) => {
     const stillHoldingBottom = () => {
       const root = s.timelineScrollRef.current;
-      if (!root) return false;
+      if (!root || root.hasAttribute("data-editor-above-replies")) return false;
       const underfilledSpacer = root.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
       if (underfilledSpacer && underfilledSpacer.getBoundingClientRect().height > 0.5) return false;
       return (
@@ -1006,9 +1006,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
     }
 
-    // The timeline chose a pending item or a working cursor. Let its
-    // virtualizer land there without a concurrent scroll to the end.
-    if (s.timelineScrollRef.current?.hasAttribute("data-opening-focus")) {
+    // Leave the selected row or the active question in view. A growing
+    // reply below the editor must not pull the caret offscreen.
+    if (s.timelineScrollRef.current?.matches("[data-opening-focus], [data-editor-above-replies]")) {
       s.pendingChannelScrollRef.current = null;
       s.timelinePinnedToBottomRef.current = false;
       s.timelineBottomStickUntilRef.current = 0;

@@ -1,11 +1,155 @@
-import { expect, test } from "./fixtures";
-import { fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { expect, test, type Page } from "./fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { E2E_CHANNEL, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
 
 test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 800, width: 1280 } });
 
 type ClientFrame = HumanSocketFrame & { device?: { capabilities?: string[] } };
+
+async function openSavedFollowUp(page: Page) {
+  const space = workingAgentsSpace(1, "followup");
+  const agent = space.agents[0]!;
+  const instance = agent.instances[0]!;
+  const from = {
+    kind: "agent", label: agent.name, userId: agent.userId, email: agent.email,
+    identityId: agent.id, instanceId: instance.id, instanceLabel: instance.label,
+  };
+  const history = channelHistory(3, "turn", (row) => ["What is analytics?", "It measures usage.", "Could we build this?"][row - 1]!);
+  const question = { ...history[2]!, entityVersion: 1 };
+  const send = await openWorkingAgentsSpace(page, space, [history[0], { ...history[1], from }], history[1]!.body, {
+    fixtures: async () => {
+      await fixtureJson(page, "followup-post", "**/api/xmatrix/channels/channel-general/messages",
+        { message: question }, { method: "POST" });
+      await fixtureJson(page, "followup-patch", "**/api/xmatrix/channels/channel-general/messages/turn-3",
+        { message: { ...question, entityVersion: 2, body: "Could we build this?追问" } }, { method: "PATCH" });
+      await fixtureRule(page, {
+        id: "followup-read", pattern: "**/api/xmatrix/channels/*/read", responder: { kind: "channelRead" },
+      });
+    },
+  });
+  await page.getByTestId("document-tail-trigger").click();
+  const editor = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
+  await editor.fill(question.body);
+  await expect(editor).toHaveAttribute("data-live-block-id", question.messageId);
+  return { editor, from, question, send };
+}
+
+async function startChineseFollowUp(page: Page) {
+  const draft = await openSavedFollowUp(page);
+  await page.keyboard.press("End");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "zhuiwen", selectionStart: 7, selectionEnd: 7 });
+  return { ...draft, cdp };
+}
+
+test("a streaming answer follows the still-focused auto-saved question in an existing Flow", async ({ page }) => {
+  const { editor, from, question, send, cdp } = await startChineseFollowUp(page);
+  const original = await editor.elementHandle();
+  const answer = { messageId: "answer", channelId: question.channelId, from, parentMessageId: question.messageId };
+  send({
+    type: "channel_block_state", channelId: answer.channelId, blockId: answer.messageId,
+    entityVersion: 0, liveRev: 1, status: "streaming", from,
+    placement: { underMessageId: question.messageId }, body: "Yes, start small.",
+  });
+  const row = page.locator('[data-timeline-row-id="message:answer"]');
+  await expect(row).toContainText("Yes, start small.");
+  const assertOrder = async () => {
+    const prior = page.locator('[data-timeline-row-id="message:turn-2"]');
+    const box = (await editor.boundingBox())!;
+    expect((await prior.boundingBox())!.y).toBeLessThan(box.y);
+    expect((await row.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+    await expect(editor).toBeFocused();
+    expect(await editor.evaluate((node, first) => node === first, original)).toBe(true);
+  };
+  await assertOrder();
+  send({
+    type: "channel_message_received",
+    message: { ...answer, sequence: 4, entityVersion: 1, body: "Yes, start small. Track visits.", sentAt: "2026-07-01T00:00:03.000Z" },
+  });
+  await expect(row).toContainText("Track visits.");
+  await assertOrder();
+  await cdp.send("Input.insertText", { text: "追问" });
+  await expect(editor).toHaveText("Could we build this?追问");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "followup-read")).at(-1)?.sequence).toBe(4);
+  await page.getByTestId("document-tail-trigger").click();
+  await expect(editor).toHaveAttribute("data-live-block-editor", "insert");
+  const questionRow = page.locator('[data-live-block-id="turn-3"]');
+  await expect(questionRow).toHaveText("Could we build this?追问");
+  expect((await questionRow.boundingBox())!.y).toBeLessThan((await row.boundingBox())!.y);
+  expect((await row.boundingBox())!.y).toBeLessThan((await editor.boundingBox())!.y);
+});
+
+test("moving an answer across a live question preserves the current Chinese composition", async ({ page }) => {
+  const { editor, from, question, send, cdp } = await startChineseFollowUp(page);
+  const answer = {
+    messageId: "moved", channelId: question.channelId, from, sequence: 4, entityVersion: 1,
+    position: "0000000000000000002V", body: "Here is the answer.", sentAt: "2026-07-01T00:00:03.000Z",
+  };
+  const row = page.locator('[data-timeline-row-id="message:moved"]');
+  send({ type: "channel_message_received", message: answer });
+  await expect(row).toBeVisible();
+  const distance = async () => (await row.boundingBox())!.y - (await editor.boundingBox())!.y;
+  await expect.poll(distance).toBeLessThan(0);
+  send({
+    type: "channel_message_updated", channelId: question.channelId,
+    message: {
+      ...answer, entityVersion: 2, movedAt: "2026-07-01T00:00:04.000Z",
+      position: "0000000000000000003V", parentMessageId: question.messageId,
+    },
+  });
+  await expect.poll(distance).toBeGreaterThan(0);
+  await expect(editor).toBeFocused();
+  await expect(editor).toBeInViewport();
+  await cdp.send("Input.insertText", { text: "追问" });
+  await expect(editor).toHaveText("Could we build this?追问");
+});
+
+async function openLongAnswer(page: Page) {
+  const { editor, from, question, send } = await openSavedFollowUp(page);
+  const paragraphs = Array.from({ length: 50 }, (_, index) => `Paragraph ${index}`).join("\n\n");
+  for (const [index, body] of [paragraphs, "End of answer"].entries()) {
+    send({
+      type: "channel_message_received",
+      message: {
+        messageId: `answer-${index}`, channelId: question.channelId, parentMessageId: question.messageId,
+        sequence: 4 + index, entityVersion: 1, from, body, sentAt: `2026-07-01T00:00:0${3 + index}.000Z`,
+      },
+    });
+  }
+  const last = page.locator('[data-timeline-row-id="message:answer-1"]');
+  await expect(last).toContainText("End of answer");
+  return { editor, last };
+}
+
+test("long replies leave the question in view until the author jumps to the end", async ({ page }) => {
+  const { editor, last } = await openLongAnswer(page);
+  const jump = page.getByTestId("timeline-jump-to-tail");
+  const lastRead = async () => (await fixtureRequestBodies(page, "followup-read")).at(-1)?.sequence;
+  await expect(jump).toBeVisible();
+  await expect(editor).toBeFocused();
+  await expect(editor).toBeInViewport();
+  await expect(last).not.toBeInViewport();
+  await expect.poll(lastRead).toBe(4);
+  await last.scrollIntoViewIfNeeded();
+  await expect(editor).toBeFocused();
+  await expect.poll(lastRead).toBe(5);
+  await editor.scrollIntoViewIfNeeded();
+  await jump.click();
+  await expect(last).toBeInViewport();
+  await expect(editor).toHaveCount(0);
+});
+
+test("finishing a question keeps the middle of a long reply in view", async ({ page }) => {
+  const { editor } = await openLongAnswer(page);
+  const middle = page.getByText("Paragraph 24", { exact: true });
+  await middle.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const top = (await middle.boundingBox())!.y;
+  await editor.blur();
+  await expect(page.getByTestId("document-tail-slot")).toHaveCount(0);
+  await expect(middle).toBeInViewport();
+  await expect.poll(async () => Math.abs((await middle.boundingBox())!.y - top)).toBeLessThan(4);
+});
 
 /**
  * What an Agent writes is shown while it writes it (docs: the live output
