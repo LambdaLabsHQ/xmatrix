@@ -1,7 +1,7 @@
 - On desktop, use Back and Forward to move between Flows, Memory pages and Settings. Right-click Back to jump to a recent view.
 - Turn on Space Flows in a Flow’s subscriptions to follow updates from other open Flows in the Space.
 - Inline comments in Flows and Memory stay attached to the passage when you edit the quoted text.
-- Memory updates in a Flow now show a compact summary. Choose Show live to see the current text.
+- Memory updates in a Flow now show a compact summary. Choose Show live to see the current text. Reopening a Flow no longer connects to every cached Memory page at once.
 - You can see a collaborator’s draft as they type. Clicking the paragraph and leaving it unchanged no longer saves their draft on their behalf.
 - Selecting the entire web page and then typing or pressing Backspace outside the editor no longer changes messages in the Flow. You can still select text across blocks in the editor to replace or delete it.
 - When you add several videos on one line, xMatrix keeps them in order with their caption. Clearing the caption leaves the attachments in place.
@@ -11,4 +11,4 @@
 - On Android, you can press Backspace repeatedly in a Flow without deleted characters reappearing. Moving to another field keeps the cursor there.
 - When a short Flow contains many folded tool calls, refreshing it keeps earlier paragraphs in place while the updated text loads.
 - Reopening a link to a question highlights the right card even when the Flow loads from a saved copy.
-- On touchscreens, command confirmation appears below your text, and your own typing indicator stays out of the way.
+- On touchscreens, Return starts a new line in Flow and Memory. To run a command in Flow, tap Confirm below your text. The button appears without moving the text, and your own typing indicator stays out of the way. On desktop, Enter still confirms the command.
