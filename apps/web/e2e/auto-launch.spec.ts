@@ -534,14 +534,18 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   );
 
   const { input, overlay } = await openTailAndPickCodex(page);
-  // Unlanded summon is in draft state with dashed outline and ↵ land hint.
+  const editorWrap = page.locator('[data-live-block-editor-wrap="insert"]').first();
+  // Unlanded summon is in draft state with dashed outline and footer ↵ confirmation bar.
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
-  await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
+  await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+  await expect(editorWrap.getByTestId("live-block-command-land-hint")).toBeVisible();
 
-  // Clicking outside (blur) before pressing Enter must NEVER silently post/execute the unlanded summon.
+  // Clicking outside (blur) before pressing Enter must NEVER silently post/execute the unlanded summon,
+  // while keeping the footer confirmation bar visible so touch users can review before confirming.
   await page.locator(".app-panel-header").first().click();
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-post")).length).toBe(0);
+  await expect(editorWrap.getByTestId("live-block-command-land-hint")).toBeVisible();
 
   // Focusing back and pressing Enter lands the summon cleanly with launch enabled (never `launch: false`) and notifyAgents: true.
   await input.click();
@@ -552,7 +556,7 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   expect((postBody as { launch?: boolean }).launch).not.toBe(false);
   expect((postBody as { notifyAgents?: boolean }).notifyAgents).not.toBe(false);
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
-  await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+  await expect(editorWrap.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 
   // Editing the landed summon by adding `model:test-model` re-enters draft state and waits for Enter even across blur.
   await input.pressSequentially("model:tes");
@@ -560,7 +564,7 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await input.press("Enter");
   await expectDraft(input, "@codex model:test-model ");
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
-  await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
+  await expect(editorWrap.getByTestId("live-block-command-land-hint")).toBeVisible();
   await page.locator(".app-panel-header").first().click();
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-patch")).length).toBe(0);
@@ -572,7 +576,7 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   const [patchBody] = await fixtureRequestBodies(page, "draft-patch");
   expect(patchBody).toMatchObject({ body: "@codex model:test-model", notifyAgents: true });
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
-  await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+  await expect(editorWrap.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 });
 
 test("condition-first summons and post-parameter bare-value completion work across CJK IME composition and consecutive @ summons", async ({ page }) => {
