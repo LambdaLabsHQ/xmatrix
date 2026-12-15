@@ -91,9 +91,17 @@ test("attaching pictures inserts inline references and sends attachments cleanly
 
 test("two videos keep their order and words typed while both uploads are in flight", async ({ page }) => {
   const composer = await openComposer(page, [], { holdUploadIntent: true });
+  const portrait = videoFixture({ width: 1080, height: 1920 });
+  // Finish the second selection first, even if preparing its bytes takes longer.
+  await fixtureRule(page, {
+    id: "portrait-intent",
+    pattern: "**/relay-v2/private-r2/upload-intents",
+    method: "POST",
+    responder: { kind: "relayV2UploadIntent", held: true, forContentHash: createHash("sha256").update(portrait).digest("hex") },
+  });
   await composer.click();
   await page.locator('input[type="file"]').first().setInputFiles([
-    { name: "portrait.webm", mimeType: "video/webm", buffer: videoFixture({ width: 1080, height: 1920 }) },
+    { name: "portrait.webm", mimeType: "video/webm", buffer: portrait },
     { name: "landscape.webm", mimeType: "video/webm", buffer: videoFixture({ width: 1920, height: 1080 }) },
   ]);
   await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(2);
@@ -101,6 +109,9 @@ test("two videos keep their order and words typed while both uploads are in flig
   await page.keyboard.type(words);
   await expect(composer).toContainText(words);
   await releaseFixture(page, "picture-intent");
+  await expect(composer.getByTestId("live-block-inline-video")).toHaveCount(1);
+  await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(1);
+  await releaseFixture(page, "portrait-intent");
   await expect(composer.getByTestId("live-block-inline-video")).toHaveCount(2);
   await expect(composer).toContainText(words);
   await composer.press("ControlOrMeta+Enter");
