@@ -45,6 +45,8 @@ const WEB_CACHE_PATHS = [
   "scripts/test-content-cache.mjs",
   "scripts/turbo-cache.mjs",
   "scripts/ci.mjs",
+  ".github/actions/web-check-cache-restore",
+  ".github/actions/web-check-cache-save",
 ];
 
 const RUST_CACHE_PATHS = [

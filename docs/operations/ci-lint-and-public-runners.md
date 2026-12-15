@@ -187,8 +187,10 @@ incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
-`turbo-Linux-web-check`, and `turbo-Linux-web-unit`, plus
-`test-pass-cache-Linux-web-unit` for pure Web unit tests), Hub fast-tier jobs
+`turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
+for parallel incremental `tsc --noEmit` + `eslint --cache --cache-strategy content`
+via `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
+for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
 and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only

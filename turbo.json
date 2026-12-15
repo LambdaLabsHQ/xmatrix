@@ -54,6 +54,7 @@
     "@xmatrix/web#check:ci": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
+      "passThroughEnv": ["XMATRIX_WEB_CHECK_CACHE_DIR", "XMATRIX_WEB_CHECK_CACHE_MODE"],
       "outputs": []
     },
     "test": {
