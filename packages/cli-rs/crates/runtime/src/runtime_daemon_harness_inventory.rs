@@ -32,6 +32,9 @@ pub(crate) struct InventoryItem {
     pub(crate) path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<String>,
+    /// Only native selectors from a successful enumeration. No diagnostics or account data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) model_ids: Option<Vec<String>>,
     pub(crate) probe_status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) latest_version: Option<String>,
@@ -265,7 +268,7 @@ fn parse_version(output: &[u8], pattern: &str) -> Option<String> {
 }
 
 /// Bounded pipes and process lifetime; never persist stdout, stderr, or exception text.
-async fn version_output(path: &Path, args: &[String]) -> Result<Vec<u8>, &'static str> {
+async fn probe_output(path: &Path, args: &[String]) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
     let mut child = harness_command(path, args).spawn().map_err(|_| "failed")?;
     let _tree =
         crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).map_err(|_| "failed")?;
@@ -289,13 +292,31 @@ async fn version_output(path: &Path, args: &[String]) -> Result<Vec<u8>, &'stati
         if !status.map_err(|_| "failed")?.success() {
             return Err("failed");
         }
-        out.push(b'\n');
-        out.extend(err);
-        Ok(out)
+        Ok((out, err))
     };
     tokio::time::timeout(PROBE_TIMEOUT, read)
         .await
         .map_err(|_| "timeout")?
+}
+
+async fn version_output(path: &Path, args: &[String]) -> Result<Vec<u8>, &'static str> {
+    let (mut out, err) = probe_output(path, args).await?;
+    out.push(b'\n');
+    out.extend(err);
+    Ok(out)
+}
+
+/// OpenCode prints one provider/model per line. Never publish a partial list
+/// or mistake a warning on stderr for a selector.
+fn opencode_model_ids(stdout: &[u8]) -> Option<Vec<String>> {
+    let selector = regex::Regex::new(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_./:+-]+$").ok()?;
+    let ids: Vec<_> = std::str::from_utf8(stdout)
+        .ok()?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| (line.len() <= 160 && selector.is_match(line)).then(|| line.to_owned()))
+        .collect::<Option<_>>()?;
+    (serde_json::to_vec(&ids).ok()?.len() <= MAX_OUTPUT as usize).then_some(ids)
 }
 
 pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> InventoryItem {
@@ -307,6 +328,12 @@ pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> Inven
         "unknown"
     });
     if item.installed {
+        if preset.id == "opencode"
+            && let Some(path) = item.path.as_deref()
+            && let Ok((stdout, _)) = probe_output(Path::new(path), &["models".into()]).await
+        {
+            item.model_ids = opencode_model_ids(&stdout);
+        }
         let (login, login_account) =
             crate::runtime_daemon_harness_login::inventory_login(preset).await;
         item.login = login;
@@ -437,6 +464,7 @@ async fn probe_launcher_release(preset: &AgentPreset) -> InventoryItem {
             (text.len() <= 1024 && !text.chars().any(char::is_control)).then(|| text.into_owned())
         }),
         version: None,
+        model_ids: None,
         latest_version: None,
         auto_update: None,
         login: None,
@@ -484,11 +512,23 @@ pub(crate) async fn inventory() -> serde_json::Value {
     for preset in agent_presets() {
         items.push(probe(preset, &policy).await);
     }
-    serde_json::json!({ "schemaVersion": 1,
+    let mut result = serde_json::json!({ "schemaVersion": 1,
         "capturedAt": time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339).unwrap(),
         "items": items,
-    })
+    });
+    // Keep the whole inventory usable even on machines with long launcher paths.
+    if result.to_string().len() > 24 * 1024
+        && let Some(entries) = result["items"].as_array_mut()
+    {
+        for entry in entries
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
+            entry.remove("modelIds");
+        }
+    }
+    result
 }
 
 /// Last registry answer per preset, read when Hub reports a release or the
@@ -1045,6 +1085,27 @@ mod tests {
             npm_platform_optional_dep_urls(direct, "windows", "x86_64"),
             vec!["https://registry.npmjs.org/@cline%2fcli-windows-x64/3.0.76"]
         );
+    }
+
+    #[test]
+    fn opencode_discovery_keeps_complete_native_selectors_only() {
+        assert_eq!(
+            opencode_model_ids(b"p/one\r\np/sub/two:v2\r\n").unwrap(),
+            ["p/one", "p/sub/two:v2"]
+        );
+        assert_eq!(opencode_model_ids(b""), Some(Vec::new()));
+        for bad in [
+            "warning",
+            "p/with spaces",
+            "/path",
+            "p/",
+            &"p/a\n".repeat(4200),
+        ] {
+            assert_eq!(
+                opencode_model_ids(format!("p/good\n{bad}").as_bytes()),
+                None
+            );
+        }
     }
 
     #[tokio::test]
