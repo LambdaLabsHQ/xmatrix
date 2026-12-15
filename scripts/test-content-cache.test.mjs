@@ -578,3 +578,49 @@ test("trailing-slash rootDir produces identical hashes and precomputed planFile 
   assert.deepEqual(subset.cachedFiles, [files[0]]);
   assert.deepEqual(subset.uncachedFiles, []);
 });
+
+test("loadTypescriptModule tracks static new URL targets precisely and fails closed on dynamic calls", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/src/alpha.ts": "export const alpha = 1;\n",
+    "packages/protocol/src/beta.ts": "export const beta = 2;\n",
+    "packages/protocol/test/load-typescript-module.mjs": [
+      "import { pathToFileURL } from 'node:url';",
+      "export async function loadTypescriptModule(sourceUrl) {",
+      "  if (process.env.CI) return import(pathToFileURL(sourceUrl.pathname).href);",
+      "  return import(`data:text/javascript;base64,${Buffer.from('export const x = 1;').toString('base64')}`);",
+      "}",
+      "",
+    ].join("\n"),
+    "packages/protocol/test/static.test.mjs": [
+      "import { loadTypescriptModule } from './load-typescript-module.mjs';",
+      "const mod = await loadTypescriptModule(",
+      "  new URL('../src/alpha.ts', import.meta.url),",
+      ");",
+      "console.log(mod);",
+      "",
+    ].join("\n"),
+    "packages/protocol/test/dynamic.test.mjs": [
+      "import { loadTypescriptModule } from './load-typescript-module.mjs';",
+      "const target = new URL('../src/alpha.ts', import.meta.url);",
+      "const mod = await loadTypescriptModule(target);",
+      "console.log(mod);",
+      "",
+    ].join("\n"),
+  });
+  const files = ["packages/protocol/test/static.test.mjs", "packages/protocol/test/dynamic.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env }).recordPassed();
+
+  // Editing an unrelated protocol source file leaves the static-URL caller cached
+  // while the dynamic caller fails closed and re-runs.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export const beta = 3;\n");
+  const afterBeta = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterBeta.cachedFiles, ["packages/protocol/test/static.test.mjs"]);
+  assert.deepEqual(afterBeta.uncachedFiles, ["packages/protocol/test/dynamic.test.mjs"]);
+  afterBeta.recordPassed();
+
+  // Editing the static URL's own target invalidates the static caller.
+  await writeFile(path.join(root, "packages/protocol/src/alpha.ts"), "export const alpha = 2;\n");
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterAlpha.uncachedFiles, files);
+});

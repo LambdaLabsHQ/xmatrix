@@ -29,6 +29,8 @@ const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=
 const PATH_JOIN_ROOT_RE = /(?:\bpath\.)?(?:join|resolve)\s*\(\s*(rootDir|repoRoot|repositoryRoot|REPO_ROOT|root)\s*,([^)\n]+)/gu;
 const ROOT_FROM_META_RE = /\b(?:const|let|var)\s+root\s*=\s*[^;\n]*import\.meta\.url/u;
 const LOAD_TS_MODULE_RE = /\bloadTsModule\s*\(\s*["']([^"']+)["']\s*\)/gu;
+const LOAD_TYPESCRIPT_MODULE_CALL_RE = /\bloadTypescriptModule\s*\(/gu;
+const STATIC_URL_ARG_RE = /^\s*new\s+URL\(\s*["'][^"']+["']\s*,\s*import\.meta\.url\s*,?\s*\)\s*,?\s*\)/u;
 const GITHUB_LITERAL_RE = /["']((?:\.\.\/)*\.github\/[A-Za-z0-9_./-]*[A-Za-z0-9_-])["']/gu;
 const WRANGLER_LITERAL_RE = /["']((?:packages|apps)\/[A-Za-z0-9_./-]*wrangler[A-Za-z0-9_.-]*\.(?:toml|jsonc))["']/gu;
 const SCRIPT_NAME_LITERAL_RE = /["']([A-Za-z0-9_.-]+\.(?:mjs|js|sh))["']/gu;
@@ -1165,6 +1167,21 @@ function createTestHasher(rawRootDir) {
     }
 
     const relFile = relPosix(absFile);
+    // `loadTypescriptModule(...)` resolves its target via `URL_ASSET_RE` when
+    // called with a static `new URL("...", import.meta.url)`. Fail closed if
+    // any caller passes a dynamic expression so the content cache stays sound.
+    if (relFile !== "packages/protocol/test/load-typescript-module.mjs") {
+      LOAD_TYPESCRIPT_MODULE_CALL_RE.lastIndex = 0;
+      while ((match = LOAD_TYPESCRIPT_MODULE_CALL_RE.exec(stripped)) !== null) {
+        const before = stripped.slice(Math.max(0, match.index - 24), match.index);
+        if (/\bfunction\s*$/u.test(before)) continue;
+        const tail = stripped.slice(match.index + match[0].length);
+        if (!STATIC_URL_ARG_RE.test(tail)) {
+          unresolvedRelative = true;
+          break;
+        }
+      }
+    }
     if (relFile.startsWith("scripts/") && relFile !== "scripts/test-content-cache.mjs") {
       const hasRepoRootBinding = ROOT_FROM_META_RE.test(commentStripped);
       const hasLoadTsModule = /\bloadTsModule\s*\(/u.test(commentStripped);
