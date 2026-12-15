@@ -18,6 +18,8 @@ name: CodeQL
 on:
   push:
     branches: [beta]
+    paths-ignore:
+      - docs/releases/**
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:

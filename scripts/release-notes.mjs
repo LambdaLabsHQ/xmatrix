@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +37,54 @@ export const RELEASE_NOTE_SURFACES = Object.freeze({
   ios: Object.freeze(["ios.md", "web.md"]),
   android: Object.freeze(["android.md", "web.md"]),
 });
+
+const STABLE_VERSION_SEGMENT = "(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)";
+const RELEASE_NOTES_DOC_PATH = new RegExp(
+  `^docs/releases/(?:README\\.md|${STABLE_VERSION_SEGMENT}\\.md|${STABLE_VERSION_SEGMENT}/(?:${RELEASE_NOTE_PART_FILES.map((name) => name.replace(".", "\\.")).join("|")}))$`,
+  "u",
+);
+
+/**
+ * Pure: whether `file` is an authored release-notes Markdown document under
+ * `docs/releases/` (`README.md`, legacy `<X.Y.Z>.md`, or per-surface
+ * `<X.Y.Z>/<part>.md`). Used to keep release-notes-only edits out of heavy
+ * build partitions, cache warmers, and CI ledger invalidation while failing
+ * closed on unexpected files.
+ */
+export function isReleaseNotesDocPath(file) {
+  const normalized = String(file ?? "").replaceAll("\\", "/").replace(/^\.\//u, "");
+  return RELEASE_NOTES_DOC_PATH.test(normalized);
+}
+
+/**
+ * Validate every existing `docs/releases/<version>/` directory touched by
+ * `changedPaths` (and reject unexpected newly added files under `docs/releases/`).
+ * Returns the sorted list of validated versions.
+ */
+export function validateReleaseNotePaths(root, changedPaths) {
+  const versions = new Set();
+  for (const rawPath of changedPaths ?? []) {
+    const file = String(rawPath ?? "").replaceAll("\\", "/").replace(/^\.\//u, "").trim();
+    if (!file || !file.startsWith("docs/releases/")) continue;
+    const rest = file.slice("docs/releases/".length);
+    const slash = rest.indexOf("/");
+    if (slash > 0) {
+      const version = rest.slice(0, slash);
+      if (existsSync(path.join(root, "docs/releases", version))) {
+        versions.add(version);
+      }
+      continue;
+    }
+    if (!isReleaseNotesDocPath(file) && existsSync(path.join(root, file))) {
+      throw new Error(`Unsupported release notes file '${file}'.`);
+    }
+  }
+  const sorted = [...versions].sort();
+  for (const version of sorted) {
+    authoredReleaseNotes(root, version);
+  }
+  return sorted;
+}
 
 /** Validate one part file inside `docs/releases/<version>/<fileName>`. */
 export function validateReleaseNotePart(version, fileName, rawText) {
@@ -298,6 +346,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(authoredReleaseNotes(root, version));
     } else {
       throw new Error(`Unknown render surface '${surface}'. Expected full, ios, or android.`);
+    }
+  } else if (process.argv[2] === "validate-paths") {
+    const raw = readFileSync(0, "utf8");
+    const paths = raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
+    const validated = validateReleaseNotePaths(root, paths);
+    if (validated.length > 0) {
+      console.log(`Validated release notes: ${validated.join(", ")}`);
     }
   } else {
     await publish(root);
