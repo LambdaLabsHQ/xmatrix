@@ -4201,3 +4201,94 @@ test("ChannelBlockDoHost warm post-hibernation reload reconciles against newer p
     peer.destroy();
   }
 });
+
+test("ChannelBlockSession pins Agent stream entityVersion across mid-stream Human flush, preserves retry state on transient disconnect error, and syncs external attachment metadata", async () => {
+  // 1) Mid-stream Human flush advancing v2 -> v3 must NOT cause subsequent Agent deltas to emit (3, liveRev) and clobber v3.
+  const h = createHarness({
+    initialBody: "Initial v2 body",
+    initialVersion: 2,
+    onCommit: async (input) => ({
+      entityVersion: 3,
+      editedAt: "2026-12-15T20:00:00.000Z",
+      body: input.body,
+    }),
+  });
+  const humanPeer = makeYjsPeer("c-mid-stream", { id: "u-daniel", label: "Daniel" });
+  await h.join(humanPeer);
+  try {
+    const opened = h.session.openAgentStream({
+      ownerId: "agent-1",
+      authorLabel: "antigravity:1",
+      mode: "append",
+      initialText: "Agent part 1",
+      since: Date.now(),
+    });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.stateFrame.entityVersion, 2);
+
+    // Human edits and flushes mid-stream -> advances session entityVersion to 3.
+    const editUpdate = humanPeer.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc("Human edited v3 body"), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(humanPeer.id, editUpdate);
+    await h.session.receive(humanPeer.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    assert.equal(h.session.currentEntityVersion, 3);
+
+    // Next Agent stream delta must remain pinned to its opening entityVersion (2), NEVER emitting (3, liveRev).
+    const delta = h.session.applyAgentStreamDelta({
+      ownerId: "agent-1",
+      seq: 1,
+      append: " + part 2",
+    });
+    assert.equal(delta.ok, true);
+    assert.equal(delta.stateFrame.entityVersion, 2);
+
+    // Aborting stream after Human advanced to v3 must emit clean persisted (3, 0) frame.
+    const aborted = h.session.abortAgentStream({ ownerId: "agent-1" });
+    assert.equal(aborted.ok, true);
+    assert.equal(aborted.stateFrame.entityVersion, 3);
+    assert.equal(aborted.stateFrame.liveRev, 0);
+    assert.equal(aborted.stateFrame.body, "Human edited v3 body");
+
+    // 2) External attachment metadata sync updates hasAttachments and entityVersion without mutating Yjs prose.
+    const metaResult = await h.session.applyExternalMetadata({
+      entityVersion: 4,
+      hasAttachments: true,
+    });
+    assert.equal(metaResult.applied, true);
+    assert.equal(h.session.currentEntityVersion, 4);
+    assert.equal(h.session.currentMarkdown(), "Human edited v3 body");
+    // Emptying prose after attachment sync must NOT tombstone!
+    const clearUpdate = humanPeer.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(""), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(humanPeer.id, clearUpdate);
+    assert.equal(h.session.shouldDeferIdleFlush({ allowTombstoneEmpty: true }), true);
+  } finally {
+    h.peers.delete(humanPeer.id);
+    humanPeer.destroy();
+  }
+
+  // 3) Transient PG error on last-client disconnect must NOT hibernate and wipe hasPendingEdits (keeps retry alarm alive).
+  const hTransient = createHarness({
+    initialBody: "Original text",
+    initialVersion: 1,
+    onCommit: async () => {
+      throw Object.assign(new Error("transient PG timeout"), { code: "pg_timeout", status: 503, retryable: true });
+    },
+  });
+  const peerT = makeYjsPeer("c-transient-dc", { id: "u-daniel", label: "Daniel" });
+  await hTransient.join(peerT);
+  try {
+    const editUpdate = peerT.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc("Unsaved edit"), { mapping: new Map(), isOMark: new Map() });
+    });
+    await hTransient.session.receive(peerT.id, editUpdate);
+    await hTransient.session.disconnect(peerT.id);
+    assert.equal(hTransient.session.loaded, true, "transient disconnect flush error must not hibernate");
+    assert.equal(hTransient.session.hasPendingEdits, true, "dirty flag must remain true so host preserves retry alarm");
+  } finally {
+    hTransient.peers.delete(peerT.id);
+    peerT.destroy();
+  }
+});

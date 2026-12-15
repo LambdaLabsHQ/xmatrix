@@ -406,11 +406,17 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
             let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
             let existing_tombstone =
                 existing.recalled_at.is_some() || existing.deleted_at.is_some();
-            let newer_version = match (existing.entity_version, message.entity_version) {
-                (Some(old), Some(new)) => new >= old,
-                _ => true,
+            // Tombstones are terminal: a non-tombstone frame can never resurrect a recalled/deleted block.
+            if existing_tombstone && !incoming_tombstone {
+                return;
+            }
+            let accepts_update = match (existing.entity_version, message.entity_version) {
+                (Some(old), Some(new)) => new > old || (new == old && incoming_tombstone && !existing_tombstone),
+                (Some(_), None) => incoming_tombstone && !existing_tombstone,
+                (None, Some(_)) => true,
+                (None, None) => incoming_tombstone || !existing_tombstone,
             };
-            if newer_version || (incoming_tombstone && !existing_tombstone) {
+            if accepts_update {
                 *existing = message.clone();
             }
         }
@@ -1543,5 +1549,50 @@ pub(crate) mod tests {
         assert_eq!(super::take_context_evicted_count(channel), 0);
         let kept = super::take_context_for_next_turn(channel);
         assert_eq!(kept.len(), super::CONTEXT_FOR_NEXT_TURN_MAX);
+    }
+
+    #[test]
+    fn context_entry_enforces_monotonic_entity_version_and_tombstone_permanence() {
+        let channel = "channel-monotonic-context";
+        let _ = super::take_context_for_next_turn(channel);
+
+        let mut v3 = test_channel_message("blk-mono", Some(1), "user", Some("user:1"), "body v3", "2026-08-17T00:06:00Z");
+        v3.channel_id = channel.into();
+        v3.entity_version = Some(3);
+        super::keep_updated_block_for_next_turn(channel, &v3, None);
+
+        // Versionless frame and same-version/older-version frames must NOT overwrite v3.
+        let mut versionless = v3.clone();
+        versionless.entity_version = None;
+        versionless.body = "stale versionless".into();
+        super::keep_updated_block_for_next_turn(channel, &versionless, None);
+
+        let mut v2 = v3.clone();
+        v2.entity_version = Some(2);
+        v2.body = "stale v2".into();
+        super::keep_updated_block_for_next_turn(channel, &v2, None);
+
+        let mut same_v3 = v3.clone();
+        same_v3.body = "same v3 overwrite".into();
+        super::keep_updated_block_for_next_turn(channel, &same_v3, None);
+
+        // Recall tombstone at v4 dominates v3 and is terminal.
+        let mut recalled = v3.clone();
+        recalled.entity_version = Some(4);
+        recalled.body = "".into();
+        recalled.recalled_at = Some("2026-08-17T00:06:05Z".into());
+        super::keep_updated_block_for_next_turn(channel, &recalled, None);
+
+        // A non-tombstone frame (even with higher version v5) must NEVER resurrect a tombstone.
+        let mut resurrected = v3.clone();
+        resurrected.entity_version = Some(5);
+        resurrected.body = "zombie v5".into();
+        resurrected.recalled_at = None;
+        super::keep_updated_block_for_next_turn(channel, &resurrected, None);
+
+        let kept = super::take_context_for_next_turn(channel);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].entity_version, Some(4));
+        assert!(kept[0].recalled_at.is_some());
     }
 }

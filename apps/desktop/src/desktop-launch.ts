@@ -1,3 +1,32 @@
+import type { BrowserWindow } from "electron";
+
+/** Longest the startup window stays hidden waiting for its first paint. */
+const WINDOW_SHOW_DEADLINE_MS = 1_500;
+
+export function loadDesktopWindow(window: BrowserWindow, startUrl: string, openedFrom: BrowserWindow | null) {
+  void window.loadURL(startUrl).catch(() => undefined);
+  // A person opening another window should see it in the same turn as
+  // navigation starts, even when the server hasn't sent the first byte.
+  if (openedFrom) {
+    window.show();
+    return;
+  }
+
+  // Cold start can wait briefly for the first frame. Showing for any reason
+  // (including a load failure) ends the wait so a late paint can't steal focus.
+  const show = () => window.show();
+  const deadline = setTimeout(show, WINDOW_SHOW_DEADLINE_MS);
+  const cancel = () => {
+    clearTimeout(deadline);
+    window.off("ready-to-show", show);
+    window.off("closed", cancel);
+    window.off("show", cancel);
+  };
+  window.once("ready-to-show", show);
+  window.once("show", cancel);
+  window.once("closed", cancel);
+}
+
 /** Match the production origins hinted by HubPreconnect. */
 export function startupOrigins(startUrl: string): Set<string> {
   const origins = new Set<string>();

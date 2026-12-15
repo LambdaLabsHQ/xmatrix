@@ -32,7 +32,8 @@ export interface FlowSelectionDeletePlan {
   readonly focusBlockId: string | null;
   readonly focusCaretOffset: number;
   readonly focusBodyOverride?: string;
-  readonly focusBaselineBody?: string;
+  /** These unselected words move to the first edit. Preserve their source until that edit lands. */
+  readonly movedSuffixFrom?: string;
 }
 
 /**
@@ -96,7 +97,6 @@ export function planFlowSelectionDelete(
       focusBlockId: only.blockId,
       focusCaretOffset: bounds.caretOffset,
       focusBodyOverride: nextBody,
-      focusBaselineBody: only.body,
     };
   }
 
@@ -181,8 +181,8 @@ export function planFlowSelectionDelete(
       cutMarkdown,
       focusBlockId: first.blockId,
       focusCaretOffset: plan.caretOffset,
+      ...(suffix.trim() ? { movedSuffixFrom: last.blockId } : {}),
       focusBodyOverride: mergedBody,
-      focusBaselineBody: first.body,
     };
   }
 
@@ -191,7 +191,6 @@ export function planFlowSelectionDelete(
   let focusBlockId: string | null = null;
   let focusCaretOffset = 0;
   let focusBodyOverride: string | undefined;
-  let focusBaselineBody: string | undefined;
 
   if (firstNextBody.trim().length === 0 && !first.hasAttachments) {
     ops.push({ kind: "recall", blockId: first.blockId });
@@ -200,7 +199,6 @@ export function planFlowSelectionDelete(
     focusBlockId = first.blockId;
     focusCaretOffset = plan.caretOffset;
     focusBodyOverride = firstNextBody;
-    focusBaselineBody = first.body;
   }
 
   for (const mid of middle) {
@@ -218,7 +216,6 @@ export function planFlowSelectionDelete(
       focusBlockId = last.blockId;
       focusCaretOffset = 0;
       focusBodyOverride = suffix;
-      focusBaselineBody = last.body;
     }
   }
 
@@ -228,6 +225,5 @@ export function planFlowSelectionDelete(
     focusBlockId,
     focusCaretOffset,
     ...(focusBodyOverride !== undefined ? { focusBodyOverride } : {}),
-    ...(focusBaselineBody !== undefined ? { focusBaselineBody } : {}),
   };
 }

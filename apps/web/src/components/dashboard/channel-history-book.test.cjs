@@ -509,7 +509,7 @@ test("editing back to the opening words is an intent, even while the first save 
   assert.equal(book.document("a").messages[0].body, base.body);
 });
 
-test("an old tab's failure and discard cannot replace or erase a new tab's pending intent", async () => {
+function openSharedOutbox() {
   const { createFlowEditMemory } = require("./flow-edit-memory.ts");
   const disk = new Map();
   const outbox = {
@@ -521,7 +521,11 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
       else disk.delete(block);
     },
   };
-  const open = () => createFlowEditMemory("me", null, outbox);
+  return () => createFlowEditMemory("me", null, outbox);
+}
+
+test("an old tab's failure and discard cannot replace or erase a new tab's pending intent", async () => {
+  const open = openSharedOutbox();
   const a = open(), b = open(), base = row("a", 1);
   const older = a.publish(edit(base, "older"));
   const latest = b.publish(edit(base, "new words", { commandId: "cmd", diffPreviousBody: "before", recoveryOpIds: ["recovery"] }));
@@ -535,4 +539,18 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
   assert.equal(recovered.commandId, "cmd");
   assert.equal(recovered.diffPreviousBody, "before");
   assert.deepEqual(recovered.recoveryOpIds, ["recovery"]);
+});
+
+test("a restart during a merge does not make the unconfirmed source independently retryable", async () => {
+  const open = openSharedOutbox();
+  const base = row("a", 1);
+  for (const recalledAt of [undefined, "2026-12-15T00:00:00Z"]) {
+    open().publish(edit(base, "", { recalledAt, waitsForMerge: true }));
+    const reopened = open();
+    await reopened.recover();
+    const restored = reopened.get("a", base.messageId);
+    assert.equal(restored.failure, "merge");
+    assert.equal(restored.baseBody, base.body);
+    assert.equal(restored.recalledAt, recalledAt);
+  }
 });

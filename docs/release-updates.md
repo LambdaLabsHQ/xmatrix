@@ -4,9 +4,18 @@
 
 Hub `ChannelBlockSession` now preserves an emptied in-memory `Y.Doc` (`dirty = true` + persisted snapshot) when `tombstoneBlock` fails with a transient error (such as 503/network outage) so alarm/disconnect retries settle cleanly instead of bouncing old `committedBody` back onto screen; permanent rejections (such as 403/409) continue restoring the committed body to prevent head-of-line split-brain. Web `applyChannelOpenBundleToCaches` now gates all channel-scoped sidecars (`evaluationTraces`, `pendingCrossSpaceReads`, `connectorActionRequests`, `outline`, `linkedPages`, `memoryCursorTrail`, `privateConnectorResults`, `agentLaunches`, `pageEdits`) monotonically by `contentRevision` while still allowing immutable historical `pageRevisions` and higher-`headRevision` page snapshots. Web catalog merges (`mergeChannelListHydratedFields`) and cross-tab `BroadcastChannel` `channel-upsert` updates (`mergePeerBroadcastChannel`) now enforce monotonic `contentAuthority.contentRevision` and `historyHeadSequence` high-water marks. `scripts/check-unidirectional-ifc.mjs` now enforces all three boundaries via TypeScript AST rules in CI. Hub, Web, and CI gate only; no schema or protocol migration. Verify with `channel-block-yjs-session.test.mjs`, `channel-open-bundle-cache.test.cjs`, `channel-content-revision.test.cjs`, `unidirectional-ifc-redteam.test.mjs`, and `pnpm check:unidirectional-ifc`. To roll back, revert this change and deploy verified Hub and Web betas.
 
+## Unreleased — show new desktop windows immediately
+
+Ctrl+N and ⌘N now show the new desktop window as it starts loading. The
+first window still waits up to 1.5 seconds for its first frame. A late
+frame no longer brings a window back to the front. Verify by opening a
+second window on a slow connection and switching back to the first.
+Desktop only. No migration is needed. To roll back, revert this change
+and publish a verified desktop beta.
+
 ## Unreleased — keep Flow edits and removals on save failure
 
-Web Flow keeps unsaved text and removals visible with retry and discard controls. Undoing to the opening words survives an earlier save, and an old tab’s failure cannot erase a newer pending edit. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
+When text moves between Flow blocks, Web now requires the saved destination to contain the merged text before removing the original. A refused save keeps the source recoverable. Web Flow keeps unsaved text and removals visible with retry and discard controls. Undoing to the opening words survives an earlier save, and an old tab’s failure cannot erase a newer pending edit. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — canonicalize remaining xmatrix.page login, docs, and mobile advisory defaults
 
