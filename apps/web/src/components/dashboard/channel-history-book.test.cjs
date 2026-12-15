@@ -447,7 +447,9 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
     read: async () => [...disk.values()],
     put: async (block, op, payload) => disk.set(block, payload),
     settle: async (block, op, failed) => {
-      if (disk.get(block)?.op === op) failed ? disk.set(block, failed) : disk.delete(block);
+      if (disk.get(block)?.op !== op) return;
+      if (failed) disk.set(block, failed);
+      else disk.delete(block);
     },
   };
   const open = () => createFlowEditMemory("me", null, outbox);
