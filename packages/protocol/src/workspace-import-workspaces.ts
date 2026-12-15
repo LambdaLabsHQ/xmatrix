@@ -244,6 +244,14 @@ function formatAttachmentMarkdown(
   return lines;
 }
 
+function claimSourceKey(used: Set<string>, base: string): string {
+  let key = base;
+  let suffix = 2;
+  while (used.has(key)) key = `${base}#${suffix++}`;
+  used.add(key);
+  return key;
+}
+
 function finalizeWorkspaceImport(
   sourceId: WorkspaceImportSourceId,
   workspaceName: string,
@@ -254,13 +262,7 @@ function finalizeWorkspaceImport(
   const usedKeys = new Set<string>();
   const pages: ParsedNotionExportPage[] = [];
   for (const draft of drafts) {
-    let sourceKey = draft.sourceKey;
-    let suffix = 2;
-    while (usedKeys.has(sourceKey)) {
-      sourceKey = `${draft.sourceKey}#${suffix}`;
-      suffix++;
-    }
-    usedKeys.add(sourceKey);
+    const sourceKey = claimSourceKey(usedKeys, draft.sourceKey);
     pages.push({
       sourceKey,
       notionId: null,
@@ -651,10 +653,15 @@ export function parseRaftExport(
 ): ParsedWorkspaceImport {
   const { warnings, lookup, drafts, ensureFolder } = createWorkspaceParserContext("raft", files);
   let workspaceName = defaultWorkspaceName;
+  const histories = new Map<string, {
+    dir: string;
+    containerId: string;
+    containerTitle: string;
+    rawMessages: Record<string, unknown>[];
+    paginated: boolean;
+  }>();
   for (const { clean, dir, parsedItems } of parsedJsonFiles(files)) {
-    const rawMessages: Record<string, unknown>[] = [];
-    let containerTitle = basenamePosix(clean).replace(/\.(?:json|jsonl|ndjson)$/iu, "");
-    let containerId = clean.toLowerCase();
+    const fileTitle = basenamePosix(clean).replace(/\.(?:json|jsonl|ndjson)$/iu, "");
 
     for (const item of parsedItems) {
       let rec = asRecord(item);
@@ -665,6 +672,7 @@ export function parseRaftExport(
         continue;
       }
       // Unwrap Raft SDK `read()` envelope: `{ ok: true, state: "page", data: { target, messages }, next, text }`.
+      const nextKind = firstString(asRecord(rec.next), ["kind"]);
       const dataRec = asRecord(rec.data);
       if (
         dataRec
@@ -686,8 +694,6 @@ export function parseRaftExport(
       const targetRec = asRecord(rec.target);
       const targetName = firstString(targetRec, ["name", "title", "slug"]) || (typeof rec.target === "string" ? rec.target : "");
       const targetId = firstString(targetRec, ["id", "slug"]) || targetName;
-      if (targetName) containerTitle = targetName;
-      if (targetId) containerId = targetId;
 
       let handledContainer = false;
       const pushRaftDocuments = (kind: "note" | "memory", list: unknown) => {
@@ -735,16 +741,37 @@ export function parseRaftExport(
       pushRaftDocuments("note", rec.notes);
       pushRaftDocuments("memory", rec.memories ?? rec.memory);
 
-      if (Array.isArray(rec.messages)) {
-        for (const m of rec.messages) {
-          const mRec = asRecord(m);
-          if (mRec) rawMessages.push(mRec);
+      const messages = Array.isArray(rec.messages) ? rec.messages : null;
+      if (!messages && (handledContainer || !(rec.sender || rec.text || rec.content || rec.body))) continue;
+      // Only a history target identifies a conversation. On a flat message, target can
+      // instead be its individual reply address. Never join separate export folders.
+      const containerId = messages && targetId ? targetId : clean.toLowerCase();
+      const workspace = firstString(asRecord(rec.workspace), ["id"]) || ws;
+      const key = JSON.stringify([dir, workspace, containerId]);
+      let history = histories.get(key);
+      if (!history) {
+        history = { dir, containerId, containerTitle: targetName || fileTitle, rawMessages: [], paginated: false };
+        histories.set(key, history);
+      }
+      if (messages) {
+        history.paginated ||= rec.hasOlder === true || rec.hasNewer === true
+          || rec.has_older === true || rec.has_newer === true
+          || nextKind === "read_older" || nextKind === "read_newer";
+        for (const message of messages) {
+          const row = asRecord(message);
+          if (row) history.rawMessages.push(row);
         }
-      } else if (!handledContainer && (rec.sender || rec.text || rec.content || rec.body)) {
-        rawMessages.push(rec);
+      } else {
+        history.rawMessages.push(rec);
       }
     }
+  }
 
+  const targetKeys = new Set<string>();
+  for (const { dir, containerId, containerTitle, rawMessages, paginated } of histories.values()) {
+    if (paginated) {
+      warnings.push(`Raft returned a page of history for "${containerTitle}". Only messages in the selected files will be imported.`);
+    }
     if (rawMessages.length > 0) {
       const parentSourceKey = ensureFolder(dir);
       const byThread = new Map<string, { title: string; msgs: Record<string, unknown>[] }>();
@@ -763,7 +790,6 @@ export function parseRaftExport(
         }
       }
 
-      const channelKey = `raft:target:${containerId}`;
       const exportPath = `${dir ? `${dir}/` : ""}${containerTitle}.md`;
       const normalizedRoot = normalizeRaftMessages(channelRootMsgs, dir, lookup);
       if (byThread.size === 1 && normalizedRoot.length === 0) {
@@ -778,6 +804,8 @@ export function parseRaftExport(
           aliasPaths: [exportPath],
         });
       } else {
+        // Resolve same-name targets in separate exports before linking their children.
+        const channelKey = claimSourceKey(targetKeys, `raft:target:${containerId}`);
         drafts.push({
           sourceKey: channelKey,
           parentSourceKey,
@@ -813,17 +841,20 @@ function normalizeRaftMessages(
   lookup: ReturnType<typeof buildAssetLookup>,
 ): NormalizedChatMessage[] {
   const out: NormalizedChatMessage[] = [];
+  const seen = new Set<string>();
   let idx = 0;
   for (const raw of rows) {
     const rec = asRecord(raw);
     if (!rec) continue;
     const senderRec = asRecord(rec.sender) ?? asRecord(rec.author);
     const author =
-      firstString(senderRec, ["name", "displayName", "handle", "id"])
-      || firstString(rec, ["senderName", "authorName", "sender", "author", "role"])
+      firstString(senderRec, ["name", "displayName", "handle"])
+      || firstString(rec, ["senderName", "sender_name", "authorName"])
+      || firstString(senderRec, ["id"])
+      || firstString(rec, ["sender", "author", "role"])
       || "Unknown";
     const text = extractTextContent(rec.text ?? rec.content ?? rec.body ?? rec.markdown);
-    const id = firstString(rec, ["id", "messageId", "message_id"]) || `m-${idx}`;
+    const id = firstString(rec, ["id", "messageId", "message_id"]);
     const threadRec = asRecord(rec.thread);
     const parentId =
       firstString(rec, ["replyTo", "reply_to", "parentId", "parent_id", "parentMessageId"])
@@ -832,6 +863,8 @@ function normalizeRaftMessages(
     const tsRaw = rec.createdAt ?? rec.created_at ?? rec.timestamp ?? rec.ts;
     const attachments = formatAttachmentMarkdown(rec.attachments ?? rec.files, pageDir, lookup);
     if (!text && attachments.length === 0) continue;
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
     out.push({
       id,
       author,
@@ -1712,7 +1745,7 @@ export function parseOrcaExport(
         firstString(readRec, ["orcaSessionId", "sessionId", "session_id", "conversationId", "id"])
         || `${clean}-entries-${fallbackIdx}`;
       const title =
-        firstString(readRec, ["title", "name", "sessionName", "summary", "agentName"])
+        firstString(readRec, ["title", "name", "sessionName", "summary", "agentName", "agent"])
         || basenamePosix(clean).replace(/\.(?:json|jsonl|ndjson)$/iu, "")
         || sessionId;
       const wtObj = asRecord(readRec.worktree);
