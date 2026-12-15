@@ -26,6 +26,7 @@ import { upstreamMeter } from "./usage-cost-metering";
 import { gmailPollCallback } from "./connectors/gmail-poll-oauth";
 import { completeGitHubConnectAuthorization, isGitHubConnectState } from "./github-connect-authorization";
 import { confirmGitHubInstallations, linkGitHubInstallation } from "./index-routes-auth-space-management";
+import { notionImportReturnUrl, verifyNotionImportOAuthState } from "./notion-migration-oauth";
 
 /*
  * One-click OAuth routes (docs/design/connector-platform.md §3.2): which
@@ -180,6 +181,20 @@ export function registerConnectorOAuthRoutes(app: Hono<{ Bindings: Env }>): void
     const notification=await gmailPollCallback(c.env,c.req.raw).catch(()=>undefined);
     if(notification)return notification;
     const state = c.req.query("state") ?? "";
+    const notionImport = state ? await verifyNotionImportOAuthState(c.env, state) : undefined;
+    if (notionImport) {
+      const code = c.req.query("code")?.trim();
+      const oauthError = c.req.query("error")?.trim();
+      if (oauthError || !code) {
+        return c.redirect(notionImportReturnUrl(c.env, notionImport, "cancelled"), 302);
+      }
+      const url = new URL("/connect/oauth", returnOrigin(c.env, notionImport));
+      url.searchParams.set("flow", "notion-import");
+      url.searchParams.set("state", state);
+      url.searchParams.set("code", code);
+      if (notionImport.desktop) url.searchParams.set("via", "desktop");
+      return c.redirect(url.toString(), 302);
+    }
     const verified = state ? await verifyOAuthState(c.env, state) : undefined;
     if (!verified) return c.json({ error: "Invalid or expired connect request" }, 400);
     const url = new URL("/connect/oauth", returnOrigin(c.env, verified));

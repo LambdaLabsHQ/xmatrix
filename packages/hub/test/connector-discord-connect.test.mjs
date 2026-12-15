@@ -24,6 +24,7 @@ function fixture() {
     async put(input) { calls.push(['put', input]); if (state.failSave) throw Object.assign(new Error('private-concurrent-change'), { status: 409 }); return {}; } };
   const imports = {
     './connectors/gmail-poll-oauth': { gmailPollCallback },
+    './notion-migration-oauth': { verifyNotionImportOAuthState: async () => undefined, notionImportReturnUrl: () => 'https://xmatrix.test/app' },
     './github-connect-authorization': githubAuthorization,
     './connectors/sentry-installation': { sentryInstallationClient: () => undefined },
     './connectors/googlechat-native': { googleChatNativeApp: () => undefined },
