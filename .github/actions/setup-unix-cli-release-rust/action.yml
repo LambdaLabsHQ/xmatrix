@@ -14,6 +14,8 @@ runs:
       with:
         targets: ${{ inputs.target }}
 
+    - uses: ./.github/actions/cache-kache-bin
+
     - name: Set up kache
       shell: bash
       run: bash .github/scripts/setup-kache.sh

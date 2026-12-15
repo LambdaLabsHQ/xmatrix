@@ -117,6 +117,8 @@ runs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$_`n", $utf8)
         }
 
+    - uses: ./.github/actions/cache-kache-bin
+
     - name: Set up kache on Unix
       if: runner.os != 'Windows'
       shell: bash

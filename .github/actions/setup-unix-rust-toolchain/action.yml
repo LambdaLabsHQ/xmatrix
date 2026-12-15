@@ -14,11 +14,11 @@ runs:
   steps:
     - name: Install pinned Unix Rust toolchain
       env:
-        # rustup 1.29 downloads and unpacks concurrently by default. The
-        # dedicated Linux runner has a tight memory cgroup, so keep toolchain
-        # installation inside rustup's documented low-memory floor.
-        RUSTUP_CONCURRENT_DOWNLOADS: "1"
-        RUSTUP_UNPACK_RAM: "220200960"
+        # rustup 1.29 downloads and unpacks concurrently by default. Keep
+        # self-hosted Linux runners inside rustup's low-memory floor while
+        # letting 16 GiB GitHub-hosted VMs download components concurrently.
+        RUSTUP_CONCURRENT_DOWNLOADS: ${{ runner.environment == 'github-hosted' && '4' || '1' }}
+        RUSTUP_UNPACK_RAM: ${{ runner.environment == 'github-hosted' && '1073741824' || '220200960' }}
       uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
       with:
         components: ${{ inputs.components }}

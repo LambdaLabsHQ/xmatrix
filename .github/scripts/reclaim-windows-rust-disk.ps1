@@ -47,14 +47,14 @@ function Resolve-WindowsRustCleanupCache {
   } else { Join-Path $UserProfileDir 'AppData\Local' }
   $cacheParent = Join-Path $cacheBase 'kache-runners'
   $canonical = Resolve-KacheCacheDirectory -LocalAppData $LocalAppData `
-    -HomeDir $UserProfileDir -GitHubRunnerName $GitHubRunnerName -Version '0.10.0'
+    -HomeDir $UserProfileDir -GitHubRunnerName $GitHubRunnerName -Version '2.5.1'
   if ([string]::IsNullOrWhiteSpace($ExplicitCacheDir)) { $ExplicitCacheDir = $canonical }
   $cache = Assert-WindowsRustCleanupPath -Candidate $ExplicitCacheDir `
     -ExpectedParent $cacheParent -Label 'kache'
   if ($cache -eq (Get-NormalizedWindowsPath $canonical)) { return $cache }
 
   # Existing Windows runner services use runner[-N] instead of their public
-  # local-windows-x64[-N]/v0.10.0 directory. Accept only that exact legacy
+  # local-windows-x64[-N]/v2.5.1 directory. Accept only that exact legacy
   # mapping, with both the workspace and non-secret registration metadata
   # proving it belongs to this runner. An arbitrary override is never cleanup
   # authority, even when it is somewhere below kache-runners.

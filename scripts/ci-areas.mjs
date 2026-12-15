@@ -112,6 +112,7 @@ const hubDeployPolicyPaths = [
 
 const rustToolchainPaths = [
   "scripts/ci-cargo-fetch.mjs",
+  ".github/actions/cache-kache-bin",
   ".github/actions/cli-release-kache-restore",
   ".github/actions/cli-release-kache-save",
   ".github/actions/rust-cli-kache-restore",
@@ -129,6 +130,7 @@ const rustToolchainPaths = [
   ".github/scripts/setup-kache.sh",
   ".github/scripts/setup-kache.ps1",
   ".github/scripts/stop-kache-daemon.sh",
+  ".github/scripts/stop-kache-daemon.ps1",
   ".github/scripts/test-kache-cache.ps1",
   ".github/scripts/test-reclaim-windows-rust-disk.ps1"];
 

@@ -1,6 +1,6 @@
 name: Restore hosted Linux Rust CLI kache
 description: >-
-  On ephemeral GitHub-hosted Linux runners, restores the persistent v2 kache
+  On ephemeral GitHub-hosted Linux runners, restores the persistent v3 kache
   store and SQLite index used by PR rust-clippy and full rust-cli checks.
 outputs:
   cache-hit:
@@ -18,7 +18,7 @@ runs:
         path: |
           ~/.cache/kache/store
           ~/.cache/kache/index.db*
-        key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+        key: kache-${{ runner.os }}-rust-cli-v3-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
-          kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
-          kache-${{ runner.os }}-rust-cli-v2-
+          kache-${{ runner.os }}-rust-cli-v3-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
+          kache-${{ runner.os }}-rust-cli-v3-
