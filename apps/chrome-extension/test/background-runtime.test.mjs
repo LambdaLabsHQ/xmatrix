@@ -499,7 +499,7 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
     },
     "POST /api/auth/extension/session": async (req) => {
       if (req.body?.silent === false || !cookieSignedIn) {
-        return { body: { signedIn: false, loginUrl: "https://xmatrix.sh/login" } };
+        return { body: { signedIn: false, loginUrl: "https://xmatrix.page/login" } };
       }
       return { body: { signedIn: true, token: renewedToken, refreshToken: "refresh-cookie", user: { id: "u1", name: "Alice" } } };
     },
@@ -548,7 +548,7 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
   // Interactive sign-in after explicit sign-out opens Web /login with PKCE + switch_account=1.
   const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
   assert.deepEqual(started.response, { ok: true, value: { pending: true } });
-  const signInTab = h.tabs.find((t) => t.url.startsWith("https://xmatrix.sh/login"));
+  const signInTab = h.tabs.find((t) => t.url.startsWith("https://xmatrix.page/login"));
   assert.ok(signInTab, "opened Web /login popup tab");
   const loginUrl = new URL(signInTab.url);
   assert.equal(loginUrl.searchParams.get("extension_auth"), "1");
