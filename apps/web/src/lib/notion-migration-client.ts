@@ -15,10 +15,11 @@ import {
   type NotionMigrationConflictPolicy,
   type NotionMigrationPageInput,
   type NotionSyncPagesResponse,
+  type ParsedNotionExport,
   type SerializedSpace,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "./query/api-client";
-import { unpackNotionZipFiles, type UnpackedNotionExport } from "./notion-zip-reader";
+import type { UnpackedNotionExport } from "./notion-zip-reader";
 import { readScopedStorage, writeScopedStorage } from "./user-space-local-state";
 
 const EXPORT_BATCH_MAX_PAGES = 50;
@@ -311,26 +312,6 @@ async function uploadMediaBlob(input: {
   });
 }
 
-export async function previewNotionExportFiles(files: readonly File[]): Promise<{
-  readonly unpacked: UnpackedNotionExport;
-  readonly workspaceName: string;
-  readonly pageCount: number;
-  readonly databaseCount: number;
-  readonly assetCount: number;
-}> {
-  const unpacked = await unpackNotionZipFiles(files);
-  const fallbackName = files[0]?.name.replace(/\.zip$/iu, "").trim() || "Notion Workspace";
-  const parsed = parseNotionExportEntries(unpacked.entries, fallbackName);
-  const databaseCount = parsed.pages.filter((p) => p.sourceKind === "database").length;
-  return {
-    unpacked,
-    workspaceName: parsed.workspaceName,
-    pageCount: parsed.pages.length,
-    databaseCount,
-    assetCount: parsed.assetPaths.length,
-  };
-}
-
 async function beginMigrationSession(input: {
   readonly token: string;
   readonly target: NotionMigrationTargetConfig;
@@ -358,17 +339,23 @@ async function beginMigrationSession(input: {
  */
 export async function runNotionExportMigration(input: {
   readonly token: string;
-  readonly unpacked: UnpackedNotionExport;
+  readonly unpacked?: UnpackedNotionExport;
+  readonly parsed?: ParsedNotionExport;
+  readonly binaryByPath?: ReadonlyMap<string, Uint8Array>;
+  readonly warnings?: readonly string[];
+  readonly sourceLabel?: string;
   readonly defaultWorkspaceName: string;
   readonly target: NotionMigrationTargetConfig;
   readonly onProgress: (progress: NotionMigrationProgress) => void;
   readonly signal?: AbortSignal;
 }): Promise<NotionMigrationProgress> {
-  const warnings = [...input.unpacked.warnings];
+  const warnings = [...(input.unpacked?.warnings ?? []), ...(input.warnings ?? [])];
   const failed: NotionMigrationFailure[] = [];
-  const parsed = parseNotionExportEntries(input.unpacked.entries, input.defaultWorkspaceName);
-  if (parsed.pages.length === 0) {
-    throw new Error("No Markdown or CSV pages were found in the Notion export");
+  const sourceLabel = input.sourceLabel || "Notion";
+  const parsed = input.parsed
+    ?? (input.unpacked ? parseNotionExportEntries(input.unpacked.entries, input.defaultWorkspaceName) : null);
+  if (!parsed || parsed.pages.length === 0) {
+    throw new Error(`No importable pages were found in the ${sourceLabel} export`);
   }
 
   const { wrapTitle, wrapSourceKey, tracker, prepared } = await beginMigrationSession({
@@ -425,10 +412,17 @@ export async function runNotionExportMigration(input: {
     }
   }
 
-  // Case-insensitive lookup for binary assets in the unpacked ZIP.
+  // Case-insensitive lookup for binary assets in the unpacked export + parser-extracted binaries.
   const binaryByLowerPath = new Map<string, { path: string; bytes: Uint8Array }>();
-  for (const [path, bytes] of input.unpacked.binaryByPath) {
-    binaryByLowerPath.set(path.toLowerCase(), { path, bytes });
+  if (input.unpacked) {
+    for (const [path, bytes] of input.unpacked.binaryByPath) {
+      binaryByLowerPath.set(path.toLowerCase(), { path, bytes });
+    }
+  }
+  if (input.binaryByPath) {
+    for (const [path, bytes] of input.binaryByPath) {
+      binaryByLowerPath.set(path.toLowerCase(), { path, bytes });
+    }
   }
 
   // Prepare final Markdown bodies + upload referenced local attachments.
@@ -444,7 +438,7 @@ export async function runNotionExportMigration(input: {
         sourceKey: node.sourceKey,
         parentSourceKey: node.effectiveParentSourceKey,
         title: node.title,
-        body: `Imported from Notion (${parsed.workspaceName}).`,
+        body: `Imported from ${sourceLabel} (${parsed.workspaceName}).`,
         sourceKind: node.sourceKind,
       });
       continue;
