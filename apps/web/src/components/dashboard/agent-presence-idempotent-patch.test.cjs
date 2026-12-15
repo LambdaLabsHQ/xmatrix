@@ -7,7 +7,12 @@ installTypeScriptRequire();
 const { createRealtimeCollection } = require("./realtime-collection.ts");
 const { loadWorkspaceShellModuleMap, loadShellFunctions } = require("./workspace-shell-source-fixture.cjs");
 
-const shellModules = loadWorkspaceShellModuleMap(__dirname, ["channel-viewer-state.ts", "channel-links.ts", "../../lib/same-value.ts"]);
+const shellModules = loadWorkspaceShellModuleMap(__dirname, [
+  "channel-viewer-state.ts",
+  "channel-links.ts",
+  "../../lib/same-value.ts",
+  "../../lib/relay-v2/channel-content-revision.ts",
+]);
 
 const PRESENCE_FUNCTIONS = [
   "timestampMs",
@@ -28,6 +33,9 @@ const PRESENCE_FUNCTIONS = [
   "mergeAgentInstancePresence",
   "patchChannelAgentPresenceFromAgent",
   "createChannelPresenceBatch",
+  "parseChannelContentRevision",
+  "mergeMonotonicChannelAuthority",
+  "mergeMonotonicSequence",
   "mergeChannelListHydratedFields",
   "mergeChannelViewerState",
   "mergeChannelMemberReadSequences",

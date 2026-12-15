@@ -38,7 +38,7 @@ import {
 } from "./channel-open-bundle-cache";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { parseAppMentions } from "./mention-complete";
-import { replaceChannel } from "./workspace-admin-views";
+import { mergePeerBroadcastChannel, replaceChannel } from "./workspace-admin-views";
 import {
   browserTailCacheNamespace,
   readWorkingSpaceCache,
@@ -473,7 +473,7 @@ export function useWorkspaceShellTailCache(deps: {
           }
         }
       } else if (event.type === "channel-upsert") {
-        setChannels((current) => replaceChannel(current, event.channel));
+        setChannels((current) => mergePeerBroadcastChannel(current, event.channel));
       } else if (event.type === "channel-delete") {
         onRemoteChannelDeletedRef.current?.(event.channelId);
       } else if (event.type === "history-messages") {
