@@ -258,8 +258,17 @@ test.describe("desktop", () => {
       },
       { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", updatedAt: E2E_NOW },
     ];
-    await routeHumanSocket(page, () => {});
+    // Count prewarms on a single live connection. A read before the
+    // handshake must be repeated on connect to cover messages missed in between.
+    let focused = false;
+    await routeHumanSocket(page, (frame) => {
+      if (frame.type === "user_focus_channel") focused = true;
+    });
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
+    await fixtureRule(page, {
+      id: "preview-catalog", pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+      responder: { kind: "channelCatalog", channels, held: true },
+    });
     const ordered = [...history];
     ordered.splice(target === "middle" ? 44 : history.length, 0, anchoredChange);
     const coverage = {
@@ -282,6 +291,8 @@ test.describe("desktop", () => {
       }],
     });
     await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
+    await expect.poll(() => focused).toBe(true);
+    await releaseFixture(page, "preview-catalog");
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
     const generalRow = page.locator('[data-channel-row-id="channel-general"]');
     await expect(generalRow.locator(".app-channel-row-preview")).toContainText(anchoredChange.body);
