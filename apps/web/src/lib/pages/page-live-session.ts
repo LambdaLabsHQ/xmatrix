@@ -12,7 +12,7 @@ import * as Y from "yjs";
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { hubPage, type PageSessionNotice } from "./page-client";
-import { encodePageAwareness, encodePageSync, readPageSyncReply } from "./page-sync-codec";
+import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "./page-sync-codec";
 
 /** The page session protocol this editor speaks: the page as a document. */
 const PAGE_SESSION_PROTOCOL = "xmatrix-page-v2.";
@@ -67,6 +67,7 @@ export class PageLiveSession {
   private docEpoch: string | null = null;
   private isComposingGate: (() => boolean) | null = null;
   private composingDeferredUpdates: Uint8Array[] = [];
+  private readonly inboundDefer = createInboundSyncDeferBuffer();
   private activeFrameReceiver: ((data: Uint8Array) => void) | null = null;
   private user: { id?: string; name: string; color: string };
   /** The page's document (docs/design/pages-live-document.md §4.1), which the editor binds. */
@@ -268,6 +269,10 @@ export class PageLiveSession {
    */
   park(): void {
     if (this.destroyed || this.parked) return;
+    this.isComposingGate = null;
+    this.inboundDefer.setGate(null);
+    this.flushComposingUpdates();
+    this.flushDeferredInbound();
     this.parked = true;
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "park");
   }
@@ -337,6 +342,7 @@ export class PageLiveSession {
   private triggerLineageReset(reason?: string, docEpoch?: string): void {
     if (this.lineageReset) return;
     this.lineageReset = true;
+    this.inboundDefer.clear();
     this.connection.stop();
     this.emit({
       type: "session-reset",
@@ -386,14 +392,34 @@ export class PageLiveSession {
     if (!isComposing) this.flushComposingUpdates();
   }
 
+  /**
+   * Buffers inbound remote Yjs sync/awareness frames while the local user is actively
+   * composing, typing, or dictating so remote AI edits never trigger mid-input DOM
+   * replacement or cancel mobile voice dictation.
+   */
+  bindInboundDeferGate(shouldDefer: (() => boolean) | null): void {
+    this.inboundDefer.setGate(shouldDefer);
+    if (!shouldDefer || !shouldDefer()) this.flushDeferredInbound();
+  }
+
   flushComposingUpdates(): void {
-    if (this.composingDeferredUpdates.length === 0) return;
-    if (this.isComposingGate?.()) return;
-    const merged = this.composingDeferredUpdates.length === 1
-      ? this.composingDeferredUpdates[0]!
-      : Y.mergeUpdates(this.composingDeferredUpdates);
-    this.composingDeferredUpdates = [];
-    this.sendLocalDocUpdate(merged);
+    if (this.composingDeferredUpdates.length > 0 && !this.isComposingGate?.()) {
+      const merged = this.composingDeferredUpdates.length === 1
+        ? this.composingDeferredUpdates[0]!
+        : Y.mergeUpdates(this.composingDeferredUpdates);
+      this.composingDeferredUpdates = [];
+      this.sendLocalDocUpdate(merged);
+    }
+    this.flushDeferredInbound();
+  }
+
+  /** Applies buffered inbound remote sync & awareness frames once active input settles. */
+  flushDeferredInbound(): void {
+    this.inboundDefer.drain({
+      canApply: () => !this.destroyed && !this.lineageReset,
+      applySyncFrame: (frame) => this.receiveVerified(frame),
+      applyAwareness: (update) => awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this),
+    });
   }
 
   private sendLocalDocUpdate(update: Uint8Array): void {
@@ -418,6 +444,7 @@ export class PageLiveSession {
     const decoder = decoding.createDecoder(data);
     const type = decoding.readVarUint(decoder);
     if (type === MESSAGE_SYNC) {
+      if (this.inboundDefer.deferSyncFrameIfNeeded(decoder, data, this.synced)) return;
       const { kind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (kind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
         this.synced = true;
@@ -432,7 +459,9 @@ export class PageLiveSession {
       if (kind === syncProtocol.messageYjsSyncStep1) this.madeHandoffPending = false;
       if (this.leaving && kind === syncProtocol.messageYjsSyncStep1) this.close();
     } else if (type === MESSAGE_AWARENESS) {
-      awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
+      const update = decoding.readVarUint8Array(decoder);
+      if (this.inboundDefer.deferAwarenessIfNeeded(update, this.synced)) return;
+      awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
     } else if (type === MESSAGE_NOTICE) {
       const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
       if (notice.type === "session-reset") {
@@ -470,6 +499,9 @@ export class PageLiveSession {
   private close(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.isComposingGate = null;
+    this.inboundDefer.setGate(null);
+    this.inboundDefer.clear();
     if (this.leaveFlushTimer !== null) {
       clearTimeout(this.leaveFlushTimer);
       this.leaveFlushTimer = null;

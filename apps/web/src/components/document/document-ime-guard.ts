@@ -13,6 +13,30 @@ import {
 
 export type DeferredImeMetaEntry = readonly [key: unknown, value: unknown];
 
+export const ACTIVE_INPUT_PROTECT_MS = 450;
+export const ACTIVE_DICTATION_PROTECT_MS = 1_200;
+
+function isCoarsePointerDevice(): boolean {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches;
+}
+
+function resolveInputProtectionWindowMs(
+  inputType: string | null | undefined,
+  inputProtectMs: number,
+  dictationProtectMs: number,
+): number {
+  if (
+    inputType === "insertFromDictation"
+    || inputType === "insertReplacementText"
+    || isCoarsePointerDevice()
+  ) {
+    return dictationProtectMs;
+  }
+  return inputProtectMs;
+}
+
 export interface DocumentImeGuardOptions {
   /** Returns the current live EditorView, or null before mount / after destroy. */
   readonly getView: () => EditorView | null;
@@ -28,8 +52,14 @@ export interface DocumentImeGuardOptions {
   readonly onBareImeKeySettled?: (view: EditorView) => void;
   /** Called after `compositionend` settles and `view.composing` is false. */
   readonly onSettled?: (view: EditorView, deferredMetas: readonly DeferredImeMetaEntry[]) => void;
+  /** Called once the active typing/dictation protection window settles while idle. */
+  readonly onInputIdle?: (view: EditorView, deferredMetas: readonly DeferredImeMetaEntry[]) => void;
   /** Override settle delay (ms); defaults to `LIVE_BLOCK_IME_SETTLE_MS`. */
   readonly settleMs?: number;
+  /** Override quiet window (ms) after non-composing typing; defaults to `ACTIVE_INPUT_PROTECT_MS`. */
+  readonly inputProtectMs?: number;
+  /** Override quiet window (ms) after dictation / touch input; defaults to `ACTIVE_DICTATION_PROTECT_MS`. */
+  readonly dictationProtectMs?: number;
 }
 
 export interface DocumentImeGuard {
@@ -37,6 +67,16 @@ export interface DocumentImeGuard {
   isBusy(view?: EditorView | null): boolean;
   /** True while an active composition session (`compositionstart`..`compositionend`) is open. */
   isComposing(): boolean;
+  /**
+   * True while the editor is actively receiving user input (IME composition, settling,
+   * bare IME key grace, or a focused typing / mobile voice-dictation burst) so inbound
+   * remote CRDT updates, awareness ticks, and overlay decorations never interrupt input.
+   */
+  isInputProtected(view?: EditorView | null): boolean;
+  /** Arms or extends the active-input / voice-dictation protection window while focused. */
+  markInputActivity(inputType?: string | null, view?: EditorView | null): void;
+  /** Immediately ends the active-input protection window (e.g. on blur) and flushes deferred work. */
+  releaseInputProtection(view?: EditorView | null): void;
   /** Enter active IME composition and cancel any pending settle/grace timers. */
   enterComposition(): void;
   /** Schedule post-`compositionend` settle flush (re-checks `view.composing` up to 5 times). */
@@ -85,11 +125,14 @@ type DocumentImePhase = "idle" | "composing" | "settling" | "key_grace" | "destr
  */
 export function createDocumentImeGuard(options: DocumentImeGuardOptions): DocumentImeGuard {
   const settleMs = options.settleMs ?? LIVE_BLOCK_IME_SETTLE_MS;
+  const inputProtectMs = options.inputProtectMs ?? ACTIVE_INPUT_PROTECT_MS;
+  const dictationProtectMs = options.dictationProtectMs ?? ACTIVE_DICTATION_PROTECT_MS;
   let phase: DocumentImePhase = "idle";
   let pendingSettle = false;
   let staleViewComposing = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let keyGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  let inputProtectTimer: ReturnType<typeof setTimeout> | null = null;
   let deferredMetas: DeferredImeMetaEntry[] = [];
 
   const isComposing = () => phase !== "destroyed"
@@ -115,11 +158,28 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     }
   };
 
+  const clearInputProtectTimer = () => {
+    if (inputProtectTimer !== null) {
+      clearTimeout(inputProtectTimer);
+      inputProtectTimer = null;
+    }
+  };
+
   const drainDeferredMetas = (): readonly DeferredImeMetaEntry[] => {
     if (deferredMetas.length === 0) return [];
     const snapshot = deferredMetas;
     deferredMetas = [];
     return snapshot;
+  };
+
+  const viewHasFocus = (view?: EditorView | null): boolean => {
+    const activeView = view ?? options.getView();
+    return Boolean(
+      activeView
+      && !activeView.isDestroyed
+      && typeof activeView.hasFocus === "function"
+      && activeView.hasFocus(),
+    );
   };
 
   const isBusy = (view?: EditorView | null): boolean => {
@@ -135,6 +195,46 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       || phase === "key_grace"
       || keyGraceTimer !== null
     );
+  };
+
+  const isInputProtected = (view?: EditorView | null): boolean => {
+    if (phase === "destroyed") return false;
+    if (isBusy(view)) return true;
+    return inputProtectTimer !== null && viewHasFocus(view);
+  };
+
+  const notifyInputIdle = (activeView: EditorView) => {
+    const snapshot = drainDeferredMetas();
+    if (options.onInputIdle) {
+      options.onInputIdle(activeView, snapshot);
+    } else if (snapshot.length > 0) {
+      options.onSettled?.(activeView, snapshot);
+    }
+  };
+
+  const markInputActivity = (inputType?: string | null, view?: EditorView | null) => {
+    if (phase === "destroyed") return;
+    if (!viewHasFocus(view)) return;
+    clearInputProtectTimer();
+    const delay = resolveInputProtectionWindowMs(inputType, inputProtectMs, dictationProtectMs);
+    inputProtectTimer = setTimeout(() => {
+      inputProtectTimer = null;
+      if (phase === "destroyed") return;
+      const activeView = options.getView();
+      if (!activeView || activeView.isDestroyed) return;
+      if (isBusy(activeView)) return;
+      notifyInputIdle(activeView);
+    }, delay);
+  };
+
+  const releaseInputProtection = (view?: EditorView | null) => {
+    if (phase === "destroyed") return;
+    const hadTimer = inputProtectTimer !== null;
+    clearInputProtectTimer();
+    if (!hadTimer && deferredMetas.length === 0) return;
+    const activeView = view ?? options.getView();
+    if (!activeView || activeView.isDestroyed || isBusy(activeView)) return;
+    notifyInputIdle(activeView);
   };
 
   const flushBareKeySettle = (view: EditorView) => {
@@ -216,6 +316,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       phase !== "idle"
       || pendingSettle
       || keyGraceTimer !== null
+      || inputProtectTimer !== null
       || deferredMetas.length > 0
       || (rawViewComposing && !staleViewComposing);
     if (!hadPending) return;
@@ -229,6 +330,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     pendingSettle = false;
     clearSettleTimer();
     clearKeyGraceTimer();
+    clearInputProtectTimer();
     syncBusyRef();
     const snapshot = drainDeferredMetas();
     if (activeView && !activeView.isDestroyed) {
@@ -269,7 +371,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     view: EditorView,
     deferrableKeys: readonly unknown[],
   ): boolean => {
-    if (!isDeferrableImeDecorationTransaction(tr, isBusy(view))) return false;
+    if (!isDeferrableImeDecorationTransaction(tr, isInputProtected(view))) return false;
     let captured = false;
     for (const key of deferrableKeys) {
       const value = tr.getMeta(key as Parameters<typeof tr.getMeta>[0]);
@@ -296,13 +398,22 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     return false;
   };
 
+  const beginOwnedInputEvent = (inputView: EditorView, event: Event): InputEvent | null => {
+    if (isForeignEvent(inputView, event)) return null;
+    const inputEvent = event as InputEvent;
+    markInputActivity(inputEvent.inputType, inputView);
+    if (isLiveBlockImeInputEvent(inputEvent)) {
+      enterComposition();
+      return null;
+    }
+    return inputEvent;
+  };
+
   const domEvents = {
     beforeinput: (inputView: EditorView, event: Event) => {
-      if (isForeignEvent(inputView, event)) return false;
-      const inputEvent = event as InputEvent;
-      if (isLiveBlockImeInputEvent(inputEvent)) {
-        enterComposition();
-      } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
+      const inputEvent = beginOwnedInputEvent(inputView, event);
+      if (!inputEvent) return false;
+      if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
         // A direct edit resolves Process/229 before command bindings run.
         clearKeyGraceTimer();
         if (phase === "key_grace") phase = "idle";
@@ -310,7 +421,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         // A command can consume beforeinput without a trailing input.
         // Drain once after dispatch unless another composition has started.
         queueMicrotask(() => {
-          if ((pendingSettle || deferredMetas.length > 0) && !isBusy(inputView)) flushBareKeySettle(inputView);
+          if ((pendingSettle || deferredMetas.length > 0) && !isInputProtected(inputView)) flushBareKeySettle(inputView);
         });
       }
       return false;
@@ -319,11 +430,9 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       // `prosemirror-view` does not run widget `stopEvent` for `input`, so bubbling
       // `insertCompositionText` from a nested comment `<textarea>` or embedded Memory
       // editor would otherwise lock the outer `DocumentImeGuard` in `composing`.
-      if (isForeignEvent(inputView, event)) return false;
-      const inputEvent = event as InputEvent;
-      if (isLiveBlockImeInputEvent(inputEvent)) {
-        enterComposition();
-      } else if (phase === "composing") {
+      const inputEvent = beginOwnedInputEvent(inputView, event);
+      if (!inputEvent) return false;
+      if (phase === "composing") {
         // Voice dictation / macOS Dictation / IMEs can deliver finalized non-composing
         // `input` (`insertText`, `insertReplacementText`, `insertFromDictation`, etc.)
         // before ProseMirror clears `view.composing` (or without firing `compositionend`).
@@ -333,9 +442,9 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         clearKeyGraceTimer();
         if (phase === "key_grace") phase = "idle";
         syncBusyRef();
-        flushBareKeySettle(inputView);
+        if (!isInputProtected(inputView)) flushBareKeySettle(inputView);
       } else if ((pendingSettle || deferredMetas.length > 0) && keyGraceTimer === null && isDirectNonComposingTextInput(inputEvent, inputView)) {
-        flushBareKeySettle(inputView);
+        if (!isInputProtected(inputView)) flushBareKeySettle(inputView);
       }
       return false;
     },
@@ -353,6 +462,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     staleViewComposing = false;
     clearSettleTimer();
     clearKeyGraceTimer();
+    clearInputProtectTimer();
     deferredMetas = [];
     syncBusyRef();
   };
@@ -360,6 +470,9 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   return {
     isBusy,
     isComposing,
+    isInputProtected,
+    markInputActivity,
+    releaseInputProtection,
     enterComposition,
     scheduleSettle,
     settleNow,

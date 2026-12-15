@@ -27,7 +27,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
-import { encodePageAwareness, encodePageSync, readPageSyncReply } from "@/lib/pages/page-sync-codec";
+import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "@/lib/pages/page-sync-codec";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 
 const TICKET_TIMEOUT_MS = 10_000;
@@ -719,6 +719,7 @@ export class ChannelBlockYjsSession {
   private pendingTombstoneResolvers: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = [];
   private composingGate: (() => boolean) | null = null;
   private pendingLocalUpdates: Uint8Array[] = [];
+  private readonly inboundDefer = createInboundSyncDeferBuffer();
   private deferredSyncReplyOnSettle = false;
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSyncedOnce = false;
@@ -854,7 +855,9 @@ export class ChannelBlockYjsSession {
       return;
     }
     this.composingGate = null;
+    this.inboundDefer.setGate(null);
     this.flushPendingLocalUpdates();
+    this.flushDeferredInbound();
     this.listeners.clear();
     this.parked = true;
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
@@ -904,10 +907,33 @@ export class ChannelBlockYjsSession {
     }
   }
 
-  /** Flushes any buffered local Yjs updates once the bound IME gate and epoch check are clear. */
+  /**
+   * Buffers inbound remote Yjs sync/awareness frames while the local user is actively
+   * composing, typing, or dictating so remote AI edits never trigger mid-input DOM
+   * replacement or cancel mobile voice dictation.
+   */
+  bindInboundDeferGate(gate: (() => boolean) | null): void {
+    if (this.destroyed || this.draining) return;
+    this.inboundDefer.setGate(gate);
+    if (!gate || !gate()) {
+      this.flushDeferredInbound();
+    }
+  }
+
+  /** Flushes any buffered local and inbound Yjs updates once the bound gates and epoch check are clear. */
   flushPendingIfReady(): void {
     if (this.destroyed || this.draining) return;
     this.flushPendingLocalUpdates();
+    this.flushDeferredInbound();
+  }
+
+  /** Applies buffered inbound remote sync & awareness frames once active input settles. */
+  flushDeferredInbound(): void {
+    this.inboundDefer.drain({
+      canApply: () => !this.destroyed && !this.draining && !this.fallback && !this.awaitingEpochCheck,
+      applySyncFrame: (frame) => this.receiveBinary(frame),
+      applyAwareness: (update) => awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this),
+    });
   }
 
   /**
@@ -1073,6 +1099,7 @@ export class ChannelBlockYjsSession {
     this.synced = false;
     this.awaitingEpochCheck = false;
     this.pendingLocalUpdates = [];
+    this.inboundDefer.clear();
     this.deferredSyncReplyOnSettle = false;
     this.connection.stop();
     this.emit({ type: "fallback", reason });
@@ -1127,6 +1154,7 @@ export class ChannelBlockYjsSession {
 
     if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
       if (this.draining || this.fallback || this.awaitingEpochCheck) return;
+      if (this.inboundDefer.deferSyncFrameIfNeeded(decoder, bytes, this.synced)) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (reply) {
         if (this.isComposing()) {
@@ -1147,6 +1175,7 @@ export class ChannelBlockYjsSession {
     if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
       if (this.draining) return;
       const update = decoding.readVarUint8Array(decoder);
+      if (this.inboundDefer.deferAwarenessIfNeeded(update, this.synced)) return;
       awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
       return;
     }
@@ -1227,7 +1256,9 @@ export class ChannelBlockYjsSession {
     this.pendingFlushCount = 0;
     this.settlePendingTombstones({ ok: false, error: new Error("tombstone_unconfirmed") });
     this.composingGate = null;
+    this.inboundDefer.setGate(null);
     this.pendingLocalUpdates = [];
+    this.inboundDefer.clear();
     this.deferredSyncReplyOnSettle = false;
     if (this.drainTimer !== undefined) {
       clearTimeout(this.drainTimer);

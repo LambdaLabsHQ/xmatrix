@@ -83,3 +83,32 @@ test("canUseRestingLiveBlockSurface allows trailing collaborative cursors on pro
   assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: "```ts\n1\n```", collaborativeCursor: trailingCursor })), false);
   assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: "| A | B |\n| - | - |", collaborativeCursor: trailingCursor })), false);
 });
+
+test("LiveBlockEditor monotonically latches active editor and live-block-view defers AI overlay/taskPlan keys", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const editorSource = fs.readFileSync(path.join(__dirname, "live-block-editor.tsx"), "utf8");
+  const viewSource = fs.readFileSync(path.join(__dirname, "live-block-view.ts"), "utf8");
+  const timelineSource = fs.readFileSync(path.join(__dirname, "workspace-message-timeline.tsx"), "utf8");
+
+  assert.match(
+    editorSource,
+    /latchedActiveDraftRef\.current\s*!==\s*props\.draftId/,
+    "LiveBlockEditor must never downgrade a mounted LiveBlockEditorActive back to RestingLiveBlockSurface for the same draftId",
+  );
+  assert.match(
+    viewSource,
+    /imeGuard\.deferTransaction\([^)]*liveBlockCollaborativeOverlayKey[^)]*taskPlanLiveKey/,
+    "live-block-view must defer AI collaborative overlay and taskPlanLive decorations during active input/IME",
+  );
+  assert.match(
+    viewSource,
+    /bindInboundDeferGate\(\(\)\s*=>\s*imeGuard\.isInputProtected\(\)\)/,
+    "live-block-view must bind inbound CRDT deferral to imeGuard.isInputProtected()",
+  );
+  assert.match(
+    timelineSource,
+    /increaseViewportBy=\{\s*\(compactLayout \|\| timelineScrollRoot\.clientWidth < 768\)\s*&& !focusedLiveBlockId\s*&& !activeLiveEdit\s*&& !activeLiveInsert/,
+    "MessageTimeline must expand mobile Virtuoso viewport preload while inline editing is active",
+  );
+});
