@@ -7,7 +7,7 @@ name: Deny scan
 on:
   pull_request:
   push:
-    branches: [main, beta]
+    branches: [beta]
 
 permissions:
   contents: read

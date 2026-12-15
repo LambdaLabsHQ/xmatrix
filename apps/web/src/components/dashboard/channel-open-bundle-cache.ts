@@ -1,5 +1,11 @@
 import { coldStartOpenBundleAdmission } from "@xmatrix/core-mbt";
-import { pageEditsScopeKey } from "./page-message-edits-hold";
+import {
+  initialPageEditsFromWiderScope,
+  pageEditsQueryKey,
+  pageEditsScopeKey,
+  type VersionedPageEditsResult,
+} from "./page-message-edits-hold";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
@@ -446,6 +452,81 @@ export function readBundledPageEdits(
     edits: cached.edits.filter((edit) => requested.has(edit.messageId)),
     contentRevision: cached.contentRevision ?? null,
   };
+}
+
+/**
+ * True when `queryClient` already holds an exact-revision, uninvalidated `page-message-edits`
+ * result (direct query, bundled openBundle, or verified wider scope) covering every `messageIds`.
+ */
+export function hasVerifiedOpeningPageEdits(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  channelId: string | null | undefined,
+  contentRevision: number | undefined,
+  messageIds: readonly string[],
+): boolean {
+  if (messageIds.length === 0) return true;
+  if (!userId || !channelId || contentRevision === undefined) return false;
+  if (readBundledPageEdits(queryClient, userId, channelId, messageIds, contentRevision) !== undefined) {
+    return true;
+  }
+  const state = queryClient.getQueryState<VersionedPageEditsResult>(
+    pageEditsQueryKey(userId, channelId, contentRevision, messageIds),
+  );
+  if (
+    state?.status === "success"
+    && !state.isInvalidated
+    && state.data?.contentRevision === contentRevision
+    && Array.isArray(state.data.edits)
+  ) {
+    return true;
+  }
+  return initialPageEditsFromWiderScope(queryClient, userId, channelId, contentRevision, messageIds) !== undefined;
+}
+
+const MAX_PREFETCHED_EDIT_REVISIONS = 12;
+
+/**
+ * Background-prefetches immutable historical PageDocument snapshots referenced by newly
+ * verified `PageMessageEdit`s so switching back to a Flow renders diff cards without Wave-2 waits.
+ */
+export function prefetchMissingPageEditSnapshots(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  token: string | null | undefined,
+  edits: readonly PageMessageEdit[] | undefined,
+  signal?: AbortSignal,
+): void {
+  if (!userId || !spaceId || !token || !edits?.length || signal?.aborted) return;
+  const identity = { userId };
+  const refs = new Map<string, { pageId: string; revision: number }>();
+  for (let i = edits.length - 1; i >= 0 && refs.size < MAX_PREFETCHED_EDIT_REVISIONS; i -= 1) {
+    const edit = edits[i]!;
+    for (const rev of collectEditRevisionNumbers(edit)) {
+      if (refs.size >= MAX_PREFETCHED_EDIT_REVISIONS) break;
+      const refKey = `${edit.pageId}:${rev}`;
+      if (refs.has(refKey)) continue;
+      const queryKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, edit.pageId, rev]);
+      if (queryClient.getQueryData<PageDocument>(queryKey) !== undefined) continue;
+      refs.set(refKey, { pageId: edit.pageId, revision: rev });
+    }
+  }
+  for (const { pageId, revision } of refs.values()) {
+    const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
+    const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
+    void queryClient.prefetchQuery<PageDocument>({
+      ...flowLayoutRetention,
+      queryKey: revKey,
+      staleTime: Infinity,
+      retry: false,
+      queryFn: async ({ signal: querySignal }) => {
+        const { page } = await pageApi.read(spaceId, pageId, token, revision, signal ?? querySignal);
+        queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: Date.now() });
+        return page;
+      },
+    }).catch(() => undefined);
+  }
 }
 
 /** Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives. */

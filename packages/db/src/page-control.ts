@@ -16,7 +16,9 @@ import {
   type StoredPageBlock,
 } from "./page-block-storage.js";
 import {
+  executeHumanMemoryContextInTx,
   executeOpenBundleEditsAndPagesInTx,
+  readHumanOpenBundleGateInTx,
   type ReadOpenBundleEditsAndPagesInput,
   type ReadOpenBundleEditsAndPagesResult,
 } from "./page-bundle-batch-read.js";
@@ -24,6 +26,7 @@ import { spaceBilling } from "@xmatrix/billing";
 import { readsOnly } from "./space-roles.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { ControlError } from "./control-error.js";
+import type { DatabasePlacementContext } from "./context.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
@@ -597,12 +600,19 @@ export async function inActiveSpace<T>(database: AuthorityDatabase,
 
 /** Lock-free reads retain READ COMMITTED's per-statement snapshots and placement fences. */
 export async function readInActiveSpace<T>(database: AuthorityDatabase,
-  input: { requestId: string; operation: string; spaceId: string },
+  input: { requestId: string; operation: string; spaceId: string; resolvedPlacement?: DatabasePlacementContext },
   ErrorType: new (code: string, status: number) => Error,
   callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
   const session = database.openSession();
   try {
-    const context = await activeSpaceContext(session, input, ErrorType);
+    let placement = input.resolvedPlacement;
+    if (placement && (placement.spaceId !== input.spaceId || !placement.shardId.trim()
+        || !Number.isSafeInteger(placement.placementEpoch) || placement.placementEpoch < 1)) {
+      placement = undefined;
+    }
+    const context = placement
+      ? { requestId: input.requestId, operation: input.operation, placement }
+      : await activeSpaceContext(session, input, ErrorType);
     return await callback(singleReadStatements(session, context));
   } finally {
     await session.close();
@@ -805,8 +815,8 @@ export class PostgresPageRepository {
 
   /** Lock-free reads retain READ COMMITTED's per-statement snapshots and placement fences. */
   private readInSpace<T>(requestId: string, operation: string, spaceId: string,
-    callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-    return readInActiveSpace(this.database, { requestId, operation, spaceId }, PageControlError, callback);
+    callback: (tx: DatabaseTransaction) => Promise<T>, resolvedPlacement?: DatabasePlacementContext): Promise<T> {
+    return readInActiveSpace(this.database, { requestId, operation, spaceId, resolvedPlacement }, PageControlError, callback);
   }
 
   private accessibleTree(tx: DatabaseTransaction, spaceId: string, actor: Actor,
@@ -936,6 +946,7 @@ export class PostgresPageRepository {
     conversationId: string,
     messageIds: string[],
     extraTreeIds: readonly string[] = [],
+    initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] },
   ): Promise<{
     spaceId: string;
     edits: PageMessageEdit[];
@@ -944,7 +955,7 @@ export class PostgresPageRepository {
   }> {
     // Each statement has its own snapshot. Bracket the multi-statement
     // path and discard all cards if either the channel or link set changed.
-    let window = await readPageEditWindow(tx, spaceId, conversationId);
+    let window = initialWindow ?? await readPageEditWindow(tx, spaceId, conversationId);
     let treeById: Map<string, TreeRow> | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       const { contentAuthority, editedIds } = window;
@@ -1492,81 +1503,88 @@ export class PostgresPageRepository {
     });
   }
 
-  /**
-   * Reads a conversation's authorized Memory cursor trail and linked pages in
-   * ONE `readInSpace` session, scoping `accessibleTree` strictly to pages
-   * referenced by this conversation (avoiding full-Space TOAST scans).
-   */
+  private humanReadActor(principal: PagePrincipal, role: string | null, channelAuthorized: boolean): Actor {
+    if (!role) throw new PageControlError("space_not_found", 404);
+    if (!channelAuthorized) throw new PageControlError("channel_not_found", 404);
+    const label = (principal.label ?? principal.id).slice(0, 200);
+    return { userId: principal.id, role: role as Actor["role"], isAgent: false, author: { kind: "user", id: principal.id, label } };
+  }
+
   async readConversationMemoryContext(input: {
-    requestId: string;
-    spaceId: string;
-    conversationId: string;
-    principal: PagePrincipal;
-    trailLimit?: number;
+    requestId: string; spaceId: string; conversationId: string;
+    principal: PagePrincipal; resolvedPlacement?: DatabasePlacementContext; trailLimit?: number;
   }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[]; links: PageLink[] }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
     const conversationId = bounded(input.conversationId, "conversationId");
-    return this.readInConversation(input, "page.conversation.memory_context", async (tx, spaceId, actor) => {
-      const rows = await linkRows(tx, spaceId, null, conversationId);
+    if (input.principal.kind === "user") {
+      return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.memory_context", spaceId, (tx) => {
+        let actor!: Actor;
+        return executeHumanMemoryContextInTx({
+          tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxTrailCandidatePages: 500,
+          onRole: (role, ok) => { actor = this.humanReadActor(input.principal, role, ok); },
+          loadTree: (ids) => this.accessibleTree(tx, spaceId, actor, ids, ids),
+          pageMetaOf: (row) => ({ title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) }),
+          loadTrail: (accessiblePages) => listConversationCursorTrailInTx(tx, {
+            spaceId, conversationId, accessiblePages, ...(input.trailLimit !== undefined ? { limit: input.trailLimit } : {}),
+          }),
+          mapLink: (row) => linkOf(row as LinkRow),
+        });
+      }, input.resolvedPlacement);
+    }
+    return this.readInConversation(input, "page.conversation.memory_context", async (tx, resolvedSpaceId, actor) => {
+      const rows = await linkRows(tx, resolvedSpaceId, null, conversationId);
       const { accessiblePages, entries } = await this.readConversationTrailInTx(
-        tx,
-        spaceId,
-        conversationId,
-        actor,
-        input.trailLimit,
-        rows.map((row) => row.page_id),
+        tx, resolvedSpaceId, conversationId, actor, input.trailLimit, rows.map((row) => row.page_id),
       );
-      const links: PageLink[] = rows
-        .filter((row) => accessiblePages.has(row.page_id))
-        .map(linkOf);
-      return { spaceId, entries, links };
+      return { spaceId: resolvedSpaceId, entries, links: rows.filter((row) => accessiblePages.has(row.page_id)).map(linkOf) };
     });
   }
 
-  /**
-   * Reads window-scoped `pageEdits` AND all required open-bundle head
-   * PageDocuments, historical diff revisions, and chip-only summaries in ONE
-   * `readInConversation` session (reusing one actor, capability, and
-   * `accessibleTree` check across edits and page reads).
-   */
   async readOpenBundleEditsAndPages(
     input: ReadOpenBundleEditsAndPagesInput & { readonly principal: PagePrincipal },
   ): Promise<ReadOpenBundleEditsAndPagesResult> {
+    const spaceId = bounded(input.spaceId, "spaceId");
     const conversationId = bounded(input.conversationId, "conversationId");
     const agentMessageIds = [...new Set(input.agentMessageIds.map((id) => bounded(id, "messageId")))];
     if (agentMessageIds.length > MAX_PAGE_EDIT_MESSAGES) {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
     const staticCandidateIds = [...new Set([
-      ...input.inlineEmbedPageIds,
-      ...input.inlineChipOnlyPageIds,
-      ...input.trailBlockPageIds,
+      ...input.inlineEmbedPageIds, ...input.inlineChipOnlyPageIds, ...input.trailBlockPageIds,
       ...input.linkedCandidates.map((link) => link.pageId),
     ].map((id) => bounded(id, "pageId")))];
     if (agentMessageIds.length === 0 && staticCandidateIds.length === 0) {
       return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
     }
-    return this.readInConversation(input, "page.open_bundle_edits_and_pages", (tx, spaceId, actor) =>
+    const runCombined = (tx: DatabaseTransaction, resolvedSpaceId: string, actor: Actor,
+      initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] }) =>
       executeOpenBundleEditsAndPagesInTx({
-        ...input,
-        tx,
-        spaceId,
-        conversationId,
-        agentMessageIds,
-        staticCandidateIds,
+        ...input, tx, spaceId: resolvedSpaceId, conversationId, agentMessageIds, staticCandidateIds,
         readEdits: async (extraTreeIds) => {
           try {
-            return await this.readBracketedPageEditsInTx(tx, spaceId, actor, conversationId, agentMessageIds, extraTreeIds);
+            return await this.readBracketedPageEditsInTx(tx, resolvedSpaceId, actor, conversationId, agentMessageIds, extraTreeIds, initialWindow);
           } catch (error) {
             if (error instanceof PageControlError && error.code === "page_edit_window_changed") return undefined;
             throw error;
           }
         },
         loadTree: async (pageIds) =>
-          new Map((await this.accessibleTree(tx, spaceId, actor, pageIds, pageIds)).map((row) => [row.page_id, row])),
+          new Map((await this.accessibleTree(tx, resolvedSpaceId, actor, pageIds, pageIds)).map((row) => [row.page_id, row])),
         summaryOf: (row) => this.summary(row),
         revisionInfoOf: revisionOf,
-      }),
-    );
+      });
+    if (input.principal.kind === "user") {
+      return this.readInSpace(bounded(input.requestId, "requestId"), "page.open_bundle_edits_and_pages", spaceId, async (tx) => {
+        const gate = await readHumanOpenBundleGateInTx(tx, { spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS });
+        const actor = this.humanReadActor(input.principal, gate.role, gate.channelAuthorized);
+        if (gate.contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
+        return runCombined(tx, spaceId, actor, {
+          contentAuthority: { protocolVersion: 1, contentRevision: gate.contentRevision }, editedIds: gate.editedIds,
+        });
+      }, input.resolvedPlacement);
+    }
+    return this.readInConversation(input, "page.open_bundle_edits_and_pages", (tx, resolvedSpaceId, actor) =>
+      runCombined(tx, resolvedSpaceId, actor));
   }
 
   /**

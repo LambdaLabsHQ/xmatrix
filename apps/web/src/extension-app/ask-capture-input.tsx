@@ -10,6 +10,7 @@ import {
   type ComposerInvocationDraft,
   type ComposerReferenceBinding,
 } from "@/components/dashboard/composer-invocation-bindings";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import type { ComposerSendSnapshot } from "@/components/dashboard/workspace-shell-message-model";
 
 export type AskCaptureInputProps = {
@@ -19,6 +20,7 @@ export type AskCaptureInputProps = {
   draftSeed: string;
   draftSeedRevision: number;
   error: string | null;
+  errorAction?: ReactNode;
   ariaLabel: string;
   sendTitle: string;
   sendIcon?: ReactNode;
@@ -39,6 +41,7 @@ export function AskCaptureInput({
   draftSeed,
   draftSeedRevision,
   error,
+  errorAction,
   ariaLabel,
   sendTitle,
   sendIcon,
@@ -98,9 +101,9 @@ export function AskCaptureInput({
   return (
     <div className="flex w-full flex-col gap-1.5">
       {error ? (
-        <p role="alert" className="rounded-xl bg-white/95 px-3 py-1.5 text-xs font-medium text-destructive shadow-sm">
-          {error}
-        </p>
+        <div data-ask-interactive="true">
+          <ErrorSlip message={error} density="compact" actions={errorAction} />
+        </div>
       ) : null}
       <ComposerInputAuthority
         draftKey="extension-ask"

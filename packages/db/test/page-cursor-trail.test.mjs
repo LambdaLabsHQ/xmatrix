@@ -60,8 +60,12 @@ function nestedPages({ trail = true, restricted = false } = {}) {
       case "space_placement_resolve_v1": return [activePlacementRow()];
       case "page_actor_member_v1": return [{ role: "member" }];
       case "channel_capability_message_content_read_v3": return [{ ok: true, allowed: true, channel_id: "flow-1", space_id: "space-1", mode: "open" }];
-      case "page_links_list_v2": return [{ page_id: "child", conversation_id: "flow-1", link_id: "link",
-        source: "explicit", created_at: now, last_seen_at: now, resolved_at: null }];
+      case "page_conversation_memory_context_seed_v1": return [{
+        role: "member", channel_authorized: true,
+        links_json: [{ page_id: "child", conversation_id: "flow-1", link_id: "link",
+          source: "explicit", created_at: now, last_seen_at: now, resolved_at: null }],
+        trail_page_ids: trail ? ["child"] : [],
+      }];
       case "page_cursor_trail_candidate_pages_v1": return trail ? [{ page_id: "child" }] : [];
       case "page_chain_access_v6":
         assert.deepEqual(values.slice(2), [["child"], ["child"]]);
@@ -83,9 +87,12 @@ function nestedPages({ trail = true, restricted = false } = {}) {
 }
 
 test("a nested Memory trail reads the child's title and head without formatting its access-only parent", async () => {
-  const { entries } = await nestedPages().conversationCursorTrail(input);
+  const pages = nestedPages();
+  const { entries } = await pages.conversationCursorTrail(input);
   assert.deepEqual(entries.map(({ pageId, pageTitle, headRevision }) => [pageId, pageTitle, headRevision]),
     [["child", "Child", 4]]);
+  const context = await pages.readConversationMemoryContext(input);
+  assert.deepEqual(context.entries, entries);
 });
 
 test("Memory context keeps a nested link even when the Flow has no cursor events", async () => {

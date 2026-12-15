@@ -26,7 +26,10 @@
   --wood-ink: oklch(0.12 0.015 55);
   --field-border: oklch(0.46 0.05 60 / 18%);
   --brass: oklch(0.62 0.11 75);
-  --danger: oklch(0.55 0.19 28);
+  --danger: oklch(0.5 0.12 25);
+  --danger-wash: oklch(0.955 0.018 28);
+  --danger-btn: oklch(0.5 0.12 25 / 13%);
+  --danger-btn-hover: oklch(0.5 0.12 25 / 20%);
   font: 14px/1.5 "Inter", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
@@ -43,7 +46,17 @@ button { font: inherit; color: inherit; }
 .view.center { align-items: stretch; max-width: 360px; margin: 0 auto; padding-top: 48px; text-align: center; }
 .display { margin: 0; font: 650 22px/1.15 "Manrope", sans-serif; letter-spacing: -0.02em; text-wrap: balance; }
 .lede { margin: -4px 0 6px; color: var(--ink-muted); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
-.error { margin: 0; color: var(--danger); font-size: 13px; }
+.error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--danger-wash);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+  text-align: left;
+}
 
 /* The two buttons of the sign-in pages: the wood "Start Free" pill and the white pill. */
 .pill {
@@ -80,6 +93,10 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--field-border);
   background: var(--paper-soft);
 }
+.play-bar.alert {
+  border-bottom: 0;
+  background: var(--danger-wash);
+}
 .play-bar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .play-bar-copy { min-width: 0; flex: 1 1 160px; display: flex; flex-direction: column; gap: 1px; }
 .play-bar-title { font-size: 12px; font-weight: 650; color: var(--ink); line-height: 1.3; }
@@ -100,13 +117,42 @@ button { font: inherit; color: inherit; }
   background: #fff; color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer;
 }
 .play-bar-btn.primary { border-color: transparent; background: var(--wood-base); color: var(--wood-ink); }
+.play-bar-btn.alert { border-color: transparent; background: var(--danger-btn); color: var(--danger); }
+.play-bar-btn.alert:hover:not(:disabled) { background: var(--danger-btn-hover); }
 .play-bar-btn:disabled { opacity: 0.55; cursor: default; }
 .play-bar-close {
   width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent;
   color: var(--ink-muted); font-size: 16px; line-height: 1; cursor: pointer;
 }
 .play-bar-close:hover { background: oklch(0.46 0.05 60 / 10%); color: var(--ink); }
-.play-bar-error { margin: 6px 0 0; font-size: 11.5px; color: var(--danger); line-height: 1.35; }
+.play-bar-error-row {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--danger-wash);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.play-bar-error { margin: 0; flex: 1 1 140px; font-size: 11.5px; color: var(--danger); line-height: 1.4; font-weight: 500; }
+.play-bar-code-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.play-bar-code {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: oklch(0.255 0.025 58 / 7%);
+  color: var(--ink);
+  font: 650 13px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.1em;
+}
 
 /* After sign-in: the button beside a selection, shown as it looks on a page, and one choice. */
 .fine { margin: 4px 0 0; color: var(--ink-muted); font-size: 12px; line-height: 1.5; text-wrap: pretty; }

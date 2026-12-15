@@ -12,7 +12,7 @@ const sha = "a".repeat(40);
 const lazyChunk = "/assets/nested/lazy.js";
 const files = ["/assets/workspace.js", lazyChunk, "/_astro/site.js", "/_astro/site.css"];
 
-async function deployment(t) {
+async function deployment(t, wait = async () => {}) {
   const root = await mkdtemp(join(tmpdir(), "web-deployment-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const dir of ["assets/nested", "_astro"]) await mkdir(join(root, dir), { recursive: true });
@@ -34,9 +34,25 @@ async function deployment(t) {
   await once(server, "listening");
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const verify = () => verifyWebDeployment(origin, sha, { assets: pathToFileURL(root + sep), wait: async () => {} });
+  const verify = () => verifyWebDeployment(origin, sha, { assets: pathToFileURL(root + sep), wait });
   return { calls, overrides, verify };
 }
+
+test("the build may propagate for longer than 20 seconds but stale identity blocks the shell", async t => {
+  let waited = 0;
+  const { calls, overrides, verify } = await deployment(t, async ms => { waited += ms; });
+  const previous = "b".repeat(40);
+  overrides.set("/api/web-build", res => res.end(JSON.stringify({ buildId: previous })));
+  await assert.rejects(verify, /Expected build/u);
+  assert.ok(!calls.has("/app"));
+  assert.ok(waited <= 90_000, "build propagation has a bounded backoff budget");
+  assert.ok(calls.get("/api/web-build") <= 20, "the longer window must not add requests");
+
+  waited = 0;
+  overrides.set("/api/web-build", res => res.end(JSON.stringify({ buildId: waited >= 45_000 ? sha : previous })));
+  assert.equal(await verify(), files.length);
+  assert.equal(calls.get("/app"), 1);
+});
 
 test("checks all deployed chunks including lazy imports and retries only a transiently broken chunk", async t => {
   const { calls, overrides, verify } = await deployment(t);

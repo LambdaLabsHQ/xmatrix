@@ -4,8 +4,8 @@
 import { runCliMain } from "./cli-entrypoint.mjs";
 import { gitOutput } from "./git-output.mjs";
 import { verifyReleaseCommit } from "./release-commit.mjs";
-import { localTagRecord, normalizeScope } from "./release-train.mjs";
-import { compareReleaseTags, parseReleaseTag } from "./release-version-order.mjs";
+import { localTagRecord, normalizeScope, stableBaseline } from "./release-train.mjs";
+import { compareReleaseTags, listReleaseTags, parseReleaseTag, RELEASE_TAG_PATTERN } from "./release-version-order.mjs";
 
 function commit(root, sha) {
   if (!/^[a-f0-9]{40}$/u.test(sha ?? "") || gitOutput(root, ["cat-file", "-t", sha]) !== "commit") {
@@ -69,6 +69,33 @@ export function inspectBranches(root, [operation, stableTag, subject, tip, ...ex
     return { ...result, candidate, stable: head, alreadyCurrent: head === candidate.source };
   }
   throw new Error("Expected promote, hotfix, rejoin or recover");
+}
+
+// This is post-deployment bookkeeping only. All code runs from the reviewed
+// default branch. Never check out or execute the workflow_run head.
+export function stableUpdate(root, { run, runId, repository, development, current, bootstrap }) {
+  if (!repository || run?.repository?.full_name !== repository || String(run.id) !== runId ||
+      run.path !== ".github/workflows/production-release.yml" || run.event !== "workflow_dispatch" ||
+      run.status !== "completed" || run.conclusion !== "success") {
+    throw new Error("Expected a successful Production Release in this repository");
+  }
+  const tag = run.head_branch;
+  const tags = listReleaseTags(root).filter((name) => RELEASE_TAG_PATTERN.test(name));
+  if (parseReleaseTag(tag).channel !== "stable" || tag !== stableBaseline(tags)) {
+    throw new Error("Only the latest stable tag or wave can advance stable");
+  }
+  const candidate = source(root, tag, "stable");
+  if (candidate.deploy !== run.head_sha) throw new Error("Release run does not match the immutable tag");
+  requireHistory(root, candidate.source, commit(root, development), "Stable source is outside development history");
+  if (current === candidate.source) return null;
+  if (!current) {
+    if (!bootstrap) throw new Error("Initial stable creation requires manual dispatch");
+  } else {
+    const previous = stableBaseline(tags.filter((name) => name !== tag));
+    // Reuse the same stamp, monotonicity and expected-head checks as recovery.
+    inspectBranches(root, ["recover", previous, tag, current]);
+  }
+  return { expected: current ?? "", target: candidate.source };
 }
 
 await runCliMain(import.meta.url, async () => {

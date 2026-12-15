@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  executeHumanMemoryContextInTx,
   executeOpenBundleEditsAndPagesInTx,
   planOpenBundlePageBatchTargets,
   readBundlePagesInTx,
+  readHumanOpenBundleGateInTx,
 } from "../dist/page-bundle-batch-read.js";
 import { listConversationCursorTrailCandidatePageIdsInTx } from "../dist/page-cursor-trail.js";
 
@@ -243,4 +245,47 @@ test("listConversationCursorTrailCandidatePageIdsInTx queries distinct non-unlin
   assert.deepEqual(ids, ["pg-1", "pg-2"]);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].name, "page_cursor_trail_candidate_pages_v1");
+});
+
+test("executeHumanMemoryContextInTx resolves empty channels in 1 SQL query with zero tree/trail queries", async () => {
+  const seen = [];
+  let loadTreeCalls = 0;
+  let loadTrailCalls = 0;
+  const emptyResult = await executeHumanMemoryContextInTx({
+    tx: {
+      query: async (q) => {
+        seen.push(q.name);
+        return [{ role: "member", channel_authorized: true, links_json: [], trail_page_ids: [] }];
+      },
+    },
+    spaceId: "sp-1",
+    conversationId: "ch-plain",
+    userId: "u1",
+    maxLinks: 200,
+    maxTrailCandidatePages: 500,
+    onRole: (role, ok) => {
+      assert.equal(role, "member");
+      assert.equal(ok, true);
+    },
+    loadTree: async () => { loadTreeCalls += 1; return []; },
+    pageMetaOf: () => ({ title: "", headRevision: 1 }),
+    loadTrail: async () => { loadTrailCalls += 1; return []; },
+    mapLink: (row) => row,
+  });
+  assert.deepEqual(seen, ["page_conversation_memory_context_seed_v1"]);
+  assert.equal(loadTreeCalls, 0);
+  assert.equal(loadTrailCalls, 0);
+  assert.deepEqual(emptyResult, { spaceId: "sp-1", entries: [], links: [] });
+});
+
+test("readHumanOpenBundleGateInTx returns role, channel capability, contentRevision, and editedIds in 1 SQL query", async () => {
+  const seen = [];
+  const gate = await readHumanOpenBundleGateInTx({
+    query: async (q) => {
+      seen.push(q.name);
+      return [{ role: "owner", channel_authorized: true, content_revision: "12", edited_ids: ["pg-1"] }];
+    },
+  }, { spaceId: "sp-1", conversationId: "ch-1", userId: "u1", maxLinks: 200 });
+  assert.deepEqual(seen, ["page_open_bundle_human_gate_v1"]);
+  assert.deepEqual(gate, { role: "owner", channelAuthorized: true, contentRevision: 12, editedIds: ["pg-1"] });
 });

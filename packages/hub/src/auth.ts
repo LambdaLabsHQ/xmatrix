@@ -105,11 +105,25 @@ export function hasBetterAuthConfig(env: Env): boolean {
   }
 }
 
-export async function verifyAuthToken(token: string, env: Env): Promise<AuthUser> {
+/**
+ * Verifies the bearer JWT signature and claims without yet checking PostgreSQL
+ * account revocation, so read-only routes may overlap `accountIdentityRevoked`
+ * with their read and still fail closed before returning any byte.
+ */
+export async function verifySignedAuthTokenOnly(
+  token: string,
+  env: Env,
+): Promise<{ readonly user: AuthUser; readonly skipRevocationCheck: boolean }> {
   const mockUser = mockAuthUserForToken(token, env);
-  if (mockUser) return mockUser;
-  const user = await verifySignedAuthToken(token, env);
-  if (await accountIdentityRevoked(env, user.agentRun?.ownerUserId ?? user.id)) throw new InvalidAuthTokenError();
+  if (mockUser) return { user: mockUser, skipRevocationCheck: true };
+  return { user: await verifySignedAuthToken(token, env), skipRevocationCheck: false };
+}
+
+export async function verifyAuthToken(token: string, env: Env): Promise<AuthUser> {
+  const { user, skipRevocationCheck } = await verifySignedAuthTokenOnly(token, env);
+  if (!skipRevocationCheck && await accountIdentityRevoked(env, user.agentRun?.ownerUserId ?? user.id)) {
+    throw new InvalidAuthTokenError();
+  }
   return user;
 }
 

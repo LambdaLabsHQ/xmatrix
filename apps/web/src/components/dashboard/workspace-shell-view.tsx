@@ -183,7 +183,7 @@ import {
   useConversationCatalogStatus,
   StartupShell,
 } from "./workspace-shell-modules";
-import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
+import { describeError, UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { usePlatformAdminCapability } from "./use-platform-admin-capability";
 import { spaceAgentSetupState } from "./space-agent-setup";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
@@ -2853,21 +2853,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           setDraftChannelSession(null);
         }
         let firstSaveFailure: string | undefined;
+        let firstSaveError: unknown;
         const committedId = await sendNewConversationMessage(ch, snapshot, {
           clientMessageId,
           ...(silentPending ? { deferChannelSwitch: true, silentPending: true } : {}),
-          onFailure: (message) => {
+          onFailure: (message, error) => {
             firstSaveFailure = message;
+            firstSaveError = error;
           },
         });
         if (committedId) {
           openingSendRef.current = null;
           rememberBoundTailChannel(committedId, ch.id);
         } else if (silentPending) {
+          const described = firstSaveError !== undefined
+            ? describeError(firstSaveError, "Couldn't send the message")
+            : null;
+          if (described && (described.requiresSignIn || !described.retryable)) {
+            throw firstSaveError;
+          }
           throw new UserFacingProblem(
             firstSaveFailure
               ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry the first save.`
               : "Press ⌘/Ctrl+Enter to retry the first save.",
+            true,
           );
         }
         return committedId && replayed
