@@ -5,6 +5,7 @@ import Link from "@/web/link";
 import { useQuery } from "@tanstack/react-query";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { XMatrixApiError } from "@/lib/query/api-client";
@@ -100,6 +101,7 @@ export function SharedPageGate(props: SharedPageGateProps) {
     return <PublicPageDocument page={read.data.page} present={read.data.present} live={null} signedIn kind={kind} />;
   }
   const notShared = read.error instanceof XMatrixApiError && read.error.status === 404;
+  const sessionExpired = read.error instanceof XMatrixApiError && read.error.status === 401;
   const waiting = loading || redirectToWorkspace || (Boolean(token) && read.isPending);
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="shared-page-gate">
@@ -131,15 +133,24 @@ export function SharedPageGate(props: SharedPageGateProps) {
               Use another address
             </Button>
           </section>
+        ) : sessionExpired ? (
+          <section className="max-w-md py-16">
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>Your session has ended</h1>
+            <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
+              Sign in again to read this {noun}.
+            </p>
+            <Button nativeButton={false} className="mt-6 rounded-full px-5" render={<Link href={signIn} />}>
+              Sign in again
+            </Button>
+          </section>
         ) : (
           <section className="max-w-md py-16">
             <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This {noun} didn&apos;t open</h1>
-            <p role="alert" className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
-              {userErrorMessage(read.error, "That didn't work")}
-            </p>
-            <Button className="mt-6 rounded-full px-5" variant="outline" onClick={() => void read.refetch()}>
-              Try again
-            </Button>
+            <ErrorSlip
+              className="mt-4"
+              message={userErrorMessage(read.error, "That didn't work") ?? "Something went wrong. Try again."}
+              onRetry={() => void read.refetch()}
+            />
           </section>
         )}
       </main>

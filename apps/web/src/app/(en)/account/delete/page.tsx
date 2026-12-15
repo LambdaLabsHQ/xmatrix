@@ -9,6 +9,7 @@ import { useAuth } from "@/lib/auth-context";
 import { xmatrixApiRequest, XMatrixApiError } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { DeletionConfirmationForm } from "./confirmation-form";
 import { CloseOwnedSpace } from "./close-owned-space";
 
@@ -32,6 +33,7 @@ export default function AccountDeletionPage() {
   const [confirmation, setConfirmation] = useState("");
   const [acknowledge, setAcknowledge] = useState(false);
   const [message, setMessage] = useState("");
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [reauthenticate, setReauthenticate] = useState(false);
   const [leave, setLeave] = useState<string | null>(null);
   const cleared = useRef(false);
@@ -50,8 +52,11 @@ export default function AccountDeletionPage() {
 
   const loadPreview = useCallback(async () => {
     if (!user) return;
-    try { setBlockers((await xmatrixApiRequest<{ blockers: AccountDeletionBlocker[] }>({ url: base })).blockers); }
-    catch (error) { setMessage(userErrorMessage(error, "Couldn't check deletion requirements") ?? ""); }
+    try { setSessionExpired(false); setBlockers((await xmatrixApiRequest<{ blockers: AccountDeletionBlocker[] }>({ url: base })).blockers); }
+    catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 401) setSessionExpired(true);
+      setMessage(userErrorMessage(error, "Couldn't check deletion requirements") ?? "");
+    }
   }, [user]);
   useEffect(() => { if (ready && !receipt) void loadPreview(); }, [ready, receipt, loadPreview]);
 
@@ -64,7 +69,10 @@ export default function AccountDeletionPage() {
         cleared.current = true;
         await logout({ redirectTo: "/account/delete" });
       }
-    } catch (error) { setMessage(userErrorMessage(error, "Couldn't check deletion status") ?? ""); }
+    } catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 401) setSessionExpired(true);
+      setMessage(userErrorMessage(error, "Couldn't check deletion status") ?? "");
+    }
   }, [receipt, logout]);
   useEffect(() => {
     if (!receipt || state === "completed" || state === "blocked") return;
@@ -87,7 +95,10 @@ export default function AccountDeletionPage() {
   const cancel = () => act(async () => {
     if (!receipt) return undefined;
     try { await xmatrixApiRequest({ url: `${base}/cancel`, method: "POST", body: receipt }); setState("blocked"); return undefined; }
-    catch (error) { return userErrorMessage(error, "Couldn't cancel deletion") ?? ""; }
+    catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 401) setSessionExpired(true);
+      return userErrorMessage(error, "Couldn't cancel deletion") ?? "";
+    }
   });
 
   const submit = () => act(async () => {
@@ -103,6 +114,7 @@ export default function AccountDeletionPage() {
     } catch (error) {
       if (!receipt && error instanceof XMatrixApiError && error.status >= 400 && error.status < 500) {
         sessionStorage.removeItem(RECEIPT_KEY);
+        if (error.status === 401) setSessionExpired(true);
         if (error.code !== "account_deletion_reauthenticate") return userErrorMessage(error, "Couldn't delete your account") ?? "";
         setReauthenticate(true);
         return "For your security, sign out and sign in again, then return here within 10 minutes.";
@@ -115,7 +127,10 @@ export default function AccountDeletionPage() {
   const leaveSpace = (spaceId: string) => act(async () => {
     setMessage("");
     try { await xmatrixApiRequest({ url: `${base}/leave-space`, method: "POST", body: { spaceId } }); setLeave(null); await loadPreview(); return undefined; }
-    catch (error) { return userErrorMessage(error, "Couldn't leave the Space") ?? ""; }
+    catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 401) setSessionExpired(true);
+      return userErrorMessage(error, "Couldn't leave the Space") ?? "";
+    }
   });
 
   const deletionForm = user ? <DeletionConfirmationForm email={email} confirmation={confirmation} acknowledge={acknowledge}
@@ -155,6 +170,15 @@ export default function AccountDeletionPage() {
       </section> : deletionForm}
       {reauthenticate && <Button variant="secondary" size="default" onClick={()=>void logout({redirectTo:"/account/delete"})}>Sign out to verify identity</Button>}
     </>}
-    {message && <p role="status">{message}</p>}
+    {message ? (
+      <ErrorSlip
+        message={message}
+        actions={sessionExpired ? (
+          <Link href="/login?next=%2Faccount%2Fdelete" className={errorSlipActionClass("primary")}>
+            Sign in again
+          </Link>
+        ) : undefined}
+      />
+    ) : null}
   </main>;
 }
