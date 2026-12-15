@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — multi-Flow warm background sync and Memory open-bundle prewarm
+
+Web now keeps up to 6 recently visited Flows warm in a bounded LRU sync pool
+as WebSocket updates arrive (verifying exact-revision `pageEdits`, refreshing
+invalidated cursor trails, and prefetching missing historical `PageDocument`
+revision snapshots so bouncing across multiple Flows skips click-time round
+trips), automatically finishes warming `openBundle` for the top 8 Memory-rich
+sidebar Flows left half-warmed by `/api/channels/tails` on desktop/Web, and
+checks exact-revision `pageEdits` coverage during hover and `pointerdown`
+preloads instead of short-circuiting. Web only. To roll back, revert this
+change and deploy a verified Web beta.
+
 ## Unreleased — overlap account revocation and collapse open-bundle SQL round trips
 
 Hub hot channel read endpoints (`POST /api/channels/open`, `POST /api/channels/tails`,
