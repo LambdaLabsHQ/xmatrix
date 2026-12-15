@@ -4,9 +4,8 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 import { PAGE_DOCUMENT_FRAGMENT } from "@xmatrix/protocol";
-import { PageEditor } from "@/components/pages/page-editor";
+import { PageEditor, type PageEditorSession } from "@/components/pages/page-editor";
 import { PagePens, type PagePen } from "@/components/pages/page-chrome";
-import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { editPageMarkdown } from "@/lib/pages/page-markdown-edit";
 import { pageMentions, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 
@@ -78,8 +77,15 @@ function createStage() {
     presence.set(writer.id, new awarenessProtocol.Awareness(own));
   }
   // Read-only and already in: nothing here is for Ctrl+Z to take back.
-  const session = { doc, awareness, fragment: doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT), synced: true,
-    on: () => () => undefined } as unknown as PageLiveSession;
+  const session: PageEditorSession = {
+    doc,
+    awareness,
+    fragment: doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT),
+    synced: true,
+    on: () => () => undefined,
+    bindComposingGate: () => {},
+    flushComposingUpdates: () => {},
+  };
   let slots = { ...START };
 
   const caretAfter = (text: string): unknown => {
