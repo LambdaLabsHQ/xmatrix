@@ -6,7 +6,7 @@ name: MCP Registry publish
 # A listing changes by a new `version` in deploy/mcp-registry/server.json.
 on:
   push:
-    branches: [main, beta]
+    branches: [beta]
     paths: [deploy/mcp-registry/server.json]
   workflow_dispatch:
 

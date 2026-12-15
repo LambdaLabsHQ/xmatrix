@@ -13,7 +13,7 @@ import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
 import { type ComposerField } from "./composer-editor";
 import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
-import { sentPictures } from "./inline-attachments";
+import { sentPictures, withoutPendingPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
 import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
 import { BlockHistory, buildInitialDoc, detectLiveMediaKind, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
@@ -1575,14 +1575,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       };
     } else {
       if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
-        const persistedOnUnmount = activePendingUploads.size > 0 && currentMdOnUnmount.includes("](attachment:")
-          ? currentMdOnUnmount
-              .replace(/!\[[^\]]*\]\(attachment:([^\s()]+)\)/gu, (match, refId: string) => (
-                activePendingUploads.has(refId) ? "" : match
-              ))
-              .replace(/\n{3,}/gu, "\n\n")
-              .trim()
-          : currentMdOnUnmount;
+        const persistedOnUnmount = withoutPendingPictures(currentMdOnUnmount, activePendingUploads);
         propsRef.current.onBodyChange?.(persistedOnUnmount);
       }
       if (!activeImeComposing) {
