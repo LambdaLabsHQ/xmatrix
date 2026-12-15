@@ -461,6 +461,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       } else {
         void editMessage(message, message.body, {
           notifyAgents: change.notifyAgents, baseBody: change.baseBody,
+          diffPreviousBody: change.diffPreviousBody, recoveryOpIds: change.recoveryOpIds,
         }).catch(() => undefined);
       }
       return;
@@ -3965,7 +3966,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         saving = s.historyBook.beginChange(intent);
         return saving.current;
       });
-      if (saving && !saving.current()) return updatedMessage;
+      if (saving && !saving.current()) return undefined;
       mergeAndRememberChannelHistory(targetChannelId, [updatedMessage]);
       saving?.acknowledge();
       setHistoryError(null);
@@ -4023,12 +4024,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : { body };
         const attachmentsOnly = options?.attachmentsOnly === true;
         const repeat = prior?.status === "failed" && prior.failure === "temporary"
-          && prior.body === normalized.body && prior.baseBody === baseBody && prior.notifyAgents === options?.notifyAgents;
+          && prior.body === normalized.body && prior.baseBody === baseBody && prior.notifyAgents === options?.notifyAgents
+          && prior.diffPreviousBody === options?.diffPreviousBody && prior.recoveryOpIds === options?.recoveryOpIds;
         const commandId = (repeat && prior.commandId) || crypto.randomUUID();
         const current = !attachmentsOnly && !previousHeld?.recalledAt && !previousHeld?.deletedAt
           ? publish({
               channelId, messageId, commandId, body: normalized.body, baseBody: baseBody ?? message.body,
               notifyAgents: options?.notifyAgents,
+              diffPreviousBody: options?.diffPreviousBody, recoveryOpIds: options?.recoveryOpIds,
               ...(newAttachments.length ? { addedFiles: newAttachments } : {}),
             })
           : undefined;
