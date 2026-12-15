@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — enforce monotonic Hub DO tombstone retries, sidecar bundle revisions, and cross-tab catalog watermarks
+
+Hub `ChannelBlockSession` now preserves an emptied in-memory `Y.Doc` (`dirty = true` + persisted snapshot) when `tombstoneBlock` fails with a transient error (such as 503/network outage) so alarm/disconnect retries settle cleanly instead of bouncing old `committedBody` back onto screen; permanent rejections (such as 403/409) continue restoring the committed body to prevent head-of-line split-brain. Web `applyChannelOpenBundleToCaches` now gates all channel-scoped sidecars (`evaluationTraces`, `pendingCrossSpaceReads`, `connectorActionRequests`, `outline`, `linkedPages`, `memoryCursorTrail`, `privateConnectorResults`, `agentLaunches`, `pageEdits`) monotonically by `contentRevision` while still allowing immutable historical `pageRevisions` and higher-`headRevision` page snapshots. Web catalog merges (`mergeChannelListHydratedFields`) and cross-tab `BroadcastChannel` `channel-upsert` updates (`mergePeerBroadcastChannel`) now enforce monotonic `contentAuthority.contentRevision` and `historyHeadSequence` high-water marks. `scripts/check-unidirectional-ifc.mjs` now enforces all three boundaries via TypeScript AST rules in CI. Hub, Web, and CI gate only; no schema or protocol migration. Verify with `channel-block-yjs-session.test.mjs`, `channel-open-bundle-cache.test.cjs`, `channel-content-revision.test.cjs`, `unidirectional-ifc-redteam.test.mjs`, and `pnpm check:unidirectional-ifc`. To roll back, revert this change and deploy verified Hub and Web betas.
+
 ## Unreleased — show new desktop windows immediately
 
 Ctrl+N and ⌘N now show the new desktop window as it starts loading. The
@@ -23,7 +27,7 @@ Web `ChannelBlockYjsPool` and `useChannelBlockYjsPool` now forward all late CRDT
 
 ## Unreleased — keep Flow history and its revision together
 
-Web accepts complete windows only from the HTTP and socket history decoders. A partial page, a copied cache result or a late response cannot certify a new revision. An incremental read that races an edit or deletion now fetches a fresh window. Web CI checks the write interfaces and who can issue their inputs. Verify with the history book and history read tests plus the Web typecheck and IFC gate. No protocol or storage format changes. To roll back, revert this change and deploy a verified Web beta.
+Web accepts complete windows only from the HTTP and socket history decoders. A partial page, a copied cache result or a late response cannot certify a new revision. An incremental read that races an edit or deletion now fetches a fresh window. After a hard deletion, Web retains the minimum valid revision until that window arrives. A missing or older revision cannot clear the remaining text. Verify by running the two-video cases in mobile-foreground-refresh.spec.ts. Web CI checks the write interfaces and who can issue their inputs. Verify with the history book and history read tests plus the Web typecheck and IFC gate. No protocol or storage format changes. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — protect Flow text across selection delete, multi-video uploads, and DO hibernation
 

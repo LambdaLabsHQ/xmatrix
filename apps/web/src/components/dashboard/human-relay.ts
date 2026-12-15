@@ -7,7 +7,7 @@ import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { DesktopBridge } from "@/lib/desktop/bridge";
 import type { AgentTraceReplica } from "./agent-trace-replica";
 import type { ViewerReads } from "./channel-message-summary";
-import type { HistoryBook } from "./channel-history-book";
+import { historyRevisionFloor, type HistoryBook } from "./channel-history-book";
 import type { ComposerDraftAtom } from "./composer-draft-atom";
 import type { RealtimeChannels } from "./instance-store";
 import type { RealtimeCollection } from "./realtime-collection";
@@ -63,7 +63,7 @@ import { channelKey, reconcileRecalled } from "@/components/dashboard/composer-d
 import { createHumanSocketOpener, isSharedHumanSocketEnabled } from "@/lib/connectivity/human-socket-transport";
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-transport";
-import { decodeHistoryEdit, decodeHistoryHead, decodeHistorySnapshot } from "./channel-history-input";
+import { decodeHistoryEdit, decodeHistoryHead, decodeHistoryRemoval, decodeHistorySnapshot, type HistoryRemoval } from "./channel-history-input";
 import { decodeChannelFrame } from "./channel-frame-codec";
 import {
   HUMAN_CLIENT_INSTANCE_LIVE,
@@ -103,7 +103,7 @@ export interface HumanRelayContext {
   channelReadStateUserIdRef: React.RefObject<string | null>;
   channelsRef: React.RefObject<LiveChannel[]>;
   clearChannelHistory: (channelId?: string | undefined) => void;
-  invalidateStaleChannelHistory?: (channelId: string, options?: { readonly removeMessageId?: string }) => void;
+  invalidateStaleChannelHistory?: (channelId: string, removal?: HistoryRemoval) => void;
   composerDraftAtom: ComposerDraftAtom;
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
@@ -845,8 +845,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.messages.filter(isValidChannelMessage),
           );
           const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
-          const heldRevision = historyBook.get(message.channelId)?.contentRevision;
-          if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
+          const held = historyBook.get(message.channelId);
+          const heldRevision = held?.contentRevision;
+          const floor = historyRevisionFloor(held);
+          if (floor !== undefined && socketContentRevision !== undefined && socketContentRevision < floor) break;
           // The conditional focus request may outlive its base window. A
           // delta cannot certify another window after eviction or invalidation.
           const hasConditionalBase = message.unchanged === true && historyBook.has(message.channelId);
@@ -901,6 +903,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
           socketHistoryGeneration.set(message.channelId, generation);
           const commitChannelHistory = () => {
+            // Async layout hydration can outlive a removal or another refresh.
+            const currentFloor = historyRevisionFloor(historyBook.get(message.channelId));
+            if (currentFloor !== undefined && (socketContentRevision === undefined || socketContentRevision < currentFloor)) return;
             const onlineMaxSequence = onlineMessages.reduce(
               (max, item) => Math.max(max, typeof item.sequence === "number" ? item.sequence : 0),
               0,
@@ -1179,7 +1184,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (message.message.recalledAt && !message.message.deletedAt) {
               applyUpdate();
             } else if (invalidateStaleChannelHistory) {
-              invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
+              invalidateStaleChannelHistory(message.channelId, decodeHistoryRemoval(message));
             } else {
               clearChannelHistory(message.channelId);
             }

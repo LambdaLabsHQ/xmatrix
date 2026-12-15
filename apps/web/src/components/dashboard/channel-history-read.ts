@@ -12,7 +12,7 @@ import {
 } from "./channel-history";
 import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
-import type { HistoryBook, HistoryWindow } from "./channel-history-book";
+import { historyRevisionFloor, type HistoryBook, type HistoryWindow } from "./channel-history-book";
 import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
 import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
@@ -31,9 +31,10 @@ const MAX_INCREMENTAL_CATCH_UP_PAGES = 5;
 // tool calls fold together. A newer tail is not proof the prefix was removed.
 export function needsHistoryPrefix(held: HistoryWindow | undefined, snapshot: HistorySnapshot): boolean {
   const tail = snapshotFields(snapshot);
+  const floor = historyRevisionFloor(held);
   if (!held || held.hasOlderMessages || !tail.hasMore || tail.historyHeadSequence === undefined
-    || tail.contentRevision === undefined || held.contentRevision === undefined
-    || tail.contentRevision <= held.contentRevision || held.messages.length > MAX_INCREMENTAL_CATCH_UP_PAGES * OLDER_HISTORY_LIMIT) return false;
+    || tail.contentRevision === undefined || floor === undefined || tail.contentRevision < floor
+    || tail.contentRevision === held.contentRevision || held.messages.length > MAX_INCREMENTAL_CATCH_UP_PAGES * OLDER_HISTORY_LIMIT) return false;
   const cursor = earliestPositionCursor(tail.messages);
   return held.messages.some(row => isMessageBeforePositionCursor(row, cursor));
 }
@@ -326,6 +327,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
+        // A rejected response cannot certify a contiguous tail or release the disk barrier.
+        const floor = historyRevisionFloor(historyBook.get(channelId));
+        if (floor !== undefined && (onlinePage.contentRevision === undefined || onlinePage.contentRevision < floor)) return false;
         if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
           adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
         }
@@ -340,6 +344,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
               limit: OLDER_HISTORY_LIMIT, ...cursor, extendSnapshot: snapshot, signal: read,
             });
             if (!readStillCurrent(read) || !older.snapshot) return false;
+            // A socket edit or removal may have advanced the floor during pagination.
+            const currentFloor = historyRevisionFloor(historyBook.get(channelId));
+            if (currentFloor !== undefined && (onlinePage.contentRevision ?? -1) < currentFloor) return false;
             snapshot = older.snapshot;
           }
         }

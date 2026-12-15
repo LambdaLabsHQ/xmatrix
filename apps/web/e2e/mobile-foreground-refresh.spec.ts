@@ -52,7 +52,11 @@ test("a resume page without a revision cannot erase text even when its head cove
   await checkVideoResume(page, "missing-revision");
 });
 
-async function checkVideoResume(page: Page, coverage: "versioned" | "missing-revision") {
+test("a hard deletion cannot let an unversioned refresh erase the other text", async ({ page }) => {
+  await checkVideoResume(page, "after-deletion");
+});
+
+async function checkVideoResume(page: Page, coverage: "versioned" | "missing-revision" | "after-deletion") {
   const clip = videoFixture();
   await page.route("**/e2e-media/*.webm", route => route.fulfill({ contentType: "video/webm", body: clip }));
   const upload = {
@@ -87,8 +91,10 @@ async function checkVideoResume(page: Page, coverage: "versioned" | "missing-rev
     responder: { kind: "deferred", json: pageData } });
   await fixtureJson(page, "resume-delta", /channel-general\/history.*afterSequence=/, { ...changed, messages: [] });
   await page.waitForTimeout(1_100);
-  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
-  await expect.poll(async () => (await fixtureRequests(page, "resume-page")).length).toBeGreaterThan(0);
+  if (coverage !== "after-deletion") {
+    await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect.poll(async () => (await fixtureRequests(page, "resume-page")).length).toBeGreaterThan(0);
+  }
   const caption = "The new caption";
   socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
     contentAuthority: { protocolVersion: 1, contentRevision: 3 },
@@ -98,7 +104,14 @@ async function checkVideoResume(page: Page, coverage: "versioned" | "missing-rev
     socket.send({ type: "channel_message_received", message: message(sequence) });
     await expect(timeline).toContainText(message(sequence).body);
   }
-  if (coverage === "missing-revision") {
+  if (coverage === "after-deletion") {
+    socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
+      contentAuthority: { protocolVersion: 1, contentRevision: 4 },
+      message: { ...message(2), body: "", deletedAt: message(5).sentAt, entityVersion: 2 } });
+    await expect(timeline).not.toContainText(message(2).body);
+    await expect.poll(async () => (await fixtureRequests(page, "resume-page")).length).toBeGreaterThan(0);
+  }
+  if (coverage !== "versioned") {
     const frames = await page.evaluateHandle((texts) => {
       let missing = false;
       let frame = 0;
@@ -109,7 +122,7 @@ async function checkVideoResume(page: Page, coverage: "versioned" | "missing-rev
       };
       check();
       return () => { cancelAnimationFrame(frame); return missing; };
-    }, [2, 3, 4].map(seq => message(seq).body));
+    }, (coverage === "after-deletion" ? [3, 4] : [2, 3, 4]).map(seq => message(seq).body));
     await releaseFixture(page, "resume-page");
     // Wait for a subsequent live render as well as the deferred fetch.
     socket.send({ type: "channel_message_received", message: message(5) });
@@ -117,7 +130,8 @@ async function checkVideoResume(page: Page, coverage: "versioned" | "missing-rev
     await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     expect(await frames.evaluate(stop => stop())).toBe(false);
     await frames.dispose();
-    await expect(timeline).toContainText(message(2).body);
+    if (coverage === "after-deletion") await expect(timeline).not.toContainText(message(2).body);
+    else await expect(timeline).toContainText(message(2).body);
   } else {
     await releaseFixture(page, "resume-page");
     await expect(timeline).not.toContainText(message(2).body);

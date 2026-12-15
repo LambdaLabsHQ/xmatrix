@@ -1,6 +1,6 @@
 "use client";
 import { announceCatalogChange } from "./channel-catalog-refresh";
-import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
+import { requireSnapshot, snapshotFields, type HistoryRemoval, type HistorySnapshot } from "./channel-history-input";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
 import { createChannelReadCounts } from "./channel-read-counts";
@@ -1001,7 +1001,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const invalidateStaleChannelHistory = useCallback((
     channelId: string,
-    options?: { readonly removeMessageId?: string },
+    removal?: HistoryRemoval,
   ): void => {
     if (!historyBook.has(channelId) || (selectedChannelIdRef.current !== channelId && !historyBook.hasLocalChanges(channelId))) {
       clearChannelHistory(channelId);
@@ -1021,7 +1021,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         [channelId],
       ),
     });
-    historyBook.invalidate(channelId, options?.removeMessageId);
+    historyBook.invalidate(channelId, removal);
     if (selectedChannelIdRef.current === channelId) void openChannelRevalidation.request(channelId);
     // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
     // cache hook below (same stable closure pattern as `clearChannelHistory`).

@@ -49,6 +49,7 @@ const issuers = new Map([
   ["decodeHistorySnapshot", [relay, "workspace-admin-views.tsx"]],
   ["decodeHistoryEdit", [relay]],
   ["decodeHistoryHead", [relay]],
+  ["decodeHistoryRemoval", [relay]],
   ["decideProductTailCacheAdmission", ["use-workspace-shell-tail-cache.ts"]],
 ]);
 const projections = new Set(["requireSnapshot", "snapshotFields", "editFields", "headFields"]);

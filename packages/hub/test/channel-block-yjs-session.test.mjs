@@ -1541,6 +1541,16 @@ test("ChannelBlockSession rejects stale expectedEntityVersion empty-block delete
   }
 });
 
+async function joinClearAndBlurEmptyBlock(h, peer) {
+  await h.join(peer);
+  const clearUpdate = peer.mutate((_doc, frag) => {
+    frag.delete(0, frag.length);
+    frag.insert(0, [new Y.XmlElement("paragraph")]);
+  });
+  await h.session.receive(peer.id, clearUpdate);
+  await h.session.receive(peer.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+}
+
 test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstoneBlock is rejected (zero split-brain)", async () => {
   const originalBody = "Protected block content";
   const h = createHarness({
@@ -1551,15 +1561,9 @@ test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstone
     },
   });
   const user = makeYjsPeer("c-user-reject", { id: "u-viewer", label: "Viewer" });
-  await h.join(user);
 
   try {
-    const clearUpdate = user.mutate((_doc, frag) => {
-      frag.delete(0, frag.length);
-      frag.insert(0, [new Y.XmlElement("paragraph")]);
-    });
-    await h.session.receive(user.id, clearUpdate);
-    await h.session.receive(user.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+    await joinClearAndBlurEmptyBlock(h, user);
 
     assert.equal(user.notices.at(-1)?.type, "error");
     assert.equal(user.notices.at(-1)?.code, "forbidden");
@@ -1567,6 +1571,53 @@ test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstone
     assert.equal(readClientMarkdown(user.doc), originalBody, "peer Y.Doc must receive rollback so memory and PG match");
     assert.equal(h.session.hasPendingEdits, false);
     assert.equal(h.persisted?.dirty, false);
+  } finally {
+    await h.session.disconnect(user.id);
+    h.peers.delete(user.id);
+    user.destroy();
+  }
+});
+
+test("ChannelBlockSession preserves emptied Y.Doc across transient 503 tombstone failure and settles on retry after hibernation", async () => {
+  const originalBody = "Draft block being deleted during outage";
+  let tombstoneAttempts = 0;
+  const h = createHarness({
+    initialBody: originalBody,
+    initialVersion: 1,
+    onTombstone: async () => {
+      tombstoneAttempts += 1;
+      if (tombstoneAttempts === 1) {
+        throw Object.assign(new Error("Database temporarily unavailable"), {
+          code: "postgres_unavailable",
+          status: 503,
+        });
+      }
+    },
+  });
+  const user = makeYjsPeer("c-user-503-tomb", { id: "u-daniel", label: "Daniel" });
+
+  try {
+    await joinClearAndBlurEmptyBlock(h, user);
+
+    assert.equal(tombstoneAttempts, 1);
+    assert.equal(user.notices.at(-1)?.type, "error");
+    assert.equal(user.notices.at(-1)?.code, "postgres_unavailable");
+    assert.equal(h.session.lastFlushOutcome, "transient_error");
+    assert.equal(h.session.currentMarkdown(), "", "transient 503 must NEVER roll back emptied Y.Doc to old committedBody");
+    assert.equal(readClientMarkdown(user.doc), "", "peer Y.Doc must stay empty on transient 503");
+    assert.equal(h.session.hasPendingEdits, true, "dirty flag must remain true so alarm/disconnect retries");
+    assert.equal(h.persisted?.dirty, true, "persisted DO snapshot must preserve pending empty deletion across hibernation");
+
+    // Simulate DO hibernation + reload + retry flush once PG recovers.
+    const persistedDuringOutage = h.persisted;
+    h.session.hibernate();
+    await h.session.ensureLoaded(user.principal, persistedDuringOutage);
+    h.session.connect({ id: user.id, principal: user.principal, canEdit: true }, { resumed: true });
+    await h.session.flush({ notifyAgents: false, reason: "disconnect" });
+
+    assert.equal(tombstoneAttempts, 2, "retry after hibernation must invoke tombstoneBlock again");
+    assert.equal(h.session.lastFlushOutcome, "committed");
+    assert.equal(h.tombstones.length, 1, "second attempt succeeds and records the single committed tombstone");
   } finally {
     await h.session.disconnect(user.id);
     h.peers.delete(user.id);

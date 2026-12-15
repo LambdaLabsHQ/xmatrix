@@ -4265,12 +4265,18 @@ export class ChannelBlockSession {
           ? (error as { code: string }).code
           : "tombstone_failed";
         const message = error instanceof Error ? error.message : "Failed to delete empty block";
-        this.lastFlushOutcomeState = isPermanentFlushError(error, false) ? "permanent_error" : "transient_error";
+        const isPermanentRejection = isPermanentFlushError(error, false);
+        this.lastFlushOutcomeState = isPermanentRejection ? "permanent_error" : "transient_error";
         if (this.doc && this.fragment) {
           const liveNow = readShardFragment(this.fragment);
-          if (liveNow.trim().length === 0 && this.committedBody.trim().length > 0) {
-            writeShardFragment(this.fragment, this.committedBody, ORIGIN_EXTERNAL);
-            this.dirty = false;
+          if (isPermanentRejection) {
+            if (liveNow.trim().length === 0 && this.committedBody.trim().length > 0) {
+              writeShardFragment(this.fragment, this.committedBody, ORIGIN_EXTERNAL);
+              this.dirty = false;
+              await this.persistSnapshot();
+            }
+          } else {
+            this.dirty = true;
             await this.persistSnapshot();
           }
         }
