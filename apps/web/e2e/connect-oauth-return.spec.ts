@@ -8,7 +8,7 @@ test("a connect the desktop app started is handed back to the app, never finishe
     responder: { kind: "static", status: 200, json: { redirect: "/app" } } });
   await page.goto("/connect/oauth?state=signed.state&code=one-use&via=desktop");
 
-  await expect(page.getByText("The xMatrix app finishes the connection; you can close this tab.", { exact: false })).toBeVisible();
+  await expect(page.getByText("The xMatrix app finishes the authorization; you can close this tab.", { exact: false })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open xMatrix" }))
     .toHaveAttribute("href", "xmatrix://connect/oauth?state=signed.state&code=one-use");
   // The one-use code leaves the address bar and is never exchanged with the browser's own session.

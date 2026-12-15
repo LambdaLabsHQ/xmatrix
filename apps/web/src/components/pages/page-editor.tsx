@@ -1174,7 +1174,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           if (
             nextFocus
             && frame.current?.contains(nextFocus)
-            && !isNodeInsideForeignEditorUi(host.current, nextFocus)
+            && !isNodeInsideForeignEditorUi(blurred.dom, nextFocus)
           ) {
             return false;
           }
