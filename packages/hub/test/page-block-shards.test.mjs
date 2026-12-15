@@ -826,3 +826,31 @@ test("peekPersistDelta retains dirty shards on storage failure and applyExternal
   assert.ok(session.markdown().includes("Unsynced human edit"), "fail-closed external edit must preserve live human text");
   session.blockShards.syncFromWholeMarkdown = origSync;
 });
+
+test("PageSession enforces combined base.body + update inline budget and stamps atomic chunk generations", async () => {
+  // Set limit so base.body (~100B) and update (~180B) are each under limit individually,
+  // while their sum exceeds limit and MUST be chunked to stay under Cloudflare DO's 128 KiB ceiling.
+  const h = createShardedHarness({
+    monolithicUpdateLimitBytes: 220,
+    enableDocChunks: true,
+    storageMode: "legacy",
+    shardsEnabled: false,
+  });
+  await h.openEditor("alice");
+  const stored = h.getStoredState();
+  const inlineBaseBytes = new TextEncoder().encode(stored.base.body).byteLength;
+  assert.ok(
+    inlineBaseBytes + stored.update.byteLength <= 220,
+    `combined inline state (${inlineBaseBytes} + ${stored.update.byteLength}) must stay <= limit`,
+  );
+  assert.ok(
+    (stored.docChunkCount ?? 0) >= 1 || (stored.baseBodyChunkCount ?? 0) >= 1,
+    "at least one component must be offloaded to chunks when combined bytes exceed limit",
+  );
+  if (stored.docChunkCount) {
+    assert.ok(typeof stored.docChunkGen === "string" && stored.docChunkGen.length > 0, "docChunkGen must be stamped");
+  }
+  if (stored.baseBodyChunkCount) {
+    assert.ok(typeof stored.baseBodyChunkGen === "string" && stored.baseBodyChunkGen.length > 0, "baseBodyChunkGen must be stamped");
+  }
+});

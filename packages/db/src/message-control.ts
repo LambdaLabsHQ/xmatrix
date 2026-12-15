@@ -3901,7 +3901,7 @@ export class PostgresMessageRepository {
             collection.push(attachment);
           }
         }
-        result = { messageId, channelId, attachments: collection };
+        result = { messageId, channelId, entityVersion, attachments: collection };
       }
       await writeMessageCollection(transaction, `message_${input.kind}_collection_update_v1`, {
         spaceId, channelId, messageId, column,
