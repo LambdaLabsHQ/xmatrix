@@ -185,3 +185,12 @@ test("crystallize Hub helpers map Z3 rejections and prioritize Page target chann
     null,
   );
 });
+
+test("resolvePageCommentAnchor returns exact page-level UTF-16 range alongside blockId and quote", () => {
+  const md = "# Title\n\n## Decisions\n\nShip beta 26 with re-anchored comments.\n\n## Notes\n\nDone.";
+  const res = resolvePageCommentAnchor(md, { quote: "beta 26 with re-anchored comments" });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.blockId, "decisions");
+  assert.equal(md.slice(res.range.start, res.range.end), "beta 26 with re-anchored comments");
+});

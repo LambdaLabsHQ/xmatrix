@@ -231,3 +231,90 @@ test("Z3-proved comment anchor & Page comment lifecycle algebra enforces non-col
     { allowed: true, nextStatus: "resolved", createsChannel: false, notifiesAi: false, stampsResolved: true },
   );
 });
+
+test("buildPageInlineCommentDecorations re-anchors Page comments across partial delete, replacement, and degrades on full delete", () => {
+  const { EditorState } = require("prosemirror-state");
+  const Y = require("yjs");
+  const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
+  const { editableMarkdownOf } = require("../dashboard/live-block-editor-helpers.ts");
+  const { buildPageInlineCommentDecorations } = require("./page-inline-comments.tsx");
+
+  const ydoc = new Y.Doc();
+  const fragment = ydoc.getXmlFragment("page");
+  const tracker = new Map();
+
+  const md1 = "# Spec\n\n## Routing\n\nUse `claude-fable-5-2` (Key `deepseek-v4.1-flash`) for review.\n\n## Footer\n\nDone.";
+  const doc1 = markdownToPageDoc(md1);
+  const canon1 = editableMarkdownOf(doc1);
+  const start = canon1.indexOf("`claude-fable-5-2`");
+  const end = canon1.indexOf(" for review");
+  assert.ok(start >= 0 && end > start);
+
+  // Agent/CLI Page comment has empty Yjs positions `{}` plus persisted Markdown `range` + `quote`.
+  const mounts = [{
+    entry: {
+      id: "pc-1",
+      key: "page-comment:pc-1",
+      isDraft: false,
+      blockId: "routing",
+      quote: "claude-fable-5-2 (Key deepseek-v4.1-flash)",
+      anchor: { from: {}, to: {}, range: { start, end } },
+    },
+    element: { nodeType: 1 },
+  }];
+
+  const decs1 = buildPageInlineCommentDecorations(
+    EditorState.create({ doc: doc1 }),
+    fragment,
+    mounts,
+    null,
+    new Map(),
+    tracker,
+  ).find();
+  const hl1 = decs1.find((d) => d.from < d.to);
+  assert.ok(hl1, "initial Page comment must highlight inline via range");
+
+  // Partial deletion keeps Page comment highlighted on surviving phrase (never drops to section heading).
+  const md2 = md1.replace(" (Key `deepseek-v4.1-flash`)", "");
+  const doc2 = markdownToPageDoc(md2);
+  const decs2 = buildPageInlineCommentDecorations(
+    EditorState.create({ doc: doc2 }),
+    fragment,
+    mounts,
+    null,
+    new Map(),
+    tracker,
+  ).find();
+  const hl2 = decs2.find((d) => d.from < d.to);
+  assert.ok(hl2, "partial deletion on Page must keep comment highlighted inline");
+  assert.equal(doc2.textBetween(hl2.from, hl2.to, "", ""), "claude-fable-5-2");
+
+  // Full replacement pins Page comment directly onto the new replacement text.
+  const md3 = md2.replace("`claude-fable-5-2`", "`gemini-4-neon`");
+  const doc3 = markdownToPageDoc(md3);
+  const decs3 = buildPageInlineCommentDecorations(
+    EditorState.create({ doc: doc3 }),
+    fragment,
+    mounts,
+    null,
+    new Map(),
+    tracker,
+  ).find();
+  const hl3 = decs3.find((d) => d.from < d.to);
+  assert.ok(hl3, "replacement on Page must keep comment pinned to replacement text");
+  assert.equal(doc3.textBetween(hl3.from, hl3.to, "", ""), "gemini-4-neon");
+
+  // Complete deletion with zero replacement clears inline highlight and falls back to section heading.
+  const md4 = md3.replace("Use `gemini-4-neon` for review.", "Use  for review.");
+  const doc4 = markdownToPageDoc(md4);
+  const decs4 = buildPageInlineCommentDecorations(
+    EditorState.create({ doc: doc4 }),
+    fragment,
+    mounts,
+    null,
+    new Map(),
+    tracker,
+  ).find();
+  assert.equal(decs4.find((d) => d.from < d.to), undefined, "complete deletion clears inline highlight");
+  assert.ok(decs4.find((d) => d.from === d.to), "complete deletion still renders section-fallback widget");
+});

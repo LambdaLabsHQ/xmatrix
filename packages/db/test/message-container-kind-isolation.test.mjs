@@ -68,6 +68,7 @@ const containerKindFilteredAuthorities = [
   "channel-deletion.ts",
   "content-control.ts",
   "message-agent-targets.ts",
+  "message-comment-reanchor.ts",
   "page-block-storage.ts",
   "space-control.ts",
 ];

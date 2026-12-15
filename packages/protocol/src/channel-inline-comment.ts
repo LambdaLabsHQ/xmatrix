@@ -114,6 +114,29 @@ export function withInlineCommentStatus(rawBody: string, status: InlineCommentSt
   });
 }
 
+/**
+ * Updates only the anchor metadata (`quote` / `range`) of a ` ```comment `
+ * block, preserving `target`, `status`, and comment `content` verbatim.
+ */
+export function withInlineCommentAnchor(
+  rawBody: string,
+  update: {
+    readonly quote?: string;
+    readonly range?: InlineCommentRange;
+    readonly clearRange?: boolean;
+  },
+): string {
+  const parsed = parseInlineCommentBlock(rawBody);
+  if (!parsed) return rawBody;
+  return formatInlineCommentBlock({
+    targetMessageId: parsed.targetMessageId,
+    quote: update.quote !== undefined ? update.quote : parsed.quote,
+    range: update.clearRange ? undefined : (update.range ?? parsed.range),
+    status: parsed.status,
+    content: parsed.content,
+  });
+}
+
 export interface ChannelInlineCommentCreateRequest {
   readonly targetMessageId?: string;
   readonly quote: string;

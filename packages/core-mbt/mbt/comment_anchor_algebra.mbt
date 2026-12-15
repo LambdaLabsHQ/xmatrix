@@ -1689,3 +1689,117 @@ pub fn comment_crystallize_transition(
     }
   }
 }
+
+///|
+/// Result of transforming an inline comment anchor span `[anchor_start, anchor_end)`
+/// across one atomic text edit `[edit_start, edit_start + del_len) -> ins_len`.
+///   - `status == 0`: preserved (edit strictly disjoint from anchor; length conserved)
+///   - `status == 1`: updated (partial delete, insert inside, partial/full/enclosing replace)
+///   - `status == 2`: deleted (anchor wholly covered by deletion with `ins_len == 0`)
+pub(all) struct CommentAnchorTransformResult {
+  status : Int
+  next_start : Int
+  next_end : Int
+}
+
+///|
+/// Transforms `[anchor_start, anchor_end)` across a single atomic edit
+/// `[edit_start, edit_start + del_len)` replaced by `ins_len` characters in a
+/// document of length `old_len`. Proved by Z3 via `moon prove`.
+///
+/// Z3-proved invariants:
+///   1. Bounds conservation: `0 <= next_start <= next_end <= old_len - del_len + ins_len`.
+///   2. Exact deletion biconditional: `status == 2` iff the edit completely covers
+///      the anchor AND inserts zero replacement characters (`ins_len == 0`).
+///   3. Survival non-emptiness: whenever `status != 2`, `next_start < next_end`.
+///   4. Disjoint preservation: edits strictly before or after the anchor preserve
+///      its exact length (`next_end - next_start == anchor_end - anchor_start`).
+///   5. In-place re-anchoring: partial deletions, inner insertions, partial overlaps,
+///      and full/enclosing replacements map directly onto the updated span.
+#export_name("comment_anchor_transform_edit")
+pub fn comment_anchor_transform_edit(
+  anchor_start : Int,
+  anchor_end : Int,
+  edit_start : Int,
+  del_len : Int,
+  ins_len : Int,
+  old_len : Int,
+) -> CommentAnchorTransformResult where {
+  proof_require: old_len >= 1 && old_len <= COMMENT_MAX_OFFSET,
+  proof_require: anchor_start >= 0 && anchor_start < anchor_end && anchor_end <= old_len,
+  proof_require: edit_start >= 0 && del_len >= 0 && edit_start + del_len <= old_len,
+  proof_require: ins_len >= 0 && ins_len <= COMMENT_MAX_OFFSET,
+  proof_ensure: res => res.status >= 0 && res.status <= 2,
+  proof_ensure: res => res.next_start >= 0 &&
+    res.next_start <= res.next_end &&
+    res.next_end <= old_len - del_len + ins_len,
+  proof_ensure: res => (res.status == 2) ==
+    (edit_start <= anchor_start && edit_start + del_len >= anchor_end && ins_len == 0),
+  proof_ensure: res => if res.status == 2 {
+    res.next_start == res.next_end && res.next_start == edit_start
+  } else {
+    res.next_start < res.next_end
+  },
+  proof_ensure: res => if edit_start + del_len <= anchor_start {
+    res.status == 0 &&
+    res.next_start == anchor_start + (ins_len - del_len) &&
+    res.next_end == anchor_end + (ins_len - del_len)
+  } else if edit_start >= anchor_end {
+    res.status == 0 &&
+    res.next_start == anchor_start &&
+    res.next_end == anchor_end
+  } else if edit_start >= anchor_start && edit_start + del_len <= anchor_end {
+    if anchor_end + (ins_len - del_len) > anchor_start {
+      res.status == 1 &&
+      res.next_start == anchor_start &&
+      res.next_end == anchor_end + (ins_len - del_len)
+    } else {
+      res.status == 2 &&
+      res.next_start == edit_start &&
+      res.next_end == edit_start
+    }
+  } else if edit_start <= anchor_start && edit_start + del_len >= anchor_end {
+    if ins_len > 0 {
+      res.status == 1 &&
+      res.next_start == edit_start &&
+      res.next_end == edit_start + ins_len
+    } else {
+      res.status == 2 &&
+      res.next_start == edit_start &&
+      res.next_end == edit_start
+    }
+  } else if edit_start < anchor_start {
+    res.status == 1 &&
+    res.next_start == edit_start + ins_len &&
+    res.next_end == anchor_end + (ins_len - del_len)
+  } else {
+    res.status == 1 &&
+    res.next_start == anchor_start &&
+    res.next_end == edit_start
+  },
+} {
+  let edit_end = edit_start + del_len
+  let delta = ins_len - del_len
+  if edit_end <= anchor_start {
+    { status: 0, next_start: anchor_start + delta, next_end: anchor_end + delta }
+  } else if edit_start >= anchor_end {
+    { status: 0, next_start: anchor_start, next_end: anchor_end }
+  } else if edit_start >= anchor_start && edit_end <= anchor_end {
+    let next_end = anchor_end + delta
+    if next_end > anchor_start {
+      { status: 1, next_start: anchor_start, next_end }
+    } else {
+      { status: 2, next_start: edit_start, next_end: edit_start }
+    }
+  } else if edit_start <= anchor_start && edit_end >= anchor_end {
+    if ins_len > 0 {
+      { status: 1, next_start: edit_start, next_end: edit_start + ins_len }
+    } else {
+      { status: 2, next_start: edit_start, next_end: edit_start }
+    }
+  } else if edit_start < anchor_start {
+    { status: 1, next_start: edit_start + ins_len, next_end: anchor_end + delta }
+  } else {
+    { status: 1, next_start: anchor_start, next_end: edit_start }
+  }
+}

@@ -15,6 +15,7 @@ import {
   MAX_INLINE_COMMENT_QUOTE_CHARS,
   parseChannelDocumentCommentPayload,
   parseInlineCommentBlock,
+  reanchorCommentSpan,
   sanitizeInlineCommentQuote,
   selectCommentResolverAgent as selectCommentResolverAgentProtocol,
   withInlineCommentStatus,
@@ -469,14 +470,14 @@ function collectMatchesInNormalized(
   return ranges;
 }
 
-function matchQuoteRanges(body: string, quote: string): AnchorTextRange[] {
+function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): AnchorTextRange[] {
   const plainQuote = replaceMarkdownBracketTargets(quote, {
     isImage: false,
     allowEmptyLabel: false,
     replace: (label) => label,
   });
   const needle = plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
-  if (needle.length < 2) return [];
+  if (needle.length < minNeedleLength) return [];
 
   const strict = scanNormalizedMarkdownBody(body, {
     stripDelimiterUnderscores: false,
@@ -526,7 +527,7 @@ export function findAnchorQuoteRange(
 ): AnchorTextRange | null {
   if (range && range.start >= 0 && range.end <= body.length && range.end > range.start) {
     const slice = body.slice(range.start, range.end);
-    const matches = matchQuoteRanges(slice, quote);
+    const matches = matchQuoteRanges(slice, quote, 1);
     const truncated = quote.trimEnd().endsWith("…");
     if (
       matches.some(
@@ -547,6 +548,109 @@ export function findAnchorQuoteRange(
       }
     }
     return best;
+  }
+  return null;
+}
+
+/**
+ * Resolves a comment anchor against `body`, falling back to the Z3-verified
+ * `reanchorCommentSpan` transform when `previousBody` is known (e.g., during
+ * live editing or the transit window of an edit broadcast before the updated
+ * comment anchor arrives).
+ */
+export function resolveLiveCommentAnchorRange(input: {
+  readonly body: string;
+  readonly quote: string;
+  readonly range?: AnchorTextRange;
+  readonly previousBody?: string;
+  readonly previousRange?: AnchorTextRange;
+}): AnchorTextRange | null {
+  const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
+  if (direct) return direct;
+  if (input.previousBody !== undefined && input.previousBody !== input.body) {
+    const reanchored = reanchorCommentSpan({
+      previousBody: input.previousBody,
+      nextBody: input.body,
+      range: input.previousRange ?? input.range,
+      quote: input.quote,
+      resolveRangeInBody: findAnchorQuoteRange,
+    });
+    if ((reanchored.status === "preserved" || reanchored.status === "updated") && reanchored.range) {
+      return reanchored.range;
+    }
+  }
+  return null;
+}
+
+export interface TrackedCommentAnchorState {
+  readonly signature: string;
+  readonly baseBody: string;
+  readonly baseRange: AnchorTextRange | null;
+}
+
+/**
+ * Advances a rolling live-editor anchor tracker across sequential document
+ * edits using the same Z3-verified `reanchorCommentSpan` algorithm as Hub.
+ * Exact matches (e.g., after server anchor sync or Ctrl+Z undo) immediately
+ * re-snap the baseline; complete deletions with zero replacement cleanly
+ * record `baseRange: null` so the comment falls back to block/section end.
+ */
+export function advanceTrackedCommentAnchorRange(
+  tracker: Map<string, TrackedCommentAnchorState>,
+  input: {
+    readonly id: string;
+    readonly body: string;
+    readonly quote: string;
+    readonly range?: AnchorTextRange;
+    readonly previousBody?: string;
+  },
+): AnchorTextRange | null {
+  const signature = `${input.quote}\u0000${input.range?.start ?? ""}:${input.range?.end ?? ""}`;
+  const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
+  if (direct) {
+    tracker.set(input.id, { signature, baseBody: input.body, baseRange: direct });
+    return direct;
+  }
+  const tracked = tracker.get(input.id);
+  if (!tracked || tracked.signature !== signature) {
+    tracker.delete(input.id);
+    if (input.previousBody !== undefined && input.previousBody !== input.body) {
+      const seeded = reanchorCommentSpan({
+        previousBody: input.previousBody,
+        nextBody: input.body,
+        range: input.range,
+        quote: input.quote,
+        resolveRangeInBody: findAnchorQuoteRange,
+      });
+      if ((seeded.status === "preserved" || seeded.status === "updated") && seeded.range) {
+        tracker.set(input.id, { signature, baseBody: input.body, baseRange: seeded.range });
+        return seeded.range;
+      }
+      if (seeded.status === "deleted") {
+        tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
+      }
+    }
+    return null;
+  }
+  if (tracked.baseBody === input.body) {
+    return tracked.baseRange;
+  }
+  if (!tracked.baseRange) {
+    return null;
+  }
+  const reanchored = reanchorCommentSpan({
+    previousBody: tracked.baseBody,
+    nextBody: input.body,
+    range: tracked.baseRange,
+    quote: input.quote,
+    resolveRangeInBody: findAnchorQuoteRange,
+  });
+  if ((reanchored.status === "preserved" || reanchored.status === "updated") && reanchored.range) {
+    tracker.set(input.id, { signature, baseBody: input.body, baseRange: reanchored.range });
+    return reanchored.range;
+  }
+  if (reanchored.status === "deleted") {
+    tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
   }
   return null;
 }

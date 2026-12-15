@@ -1512,6 +1512,57 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(force_resolve.notifies_ai, false)
   assert_eq(force_resolve.stamps_resolved, true)
 
+  // 4b. Comment anchor transform algebra: every overlap geometry + survival/deletion biconditional.
+  let before_shift = @core.comment_anchor_transform_edit(85, 137, 10, 5, 12, 200)
+  assert_eq(before_shift.status, 0)
+  assert_eq(before_shift.next_start, 92)
+  assert_eq(before_shift.next_end, 144)
+
+  let after_untouched = @core.comment_anchor_transform_edit(85, 137, 150, 10, 2, 200)
+  assert_eq(after_untouched.status, 0)
+  assert_eq(after_untouched.next_start, 85)
+  assert_eq(after_untouched.next_end, 137)
+
+  // Partial suffix deletion inside anchor (Daniel repro: delete `（Key deepseek-v4.1-flash）`).
+  let partial_del = @core.comment_anchor_transform_edit(85, 137, 109, 28, 0, 200)
+  assert_eq(partial_del.status, 1)
+  assert_eq(partial_del.next_start, 85)
+  assert_eq(partial_del.next_end, 109)
+
+  // Exact full replacement keeps anchor pinned to replacement span.
+  let exact_replace = @core.comment_anchor_transform_edit(10, 20, 10, 10, 6, 50)
+  assert_eq(exact_replace.status, 1)
+  assert_eq(exact_replace.next_start, 10)
+  assert_eq(exact_replace.next_end, 16)
+
+  // Exact full deletion with zero replacement degrades to deleted.
+  let exact_del = @core.comment_anchor_transform_edit(10, 20, 10, 10, 0, 50)
+  assert_eq(exact_del.status, 2)
+  assert_eq(exact_del.next_start, 10)
+  assert_eq(exact_del.next_end, 10)
+
+  // Enclosing replacement pins to new text; enclosing pure deletion degrades to deleted.
+  let enclosing_replace = @core.comment_anchor_transform_edit(10, 20, 5, 25, 8, 50)
+  assert_eq(enclosing_replace.status, 1)
+  assert_eq(enclosing_replace.next_start, 5)
+  assert_eq(enclosing_replace.next_end, 13)
+
+  let enclosing_del = @core.comment_anchor_transform_edit(10, 20, 5, 25, 0, 50)
+  assert_eq(enclosing_del.status, 2)
+  assert_eq(enclosing_del.next_start, 5)
+  assert_eq(enclosing_del.next_end, 5)
+
+  // Left-edge and right-edge partial overlaps keep the surviving sub-span non-empty.
+  let left_overlap = @core.comment_anchor_transform_edit(10, 20, 5, 8, 4, 50)
+  assert_eq(left_overlap.status, 1)
+  assert_eq(left_overlap.next_start, 9)
+  assert_eq(left_overlap.next_end, 16)
+
+  let right_overlap = @core.comment_anchor_transform_edit(10, 20, 16, 10, 3, 50)
+  assert_eq(right_overlap.status, 1)
+  assert_eq(right_overlap.next_start, 10)
+  assert_eq(right_overlap.next_end, 16)
+
   // 5. Selection toolbar capabilities: exhaustive editor matrix.
   let inline_code_sel = @core.selection_toolbar_capabilities(
     true, true, false, false, 1, true, true, 12, 2,

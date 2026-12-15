@@ -146,6 +146,8 @@ pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn comment_anchor_transform_edit(Int32, Int32, Int32, Int32, Int32, Int32) -> CommentAnchorTransformResult
+
 pub fn comment_ast_run_map_range(Int64, Int64, Int64, Int64, Int64, Int64) -> CommentMappedSpan
 
 pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> CommentBlockSlotDecision
@@ -757,6 +759,12 @@ pub(all) struct ColdStartOpenBundleAdmission {
 pub(all) struct CommentAnchorSpanChoice {
   source_kind : Int32
   match_index : Int32
+}
+
+pub(all) struct CommentAnchorTransformResult {
+  status : Int32
+  next_start : Int32
+  next_end : Int32
 }
 
 pub(all) struct CommentBlockSlotDecision {

@@ -2639,3 +2639,90 @@ test("a failed Memory page HTTP read shows a retry error instead of a permanent 
   await expect(errorBox).toBeVisible();
   await expect(errorBox.getByRole("button", { name: "Try again" })).toBeVisible();
 });
+
+test("in-place Page comment stays anchored inline when its quoted text is edited in PageEditor", async ({ page: browser }) => {
+  const body = [
+    "# Routing Spec",
+    "",
+    "## Status",
+    "",
+    "Primary model: claude-fable-5-2 (Key deepseek-v4.1-flash) active.",
+    "",
+    "## Footer",
+    "",
+    "Bottom section must stay below the comment.",
+  ].join("\n");
+  const start = body.indexOf("claude-fable-5-2");
+  const end = body.indexOf(" active.");
+  await stubPages(browser, [page("p-relay", null, "Routing Spec", "A")]);
+  await fixtureJson(browser, "relay-doc", "**/pages/p-relay", {
+    page: { ...page("p-relay", null, "Routing Spec", "A"), body, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(browser, "relay-live", "**/pages/p-relay/live", {
+    protocol: "xmatrix-page-v2.ticket", socketPath: "/ws/pages/space-personal/p-relay", canEdit: true, headRevision: 3,
+  });
+  await browser.routeWebSocket("**/ws/pages/space-personal/p-relay**", (socket) => sendInitialLivePageSync(socket, body, 3));
+  await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u, {
+    comments: [{
+      commentId: "c-page-reanchor",
+      pageId: "p-relay",
+      blockId: "status",
+      anchor: {
+        quote: "claude-fable-5-2 (Key deepseek-v4.1-flash)",
+        from: {},
+        to: {},
+        range: { start, end },
+      },
+      body: "Which model is actually called?",
+      status: "open",
+      authorKind: "user",
+      authorId: E2E_USER_SENDER.id,
+      authorLabel: E2E_USER_SENDER.label,
+      replies: [],
+      promotedConversationId: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      resolvedAt: null,
+      resolvedBy: null,
+    }],
+  }, { method: "GET" });
+
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-relay`, { waitUntil: "domcontentloaded" });
+  const editor = browser.getByTestId("page-editor");
+  const card = editor.getByTestId("page-comment-card").filter({ hasText: "Which model is actually called?" });
+  const highlight = editor.locator("[data-comment-id='c-page-reanchor']");
+  const statusHeading = editor.getByRole("heading", { name: "Status" });
+  const footerHeading = editor.getByRole("heading", { name: "Footer" });
+
+  await expect(card).toBeVisible();
+  await expect(highlight.first()).toBeVisible();
+
+  // Select and delete ` (Key deepseek-v4.1-flash)` directly inside the live ProseMirror PageEditor.
+  await editor.evaluate((el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = node.textContent?.indexOf(" (Key deepseek-v4.1-flash)") ?? -1;
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + " (Key deepseek-v4.1-flash)".length);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      return;
+    }
+  });
+  await browser.keyboard.press("Backspace");
+
+  await expect(editor).toContainText("Primary model: claude-fable-5-2 active.");
+  await expect(highlight.first()).toBeVisible();
+  const remainingHighlight = (await highlight.allInnerTexts()).join("");
+  expect(remainingHighlight).toContain("claude-fable-5-2");
+
+  // Comment card stays pinned under the edited paragraph (below Status heading, above Footer heading).
+  const [statusBox, cardBox, footerBox] = await Promise.all([
+    statusHeading.boundingBox(),
+    card.boundingBox(),
+    footerHeading.boundingBox(),
+  ]);
+  expect(statusBox && cardBox && footerBox && cardBox.y > statusBox.y && cardBox.y < footerBox.y).toBe(true);
+});

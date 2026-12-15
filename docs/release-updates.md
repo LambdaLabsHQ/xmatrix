@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — re-anchor inline comments onto edited text spans in Flow and Memory Pages
+
+Inline passage comments in both Flow live documents and Memory Pages now stay anchored directly on the newly edited text whenever their quoted passage is partially deleted, inserted into, or replaced by an Agent (`patch:` / `edit:`) or human live edit, degrading to block-bottom or section fallback only when the entire quoted span is deleted with zero replacement text. `packages/core-mbt` adds Z3-proved `comment_anchor_transform_edit`, `packages/protocol` exposes the shared `diffTextEditHunks` / `reanchorCommentSpan` / `withInlineCommentAnchor` engine and optional `PageLinkAnchor.range`, `packages/db` + `packages/hub` persist and broadcast updated anchors for Flow ```` ```comment ```` blocks, `xmatrix.doc_comment.v1` annotations, and Memory `data.page_comments` without altering authorship or waking agents, and `apps/web` applies the same transform live across Flow Read/Edit modes and `PageEditor`. Verify with `comment-anchor-reanchor.test.mjs`, `message-comment-reanchor.test.mjs`, `channel-inline-comments.test.mjs`, `live-block-comments.test.cjs`, `reduction-request.test.cjs`, `page-comment.test.cjs`, `message-passage-discuss.spec.ts`, and `pages.spec.ts`. Hub and Web only; no database migration required. To roll back, revert this change and deploy verified Hub and Web betas.
+
 ## Unreleased — Web Memory cards on cold start
 
 Restoring Flow cards from local storage preloads the editor and parses available
