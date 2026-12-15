@@ -374,3 +374,22 @@ test("live edits use the recipient's document order, including a prior run and a
   assert.match(prompt, /under:source/);
   assert.doesNotMatch(prompt, /foreign|gone|patch:source|patch:child/);
 });
+
+test("the editing Instance needs no window, a sibling still reads it", async () => {
+  const reads = [];
+  const transport = new AgentInstanceRuntimeTransport({
+    async readDocumentWindows(query) { reads.push(query.agentId); return new Map(); },
+  });
+  const author = connect(transport, attachment("online", "running"));
+  const edit = { channelId: "channel-1", messageId: "self-edited", sequence: 4,
+    from: HUMAN_SENDER, body: "corrected", sentAt: "2026-01-01T00:00:00Z", entityVersion: 2,
+    editedAt: "2026-01-02T00:00:00Z", deliveryKind: "update", wakeAllLiveAgents: true,
+    editedBy: { kind: "agent", identityId: "agent:agent-1", instanceId: "instance-1", label: "Agent:1" } };
+  await transport.deliverChannelMessage(edit);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(author.sent.map(frame => frame.type), ["channel_message_updated"]);
+  const sibling = connect(transport, siblingAttachment("instance-2", "run-2"));
+  await transport.deliverChannelMessage({ ...edit, entityVersion: 3 });
+  assert.deepEqual(reads, ["agent-1"]);
+  assert.equal(sibling.sent.at(-1).type, "channel_message_received");
+});

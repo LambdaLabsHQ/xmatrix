@@ -102,7 +102,28 @@ impl TurnWrites {
     }
 
     fn settle(&self, draft_id: &str) {
-        self.writes.lock_unpoisoned().retain(|write| !write.pending || write.draft_id != draft_id);
+        let mut writes = self.writes.lock_unpoisoned();
+        let Some(index) = writes.iter().position(|w| w.pending && w.draft_id == draft_id) else {
+            return;
+        };
+        // A refused create invalidates every dependent cursor entry immediately.
+        // The closed jobs keep their own immutable targets and never redirect.
+        if writes.remove(index).is_some_and(|w| w.block_id == draft_id) {
+            writes.retain(|w| w.block_id != draft_id);
+        }
+    }
+
+    fn confirm_new_progress(&self, draft_id: &str, bytes: usize) {
+        // The missing block and its pending appends were evicted together.
+        // FIFO delivery means every other pending draft is newer than this POST.
+        let mut writes = self.writes.lock_unpoisoned();
+        writes.retain(|w| w.pending && w.draft_id != draft_id);
+        writes.push_front(TurnWrite {
+            draft_id: draft_id.into(),
+            block_id: draft_id.into(),
+            progress_bytes: Some(bytes),
+            pending: false,
+        });
     }
 
     fn forget(&self, id: &str) {
@@ -214,14 +235,18 @@ pub(crate) fn remember_history_block(
 }
 
 fn forget_channel_block(channel_id: &str, id: &str) {
+    if let Some(turn) = active_turn(channel_id) {
+        turn.forget(id);
+    }
+    forget_cached_block(channel_id, id);
+}
+
+fn forget_cached_block(channel_id: &str, id: &str) {
     let mut index = locked(&BLOCK_INDEX);
     if let Some(entry) = index.get_mut(channel_id)
         && entry.bodies.remove(id).is_some()
     {
         entry.order.retain(|key| key != id);
-    }
-    if let Some(turn) = active_turn(channel_id) {
-        turn.forget(id);
     }
 }
 
@@ -699,8 +724,12 @@ fn is_missing_or_uneditable(reason: &str) -> bool {
         || lower.contains("recalled")
         || lower.contains("deleted")
         || lower.contains("tombstone")
-        || lower.contains("404")
-        || lower.contains("410")
+        || ["404", "410"].iter().any(|status| {
+            lower.starts_with(status)
+                || lower.contains(&format!("http {status}"))
+                || lower.contains(&format!("status {status}"))
+                || lower.contains(&format!("({status})"))
+        })
 }
 
 #[derive(Default)]
@@ -1257,6 +1286,14 @@ async fn send_reply(send: Outgoing) {
         reply,
         final_for,
     } = send;
+    // A refusal belongs to the execution that closed this write, even if a
+    // new turn has since opened the same passage.
+    let forget_target = |channel: &str, id: &str| {
+        if channel == channel_id {
+            reply.turn.forget(id);
+        }
+        forget_cached_block(channel, id);
+    };
     if let Some(control) = reply.control.as_deref() {
         match control {
             MarkedControl::Question(question) => {
@@ -1370,7 +1407,7 @@ async fn send_reply(send: Outgoing) {
                         } = &resolved_control
                         {
                             let target = channel.as_deref().unwrap_or(&channel_id);
-                            forget_channel_block(target, message_id);
+                            forget_target(target, message_id);
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
                             let target = outcome.block_channel.as_deref().unwrap_or_else(|| {
@@ -1460,10 +1497,10 @@ async fn send_reply(send: Outgoing) {
                     // Transient WS reconnect or DO hibernation closed the ephemeral stream before
                     // close arrived: fall through to HTTP so the AI reply is never silently lost.
                 } else if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
-                    forget_channel_block(&channel_id, &bs.block_id);
+                    forget_target(&channel_id, &bs.block_id);
                 } else {
                     if bs.mode != BlockStreamMode::Create && is_missing_or_uneditable(&error) {
-                        forget_channel_block(&channel_id, &bs.block_id);
+                        forget_target(&channel_id, &bs.block_id);
                     }
                     notify_refusal(&relay, &channel_id, &bs.block_id, &error);
                     return;
@@ -1532,41 +1569,43 @@ async fn send_reply(send: Outgoing) {
             return;
         }
     };
-    let effective_edit_id = resolved_target.as_deref().filter(|_| !append || prepared.is_some());
-    let effective_final_for = effective_edit_id.is_none().then_some(final_for).flatten();
-    let patch_base_body = prepared.as_ref().and(base.as_deref());
-    let effective_body = prepared.as_deref().unwrap_or(&rendered_body);
-    let delivered_id = effective_edit_id.unwrap_or(&reply.reply.message_id);
-    let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
-    let sent = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
-        let edit_id = effective_edit_id;
-        let attachment_paths = &attachment_paths;
-        let reply = &reply;
-        let agent = &agent;
-        let final_for = effective_final_for.as_deref();
-        let resolved_reply_to = resolved_reply_to.as_deref();
-        let resolved_after = resolved_after.as_deref();
-        let resolved_under = resolved_under.as_deref();
-        async move {
-            if let Some(edit_id) = edit_id {
-                edit_marked_reply_with_options(
-                    &hub_url,
-                    &token,
-                    target_channel,
-                    edit_id,
-                    effective_body,
-                    EditMessageOptions {
-                        base_body: patch_base_body,
-                        notify_agents: should_notify_agents_on_edit(
-                            reply.launch,
-                            reply.final_reply,
-                            effective_body,
-                        ),
-                    },
-                )
+    let edit = if let Some(id) = resolved_target.as_deref().filter(|_| !append || prepared.is_some()) {
+        let body = prepared.as_deref().unwrap_or(&rendered_body);
+        let options = EditMessageOptions {
+            base_body: prepared.as_ref().and(base.as_deref()),
+            notify_agents: should_notify_agents_on_edit(reply.launch, reply.final_reply, body),
+        };
+        let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
+            edit_marked_reply_with_options(&hub_url, &token, target_channel, id, body, options)
                 .await
                 .map(|outcome| (None, outcome.body, outcome.sequence))
-            } else {
+        }).await;
+        if result.as_ref().is_err_and(|reason| is_missing_or_uneditable(reason)) {
+            forget_target(target_channel, id);
+            // Only an automatic progress append may become an independent
+            // create. Explicit edits and patches must fail on their bound ID.
+            (!append).then_some((id, body, result))
+        } else {
+            Some((id, body, result))
+        }
+    } else {
+        None
+    };
+    let editing = edit.is_some();
+    let (delivered_id, effective_body, sent) = if let Some(edit) = edit {
+        edit
+    } else {
+        let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
+        let body = rendered_body.as_str();
+        let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+            let attachment_paths = &attachment_paths;
+            let reply = &reply;
+            let agent = &agent;
+            let final_for = final_for.as_deref();
+            let reply_to = resolved_reply_to.as_deref();
+            let after = resolved_after.as_deref();
+            let under = resolved_under.as_deref();
+            async move {
                 send_marked_reply(
                     &hub_url,
                     &token,
@@ -1578,10 +1617,10 @@ async fn send_reply(send: Outgoing) {
                     },
                     MarkedReply {
                         message_id: &reply.reply.message_id,
-                        body: effective_body,
-                        reply_to: resolved_reply_to,
-                        after: resolved_after,
-                        under: resolved_under,
+                        body,
+                        reply_to,
+                        after,
+                        under,
                         final_for,
                         launch: reply.launch,
                         wait: reply.wait,
@@ -1591,9 +1630,9 @@ async fn send_reply(send: Outgoing) {
                 .await
                 .map(|receipt| (receipt.notice, None, receipt.sequence))
             }
-        }
-    })
-    .await;
+        }).await;
+        (reply.reply.message_id.as_str(), body, result)
+    };
     match sent {
         Ok((notice, merged_body, committed_seq)) => {
             let committed_body = merged_body.as_deref().unwrap_or(effective_body);
@@ -1603,8 +1642,13 @@ async fn send_reply(send: Outgoing) {
                 committed_seq,
                 Some(committed_body),
             );
-            reply.turn.confirm(&reply.reply.message_id, delivered_id, committed_body.len());
-            if effective_edit_id.is_some() && local_streamed {
+            if append && !editing {
+                reply.turn.confirm_new_progress(delivered_id, committed_body.len());
+                abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
+            } else {
+                reply.turn.confirm(&reply.reply.message_id, delivered_id, committed_body.len());
+            }
+            if editing && local_streamed {
                 crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             }
             self::sent(&channel_id, delivered_id, committed_seq, effective_body);
@@ -1613,11 +1657,6 @@ async fn send_reply(send: Outgoing) {
             }
         }
         Err(reason) => {
-            if let Some(id) = effective_edit_id
-                && is_missing_or_uneditable(&reason)
-            {
-                forget_channel_block(target_channel, id);
-            }
             abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
             notify_refusal(&relay, &channel_id, delivered_id, &reason);
         }
@@ -1763,6 +1802,7 @@ mod tests {
             "transient 409 version/merge conflict must not clear self binding"
         );
         assert!(!is_missing_or_uneditable("idempotency_conflict (409)"));
+        assert!(!is_missing_or_uneditable("timeout on /messages/a404-4102"));
     }
 
     #[tokio::test]
@@ -1925,6 +1965,7 @@ mod tests {
     async fn spawn_mock_message_hub(
         expected_requests: usize,
         channel_id: &'static str,
+        missing_at: Option<usize>,
     ) -> (
         Arc<AgentInstanceConnectionClient>,
         Arc<Mutex<Vec<(String, String, serde_json::Value)>>>,
@@ -1939,7 +1980,7 @@ mod tests {
         let recorded = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
         let recorded_server = recorded.clone();
         let server = tokio::spawn(async move {
-            for _ in 0..expected_requests {
+            for index in 0..expected_requests {
                 let Ok(Ok((mut stream, _))) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
                 else {
@@ -1985,7 +2026,11 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((method.clone(), path.clone(), json_body.clone()));
-                let resp_body = if method == "POST" {
+                let missing = Some(index) == missing_at;
+                let status = if missing { "404 Not Found" } else { "200 OK" };
+                let resp_body = if missing {
+                    serde_json::json!({ "error": "Message not found" }).to_string()
+                } else if method == "POST" {
                     let msg_id = json_body["clientMessageId"].as_str().unwrap_or("m-x");
                     serde_json::json!({
                         "message": { "messageId": msg_id, "channelId": channel_id, "sequence": 1 }
@@ -1995,7 +2040,7 @@ mod tests {
                     serde_json::json!({ "ok": true }).to_string()
                 };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     resp_body.len(),
                     resp_body
                 );
@@ -2073,16 +2118,18 @@ mod tests {
         edit_a.turn.confirm(&edit_a.reply.message_id, id, 2);
         assert_eq!(edit_a.target_block_id.as_deref(), Some(id));
         b.turn.settle(&b.reply.message_id);
-        edit_b.turn.settle(&edit_b.reply.message_id);
+        // The next write opens before the already bound patch on B drains.
         assert_eq!(edit_b.target_block_id, Some(b.reply.message_id));
         let next = parse_single_closed(&mut reporter, "⟦doc edit:self⟧A3⟦/doc⟧");
         assert_eq!(next.target_block_id.as_deref(), Some(id));
+        edit_b.turn.settle(&edit_b.reply.message_id);
+        assert_eq!(next.turn.target().as_deref(), Some(id));
     }
 
     #[tokio::test]
     async fn live_edit_fallback_keeps_the_original_target_after_turn_teardown() {
         let channel = "82333333-3333-4333-8333-333333333333";
-        let (relay, requests, server) = spawn_mock_message_hub(4, channel).await;
+        let (relay, requests, server) = spawn_mock_message_hub(4, channel, None).await;
         let agent = mock_serialized_agent("fallback:1");
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
         reporter.set_use_block_stream(true);
@@ -2114,7 +2161,7 @@ mod tests {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999999";
         let exec_id = "33333333-3333-4333-8333-333333333333";
-        let (relay, recorded, server) = spawn_mock_message_hub(4, channel).await;
+        let (relay, recorded, server) = spawn_mock_message_hub(4, channel, None).await;
         let agent = mock_serialized_agent("chan-coalesce:1");
         set_final_reference(Some((channel.into(), exec_id.into())));
 
@@ -2155,11 +2202,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_edit_missing_explicit_target_is_refused_without_posting_a_copy() {
+        let channel = "99999999-9999-4999-8999-999999999992";
+        let (relay, requests, server) = spawn_mock_message_hub(3, channel, Some(1)).await;
+        let agent = mock_serialized_agent("explicit:1");
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let first = parse_single_closed(&mut reporter, "⟦doc append⟧First⟦/doc⟧");
+        let edit = parse_single_closed(&mut reporter, "⟦doc edit:self⟧Revision⟦/doc⟧");
+        let turn = edit.turn.clone();
+        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
+        assert!(take_receipts_and_refusal(channel).1);
+        assert_eq!(turn.target(), None);
+        let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
+        deliver_test_replies(&relay, &agent, channel, [last]).await;
+        server.await.unwrap();
+        let ops = requests.lock().unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[1].0, "PATCH");
+        assert_eq!(ops[2].2["body"], "Separate");
+    }
+
+    #[tokio::test]
+    async fn progress_lost_http_target_creates_only_the_new_segment_then_resumes() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
+        let channel = "99999999-9999-4999-8999-999999999991";
+        let (relay, requests, server) = spawn_mock_message_hub(4, channel, Some(1)).await;
+        let agent = mock_serialized_agent("lost-progress:1");
+        set_final_reference(Some((channel.into(), "11111111-1111-4111-8111-111111111111".into())));
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let first = parse_single_closed(&mut reporter, "⟦say⟧Deleted⟦/say⟧");
+        let second = parse_single_closed(&mut reporter, "⟦say⟧Retained⟦/say⟧");
+        let id = second.reply.message_id.clone();
+        deliver_test_replies(&relay, &agent, channel, [first, second]).await;
+        let next = parse_single_closed(&mut reporter, "⟦say⟧Last⟦/say⟧");
+        set_final_reference(None);
+        assert_eq!(next.target_block_id.as_deref(), Some(id.as_str()));
+        deliver_test_replies(&relay, &agent, channel, [next]).await;
+        server.await.unwrap();
+        let ops = requests.lock().unwrap();
+        assert_eq!(ops.len(), 4);
+        assert_eq!(ops[1].0, "PATCH");
+        assert_eq!(ops[2].0, "POST");
+        assert_eq!(ops[2].2["body"], "Retained");
+        assert_eq!(ops[3].0, "PATCH");
+        assert!(ops[3].1.ends_with(&format!("/messages/{id}")));
+        assert_eq!(ops[3].2["body"], "Retained\n\nLast");
+    }
+
+    #[tokio::test]
     async fn progress_overflow_opens_one_new_block_and_continues_appending_to_it() {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "88888888-8888-4888-8888-888888888888";
         let exec_id = "44444444-4444-4444-8444-444444444444";
-        let (relay, recorded, server) = spawn_mock_message_hub(3, channel).await;
+        let (relay, recorded, server) = spawn_mock_message_hub(3, channel, None).await;
         let agent = mock_serialized_agent("chan-overflow:1");
         set_final_reference(Some((channel.into(), exec_id.into())));
 

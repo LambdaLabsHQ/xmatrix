@@ -64,3 +64,9 @@ test("a sequenced block or async wake carries its #seq handle alongside messageI
     "xMatrix channel c1 #19 messageId=norn-end:norn-ask:1 replyToMessageId=norn-ask:1 deliveredAt=2026-10-25T22:00:00.000Z from xMatrix [system]:Answered: Yes",
   );
 });
+
+test("document excerpts omit absent sequence numbers", () => {
+  const text = renderAgentTurnMessage({ ...base, entityVersion: 2 }, { document: [base] }, AT);
+  assert.match(text, /- \[id=m1\]/u);
+  assert.doesNotMatch(text, /#undefined/u);
+});

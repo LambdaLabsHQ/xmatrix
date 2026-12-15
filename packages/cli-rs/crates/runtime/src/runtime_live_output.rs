@@ -1579,6 +1579,8 @@ impl Reporter {
             let anchor = draft.target_block_id.as_ref().or(creating.then_some(&draft.message_id));
             if let Some(id) = anchor {
                 self.anchor_message_id = Some(id.clone());
+                // The first explicit edit may establish self. Editing a different
+                // passage later must not move an existing write cursor.
                 if creating || self.turn.target().as_ref().is_none_or(|current| current == id) {
                     self.turn.stage(&draft.message_id, id, progress);
                 }

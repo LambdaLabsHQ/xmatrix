@@ -143,7 +143,8 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
       const parent = block.parentMessageId ? ` parent=${block.parentMessageId}` : "";
       const current = block === source && excerpt(block.body) === excerpt(message.body);
       const preview = current ? "[edited block above]" : JSON.stringify(excerpt(block.body));
-      lines.push(`- #${block.sequence} [id=${block.messageId}${parent}] ${excerpt(from.label)} [${from.kind}]${author} ${preview}`);
+      const sequence = block.sequence == null ? "" : `#${block.sequence} `;
+      lines.push(`- ${sequence}[id=${block.messageId}${parent}] ${excerpt(from.label)} [${from.kind}]${author} ${preview}`);
     }
   }
   const check = source ? "Check current placement if uncertain." : "Read current placement before writing.";

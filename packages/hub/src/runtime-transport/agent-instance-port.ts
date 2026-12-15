@@ -483,9 +483,12 @@ export class AgentInstanceRuntimeTransport {
         (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
       const recipients = new Set<string>();
       for (const [, session] of this.sockets.entries()) {
-        if (session.run.channelId === input.channelId &&
-            (input.wakeAllLiveAgents || !input.wakeSubscriberInstanceIds ||
-              input.wakeSubscriberInstanceIds.includes(session.run.instanceId))) {
+        if (session.run.channelId !== input.channelId) continue;
+        const targeted = input.wakeSubscriberInstanceIds?.includes(session.run.instanceId) === true;
+        if (input.wakeOnlyTargetedSubscribers && !targeted) continue;
+        if (input.deliveryKind === "update"
+          ? shouldWakeOnUpdate(input, session, targeted)
+          : (!input.wakeSubscriberInstanceIds || targeted) && !deliveryWasAuthoredBy(input.from, session)) {
           recipients.add(session.principal.agentId);
         }
       }
@@ -569,12 +572,8 @@ export class AgentInstanceRuntimeTransport {
           // A terminal update on a subscribed fact block wakes the explicit
           // subscribing Instance(s) as work (or all live Instances for legacy
           // pre-rollout relations that recorded no subscriber) without posting a new block.
-          const updateWasAuthoredBySelf = input.editedBy
-            ? deliveryWasAuthoredBy(input.editedBy, session)
-            : deliveryWasAuthoredBy(input.from, session);
-          const shouldWakeOnUpdate = !updateWasAuthoredBySelf &&
-            (input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId)));
-          if (shouldWakeOnUpdate && this.acceptEditWakeDelivery(socket, message)) {
+          if (shouldWakeOnUpdate(input, session, wakeSubscribers?.has(session.run.instanceId) === true) &&
+              this.acceptEditWakeDelivery(socket, message)) {
             const recipient = {
               agentName: session.principal.agentName,
               instanceId: session.run.instanceId,
@@ -1605,6 +1604,17 @@ function deliveryWasAuthoredBy(
   return from.agentId === agentId ||
     from.identityId === agentId ||
     from.identityId === `agent:${agentId}`;
+}
+
+// Keep the document read and the actual wake on the same per-Instance rule.
+// An editor still receives the updated row, but needs no turn prompt for it.
+function shouldWakeOnUpdate(
+  input: AgentChannelLiveDeliveryInput,
+  session: Readonly<AgentInstanceRuntimeSession>,
+  targeted: boolean,
+): boolean {
+  return (input.wakeAllLiveAgents === true || targeted) &&
+    !deliveryWasAuthoredBy(input.editedBy ?? input.from, session);
 }
 
 function messageSenderFromDelivery(value: unknown): MessageSender | undefined {
