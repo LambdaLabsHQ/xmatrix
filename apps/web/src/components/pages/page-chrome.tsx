@@ -18,9 +18,10 @@ import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { WorkingCursorEdgeCounter } from "@/components/dashboard/working-cursor-row";
 import type { OffscreenActivityItem } from "@/components/dashboard/working-cursor-state";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { LiquidGlassCard, LiquidGlassPill } from "@/components/ui/material-surfaces";
 import { Switch } from "@/components/ui/switch";
-import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { agentState, type MarginConversation } from "./page-margin-model";
 import { NAMED_PAGE_PEN_CLASS, PenContent } from "./page-pen";
@@ -546,7 +547,7 @@ export function DeletePageDialog({ open, title, hasChildren, onClose, onDelete }
         <p className="break-words font-semibold">{title}</p>
         <p>{hasChildren ? "Move or delete its child pages first."
           : "This permanently deletes the page and its version history, and stops its programs. Linked conversations are kept."}</p>
-        {error && <p role="alert" className={noticeClass("attention")}>{error}</p>}
+        {error && <ErrorSlip density="compact" message={error} />}
       </div>
       <DialogPanelFooter>
         <DialogButton disabled={busy} onClick={onClose}>Cancel</DialogButton>

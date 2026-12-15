@@ -82,6 +82,7 @@ import { QuotaAccessSettings } from "./harness-quota-access";
 import { browserPushState, type BrowserPushState } from "@/lib/push-subscription";
 import { SectionedToolView, ToolDetailSection, ToolSettingRow, type ToolSection } from "./tool-split";
 import { spacePlansAbsent } from "./space-plan-mark";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { SpaceBillingSection, spaceBillingSummary } from "./settings-billing";
 import { SPACE_BILLING_SECTION, useSpaceBilling } from "./space-billing";
 
@@ -745,7 +746,11 @@ export function TeamView({
   const {
     token,
     currentSpace,
-    spacesError: error,
+    spacesError,
+    setSpacesError,
+    spaceCreateError,
+    setSpaceCreateError,
+    changeAppView,
     createSpaceInviteCode: onCreateSpaceInviteCode,
     inviteSpaceMembers: onInviteSpaceMembers,
     updateSpaceMemberRole: onUpdateSpaceMemberRole,
@@ -930,7 +935,7 @@ export function TeamView({
         <ChannelTransferQueue token={token} userId={user.id} spaceId={currentSpace.id} />
       ) : null}
 
-      {error && <p className="text-sm font-medium text-destructive">{error}</p>}
+      {spacesError && <ErrorSlip message={spacesError} onDismiss={() => setSpacesError(null)} />}
 
       {teamSpaces.map((space) => {
         const canManage = canInviteToSpace(space, user.id);
@@ -1255,7 +1260,9 @@ export function TeamView({
             token={token}
             userId={user.id}
             creatingSpace={creatingSpace}
-            error={error}
+            error={spaceCreateError}
+            onClearError={() => setSpaceCreateError(null)}
+            onOpenBilling={currentSpace ? () => changeAppView("settings", SPACE_BILLING_SECTION) : undefined}
             onCreateSpace={onCreateSpace}
             onRestoreSpace={onRestoreSpace}
           />

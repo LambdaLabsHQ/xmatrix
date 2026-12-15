@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { noticeClass, statusChipClass } from "@/components/ui/status-tone";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { LiquidGlassCard, WoodPanel } from "@/components/ui/material-surfaces";
@@ -59,7 +60,7 @@ function formatPlanDate(value: string): string {
 }
 
 function SectionError({ error }: { error: string }) {
-  return error ? <p role="alert" className={noticeClass("alert", "mt-3")}>{error}</p> : null;
+  return error ? <ErrorSlip className="mt-3" message={error} /> : null;
 }
 
 function StripeSpaceBillingSection({ userId, space }: {

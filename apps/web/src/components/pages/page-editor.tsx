@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
   markdownToPageDoc, pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
@@ -1615,12 +1616,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         </div>
       )}
       {mediaFailure !== null && (
-        <div role="alert" data-testid="page-media-failure"
-          className="sticky top-2 z-20 mb-2 flex items-center gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
-          <span className="min-w-0 flex-1">{mediaFailure}</span>
-          <button type="button" className="text-muted-foreground hover:text-foreground hover:underline"
-            onClick={() => setMediaFailure(null)}>Dismiss</button>
-        </div>
+        <ErrorSlip
+          density="compact"
+          testId="page-media-failure"
+          className="sticky top-2 z-20 mb-2"
+          message={mediaFailure}
+          onDismiss={() => setMediaFailure(null)}
+        />
       )}
       <div ref={host} className={canEdit ? "min-h-[50vh] [@media(hover:hover)]:cursor-text" : "min-h-[50vh]"} />
       <LocalHumanEditorCursor
