@@ -9,48 +9,31 @@ import { databaseRequestContext } from "./context.js";
 import type { PreparedPostgresMessageRecord } from "./message-control.js";
 import { runMessageEditRowUpdate } from "./message-document-patch.js";
 import { storedMessagePreview } from "./message-preview.js";
+import { MESSAGE_ROW_SELECT_COLUMNS_ALIASED, serializeMessageRow, type MessageRow } from "./message-row.js";
 import { writeOutbox } from "./outbox.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
 
 const MAX_INLINE_COMMENT_CANDIDATES = 200;
 const MAX_DOC_COMMENT_ANNOTATIONS = 200;
 
-interface InlineCommentCandidateRow extends QueryResultRow {
-  message_id: string;
-  channel_id: string;
-  timeline_sequence: string | number;
-  entity_version: string | number;
-  position: string | null;
-  parent_message_id: string | null;
-  sent_at: Date | string;
-  edited_at: Date | string | null;
-  author_kind: string;
-  author_id: string;
-  payload_bundle_base64: string;
-  body_hash: string | null;
-  sender_snapshot_digest: string | null;
-  record_digest: string | null;
-  codec_id: string | null;
-  payload_schema_version: string | number | null;
-  field_presence_base64: string | null;
-  record_encoded_bytes: string | number | null;
-  metadata_json: Record<string, unknown> | null;
-  search_rank_sequence: string | number | null;
-  message_kind: string | null;
-}
-
 export interface InlineCommentCandidate {
   readonly messageId: string;
   readonly channelId: string;
   readonly sequence: number;
   readonly entityVersion: number;
-  readonly position: string | null;
-  readonly parentMessageId: string | null;
+  readonly position?: string;
+  readonly parentMessageId?: string;
   readonly sentAt: string;
   readonly editedAt: string | null;
+  readonly movedAt?: string | null;
+  readonly recalledAt: string | null;
+  readonly deletedAt: string | null;
   readonly senderKind: string;
   readonly senderId: string;
   readonly messageKind: string;
+  readonly reactions: unknown[];
+  readonly annotations: unknown[];
+  readonly attachments: unknown[];
   readonly payloadBundleBase64: string;
   readonly bodyHash: string | null;
   readonly senderSnapshotDigest: string | null;
@@ -59,7 +42,6 @@ export interface InlineCommentCandidate {
   readonly payloadSchemaVersion: number | null;
   readonly fieldPresenceBase64: string | null;
   readonly recordEncodedBytes: number | null;
-  readonly metadata: Record<string, unknown> | null;
   readonly searchRankSeq: string | number | null;
 }
 
@@ -67,30 +49,12 @@ function isoString(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
-function mapCandidate(row: InlineCommentCandidateRow): InlineCommentCandidate {
-  return {
-    messageId: row.message_id,
-    channelId: row.channel_id,
-    sequence: Number(row.timeline_sequence),
-    entityVersion: Number(row.entity_version),
-    position: row.position ?? null,
-    parentMessageId: row.parent_message_id ?? null,
-    sentAt: isoString(row.sent_at),
-    editedAt: row.edited_at === null ? null : isoString(row.edited_at),
-    senderKind: row.author_kind,
-    senderId: row.author_id,
-    messageKind: row.message_kind ?? "xmatrix.message.text",
-    payloadBundleBase64: row.payload_bundle_base64,
-    bodyHash: row.body_hash ?? null,
-    senderSnapshotDigest: row.sender_snapshot_digest ?? null,
-    recordDigest: row.record_digest ?? null,
-    codecId: row.codec_id ?? null,
-    payloadSchemaVersion: row.payload_schema_version === null ? null : Number(row.payload_schema_version),
-    fieldPresenceBase64: row.field_presence_base64 ?? null,
-    recordEncodedBytes: row.record_encoded_bytes === null ? null : Number(row.record_encoded_bytes),
-    metadata: row.metadata_json ?? null,
-    searchRankSeq: row.search_rank_sequence ?? null,
-  };
+function isoNullable(value: Date | string | null): string | null {
+  return value === null ? null : isoString(value);
+}
+
+function mapCandidate(row: MessageRow): InlineCommentCandidate {
+  return serializeMessageRow(row, isoNullable) as unknown as InlineCommentCandidate;
 }
 
 async function runInPlacedSpaceTransaction<T>(
@@ -136,22 +100,17 @@ export async function listTargetInlineCommentCandidates(
     input.spaceId,
     async (tx) => {
       const parentId = input.targetParentMessageId?.trim() || null;
-      const rows = await tx.query<InlineCommentCandidateRow>({
-        name: "message_inline_comment_candidates_v1",
-        text: `SELECT message_id, channel_id, timeline_sequence, entity_version,
-            position, parent_message_id, sent_at, edited_at,
-            author_kind, author_id, message_kind, payload_bundle_base64,
-            body_hash, sender_snapshot_digest, record_digest,
-            codec_id, payload_schema_version, field_presence_base64,
-            record_encoded_bytes, metadata_json, search_rank_sequence
-          FROM data.messages
-          WHERE space_id = $1 AND channel_id = $2
-            AND container_kind = 'channel'
-            AND recalled_at IS NULL AND deleted_at IS NULL
-            AND payload_bundle_base64 IS NOT NULL
-            AND message_id <> $3
-            AND (parent_message_id = $3 OR ($4::text IS NOT NULL AND parent_message_id = $4))
-          ORDER BY timeline_sequence ASC
+      const rows = await tx.query<MessageRow>({
+        name: "message_inline_comment_candidates_v2",
+        text: `SELECT ${MESSAGE_ROW_SELECT_COLUMNS_ALIASED}
+          FROM data.messages m
+          WHERE m.space_id = $1 AND m.channel_id = $2
+            AND m.container_kind = 'channel'
+            AND m.recalled_at IS NULL AND m.deleted_at IS NULL
+            AND m.payload_bundle_base64 IS NOT NULL
+            AND m.message_id <> $3
+            AND (m.parent_message_id = $3 OR ($4::text IS NOT NULL AND m.parent_message_id = $4))
+          ORDER BY m.timeline_sequence ASC
           LIMIT ${MAX_INLINE_COMMENT_CANDIDATES}`,
         values: [input.spaceId, input.channelId, input.targetMessageId, parentId],
         maxRows: MAX_INLINE_COMMENT_CANDIDATES,
@@ -306,7 +265,11 @@ export async function reanchorDocumentCommentAnnotationsInTx(
     values: [input.spaceId, input.channelId, input.messageId, CHANNEL_DOCUMENT_COMMENT_NAMESPACE],
     maxRows: MAX_DOC_COMMENT_ANNOTATIONS,
   });
-  let updatedCount = 0;
+  const updatedById = new Map<string, {
+    readonly payload: Record<string, unknown>;
+    readonly version?: number;
+    readonly updatedAt: string;
+  }>();
   for (const row of rows) {
     const parsed = parseChannelDocumentCommentPayload(row.payload_json);
     if (!parsed || parsed.status === "resolved") continue;
@@ -328,18 +291,68 @@ export async function reanchorDocumentCommentAnnotationsInTx(
           charEnd: reanchored.range!.end,
           ...(reanchored.quote ? { quote: reanchored.quote } : {}),
         };
-    await tx.query({
-      name: "message_doc_comment_annotation_reanchor_v1",
+    const updatedRows = await tx.query<QueryResultRow & {
+      version?: string | number;
+      updated_at?: Date | string;
+    }>({
+      name: "message_doc_comment_annotation_reanchor_v2",
       text: `UPDATE data.message_annotations
         SET payload_json = $4::jsonb, version = version + 1,
             updated_at = GREATEST(updated_at, $5::timestamptz)
-        WHERE space_id = $1 AND channel_id = $2 AND annotation_id = $3`,
+        WHERE space_id = $1 AND channel_id = $2 AND annotation_id = $3
+        RETURNING version, updated_at`,
       values: [input.spaceId, input.channelId, row.annotation_id, JSON.stringify(nextPayload), input.now],
-      maxRows: 0,
+      maxRows: 1,
     });
-    updatedCount += 1;
+    const updatedMeta = updatedRows[0];
+    updatedById.set(row.annotation_id, {
+      payload: nextPayload,
+      ...(updatedMeta?.version !== undefined ? { version: Number(updatedMeta.version) } : {}),
+      updatedAt: updatedMeta?.updated_at ? isoString(updatedMeta.updated_at) : input.now,
+    });
   }
-  return updatedCount;
+  if (updatedById.size > 0) {
+    const msgRow = (await tx.query<QueryResultRow & { annotations_json: unknown }>( {
+      name: "message_doc_comment_annotations_json_lock_v1",
+      text: `SELECT annotations_json
+        FROM data.messages
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND container_kind = 'channel'
+        FOR UPDATE`,
+      values: [input.spaceId, input.channelId, input.messageId],
+      maxRows: 1,
+    }))[0];
+    if (msgRow && Array.isArray(msgRow.annotations_json)) {
+      let collectionChanged = false;
+      const nextCollection = msgRow.annotations_json.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const record = entry as Record<string, unknown>;
+        const id = typeof record.id === "string" ? record.id : "";
+        const next = updatedById.get(id);
+        if (!next) return entry;
+        collectionChanged = true;
+        return {
+          ...record,
+          payload: next.payload,
+          version: next.version ?? (Number(record.version ?? 0) + 1),
+          updatedAt: next.updatedAt,
+        };
+      });
+      if (collectionChanged) {
+        await tx.query({
+          name: "message_doc_comment_annotations_json_sync_v1",
+          text: `UPDATE data.messages
+            SET annotations_json = $4::jsonb,
+                updated_at = GREATEST(updated_at, $5::timestamptz)
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              AND container_kind = 'channel'`,
+          values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(nextCollection), input.now],
+          maxRows: 0,
+        });
+      }
+    }
+  }
+  return updatedById.size;
 }
 
 export async function reanchorDocumentCommentAnnotations(
