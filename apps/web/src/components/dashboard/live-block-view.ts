@@ -5,7 +5,7 @@ import { hasIncompleteAgentDeclaration, pendingBlockCommands, type ChannelAttach
 import { pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
 import { chainCommands, splitBlock } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
-import { Fragment, type Node as DocNode } from "prosemirror-model";
+import { DOMParser as ProseMirrorDOMParser, Fragment, type Node as DocNode, type ParseOptions } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { goToNextCell } from "prosemirror-tables";
@@ -49,6 +49,19 @@ import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import { plainLiveBlockCommitError, type LiveBlockBindings, type PendingLiveUpload, type LiveBlockUploadHandle, type LiveBlockCaretTarget } from "./live-block-editor";
 import type { LiveBlockSession } from "./live-block-session";
+
+// Markdown soft breaks are literal LF characters in Flow text nodes. The default
+// DOM-change parser turns them into spaces on the next keystroke, so the input
+// guard correctly rejects the resulting unrelated edit. Leave clipboard parseSlice alone.
+class LiveBlockDOMParser extends ProseMirrorDOMParser {
+  override parse(dom: Node, options: ParseOptions = {}) {
+    return super.parse(dom, options.preserveWhitespace === true
+      ? { ...options, preserveWhitespace: "full" }
+      : options);
+  }
+}
+
+const liveBlockDOMParser = new LiveBlockDOMParser(pageSchema, ProseMirrorDOMParser.fromSchema(pageSchema).rules);
 
 // Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
 // first-child resets) comes from the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` inside `RICH_MESSAGE_CLASS_NAME`,
@@ -479,7 +492,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const md = propsRef.current.mode === "insert" && currentMarkdown().trim().length === 0
       ? ""
       : currentMarkdown();
-    const handled = propsRef.current.onMergeWithPrevious(md);
+    // An insert can already be a server block even while its editor still
+    // owns the draft slot. Do not move text while its identity is unresolved,
+    // or move a caption without the attachments it belongs to.
+    if (propsRef.current.mode === "insert" && (
+      writeLoop.isInFlight() || uploadingCountRef.current > 0 || attachedFilesRef.current.length > 0
+    )) return true;
+    const handled = propsRef.current.onMergeWithPrevious(md, session.boundBlockId ?? undefined);
     if (!handled) return false;
     session.skipParkOnUnmount = true;
     session.dismissed = true;
@@ -1221,6 +1240,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const view: EditorView = new EditorView((dom) => {
     mountedEditorDom = dom;
   }, {
+    domParser: liveBlockDOMParser,
     state: EditorState.create({
       schema: pageSchema,
       doc: mountDoc,

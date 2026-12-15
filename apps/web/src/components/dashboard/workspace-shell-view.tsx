@@ -3195,8 +3195,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   }}
               onMergeWithPrevious={boundChannelId === null
                 ? () => false
-                : (currentBody) => {
-                    const moved = timelineEditBridgeRef.current?.mergeTailWithLastCoEditable(currentBody) ?? false;
+                : (currentBody, boundBlockId) => {
+                    const moved = timelineEditBridgeRef.current?.mergeTailWithLastCoEditable(currentBody, boundBlockId) ?? false;
                     if (moved) dismissTailDraft(boundChannelId);
                     return moved;
                   }}
