@@ -217,11 +217,14 @@ export function applyChannelOpenBundleToCaches(
     for (const [pageId, rawDoc] of Object.entries(bundle.pageDocuments)) {
       if (!isPageDocumentRecord(rawDoc) || rawDoc.pageId !== pageId) continue;
       if (rawDoc.revisionInfo?.revision !== undefined && rawDoc.revisionInfo.revision !== rawDoc.headRevision) continue;
-      queryClient.setQueryData<PageDocument>(
-        xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
-        (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
-        { updatedAt: now },
-      );
+      const summary = queryClient.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
+      if (!olderPageHead(summary, rawDoc)) {
+        queryClient.setQueryData<PageDocument>(
+          xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+          (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
+          { updatedAt: now },
+        );
+      }
       if (rawDoc.headRevision > 0) {
         queryClient.setQueryData<PageDocument>(
           xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, rawDoc.headRevision]),
@@ -340,11 +343,18 @@ export function seedBundledPageSummaries(
   if (!userId || !spaceId) return;
   for (const [pageId, summary] of Object.entries(pageSummaries)) {
     if (!isPageSummaryRecord(summary) || summary.pageId !== pageId) continue;
-    queryClient.setQueryData<ChannelOpenBundlePageSummary>(
+    const accepted = queryClient.setQueryData<ChannelOpenBundlePageSummary>(
       pageReferenceSummaryQueryKey(userId, spaceId, pageId),
       (held) => olderPageHead(held, summary) ? undefined : summary,
       { updatedAt: now },
     );
+    // A previously viewed body can outlive this short-lived summary. Mark
+    // it stale now so it cannot resurface after the summary is collected.
+    // A mounted reader keeps its document until the newer body is ready.
+    if (!accepted) continue;
+    const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]);
+    const doc = queryClient.getQueryCache().get(queryClient.defaultQueryOptions({ queryKey }).queryHash);
+    if (doc && olderPageHead(accepted, doc.state.data)) doc.invalidate();
   }
 }
 

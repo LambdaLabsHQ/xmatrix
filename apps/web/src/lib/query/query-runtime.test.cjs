@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 
-const { QueryClient } = require("@tanstack/react-query");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 const { installTypeScriptRequire } = require("../../components/dashboard/typescript-require.cjs");
 
 installTypeScriptRequire();
@@ -16,6 +16,32 @@ const {
   xmatrixQueryRawResponse,
 } = require("./api-client.ts");
 const { queryMountKey } = require("./query-provider.tsx");
+
+const { boundIdleFlowLayout, flowLayoutRetention } = require("./flow-layout-retention.ts");
+
+test("idle Flow data is bounded without evicting mounted readers or retaining invalidated results", async (t) => {
+  const client = new QueryClient();
+  const unbind = boundIdleFlowLayout(client.getQueryCache());
+  t.after(() => { unbind(); client.clear(); });
+  function visit(id, options = flowLayoutRetention) {
+    const observer = new QueryObserver(client, { ...options, queryKey: [id], enabled: false, initialData: id });
+    return observer.subscribe(() => {});
+  }
+  visit("ordinary", {})();
+  visit("shared")();
+  const leave = visit("shared", {});
+  for (let id = 1; id <= 129; id++) visit(id)();
+  assert.equal(client.getQueryData([1]), undefined);
+  assert.equal(client.getQueryData([2]), 2);
+  assert.equal(client.getQueryData(["ordinary"]), "ordinary");
+  assert.equal(client.getQueryData(["shared"]), "shared");
+  await client.invalidateQueries({ queryKey: ["shared"] });
+  assert.equal(client.getQueryData(["shared"]), "shared");
+  leave();
+  assert.equal(client.getQueryData(["shared"]), undefined);
+  await client.invalidateQueries({ queryKey: [129] });
+  assert.equal(client.getQueryData([129]), undefined);
+});
 
 test("the first sign-in shares the query lifecycle, and leaving any reader replaces it", () => {
   assert.equal(queryMountKey(undefined, undefined, null), 0);

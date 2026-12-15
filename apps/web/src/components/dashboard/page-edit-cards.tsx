@@ -7,6 +7,7 @@ import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-rev
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { withAttemptTimeout } from "@/lib/query/api-client";
@@ -65,6 +66,7 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     enabled: Boolean(channelId && token && messageIds.length),
     retry: false,
     staleTime: PAGE_EDITS_STALE_MS,
+    ...(expectedRevision !== undefined ? flowLayoutRetention : {}),
     ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : widerScope),
     placeholderData: (previous) => {
       const held = heldPageMessageEdits(previous, messageIds);
@@ -185,6 +187,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-document-revision",
         [spaceId, edit.pageId, revision]),
       enabled: revision > 0, staleTime: Infinity, retry: false,
+      ...flowLayoutRetention,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         pageApi.read(spaceId, edit.pageId, token, revision, signal).then((result) => result.page),
     })),
