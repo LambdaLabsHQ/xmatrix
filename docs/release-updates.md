@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — Android Backspace in Flow editors
+
+Android soft keyboards can delete text in a Flow without a character reappearing.
+Backspace beside a landed invocation uses the same confirmation as a hardware
+key. A canceled edit or Backspace at the start of a document leaves the next
+input focused. This Web change requires no migration. To roll back, revert the
+change and deploy a verified Web beta.
+
 ## Unreleased — keep completed uploads when returning to a Flow draft
 
 When a second upload is interrupted, the Web editor restores the completed
