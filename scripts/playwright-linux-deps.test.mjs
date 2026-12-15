@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   downloadPlaywrightPackages,
+  installHostedWebKitDeps,
   parseMissingPackages,
   playwrightLinuxLibraryPath,
 } from "./playwright-linux-deps.mjs";
@@ -66,4 +67,26 @@ test("a normal download or non-404 failure never refreshes the runner indexes", 
   assert.equal(await download(0), "unused");
   await assert.rejects(download(100), /code 100/);
   assert.equal(calls, 2);
+});
+
+test("only a hosted WebKit job installs the pinned engine dependencies system-wide", () => {
+  const engines = ["chromium", "webkit"];
+  const hosted = { RUNNER_ENVIRONMENT: "github-hosted" };
+  const calls = [];
+  const record = (command, args) => calls.push([command, args]);
+  assert.equal(installHostedWebKitDeps(engines, {}, record), false);
+  assert.equal(installHostedWebKitDeps(engines, { RUNNER_ENVIRONMENT: "self-hosted" }, record), false);
+  assert.equal(installHostedWebKitDeps(["chromium"], hosted, record), false);
+  assert.equal(installHostedWebKitDeps(engines, hosted, record), true);
+  assert.equal(calls.length, 1);
+  const [[command, [cli, ...args]]] = calls;
+  assert.equal(command, process.execPath);
+  assert.ok(cli.endsWith(path.join("apps", "web", "node_modules", "@playwright", "test", "cli.js")));
+  assert.deepEqual(args, ["install-deps", ...engines]);
+});
+
+test("a failed hosted WebKit installation stops setup before browser tests", () => {
+  assert.throws(() => installHostedWebKitDeps(["webkit"], { RUNNER_ENVIRONMENT: "github-hosted" }, () => {
+    throw new Error("dependency installation failed");
+  }), /dependency installation failed/);
 });

@@ -1,4 +1,6 @@
 - On desktop, use Back and Forward to move between Flows, Memory pages and Settings. Right-click Back to jump to a recent view.
+- Turn on Space Flows in a Flow’s subscriptions to follow updates from other open Flows in the Space.
+- Inline comments in Flows and Memory stay attached to the passage when you edit the quoted text.
 - Memory updates in a Flow now show a compact summary. Choose Show live to see the current text.
 - You can see a collaborator’s draft as they type. Clicking the paragraph and leaving it unchanged no longer saves their draft on their behalf.
 - Selecting the entire web page and then typing or pressing Backspace outside the editor no longer changes messages in the Flow. You can still select text across blocks in the editor to replace or delete it.
