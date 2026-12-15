@@ -88,6 +88,39 @@ function clientStartupView(): AppView {
   return appRouteInfo(currentBrowserLocation()).view;
 }
 
+// Chromium keeps the last document on screen until the response arrives.
+// Start a real reload in the key event and cover that document with the
+// opening frame. A canceled navigation leaves the editor mounted underneath.
+export function WorkspaceReload() {
+  const [pending, setPending] = useState<Promise<unknown> | null>(null);
+  useEffect(() => {
+    const navigation = (window as Window & { navigation?: { reload(): { finished: Promise<unknown> } } }).navigation;
+    if (!navigation?.reload) return;
+    const apple = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.isTrusted || !event.cancelable || event.defaultPrevented || event.isComposing) return;
+      const primaryOnly = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!primaryOnly || event.shiftKey || event.altKey || event.key.toLowerCase() !== "r") return;
+      event.preventDefault();
+      if (event.repeat) return;
+      const { finished } = navigation.reload();
+      setPending(finished);
+      const restore = () => setPending(current => current === finished ? null : current);
+      void finished.then(restore, restore);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  if (!pending) return null;
+  return (
+    <dialog ref={node => node?.showModal()} onCancel={() => window.stop()} aria-label="Reloading workspace"
+      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 p-0">
+      <StartupShell {...nativeFrame()} view={clientStartupView()} />
+    </dialog>
+  );
+}
+
 type StartupFrame = { desktopFrameClass?: string; showMobileTabDock: boolean };
 const BROWSER_FRAME: StartupFrame = { showMobileTabDock: true };
 const FRAMES = new Map<string, StartupFrame>([

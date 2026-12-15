@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — immediate workspace reload
+
+Ctrl+R (⌘R on Mac) starts a document reload and shows the workspace opening
+frame while the server responds. Escape cancels a pending reload. Browsers
+without the Navigation API keep native shortcuts. Hard refresh is unchanged.
+The service worker requests the live shell before opening storage and keeps
+the last complete shell for offline recovery. Verify with the channel startup,
+offline shell and push worker tests. Web only, including desktop windows that
+load the Web workspace. To roll back, revert and publish a verified Web beta.
+
 ## Unreleased — show new desktop windows immediately
 
 Ctrl+N and ⌘N now show the new desktop window as it starts loading. The
