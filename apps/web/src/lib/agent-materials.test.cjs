@@ -2,9 +2,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const { parse } = require("yaml");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const skillRoot = path.join(__dirname, "..", "..", "public", "skills", "xmatrix");
+const skillsRoot = path.join(__dirname, "..", "..", "public", "skills");
+const skillRoot = path.join(skillsRoot, "xmatrix");
 
 function publicMaterial(relativePath) {
   return fs.readFileSync(path.join(__dirname, "..", "..", "public", relativePath), "utf8");
@@ -16,6 +18,19 @@ const xmatrixSkill = publicMaterial("skills/xmatrix/SKILL.md");
 const xmatrixSkillFiles = agentOnboardingPrompt.match(/for skill_file in (.+); do/)[1].split(" ");
 const skillBundle = xmatrixSkillFiles.filter((file) => file.endsWith(".md"))
   .map((file) => fs.readFileSync(path.join(skillRoot, file), "utf8")).join("\n");
+
+for (const skill of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+  if (!skill.isDirectory()) continue;
+  test(`public skill ${skill.name} has discoverable YAML metadata`, () => {
+    const text = publicMaterial(`skills/${skill.name}/SKILL.md`);
+    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+    assert.ok(header, "missing SKILL.md frontmatter");
+    const metadata = parse(header[1]);
+    assert.equal(metadata.name, skill.name);
+    assert.equal(typeof metadata.description, "string");
+    assert.ok(metadata.description.trim());
+  });
+}
 
 test("agent materials carry secret guidance", () => {
   const canonicalPromptDoc = fs.readFileSync(
