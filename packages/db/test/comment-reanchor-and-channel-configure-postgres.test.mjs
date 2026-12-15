@@ -215,4 +215,33 @@ integration("same-Space channel_configure serializes space_control_heads via row
   ]);
   assert.equal(first.entityVersion, 3);
   assert.equal(second.entityVersion, 3);
+
+  // Space Flows subscriber & recent open Flow reads run as placed single_read
+  // against real data.channels without non-existent deleted_at (XMATRIX-HUB-GA/GB).
+  await sql(
+    `INSERT INTO data.channels
+      (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
+     VALUES
+      ('ch-sub', $1, 'Feed', 'feed', 'open', 'pg:feed', 1,
+       '{"spaceFlowSubscription":{"enabled":true,"scope":"open","subscribedAt":"2026-12-15T19:42:00.000Z","subscribedByUserId":"owner"}}'::jsonb, $2, $2),
+      ('ch-deleted-sub', $1, 'Gone', 'gone', 'deleted', 'pg:gone', 1,
+       '{"spaceFlowSubscription":{"enabled":true,"scope":"open","subscribedAt":"2026-12-15T19:42:00.000Z","subscribedByUserId":"owner"}}'::jsonb, $2, $2),
+      ('ch-closed', $1, 'Secret', 'secret', 'closed', 'pg:secret', 1, '{}'::jsonb, $2, $2)`,
+    [spaceId, now],
+  );
+  const subscribers = await repo.listSpaceFlowSubscribers({
+    requestId: randomUUID(),
+    spaceId,
+    excludeChannelId: channelId,
+    limit: 10,
+  });
+  assert.deepEqual(subscribers.map((s) => s.channelId), ["ch-sub"]);
+  const recentOpen = await repo.listRecentOpenSpaceFlows({
+    requestId: randomUUID(),
+    spaceId,
+    excludeChannelId: "ch-sub",
+    limit: 10,
+  });
+  assert.deepEqual(recentOpen.map((f) => f.channelId), [channelId]);
+  assert.equal(recentOpen[0].summary, "Idempotent concurrent update");
 });

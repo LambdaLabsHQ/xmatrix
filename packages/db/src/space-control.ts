@@ -778,6 +778,14 @@ export class PostgresSpaceControlRepository {
       placement: { spaceId, shardId, placementEpoch } }, work);
   }
 
+  private async inSpaceSingleRead<T>(requestId: string, operation: string, space: string | SpacePlacement,
+    work: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const { spaceId, shardId, placementEpoch } = typeof space === "string"
+      ? await this.placement(requestId, operation, space) : space;
+    return this.database.transaction({ requestId, operation, statement: "single_read",
+      placement: { spaceId, shardId, placementEpoch } }, work);
+  }
+
   private async transaction<T>(context: DatabaseRequestContext,
     operation: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
     // Retry only a PostgreSQL serialization failure: its transaction is known to have rolled back.
@@ -3012,19 +3020,19 @@ export class PostgresSpaceControlRepository {
     createdByUserId?: string;
   }>> {
     const { requestId, spaceId, excludeChannelId, limit } = this.normalizeSpaceFlowQuery(input);
-    return this.inSpace(requestId, "channel.space-flow-subscribers", spaceId, async (transaction) => {
+    return this.inSpaceSingleRead(requestId, "channel.space-flow-subscribers", spaceId, async (transaction) => {
       const rows = await transaction.query<QueryResultRow & {
         channel_id: string;
         mode: string;
         metadata_json: Record<string, unknown> | null;
         created_by_user_id: string | null;
       }>({
-        name: "channel_list_space_flow_subscribers_v1",
+        name: "channel_list_space_flow_subscribers_v2",
         text: `SELECT c.channel_id, c.mode, c.metadata_json,
             (SELECT s.owner_user_id FROM data.spaces s WHERE s.space_id = c.space_id LIMIT 1) AS created_by_user_id
           FROM data.channels c
           WHERE c.space_id = $1
-            AND c.deleted_at IS NULL
+            AND c.mode <> 'deleted'
             AND c.channel_id <> $2
             AND (c.metadata_json->'spaceFlowSubscription'->>'enabled') = 'true'
           ORDER BY c.updated_at DESC
@@ -3074,7 +3082,7 @@ export class PostgresSpaceControlRepository {
     limit: number;
   }): Promise<Array<{ channelId: string; name: string; summary?: string; updatedAt: string }>> {
     const { requestId, spaceId, excludeChannelId, limit } = this.normalizeSpaceFlowQuery(input);
-    return this.inSpace(requestId, "channel.recent-open-space-flows", spaceId, async (transaction) => {
+    return this.inSpaceSingleRead(requestId, "channel.recent-open-space-flows", spaceId, async (transaction) => {
       const rows = await transaction.query<QueryResultRow & {
         channel_id: string;
         name: string;
@@ -3082,12 +3090,11 @@ export class PostgresSpaceControlRepository {
         activity_at: Date | string | null;
         updated_at: Date | string;
       }>({
-        name: "channel_list_recent_open_space_flows_v1",
+        name: "channel_list_recent_open_space_flows_v2",
         text: `SELECT channel_id, name, metadata_json, activity_at, updated_at
           FROM data.channels
           WHERE space_id = $1
             AND mode = 'open'
-            AND deleted_at IS NULL
             AND channel_id <> $2
             AND COALESCE((metadata_json->'spaceFlowSubscription'->>'enabled') = 'true', FALSE) = FALSE
           ORDER BY GREATEST(COALESCE(activity_at, updated_at), updated_at) DESC
