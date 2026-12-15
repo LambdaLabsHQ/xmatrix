@@ -28,14 +28,14 @@ Each distribution surface composes only the files meant for its audience
   Store Connect connector.
 - **Google Play (`android`)**: `android.md` + `web.md` (plain text).
 
-Merge `docs/releases/<version>/` through a PR on `main`, then request stable
+Merge `docs/releases/<version>/` through a PR on `beta`, then request stable
 with the intended bump against an already-verified beta candidate (`patch`,
 `minor`, `major`, or `same` for a subsequent wave of remaining components under
 the current stable version). Both the intent and the train validate
-`docs/releases/<version>/` on `main` and stamp that directory into the immutable
+`docs/releases/<version>/` on `beta` and stamp that directory into the immutable
 stable release commit alongside the version manifests, so authoring or polishing
 release notes never requires rebuilding already-verified client betas. If the
-chosen bump changes, rename the directory on `main` before requesting stable.
+chosen bump changes, rename the directory on `beta` before requesting stable.
 
 A major or coordinated stable release can ship in multiple waves under the same
 `X.Y.Z` product version (for example, wave 1 `xmatrix-v5.0.0` for `android,ios`
