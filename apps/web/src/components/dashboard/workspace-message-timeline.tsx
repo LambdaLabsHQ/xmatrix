@@ -777,6 +777,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       seed: (inlineSeedRef.current += 1),
     });
   });
+  // The command already published this body. Focus starts clean at that
+  // exact text so only subsequent typing schedules another save.
+  const focusSubmittedEdit = useStableCallback((blockId: string, offset: number, body?: string) => {
+    openLiveEditBlock(blockId, { kind: "offset", offset }, body, body);
+  });
   const closeLiveEditBlock = useStableCallback((blockId?: string) => {
     setActiveLiveEdit((current) => (!blockId || current?.blockId === blockId ? null : current));
     setFocusedLiveBlockId((current) => (!blockId || current === blockId ? null : current));
@@ -3012,7 +3017,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     void saveMergedText(previous, merged, previous.body).then(saved => {
       if (saved) removeMergedSource(source);
     });
-    openLiveEditBlock(previous.messageId, { kind: "offset", offset: joinOffset }, merged, previous.body);
+    focusSubmittedEdit(previous.messageId, joinOffset, merged);
     return true;
   });
 
@@ -3035,7 +3040,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     removeMergedSource(message, hasCurrentText ? saveMergedText(prev, merged, prev.body) : undefined);
     if (hasCurrentText) {
-      openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, prev.body);
+      focusSubmittedEdit(prev.messageId, joinOffset, merged);
     } else {
       openLiveEditBlock(prev.messageId, { kind: "end" });
     }
@@ -3053,7 +3058,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     removeMergedSource(next, hasNextText ? saveMergedText(message, merged, message.body) : undefined);
     if (hasNextText) {
-      openLiveEditBlock(message.messageId, { kind: "offset", offset: joinOffset }, merged, message.body);
+      focusSubmittedEdit(message.messageId, joinOffset, merged);
     } else {
       openLiveEditBlock(message.messageId, { kind: "end" });
     }
@@ -3379,7 +3384,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     const { merged, joinOffset } = computeMergedBlockBody(target.body, currentBody);
                     if (channelId) crdtSessionPool.evict(channelId, target.messageId);
                     void stableOnEdit(target, merged, { notifyAgents: true, baseBody: target.body });
-                    openLiveEditBlock(target.messageId, { kind: "offset", offset: joinOffset }, merged, target.body);
+                    focusSubmittedEdit(target.messageId, joinOffset, merged);
                   } else {
                     openLiveEditBlock(target.messageId, { kind: "end" });
                   }
@@ -3454,6 +3459,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     localCrdtUserColor,
     messageTargetEvidence,
     onRunChannelCommand,
+    focusSubmittedEdit,
     openLiveEditBlock,
     ownsRefusedSummon,
     prewarmBlockCrdt,
@@ -4024,12 +4030,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       }
     }
     if (plan.focusBlockId) {
-      openLiveEditBlock(
-        plan.focusBlockId,
-        { kind: "offset", offset: plan.focusCaretOffset },
-        plan.focusBodyOverride,
-        plan.focusBaselineBody,
-      );
+      focusSubmittedEdit(plan.focusBlockId, plan.focusCaretOffset, plan.focusBodyOverride);
     } else {
       setActiveLiveEdit(null);
       setFocusedLiveBlockId(null);
@@ -4072,14 +4073,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         const { merged, joinOffset } = computeMergedBlockBody(last.body, tailBody);
         if (channel?.id) crdtSessionPool.evict(channel.id, last.messageId);
         void stableOnEdit(last, merged, { notifyAgents: true, baseBody: last.body });
-        openLiveEditBlock(last.messageId, { kind: "offset", offset: joinOffset }, merged, last.body);
+        focusSubmittedEdit(last.messageId, joinOffset, merged);
         return true;
       },
     };
     return () => {
       timelineEditBridgeRef.current = null;
     };
-  }, [channel?.id, crdtSessionPool, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
+  }, [channel?.id, crdtSessionPool, focusSubmittedEdit, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   // The inline card already sizes itself to its editor. A desktop refocus

@@ -255,7 +255,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(row).not.toContainText(caption);
   });
 
-  for (const result of ["saved", "refused"]) {
+  for (const result of ["saved", "refused", "superseded"]) {
     test(`cross-block drag-select + Backspace protects the surviving end until the merge is ${result}`, async ({ page }) => {
       const messages = [
         {
@@ -286,6 +286,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
           body: "drop-head End keep",
         },
       ];
+      await page.clock.install({ time: new Date(E2E_NOW) });
       await openFlow(page, messages);
       await expect(page.locator('[id="message:cross-3"] [data-live-block-editor="edit"]')).toBeVisible();
 
@@ -293,8 +294,8 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
         id: "save-surviving-ends", method: "PATCH",
         pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/cross-1**`,
         responder: {
-          kind: "deferred", status: result === "saved" ? 200 : 403,
-          json: result === "saved"
+          kind: "deferred", status: result === "refused" ? 403 : 200,
+          json: result !== "refused"
             ? { message: { ...messages[0], body: "Start keep End keep", entityVersion: 2 } }
             : { error: "Edit refused" },
         },
@@ -332,7 +333,21 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       await expect(page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]')).toHaveText("Start keep End keep");
       await expect.poll(async () => (await fixtureRequestBodies(page, "save-surviving-ends"))[0]?.body).toBe("Start keep End keep");
       await expect.poll(async () => (await fixtureRequests(page, "delete-cross-2")).length).toBeGreaterThan(0);
+      // Let the focused editor's autosave deadline pass while the command is still in flight.
+      await page.clock.runFor(2_000);
+      expect(await fixtureRequests(page, "save-surviving-ends")).toHaveLength(1);
       expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
+      const editor = page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]');
+      const continued = "Start keep End keep and more";
+      if (result === "superseded") {
+        await fixtureJson(page, "continued", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/cross-1**`,
+          { message: { ...messages[0], body: continued, entityVersion: 3 } }, { method: "PATCH" });
+        await page.keyboard.press("End");
+        await page.keyboard.insertText(" and more");
+        await expect(editor).toHaveText(continued);
+        await page.clock.runFor(2_000);
+        await expect.poll(async () => (await fixtureRequestBodies(page, "continued"))[0]?.body).toBe(continued);
+      }
       await releaseFixture(page, "save-surviving-ends");
       if (result === "saved") {
         await expect.poll(() => fixtureRequests(page, "delete-cross-3")).toHaveLength(1);
@@ -344,6 +359,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
         await expect(source.getByRole("button", { name: "Retry" })).toHaveCount(0);
         await source.getByRole("button", { name: "Undo removal" }).click();
         await expect(source).toContainText("drop-head End keep");
+        if (result === "superseded") await expect(editor).toHaveText(continued);
       }
     });
   }
