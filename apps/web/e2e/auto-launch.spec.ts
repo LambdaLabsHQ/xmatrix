@@ -535,13 +535,13 @@ test("declarative expression edits stay in draft across blur until confirmed wit
 
   const { input, overlay } = await openTailAndPickCodex(page);
   const editorWrap = page.locator('[data-live-block-editor-wrap="insert"]').first();
-  // Unlanded summon is in draft state with dashed outline and footer ↵ confirmation bar.
+  // Unlanded summon is in draft state with dashed outline and a keyboard hint.
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
   await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
   await expect(editorWrap.getByTestId("live-block-command-land-hint")).toBeVisible();
 
   // Clicking outside (blur) before pressing Enter must NEVER silently post/execute the unlanded summon,
-  // while keeping the footer confirmation bar visible so touch users can review before confirming.
+  // and the non-interactive hint remains with the draft.
   await page.locator(".app-panel-header").first().click();
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-post")).length).toBe(0);

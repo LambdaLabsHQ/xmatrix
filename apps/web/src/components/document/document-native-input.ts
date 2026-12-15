@@ -44,8 +44,11 @@ function deleteAdjacentAtom(view: EditorView, backward: boolean): boolean {
   return true;
 }
 
+// The Enter binding and the command UI must switch input modes together.
+export const TOUCH_CONTROLS_QUERY = "(pointer: coarse)";
+
 function usesTouchControls(view: EditorView): boolean {
-  return Boolean(view.dom.ownerDocument.defaultView?.matchMedia?.("(pointer: coarse)").matches);
+  return Boolean(view.dom.ownerDocument.defaultView?.matchMedia?.(TOUCH_CONTROLS_QUERY).matches);
 }
 
 export interface DocumentKeyHandlers {

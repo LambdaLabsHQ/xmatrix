@@ -217,6 +217,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     return Boolean(
       wrapRef.current?.contains(node)
+      || bindings.commandBarRef.current?.contains(node)
       || menuRef.current?.contains(node)
       || isInsideCompletionSurface(node)
       || isAttachTriggerNode(node)

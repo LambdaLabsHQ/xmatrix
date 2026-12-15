@@ -62,6 +62,7 @@ import type { CollaborativeSelectionRange } from "./collaborative-selection";
 import type { RichMessageCollaborativeCursor } from "./workspace-shell-rich-message";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { useReaderLocale } from "@/lib/onboarding-locale";
+import { TouchCommandBar, useTouchCommands } from "./live-block-command-bar";
 import { liveBlockCommandState, pendingCommandActionCopy, resolvePendingCommandAction } from "./live-block-command-state";
 import { useLiveBlockReferenceTargets } from "./use-live-block-reference-targets";
 import { isSafeMessageImageSrc } from "./attachment-media-type";
@@ -644,8 +645,9 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     armedDeleteRef.current = next;
     setArmedDelete(next);
   };
+  const commandBarRef = useRef<HTMLDivElement | null>(null);
   const commandActionsRef = useRef<{
-    onConfirm: (options?: { readonly blurAfter?: boolean }) => void;
+    onConfirm: () => void;
     onCancel: () => void;
   }>({
     onConfirm: () => {},
@@ -1098,7 +1100,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
 
   return {
     completion, user, propsRef, docCacheRef, authUserRef, authAccessTokenRef, wrapRef, editorHostWrapRef, hostRef,
-    menuRef, viewRef, editorView, setEditorView, setEditorFocused, editorActive, syncedProgramsRef,
+    menuRef, commandBarRef, viewRef, editorView, setEditorView, setEditorFocused, editorFocused, editorActive, syncedProgramsRef,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef,
     syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
     mentionDecorations, syncMentionDecorations, collabCursorRegistry,
@@ -1186,7 +1188,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     lastAppliedFocusSeedRef, focusEditorAtRef, completion, resumeAutoCommitRef, setMentionIndex,
     filteredMentions, user, wrapRef, fileInputRef, uploadFilesRef, editorHostWrapRef,
     isEmptyDoc, hostRef, commentPortals, tableToolbarPos, syncSelectionBarRef, linkDraft, selectionBar,
-    setLinkDraft, setSelectionBar, editorActive, localCursorSyncRef, attachedFiles, inlineImageIds,
+    setLinkDraft, setSelectionBar, commandBarRef, editorFocused, editorActive, localCursorSyncRef, attachedFiles, inlineImageIds,
     pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, setCommitError, retryCommitRef, attachMenuRef, attachMenuOpen,
     handleAttachButtonClick, attachOwnerId, pickNativeAttachment, completionEnabled, menuRef,
     caretPopoverPos, openDraftImage, draftGalleryImages, setOpenDraftImageId, attachmentPortalEntries,
@@ -1300,19 +1302,21 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   }, [filteredMentions.length, setMentionIndex]);
 
   const [imeComposing, setImeComposing] = useState(false);
-  const lastConfirmPointerTypeRef = useRef<string>("");
   const pendingCommandAction = useMemo(
     () => resolvePendingCommandAction(liveBlockCommandState(landedDraft, draftText)),
     [landedDraft, draftText],
   );
   const pendingCommandCopy = pendingCommandAction
-    ? pendingCommandActionCopy(pendingCommandAction, readerLocale)
+    ? pendingCommandActionCopy(pendingCommandAction, readerLocale,
+      typeof navigator !== "undefined" && /Mac/u.test(navigator.platform) ? "⌘" : "Ctrl")
     : null;
   const showAttachButton = Boolean(
     (props.showAttachButton ?? props.mode === "insert")
     && (props.onUploadFile || props.onUploadImage),
   );
-  const showFooterRow = showAttachButton || Boolean(pendingCommandCopy);
+  const touch = useTouchCommands(Boolean(pendingCommandCopy));
+  const desktopCommand = touch ? null : pendingCommandCopy;
+  const showFooterRow = showAttachButton || Boolean(desktopCommand);
 
   const localCursorIdentity = useMemo(() => {
     const displayName = user?.name?.trim()
@@ -1569,14 +1573,24 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           ) : null}
         />
       )}
+      {touch && editorFocused && editorView && pendingCommandCopy && (
+        <TouchCommandBar
+          view={editorView}
+          barRef={commandBarRef}
+          copy={pendingCommandCopy}
+          composing={imeComposing}
+          onConfirm={() => commandActionsRef.current.onConfirm()}
+          onCancel={() => commandActionsRef.current.onCancel()}
+        />
+      )}
       {showFooterRow && (
         <div
           className={cn(
             "relative flex items-center gap-2 text-muted-foreground",
-            pendingCommandCopy ? "mt-2" : "mt-1.5",
-            // The touch attachment row already occupies this space when a command appears.
+            desktopCommand ? "mt-2" : "mt-1.5",
+            // Touch commands live outside the document. Keep the attachment row stable.
             "[@media(pointer:coarse)]:mt-2.5 [@media(pointer:coarse)]:min-h-9",
-            !pendingCommandCopy && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+            !desktopCommand && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >
           {showAttachButton && (
@@ -1612,63 +1626,18 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               )}
             </div>
           )}
-          {pendingCommandCopy && (
-            <div
+          {desktopCommand && (
+            <span
+              role="status"
               data-testid="live-block-command-land-hint"
               data-command-action-kind={pendingCommandAction?.kind}
               className={cn(
-                "app-command-land-hint flex items-center gap-1.5 select-none [@media(pointer:coarse)]:gap-2",
-                props.showAttachButton === true
-                  ? "ml-auto"
-                  : "ml-auto md:ml-0 [@media(hover:none)]:ml-auto",
-                "flex-row-reverse md:flex-row [@media(hover:none)]:flex-row-reverse",
+                "pointer-events-none select-none text-xs leading-5",
+                desktopCommand.tone === "destructive" && "text-destructive",
               )}
-              onMouseDown={(event) => event.preventDefault()}
             >
-              <button
-                type="button"
-                data-testid="live-block-command-confirm"
-                onPointerDown={(event) => {
-                  lastConfirmPointerTypeRef.current = event.pointerType;
-                }}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const isTouch =
-                    lastConfirmPointerTypeRef.current === "touch"
-                    || (typeof window !== "undefined"
-                      && typeof window.matchMedia === "function"
-                      && window.matchMedia("(pointer: coarse)").matches);
-                  lastConfirmPointerTypeRef.current = "";
-                  commandActionsRef.current.onConfirm({ blurAfter: isTouch });
-                }}
-                className={cn(
-                  "inline-flex cursor-pointer items-center justify-center rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-colors",
-                  "[@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:px-3.5 [@media(pointer:coarse)]:text-[13px]",
-                  pendingCommandCopy.tone === "destructive"
-                    ? "bg-[color-mix(in_oklab,var(--destructive)_14%,transparent)] text-destructive hover:bg-[color-mix(in_oklab,var(--destructive)_22%,transparent)]"
-                    : "bg-[color-mix(in_oklab,var(--primary)_14%,transparent)] text-primary hover:bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]",
-                )}
-              >
-                <span className="[@media(pointer:coarse)]:hidden">{pendingCommandCopy.desktopConfirmLabel}</span>
-                <span className="hidden [@media(pointer:coarse)]:inline">{pendingCommandCopy.touchConfirmLabel}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="live-block-command-cancel"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  commandActionsRef.current.onCancel();
-                }}
-                className={cn(
-                  "inline-flex cursor-pointer items-center justify-center rounded-md px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground",
-                  "[@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:text-[13px]",
-                )}
-              >
-                {pendingCommandCopy.cancelLabel}
-              </button>
-            </div>
+              {desktopCommand.desktopHint}
+            </span>
           )}
         </div>
       )}
