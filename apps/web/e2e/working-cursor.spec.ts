@@ -2009,6 +2009,48 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(actorCarets).toHaveCount(1);
 });
 
+test("a long comment reply keeps its cursor at the fold until expanded", async ({ page }) => {
+  const space = workingAgentsSpace(1, "fold");
+  const agent = space.agents[0]!.instances[0]!;
+  const [host, thread, reply, last, more] = channelHistory(5, "fold", () => "");
+  const send = await openWorkingAgentsSpace(page, space, [
+    { ...host, body: "Review this paragraph." },
+    { ...thread, body: ["```comment", `target: ${host!.messageId}`, "quote: paragraph", "```", "What changed?"].join("\n") },
+    { ...reply, parentMessageId: thread!.messageId, body: "A long explanation. ".repeat(220) },
+    { ...last, parentMessageId: thread!.messageId, body: "Thanks for the details." },
+    // Keep the reader away from the pinned tail so expanding moves only the caret.
+    { ...more, body: "After the discussion. ".repeat(310) },
+  ], "After the discussion.");
+  await page.locator(".app-message-timeline").hover();
+  await page.mouse.wheel(0, -3000);
+  const card = page.getByTestId("inline-comment-thread");
+  const expand = card.locator('[data-action="expand-comment-entry"]');
+  await expect(expand).toBeInViewport();
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: agent.id, name: agent.label },
+      blockId: reply!.messageId, verb: "thinking", since: Date.now(),
+    },
+  });
+
+  const caret = card.locator(`[data-cursor-actor-key="agent:${agent.id}"]`);
+  const below = page.getByTestId("working-cursor-edge-below");
+  await expect(caret).toBeInViewport();
+  await expect(below).toHaveCount(0);
+
+  await expand.click();
+  await expect(caret).not.toBeInViewport();
+  const jump = below.locator(`[data-offscreen-actor="agent:${agent.id}"]`);
+  await expect(jump).toBeVisible();
+  await jump.click();
+  await expect(caret).toBeInViewport();
+  await card.locator('[data-action="collapse-comment-entry"]').click();
+  await expect(caret).toBeInViewport();
+  await expect(below).toHaveCount(0);
+});
+
 test("clicking an offscreen cursor pill scrolls directly to the cursor inside a tall block and resolves hosted-comment/filtered targets when hasMore is true", async ({ page }) => {
   const space = workingAgentsSpace(2, "tall-jump", { focusedInstances: 2 });
   const tallAgent = space.agents[0]!.instances[0]!;
