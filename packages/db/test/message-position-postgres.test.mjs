@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 import { createAuthorityDatabase } from "../dist/client.js";
+import { readChannelDocumentWindows } from "../dist/message-document-window.js";
 import { PostgresMessageRepository } from "../dist/message-control.js";
 import { defaultMessagePosition, MAX_MESSAGE_POSITION_LENGTH } from "@xmatrix/protocol";
 import {
@@ -93,6 +94,12 @@ integration("message block positions: NULL tail invariant, after/under 1-level h
       fullDoc.messages.map((m) => m.messageId),
       ["m-1", "c-1", "c-1b", "c-2", "c-3", "sib-1", "m-mid", "m-2", "m-3"],
     );
+
+    const single = await repo.history({
+      requestId: "h-single", spaceId: ctx.space, channelId: ctx.channel, principal, messageId: "c-1", limit: 1,
+    });
+    assert.deepEqual(single.messages.map(row => row.messageId), ["c-1"]);
+    assert.equal(single.hasMore, false);
 
     // 5. Document-order pagination (`beforePosition`/`beforeMessageId` and `afterPosition`/`afterMessageId`).
     const tailPage = await repo.history({
@@ -201,6 +208,19 @@ integration("message block moves: subtree after:, under: guard, tail invariant, 
     assert.equal(moveSubtree.move.movedChildren.length, 2);
     assert.equal(moveSubtree.move.actorId, peerUser);
     assert.deepEqual((await docOrder()).map((m) => m.id), ["b-2", "b-1", "b-1-c1", "b-1-c2", "b-3"]);
+    // A waking edit may arrive after a move on a different machine. Its context
+    // must match the visible group and both adjacent roots from a single read.
+    const windowsFor = principal => readChannelDocumentWindows(database, {
+      requestId: "window-after-move", spaceId: ctx.space, channelId: ctx.channel, principal,
+      messageIds: ["b-1", "b-1-c2", "missing"], resolvedPlacement: { shardId: "shard-0", placementEpoch: 1 },
+    });
+    const windows = await windowsFor(peer);
+    for (const id of ["b-1", "b-1-c2"]) {
+      assert.deepEqual(windows.get(id).map(row => row.messageId), ["b-2", "b-1", "b-1-c1", "b-1-c2", "b-3"]);
+      assert.equal(windows.get(id)[2].parentMessageId, "b-1");
+    }
+    assert.equal(windows.has("missing"), false);
+    await assert.rejects(windowsFor({ kind: "user", id: "outside" }), error => error.status === 403);
     const afterSnapshot = (await client.query(
       "SELECT body_hash, author_kind, author_id, sent_at, edited_at, payload_bundle_base64 FROM data.messages WHERE space_id=$1 AND message_id='b-1'",
       [ctx.space],

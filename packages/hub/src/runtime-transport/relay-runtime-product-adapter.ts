@@ -586,7 +586,7 @@ export class RelayRuntimeProductCallbackAdapter {
 
   deliverAgentChannelMessage(
     input: AgentChannelLiveDeliveryInput,
-  ): AgentChannelLiveDeliveryResult {
+  ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
     const channelId = typeof input.channelId === "string" ? input.channelId.trim() : "";
     const liveOutput = this.liveOutput;
     const now = Date.now();

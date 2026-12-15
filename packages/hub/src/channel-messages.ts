@@ -1926,6 +1926,7 @@ export async function channelMessageHistory(
   env: Env,
   input: {
     channelId: string;
+    messageId?: string;
     before?: string;
     beforeSequence?: number;
     afterSequence?: number;

@@ -50,7 +50,7 @@ import {
   humanMemberIdsForChannel,
   visibleHumanUserIds,
 } from "./human-live-presence";
-import { postgresMessageLiveRecipientUserIds, withPostgresMessageRequestScope } from "../postgres-message-authority";
+import { postgresDocumentWindows, postgresMessageLiveRecipientUserIds, withPostgresMessageRequestScope } from "../postgres-message-authority";
 import { PostgresMachineDaemonPort } from "./postgres-machine-daemon-port";
 import type {
   RelayRuntimeLiveOutputPort,
@@ -278,6 +278,8 @@ export function createProductionRelayRuntimeProductPortFactory(
       env,
       history: new AgentChannelHistory({
         read: readHistory,
+        readDocumentWindows: ({ channelId, agentId, messageIds }) => withPostgresMessageRequestScope(env,
+          scope => postgresDocumentWindows(env, { channelId, principal: { kind: "agent", id: agentId }, messageIds }, scope)),
         readEditedSince,
         serializeAgent: serializeAgentFromSession,
       }),

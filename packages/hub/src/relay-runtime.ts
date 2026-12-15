@@ -494,7 +494,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       // that predates the plan names no share and is served as before.
       const agent = body.instances === false
         ? { matched: 0, delivered: 0, interrupted: 0 }
-        : this.productAdapter.deliverAgentChannelMessage(agentDelivery);
+        : await this.productAdapter.deliverAgentChannelMessage(agentDelivery);
       const human = humanDelivery
         ? this.productAdapter.deliverHumanChannelMessage(humanDelivery)
         : undefined;

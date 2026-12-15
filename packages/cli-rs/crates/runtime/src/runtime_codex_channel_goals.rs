@@ -194,14 +194,9 @@ async fn submit_codex_turn_interruptible(
                                     .next()
                                     .and_then(|source| state.join_message_turn_source(source).0)
                             });
-                            let edited_spec = message
-                                .entity_version
-                                .filter(|&version| version > 1)
-                                .map(|version| (message.message_id.as_str(), version));
                             let input = steered_turn_input(
                                 &message.prompt_text(agent, None),
                                 instruction.as_deref(),
-                                edited_spec,
                             );
                             let accepted = match interrupter.begin_steer(&input).await {
                                 Ok(Some(mut accepted)) => {
@@ -440,17 +435,10 @@ fn active_turn_steer_message(
 fn steered_turn_input(
     message_text: &str,
     final_reply_instruction: Option<&str>,
-    edited_spec: Option<(&str, u64)>,
 ) -> String {
-    let mut input = if let Some((message_id, version)) = edited_spec {
-        format!(
-            "[xMatrix edit v{version}] Block {message_id} changed during this turn. Continue in the affected passage. A pending receipt is no reason to repeat a write.\n\n{message_text}"
-        )
-    } else {
-        format!(
-            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person asked a question or changed direction, reflect it in the Channel document via `⟦doc …⟧` (`patch:self` / `edit:self` or the relevant `#seq`; `⟦status⟧` is cursor-only) and adjust your work accordingly.\n\n{message_text}"
-        )
-    };
+    let mut input = format!(
+        "[xMatrix] This message joins the running turn without interrupting it.\n\n{message_text}"
+    );
     if let Some(instruction) = final_reply_instruction {
         input.push_str("\n\n");
         input.push_str(instruction);
@@ -488,14 +476,9 @@ async fn prepare_steered_turn_input(
     } else {
         None
     };
-    let edited_spec = message
-        .entity_version
-        .filter(|&version| version > 1)
-        .map(|version| (message.message_id.as_str(), version));
     let input = steered_turn_input(
         &message.prompt_text(agent, inbound_images.as_ref()),
         instruction.as_deref(),
-        edited_spec,
     );
     (input, inbound_images, newly_joined_source_id)
 }

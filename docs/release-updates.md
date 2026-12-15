@@ -15,14 +15,15 @@ verified Web beta.
 
 ## Unreleased — keep live document revisions in place
 
-When a passage changes, the CLI shows nearby excerpts and marks the blocks
-the Run placed there. Several passages can share a location. The Agent can
-revise just the affected text without a preselected edit target. These
-placement hints grant no write access. A rapid `edit:self`
-can now follow a streamed first answer before its receipt arrives without
-opening a second block. The queued edit retains the first block's ID if
-delivery falls back to HTTP. Existing Runs pick up the change on restart.
-Recovery is a verified CLI beta reverting this change.
+When someone revises a passage, the Hub shows the Agent selected nearby
+passages in current document order, including their authors and parents. Live
+delivery, reconnect and launch use the same Channel read permissions. Several
+passages can share a location. The Agent chooses which text needs changing.
+
+The CLI uses the Hub prompt directly. A queued `edit:self` or `patch:self`
+keeps its original target through a delayed receipt, a turn boundary or HTTP
+fallback. Restart existing Runs with the updated CLI to use the new behavior.
+Hub and CLI. To roll back, revert this change and publish a verified beta.
 
 ## Unreleased — single-session batched Memory reads for Flow open bundles
 

@@ -643,6 +643,8 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
           }
         : { kind: "user", id: authUser.id },
     };
+    const queryMessageId = c.req.query("messageId");
+    if (queryMessageId !== undefined) input.messageId = queryMessageId;
     const queryLimit = c.req.query("limit");
     if (queryLimit) input.limit = Number(queryLimit);
     const queryBefore = c.req.query("before");
@@ -666,6 +668,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     if (querySenderKind) input.senderKind = querySenderKind;
     type HistoryInput = {
       channelId: string;
+      messageId?: string;
       before?: string;
       beforeSequence?: number;
       afterSequence?: number;
