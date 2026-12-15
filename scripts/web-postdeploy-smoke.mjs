@@ -2,6 +2,10 @@ import { readdir } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCliMain } from "./cli-entrypoint.mjs";
 
+// A new Worker can be live before every edge returns the new build ID.
+// Check immediately, then back off for at most 90s of sleep (11 reads total).
+const buildPropagationDelays = [1, 1, 2, 4, 8, 10, 12, 14, 18, 20].map(seconds => seconds * 1000);
+
 const publishedAssets = new URL("../apps/web/dist/worker/assets/", import.meta.url);
 
 // The shell can be healthy while a lazy chunk returns HTTP 500. Check the
@@ -29,8 +33,12 @@ export async function verifyWebDeployment(origin, sha, {
   }
 
   await verify("/api/web-build", async res => {
-    if ((await res.json()).buildId !== sha) throw new Error(`Expected build ${sha}`);
-  }, Array(19).fill(1000));
+    const { buildId } = await res.json();
+    if (buildId !== sha) {
+      const observed = typeof buildId === "string" && /^[0-9a-f]{40}$/u.test(buildId) ? buildId : "invalid build ID";
+      throw new Error(`Expected build ${sha}, got ${observed}`);
+    }
+  }, buildPropagationDelays);
   const paths = new Set();
   for (const group of ["assets", "_astro"]) {
     const files = await readdir(new URL(group + "/", assets), { recursive: true });
