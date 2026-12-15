@@ -51,19 +51,34 @@ export async function readChannelDocumentWindows(database: AuthorityDatabase, in
           SELECT src.message_id
           UNION SELECT src.root_id
           UNION ${candidates(`${key} < ${sourceKey}`, "DESC", 3)}
-          UNION ${candidates(`${key} > ${sourceKey}`, "ASC", 3)}
-          UNION ${candidates(`${key} > ${sourceKey} AND m.parent_message_id IS NULL`, "ASC", 2)}
-          UNION ${candidates("m.parent_message_id = src.root_id", "ASC", 12)}
-          UNION ${candidates("m.parent_message_id = src.root_id AND m.author_kind = $3 AND m.author_id = $4", "DESC", 6)}
+          UNION ${candidates(`m.parent_message_id = src.root_id AND ${key} < ${sourceKey}`, "DESC", 6)}
+          UNION ${candidates(`${key} > ${sourceKey}`, "ASC", 80)}
+          UNION (
+            SELECT m.message_id
+            FROM data.messages m
+            WHERE m.space_id = $1
+              AND m.channel_id = $2
+              AND m.container_kind = 'channel'
+              AND m.deleted_at IS NULL
+              AND m.recalled_at IS NULL
+              AND m.message_id = 'xmatrix-summon:' || src.message_id
+            LIMIT 1
+          )
         ) nearby
       )
       SELECT a.authorized, s.source_id, ${MESSAGE_ROW_SELECT_COLUMNS_ALIASED}
       FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) a
       LEFT JOIN selected s ON a.authorized
-      LEFT JOIN data.messages m ON ${visible} AND m.message_id = s.message_id
+      LEFT JOIN data.messages m
+        ON m.space_id = $1
+        AND m.channel_id = $2
+        AND m.container_kind = 'channel'
+        AND m.deleted_at IS NULL
+        AND m.recalled_at IS NULL
+        AND m.message_id = s.message_id
       ORDER BY s.source_id, ${position}, m.message_id COLLATE "C"`,
     values: [spaceId, channelId, principal.kind, principal.id, messageIds],
-    maxRows: Math.max(1, messageIds.length * 28),
+    maxRows: Math.max(1, messageIds.length * 92),
   }));
   requireAuthorizedChannel(rows[0]?.authorized,
     () => new MessageAuthorityError("forbidden", 403, "Channel message read is not authorized"));

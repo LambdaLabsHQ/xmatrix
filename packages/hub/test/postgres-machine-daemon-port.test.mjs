@@ -679,12 +679,15 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
     assert.match(text, /Recheck placement after edits or concurrent writes/);
   }
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /Use `move:` on your own block only/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /causal order/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /stop back-patching/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /still typing/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /living progress block|durable substance|problem diagnosis/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /xmatrix send|xmatrix channel edit-message|xmatrix confirm\|choose\|ask/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦doc <target>⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦status⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /current for the reader in place/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /never back-patch above newer turns/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /advance it on turn 1/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /root-cause|neither overwrite/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /xmatrix send/);
