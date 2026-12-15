@@ -391,6 +391,7 @@ test("opening a Flow via sidebar preview keeps folded connector calls collapsed 
     messageCount: 1,
     lastMessageSequence: 1,
     historyHeadSequence: 1,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
     updatedAt: E2E_NOW,
   };
   const targetChannel = {
@@ -400,6 +401,7 @@ test("opening a Flow via sidebar preview keeps folded connector calls collapsed 
     messageCount: 20,
     lastMessageSequence: 20,
     historyHeadSequence: 20,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
     updatedAt: E2E_NOW,
     lastMessage: {
       messageId: "call-10-b",

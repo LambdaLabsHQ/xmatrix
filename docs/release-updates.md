@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — keep focused Flow tail editors open on canvas clicks and preserve mobile cursor status
+
+Web Flow and Memory editors now pass their own ProseMirror root (`view.dom`) instead
+of the outer wrapper host to `isNodeInsideForeignEditorUi`, preventing canvas refocus
+from misclassifying the focused editor as foreign UI and dismissing a bound tail block.
+Narrow-viewport collaborative cursor flags also deduct fixed avatar and padding width
+when capping the collaborator label so live elapsed status stays visible alongside
+multiple concurrent Agent cursors. Web only; no schema or protocol change. To roll
+back, revert this change and publish a verified Web beta.
+
 ## Unreleased — verify edits after leaving a Flow on desktop
 
 Web can refresh the last visited Flow’s edit index and invalidated Memory cursor trail
