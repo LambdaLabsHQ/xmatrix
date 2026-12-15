@@ -2652,7 +2652,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setSpacesError(null);
     try {
       const created = await createPersonalSpaceForStart(s.token);
-      if (created) adoptCreatedSpace(created, true);
+      if (created) {
+        adoptCreatedSpace(created, true);
+      } else {
+        setSpacesError("Enter a workspace name to create a new Space.");
+      }
       return created ?? undefined;
     } catch (err) {
       setSpacesError(userErrorMessage(err, "Couldn't create the Space"));

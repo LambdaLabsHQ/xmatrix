@@ -28,6 +28,7 @@ export interface WorkspaceImportPreview {
 
 export interface WorkspaceImportDocxPackage {
   readonly path: string;
+  readonly pageDir: string;
   readonly documentXml: string;
   readonly relsXml?: string;
   readonly mediaPrefix: string;
@@ -45,7 +46,8 @@ export type DocxMarkdownConverter = (input: {
   readonly documentXml: string;
   readonly relsXml?: string;
   readonly mediaPrefix?: string;
-  readonly mediaPaths?: readonly string[];
+  readonly pageDir?: string;
+  readonly mediaPaths?: ReadonlySet<string> | readonly string[];
 }) => string;
 
 function defaultWorkspaceNameFromFiles(files: readonly File[], fallback: string): string {
@@ -93,9 +95,10 @@ async function unpackDocxBytes(
     }
     return {
       path: cleanPath,
+      pageDir: dirPrefix,
       documentXml: utf8.decode(docEntry.bytes),
       relsXml: relsEntry ? utf8.decode(relsEntry.bytes) : undefined,
-      mediaPrefix: relativeMediaPrefix,
+      mediaPrefix: storageMediaPrefix,
       mediaFiles,
     };
   } catch {
@@ -159,22 +162,18 @@ export async function unpackWorkspaceImportFiles(
     if (lower.endsWith(".docx") && options.docxToMarkdown) {
       const docx = await unpackDocxBytes(cleanPath, bytes, utf8);
       if (docx) {
-        const mediaPaths = new Set<string>();
-        const lastSlash = cleanPath.lastIndexOf("/");
-        const dirPrefix = lastSlash >= 0 ? `${cleanPath.slice(0, lastSlash)}/` : "";
+        const mediaPaths: string[] = [];
         for (const [mediaPath, mediaBytes] of docx.mediaFiles) {
           binaryByPath.set(mediaPath, mediaBytes);
-          const relMediaPath = dirPrefix && mediaPath.startsWith(dirPrefix)
-            ? mediaPath.slice(dirPrefix.length)
-            : mediaPath;
-          mediaPaths.add(relMediaPath);
+          mediaPaths.push(mediaPath);
           rawFiles.push({ path: mediaPath, bytes: mediaBytes });
         }
         const markdown = options.docxToMarkdown({
           documentXml: docx.documentXml,
           relsXml: docx.relsXml,
           mediaPrefix: docx.mediaPrefix,
-          mediaPaths: [...mediaPaths],
+          pageDir: docx.pageDir,
+          mediaPaths,
         });
         rawFiles.push({
           path: cleanPath.replace(/\.docx$/iu, ".md"),

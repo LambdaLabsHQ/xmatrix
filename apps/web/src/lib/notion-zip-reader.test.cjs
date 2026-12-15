@@ -4,6 +4,11 @@ const zlib = require("node:zlib");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const { unpackNotionZipBuffers } = require("./notion-zip-reader.ts");
 const { previewWorkspaceImportFiles, unpackWorkspaceImportFiles } = require("./workspace-import-client.ts");
+const {
+  parseDocxXmlToMarkdown,
+  parseGenericDocsExport,
+  rewriteNotionMarkdownLinks,
+} = require("@xmatrix/protocol");
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -117,42 +122,50 @@ function makeFakeFile(name, bytes, webkitRelativePath) {
 test("unpackWorkspaceImportFiles unpacks .zip, .docx OOXML media, .sqlite binary passthrough, and folders", async () => {
   const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const docxBytes = buildZip([
-    { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>" },
-    { name: "word/_rels/document.xml.rels", data: "<Relationships/>" },
+    {
+      name: "word/document.xml",
+      data: '<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p></w:body></w:document>',
+    },
+    {
+      name: "word/_rels/document.xml.rels",
+      data: '<Relationships><Relationship Id="rId1" Target="media/image1.png"/></Relationships>',
+    },
     { name: "word/media/image1.png", data: pngBytes },
   ]);
   const sqliteHeader = Buffer.from("SQLite format 3\0mock-db");
   const outerZip = buildZip([
     { name: "__MACOSX/ignored.md", data: "skip me" },
-    { name: "folder/spec.docx", data: Buffer.from(docxBytes) },
-    { name: "folder/statev2.sqlite", data: sqliteHeader },
-    { name: "folder/readme.md", data: "# Readme\n\nHi" },
+    { name: "Team/Delivery.docx", data: Buffer.from(docxBytes) },
+    { name: "Team/statev2.sqlite", data: sqliteHeader },
+    { name: "Team/readme.md", data: "# Readme\n\nHi" },
   ]);
 
-  let docxCalled = false;
   const unpacked = await unpackWorkspaceImportFiles(
     [makeFakeFile("bundle.zip", outerZip)],
-    {
-      docxToMarkdown: ({ documentXml, mediaPrefix, mediaPaths }) => {
-        docxCalled = true;
-        assert.match(documentXml, /Hello/);
-        assert.equal(mediaPrefix, "spec__media");
-        assert.equal(mediaPaths.includes("spec__media/media/image1.png"), true);
-        return `# Spec\n\n![img](${mediaPrefix}/media/image1.png)\n`;
-      },
-    },
+    { docxToMarkdown: parseDocxXmlToMarkdown },
   );
 
-  assert.equal(docxCalled, true);
   const paths = unpacked.rawFiles.map((f) => f.path).sort();
   assert.deepEqual(paths, [
-    "folder/readme.md",
-    "folder/spec.md",
-    "folder/spec__media/media/image1.png",
-    "folder/statev2.sqlite",
+    "Team/Delivery.md",
+    "Team/Delivery__media/media/image1.png",
+    "Team/readme.md",
+    "Team/statev2.sqlite",
   ]);
-  assert.deepEqual(unpacked.binaryByPath.get("folder/spec__media/media/image1.png"), new Uint8Array(pngBytes));
-  assert.deepEqual(unpacked.binaryByPath.get("folder/statev2.sqlite"), new Uint8Array(sqliteHeader));
+  assert.deepEqual(unpacked.binaryByPath.get("Team/Delivery__media/media/image1.png"), new Uint8Array(pngBytes));
+  assert.deepEqual(unpacked.binaryByPath.get("Team/statev2.sqlite"), new Uint8Array(sqliteHeader));
+
+  // Verify end-to-end relative image resolution for nested Team/Delivery.docx!
+  const parsedDocs = parseGenericDocsExport(unpacked.rawFiles, "Team");
+  const deliveryPage = parsedDocs.pages.find((p) => p.title === "Delivery");
+  assert.ok(deliveryPage, "Delivery page parsed");
+  const rewritten = rewriteNotionMarkdownLinks(deliveryPage.rawBody, {
+    currentPath: deliveryPage.exportPath,
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+    titleByPageId: new Map(),
+  });
+  assert.deepEqual(rewritten.referencedAssets, ["Team/Delivery__media/media/image1.png"]);
 
   const preview = await previewWorkspaceImportFiles(
     "t3",
