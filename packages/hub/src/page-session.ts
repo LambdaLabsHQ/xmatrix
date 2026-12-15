@@ -190,10 +190,14 @@ export interface PageSessionState {
   outputs?: StoredPageOutputReceipt[];
   /** Document fingerprints last read by live co-writer Runs, so socket reconnects do not re-ask over unchanged text. */
   coWriters?: SeenCoWriter[];
-  /** Number of `docChunk:0..N-1` records storing the whole-page Yjs state when it exceeds the inline limit. */
+  /** Number of `docChunk:[<gen>:]0..N-1` records storing the whole-page Yjs state when it exceeds the inline limit. */
   docChunkCount?: number;
-  /** Number of `baseBodyChunk:0..N-1` records storing `base.body` when it exceeds the inline limit. */
+  /** Atomic generation id for `docChunk:<gen>:0..N-1` so in-flight writes never tear the committed generation. */
+  docChunkGen?: string;
+  /** Number of `baseBodyChunk:[<gen>:]0..N-1` records storing `base.body` when it exceeds the inline limit. */
   baseBodyChunkCount?: number;
+  /** Atomic generation id for `baseBodyChunk:<gen>:0..N-1` so in-flight writes never tear the committed generation. */
+  baseBodyChunkGen?: string;
   /** Monotonic CRDT lineage epoch; changes only when the live `Y.Doc` is rebuilt without prior Yjs state. */
   docEpoch?: string;
   /** Phase 3b-2 per-block `Y.Doc` sharding state (present when `block:<id>` keys are persisted). */
@@ -225,10 +229,10 @@ export interface PageSessionPorts {
     docChunks?: readonly Uint8Array[],
     baseBodyChunks?: readonly Uint8Array[],
   ): Promise<void>;
-  /** Load chunked whole-page Yjs state (`docChunk:0..count-1`). Returns `null` if any chunk is missing. */
-  loadDocChunks?(count: number): Promise<Uint8Array[] | null>;
-  /** Load chunked `base.body` UTF-8 bytes (`baseBodyChunk:0..count-1`). Returns `null` if any chunk is missing. */
-  loadBaseBodyChunks?(count: number): Promise<Uint8Array[] | null>;
+  /** Load chunked whole-page Yjs state (`docChunk:[<gen>:]0..count-1`). Returns `null` if any chunk is missing. */
+  loadDocChunks?(count: number, gen?: string): Promise<Uint8Array[] | null>;
+  /** Load chunked `base.body` UTF-8 bytes (`baseBodyChunk:[<gen>:]0..count-1`). Returns `null` if any chunk is missing. */
+  loadBaseBodyChunks?(count: number, gen?: string): Promise<Uint8Array[] | null>;
   /** Load persisted per-block `Y.Doc` shards by `blockId` (Phase 3b-2). */
   loadShards?(blockIds: readonly string[]): Promise<ReadonlyMap<string, PersistedBlockShard>>;
   /** Whether Phase 3b-2 per-block `Y.Doc` sharding is enabled for this Space. */
@@ -729,7 +733,10 @@ export class PageSession {
         let needsPersist = false;
         let restoredFromShards = false;
         if ((persisted.baseBodyChunkCount ?? 0) > 0) {
-          const baseChunks = await this.ports.loadBaseBodyChunks?.(persisted.baseBodyChunkCount!);
+          const baseChunks = await this.ports.loadBaseBodyChunks?.(
+            persisted.baseBodyChunkCount!,
+            persisted.baseBodyChunkGen,
+          );
           if (baseChunks && baseChunks.length === persisted.baseBodyChunkCount) {
             persisted = {
               ...persisted,
@@ -745,7 +752,7 @@ export class PageSession {
         if (persisted.update.byteLength > 0) {
           persistedUpdate = persisted.update;
         } else if ((persisted.docChunkCount ?? 0) > 0 && this.ports.loadDocChunks) {
-          const chunks = await this.ports.loadDocChunks(persisted.docChunkCount!);
+          const chunks = await this.ports.loadDocChunks(persisted.docChunkCount!, persisted.docChunkGen);
           if (chunks && chunks.length === persisted.docChunkCount) {
             const combined = concatByteChunks(chunks);
             if (combined.byteLength > 0) persistedUpdate = combined;
@@ -937,11 +944,22 @@ export class PageSession {
     if (!this.base || this.ended) return;
     const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
     const baseBodyBytes = new TextEncoder().encode(this.base.body);
+    const rawUpdate = Y.encodeStateAsUpdate(this.doc);
+    // Enforce the combined inline budget (`base.body` + `update` <= limit) so mid-sized
+    // 65-96 KiB pages never exceed Cloudflare DO's 128 KiB per-key storage ceiling.
+    const combinedExceedsLimit = baseBodyBytes.byteLength + rawUpdate.byteLength > limit;
     let storedBaseBody = this.base.body;
+    let inlineBaseBytes = baseBodyBytes.byteLength;
     let baseBodyChunks: Uint8Array[] | undefined;
-    if (baseBodyBytes.byteLength > limit && this.ports.loadBaseBodyChunks) {
+    let baseBodyChunkGen: string | undefined;
+    if (
+      this.ports.loadBaseBodyChunks
+      && (baseBodyBytes.byteLength > limit || (combinedExceedsLimit && baseBodyBytes.byteLength >= rawUpdate.byteLength))
+    ) {
       baseBodyChunks = splitBytesIntoChunks(baseBodyBytes);
+      baseBodyChunkGen = crypto.randomUUID();
       storedBaseBody = "";
+      inlineBaseBytes = 0;
     }
     const baseSummary: PageHead = {
       revision: this.base.revision,
@@ -949,21 +967,22 @@ export class PageSession {
       agentSuggestOnly: this.base.agentSuggestOnly,
       ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}),
     };
-    const rawUpdate = Y.encodeStateAsUpdate(this.doc);
     const docEpoch = this.currentDocEpoch || (this.currentDocEpoch = crypto.randomUUID());
     let update = rawUpdate;
     let docChunks: Uint8Array[] | undefined;
-    if (rawUpdate.byteLength > limit) {
+    let docChunkGen: string | undefined;
+    if (rawUpdate.byteLength > limit || inlineBaseBytes + rawUpdate.byteLength > limit) {
       if (this.ports.loadDocChunks) {
         docChunks = splitBytesIntoChunks(rawUpdate);
+        docChunkGen = crypto.randomUUID();
         update = new Uint8Array(0);
       } else if (this.shardingActive) {
         update = new Uint8Array(0);
       }
     }
     const docChunkFields = {
-      ...(docChunks ? { docChunkCount: docChunks.length } : {}),
-      ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length } : {}),
+      ...(docChunks ? { docChunkCount: docChunks.length, docChunkGen } : {}),
+      ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length, baseBodyChunkGen } : {}),
     };
     if (this.shardingActive) {
       const shardSnapshot = this.blockShards.peekPersistDelta();
