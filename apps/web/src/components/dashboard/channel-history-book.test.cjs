@@ -536,3 +536,22 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
   assert.equal(recovered.diffPreviousBody, "before");
   assert.deepEqual(recovered.recoveryOpIds, ["recovery"]);
 });
+
+test("a restart during a merge does not make the unconfirmed source independently retryable", async () => {
+  const { createFlowEditMemory } = require("./flow-edit-memory.ts");
+  const disk = new Map();
+  const outbox = {
+    read: async () => [...disk.values()],
+    put: async (block, op, payload) => disk.set(block, payload),
+  };
+  const base = row("a", 1);
+  for (const recalledAt of [undefined, "2026-12-15T00:00:00Z"]) {
+    createFlowEditMemory("me", null, outbox).publish(edit(base, "", { recalledAt, waitsForMerge: true }));
+    const reopened = createFlowEditMemory("me", null, outbox);
+    await reopened.recover();
+    const restored = reopened.get("a", base.messageId);
+    assert.equal(restored.failure, "merge");
+    assert.equal(restored.baseBody, base.body);
+    assert.equal(restored.recalledAt, recalledAt);
+  }
+});
