@@ -185,10 +185,12 @@ export function MemoryRichDiffBlock({
   entry,
   entryIndex,
   editable = false,
+  compact = false,
 }: {
   readonly entry: PageRichDiffEntry;
   readonly entryIndex?: number;
   readonly editable?: boolean;
+  readonly compact?: boolean;
 }) {
   const [expandedContext, setExpandedContext] = useState(false);
   const [showPrevious, setShowPrevious] = useState(false);
@@ -210,6 +212,7 @@ export function MemoryRichDiffBlock({
             MEMORY_DIFF_LINE_CLASS,
             MEMORY_DIFF_PROSE_CLASS,
             "mb-1",
+            compact && "max-h-[3.75rem] overflow-hidden",
             editable && "[@media(hover:hover)]:cursor-text",
           )}
           data-kind="added"
