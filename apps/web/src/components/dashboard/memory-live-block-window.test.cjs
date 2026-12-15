@@ -14,6 +14,7 @@ const {
 const {
   advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
+  compactMemoryPreviewText,
   createMemorySliceSaveQueue,
   extractEditedMemorySlices,
   extractMemorySectionSlice,
@@ -382,4 +383,41 @@ test("reconcileMemorySliceAgainstServerBody re-anchors offsets after concurrent 
   // If the server rewrote our slice itself, reconcile returns null so caller re-extracts instead of using stale offsets.
   const rewritten = serverMerged.replace("Second beta paragraph updated.", "Completely rewritten by another writer.");
   assert.equal(reconcileMemorySliceAgainstServerBody(rewritten, nextPageBody, nextSlice), null);
+});
+
+test("compactMemoryPreviewText flattens markdown blocks/tables into dense single-paragraph preview", () => {
+  const simple = compactMemoryPreviewText("Short status line.");
+  assert.equal(simple.text, "Short status line.");
+  assert.equal(simple.truncated, false);
+
+  const structured = compactMemoryPreviewText([
+    "### 频道房间",
+    "",
+    "| Surface | Status |",
+    "| --- | --- |",
+    "| Flow | **Shipped** in [PR #3513](https://example.com) |",
+    "- Supports real-time `space:flows` push.",
+  ].join("\n"));
+  assert.equal(structured.truncated, true);
+  assert.ok(structured.text.includes("频道房间"));
+  assert.ok(structured.text.includes("Shipped in PR #3513"));
+  assert.ok(structured.text.includes("space:flows"));
+  assert.ok(!structured.text.includes("| --- |"));
+  assert.ok(!structured.text.includes("https://example.com"));
+  assert.ok(!structured.text.includes("\n"));
+});
+
+test("standalone Flow Memory embeds default to compact preview and defer live ProseMirror until expanded", () => {
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const embedsSource = readFileSync(join(__dirname, "message-memory-embeds.tsx"), "utf8");
+  const linkedSource = readFileSync(join(__dirname, "flow-linked-memory.tsx"), "utf8");
+  const liveWindowSource = readFileSync(join(__dirname, "memory-live-block-window.tsx"), "utf8");
+
+  assert.match(embedsSource, /<MemoryLiveBlockWindow[\s\S]*compactByDefault/);
+  const compactMatches = linkedSource.match(/compactByDefault/g) ?? [];
+  assert.ok(compactMatches.length >= 2, "both TrailMemoryEntryCard and FlowLinkedMemoryStrip must opt into compactByDefault");
+  assert.match(liveWindowSource, /showLiveEditor\s*=\s*editAuthority === "direct_edit" && editorChunkReady && !isCompact/);
+  assert.match(liveWindowSource, /data-memory-compact="true"/);
+  assert.match(liveWindowSource, /data-testid="memory-live-window-expand"/);
 });
