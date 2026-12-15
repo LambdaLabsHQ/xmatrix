@@ -216,7 +216,8 @@ import { SpaceAllowanceNotice, useSpaceAllowance } from "./space-allowance-notic
 import { startConversation } from "./start-conversation";
 import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
-import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
+import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, viewLabels, currentBrowserLocation, pagesViewSelection, type AppView } from "./workspace-shell-navigation";
+import { WorkspaceHistoryNav, useWorkspaceNavShortcuts, useWorkspaceNavTitleSync } from "./workspace-nav-controls";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
 import { DreamRulesDialog, findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
@@ -1364,6 +1365,41 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [newConversationMode, setNewConversationMode] = useState<"open" | "closed">("open");
   const [newConversationTitleBody, setNewConversationTitleBody] = useState("");
   const [newConversationCustomName, setNewConversationCustomName] = useState("");
+  const activeNavMeta = useMemo(() => {
+    if (view === "messages") {
+      if (composingConversation) {
+        return { title: newConversationCustomName.trim() || "New flow", kind: "flow" as const };
+      }
+      if (selectedChannel) {
+        return { title: channelTitle(selectedChannel), kind: "flow" as const };
+      }
+      return { title: viewLabels.messages, kind: "view" as const };
+    }
+    if (view === "pages") {
+      if (!selectedPageId || selectedPageId === OVERVIEW_PAGE_ID) {
+        return { title: OVERVIEW_TITLE, kind: "overview" as const };
+      }
+      if (selectedPageId === DREAM_PAGE_ID) {
+        return { title: DREAM_TITLE, kind: "page" as const };
+      }
+      const pageTitle = pageTree.data?.find((entry) => entry.pageId === selectedPageId)?.title;
+      return { title: pageTitle || viewLabels.pages, kind: "page" as const };
+    }
+    return { title: viewLabels[view], kind: "view" as const };
+  }, [composingConversation, newConversationCustomName, pageTree.data, selectedChannel, selectedPageId, view]);
+  const currentNavPath = currentBrowserLocation();
+  const navRouteSettled =
+    view === routeInfo.view
+    && (view !== "messages" || composingConversation || !routeChannelId || selectedChannel?.id === routeChannelId)
+    && (view !== "pages"
+      || selectedPageId === pagesViewSelection(currentNavPath).pageId
+      || (selectedPageId === OVERVIEW_PAGE_ID && !pagesViewSelection(currentNavPath).pageId));
+  useWorkspaceNavShortcuts(!isMobileViewport && !companion);
+  useWorkspaceNavTitleSync({
+    ...activeNavMeta,
+    path: currentNavPath,
+    enabled: !isMobileViewport && !companion && navRouteSettled,
+  });
   const [newConversationLocked, setNewConversationLocked] = useState(false);
   const newConversationCreateRef = useRef<Promise<ChannelSnapshot> | null>(null);
   const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
@@ -3477,7 +3513,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     (installedFleet.ready && installedFleet.candidates.length > 0) ||
     (spaceAgentSetup.kind === "no-local-machine" && spaceChannelCount === 0));
   const renderSpaceAgentSetup = () => (
-        <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
+        <div className="app-tool-paper app-tool-detail min-h-0 flex-1 overflow-y-auto">
           <SpaceAgentSetupCard
             state={spaceAgentSetup}
             spaceId={currentSpaceId ?? null}
@@ -3768,6 +3804,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           renaming={renamingChannelId === selectedChannel.id}
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
           showVoice={!isMobileViewport && placement === "main"}
+          showNavHistory={!isMobileViewport && placement === "main"}
           onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}
           dreamRulesOpen={placement === "main" && Boolean(dreamRulesAnchor)}
@@ -3798,6 +3835,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onDismiss={() => setDreamActionError(null)}
         />
       )}
+      {!companion && !isDraftSurface && !selectedChannel && placement === "main" && (
+        <div className="app-band-header hidden shrink-0 items-center px-4 md:flex">
+          <WorkspaceHistoryNav />
+        </div>
+      )}
       {!isDraftSurface && showZeroSpaceStart && (
         <ZeroSpaceStartScreen
           creatingSpace={creatingSpace}
@@ -3809,7 +3851,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       )}
       {!isDraftSurface && !showZeroSpaceStart && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && !showZeroSpaceStart && showSpaceFirstTask && (
-        <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
+        <div className="app-tool-paper app-tool-detail min-h-0 flex-1 overflow-y-auto">
           <SpaceFirstTaskCard
             state={spaceFirstTask}
             spaceName={currentSpace?.name}
