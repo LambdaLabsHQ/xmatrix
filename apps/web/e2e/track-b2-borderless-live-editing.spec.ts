@@ -249,19 +249,12 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     await openWorkingAgentsSpace(page, space, rawHistory, "第二段可合并正文", {
       fixtures: async () => {
-        await fixtureJson(
-          page,
-          "track-b2-patch-first",
-          new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${firstId}(?:\\?.*)?$`, "u"),
-          {
-            message: {
-              ...rawHistory[0],
-              body: "**加粗标题** 与 *星号强调*",
-              editedAt: new Date().toISOString(),
-            },
-          },
-          { method: "PATCH" },
-        );
+        await fixtureRule(page, {
+          id: "track-b2-patch-first",
+          pattern: new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${firstId}(?:\\?.*)?$`, "u"),
+          method: "PATCH",
+          responder: { kind: "messageEdit", message: rawHistory[0]! },
+        });
         await fixtureJson(
           page,
           "track-b2-recall-second",
@@ -333,7 +326,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     }).toBe(true);
     const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
       .find((p) => String(p.body).includes("第二段可合并正文"))!;
-    expect(String(mergedPatch.body)).toContain("第二段可合并正文");
+    expect(mergedPatch.body).toBe(`${firstPatch.body}\n${rawHistory[1]!.body}`);
 
     // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
