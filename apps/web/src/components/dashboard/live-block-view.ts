@@ -89,12 +89,12 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   } = session;
   const activePendingUploads = pendingUploadsRef.current;
   const activeCommittedAttachmentsByPlace = committedAttachmentsByPlaceRef.current;
-  const findImagePosBySrc = (src: string): { pos: number; node: DocNode } | null => {
+  const findImagePosBySrc = (src: string, at?: number): { pos: number; node: DocNode } | null => {
     if (view.isDestroyed) return null;
     let found: { pos: number; node: DocNode } | null = null;
     view.state.doc.descendants((node, pos) => {
       if (found) return false;
-      if (node.type.name === "image" && node.attrs.src === src) {
+      if ((at === undefined || pos === at) && node.type.name === "image" && node.attrs.src === src) {
         found = { pos, node };
         return false;
       }
@@ -105,11 +105,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const updateInlineImageIds = (nextIds: ReadonlySet<string>) => {
     setInlineImageIds((prev) => (sameStringSet(prev, nextIds) ? prev : nextIds));
   };
-  const removeInlineImageBySrc = (src: string) => {
-    const found = findImagePosBySrc(src);
+  const removeInlineImageBySrc = (src: string, at?: number) => {
+    const found = findImagePosBySrc(src, at);
     if (!found || view.isDestroyed) return;
     const tr = view.state.tr.delete(found.pos, found.pos + found.node.nodeSize);
-    tr.setMeta("liveBlockSync", true);
+    // Only upload cleanup is a sync. A click removes the exact node the
+    // user chose and goes through normal upload and draft reconciliation.
+    if (at === undefined) tr.setMeta("liveBlockSync", true);
     view.dispatch(sealKernelTransaction(tr));
     updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
   };

@@ -1,4 +1,4 @@
-- If you switch away from a Flow while an image is uploading and return in the same tab, your draft keeps the text and images that finished uploading. Files with square brackets in their names no longer leave a gray placeholder. You can attach the interrupted image again when you return.
+- If you switch away from a Flow while an image is uploading and return in the same tab, your draft keeps the text and images that finished uploading. Files with square brackets in their names no longer leave a gray placeholder. You can remove a restored image without losing its caption or attach the interrupted image again.
 - Recently visited Flows now refresh in the background, so switching back can show new messages and Memory edits sooner.
 - On desktop, the workspace stays visible as it opens. Returning to a Flow restores the sidebar width, pinned rows and details column.
 - The embedded editor keeps your draft open if you need to sign in again while saving.

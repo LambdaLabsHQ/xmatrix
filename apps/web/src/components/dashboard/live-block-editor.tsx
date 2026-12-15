@@ -610,7 +610,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     },
   });
 
-  const removeInlineImageBySrcRef = useRef<(src: string) => void>(() => {});
+  const removeInlineImageBySrcRef = useRef<(src: string, pos?: number) => void>(() => {});
   const imageViewsRef = useRef<Set<LiveBlockImageViewHandle>>(new Set());
   const [attachmentPortals] = useState(
     () => new LiveBlockPortalRegistry<LiveBlockMediaPortalTarget>("media-portal", mediaPortalTargetKey),
@@ -857,17 +857,14 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       if (!refId) return;
       setOpenDraftImageId(refId);
     },
-    onRemove: (src: string) => {
+    onRemove: (src, pos) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return;
       if (openDraftImageIdRef.current === refId) {
         setOpenDraftImageId(null);
       }
-      if (pendingUploadsRef.current.has(refId)) {
-        cancelPendingUpload(refId);
-        return;
-      }
-      setAttachedFiles((prev) => prev.filter((item) => item.id !== refId));
+      // Let the document change reconcile pending and completed files together.
+      removeInlineImageBySrcRef.current(src, pos);
     },
     onVideoMetadata: (src: string, dimensions: { width: number; height: number }) => {
       const refId = attachmentIdFromImageSrc(src);

@@ -89,7 +89,7 @@ export type LiveBlockMediaPortalTarget =
 export interface LiveBlockImageResolver {
   readonly resolve: (src: string) => LiveBlockResolvedImage | null;
   readonly onOpen?: (src: string) => void;
-  readonly onRemove?: (src: string) => void;
+  readonly onRemove?: (src: string, pos: number) => void;
   /** Called once decoded metadata arrives on a mounted preview `<video>` so no second decoder is needed. */
   readonly onVideoMetadata?: (src: string, dimensions: { width: number; height: number }) => void;
   /**
@@ -575,12 +575,9 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       remove.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const currentSrc = String(this.node.attrs.src ?? "");
+        if (!event.isTrusted || this.view.isDestroyed || !this.view.editable) return;
         const pos = this.getPos();
-        if (pos !== undefined && !this.view.isDestroyed) {
-          this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
-        }
-        this.getResolver().onRemove?.(currentSrc);
+        if (pos !== undefined) this.getResolver().onRemove?.(String(this.node.attrs.src ?? ""), pos);
       });
       this.dom.append(remove);
       this.removeBtn = remove;
