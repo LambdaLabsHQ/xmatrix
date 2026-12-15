@@ -17,10 +17,10 @@ const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium, expect } = web("@playwright/test");
 const { WebSocketServer } = web("ws");
 
-async function launchExtension(t, { onRequest, viewport = { width: 390, height: 740 } } = {}) {
+async function launchExtension(t, { onRequest, token = "local-test", viewport = { width: 390, height: 740 } } = {}) {
   const user = { id: "reader", name: "Reader", email: "reader@example.test" };
   const space = { id: "test-space", name: "Test", ownerId: user.id, members: [{ userId: user.id, role: "owner" }] };
-  const session = { token: "local-test", refreshToken: "local-test", user };
+  const session = { token, refreshToken: "local-test", user };
   let hubUrl = "";
   const server = onRequest
     ? http.createServer((req, res) => onRequest(req, res, { hubUrl, user, space, session }))
@@ -65,7 +65,15 @@ function injectSelection(worker) {
 }
 
 test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
-  const { worker, context, hub, hubUrl, user, space, session } = await launchExtension(t);
+  // The Hub can reject the token before local expiry. The packaged frame must
+  // ask its owning worker for a replacement without losing the opening block.
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const jwt = (exp) => `h.${Buffer.from(JSON.stringify({ sub: "reader", exp })).toString("base64url")}.s`;
+  const token = jwt(nowSeconds + 1800);
+  const replacement = jwt(nowSeconds + 3600);
+  const { worker, context, hub, hubUrl, user, space, session } = await launchExtension(t, { token });
+  const openingAttempts = [];
+  let renewals = 0;
   const clients = new Set();
   hub.on("connection", (socket) => {
     socket.on("close", () => clients.delete(socket));
@@ -91,7 +99,10 @@ test("the side panel keeps the first question focused until a click below the re
     const url = new URL(req.url()).pathname;
     let json = {};
     if (url === "/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<title>${pageTitle}</title>` });
-    if (url === "/api/auth/refresh") json = session;
+    if (url === "/api/auth/refresh") {
+      renewals += 1;
+      json = { ...session, token: replacement };
+    }
     if (url === "/api/client-compatibility") json = { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: hubUrl };
     if (url === "/api/auth/me") json = { user };
     if (url === "/api/spaces") json = { spaces: [space] };
@@ -101,6 +112,11 @@ test("the side panel keeps the first question focused until a click below the re
       json = { channel };
     }
     if (channel && url === `/api/channels/${channel.id}/messages` && req.method() === "POST") {
+      if (!first) {
+        const auth = await req.headerValue("authorization");
+        openingAttempts.push({ auth, body: req.postData() });
+        if (auth !== `Bearer ${replacement}`) return route.fulfill({ status: 401, json: { error: "Sign in again" } });
+      }
       const sent = { ...req.postDataJSON(), messageId: first ? "follow-up" : "first", channelId: channel.id,
         sequence: first ? 4 : 1, entityVersion: 1,
         from: { kind: "user", userId: user.id, label: user.name, email: user.email }, sentAt: now };
@@ -128,6 +144,10 @@ test("the side panel keeps the first question focused until a click below the re
 
   // Wait for the save at the Hub boundary, never for a blur or navigation.
   await expect.poll(() => first?.body).toBe(question);
+  assert.equal(renewals, 1);
+  assert.deepEqual(openingAttempts.map(({ auth }) => auth), [`Bearer ${token}`, `Bearer ${replacement}`]);
+  assert.equal(openingAttempts[1].body, openingAttempts[0].body);
+  assert.ok(first.clientMessageId);
   const firstPage = { title: pageTitle.slice(0, 299) + "…", href: hubUrl + "/" };
   assert.deepEqual(first.metadata?.browserPage, firstPage);
   await expect.poll(() => worker.evaluate(async (key) => {

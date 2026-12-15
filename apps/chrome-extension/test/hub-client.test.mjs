@@ -24,7 +24,7 @@ function fakeHub(routes) {
 
 function memoryStore(session) {
   let value = session;
-  return { get: async () => value, set: async (next) => { value = next; }, peek: () => value };
+  return { get: async () => value, set: async (next) => { value = next; return true; }, peek: () => value };
 }
 
 const session = { token: "old", refreshToken: "refresh-1", user: null, hubUrl: "https://hub.test" };
@@ -51,6 +51,17 @@ test("an expired access token is renewed once and the call retried with the new 
   await withSession(deps, store, listSpaces);
   assert.deepEqual(calls.map((call) => call.path), ["/api/spaces", "/api/auth/refresh", "/api/spaces"]);
   assert.equal(store.peek().refreshToken, "refresh-2");
+});
+
+test("a background call must not replay a refused write under another account", async () => {
+  const { calls, deps } = fakeHub({
+    "GET /api/spaces": () => ({ status: 401 }),
+    "POST /api/auth/refresh": () => ({ json: { token: "different", refreshToken: "new", user: { id: "u2" } } }),
+  });
+  const store = memoryStore({ ...session, user: { id: "u1" } });
+  await assert.rejects(withSession(deps, store, listSpaces), (error) => error.code === "account_mismatch");
+  assert.equal(store.peek().user.id, "u1");
+  assert.deepEqual(calls.map((call) => call.path), ["/api/spaces", "/api/auth/refresh"]);
 });
 
 test("a refused renewal forgets the session so the popup asks to sign in again", async () => {

@@ -98,10 +98,13 @@ export function decideHubHopResponse(input: {
   readonly isExtension: boolean;
   readonly renewedAfter401: boolean;
 }): HubHopResponseDecision {
-  if (input.status === 401 && !input.isExtension && !input.renewedAfter401) {
+  if (input.status === 401 && !input.renewedAfter401) {
     return { outcome: "retry_after_401_renewal" };
   }
   if (input.status === 401 || input.status === 426) {
+    // The packaged proxy has no browser cookies. It would send the same
+    // refusal back to the same Hub with the very same bearer.
+    if (input.isExtension) return { outcome: "return_response" };
     return { outcome: "fallback_web_and_notify", status: input.status };
   }
   if (input.hop === "edge" && !input.hasEdgeProxyMarker && (input.status === 404 || input.status === 405)) {
