@@ -858,8 +858,8 @@ test("commentThreadVisibleWindow defaults to showing only the last 2 entries and
 
 test("resolveLiveCommentAnchorRange re-anchors via previousBody across partial deletion, replacement, and degrades on full deletion", () => {
   const { resolveLiveCommentAnchorRange } = require("./reduction-request.ts");
-  const before = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前";
-  const after = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`，3h 前";
+  const before = "- **模型网关**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前";
+  const after = "- **模型网关**：昨夜调 1 次 `claude-fable-5-2`，3h 前";
   const start = before.indexOf("夜调 1 次");
   const end = before.indexOf("，3h 前");
 

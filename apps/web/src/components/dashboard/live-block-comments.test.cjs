@@ -364,7 +364,7 @@ test("a caret on the previous line at a soft wrap does not add a glyph above the
 
 test("liveBlockCommentDecorationList re-anchors inline across live partial delete, replacement, undo, and only drops on complete deletion", () => {
   const tracker = new Map();
-  const initialBody = "- **Agent Router**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前\n\nSecond paragraph.";
+  const initialBody = "- **模型网关**：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前\n\nSecond paragraph.";
   const doc1 = markdownToPageDoc(initialBody);
   const md1 = editableMarkdownOf(doc1);
   const start = md1.indexOf("夜调 1 次");

@@ -1243,7 +1243,7 @@ test("selecting prose across a mounted comment anchors only the host paragraphs"
 
 test("inline comment stays anchored on newly edited text instead of falling to the bottom of the block", async ({ page }) => {
   const originalBody = [
-    "- **Agent Router 头部大户**（`lirikego@gmail.com`）：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前",
+    "- **模型网关头部用户**（`demo@example.com`）：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前",
     "",
     "## 推进中",
     "",

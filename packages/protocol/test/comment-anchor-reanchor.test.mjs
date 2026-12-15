@@ -8,9 +8,9 @@ import {
   withInlineCommentAnchor,
 } from "../dist/index.js";
 
-test("reanchorCommentSpan reproduces Daniel's exact case: deleting trailing parenthetical keeps comment anchored on surviving text", () => {
-  const before = "- **Agent Router 头部大户**（`lirikego@gmail.com`）：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前又调 4 次";
-  const after = "- **Agent Router 头部大户**（`lirikego@gmail.com`）：昨夜调 1 次 `claude-fable-5-2`，3h 前又调 4 次";
+test("reanchorCommentSpan keeps comment anchored on surviving text after deleting a trailing parenthetical", () => {
+  const before = "- **模型网关头部用户**（`demo@example.com`）：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前又调 4 次";
+  const after = "- **模型网关头部用户**（`demo@example.com`）：昨夜调 1 次 `claude-fable-5-2`，3h 前又调 4 次";
   const start = before.indexOf("夜调 1 次");
   const end = before.indexOf("，3h 前");
   const res = reanchorCommentSpan({
