@@ -8,11 +8,14 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildCheckToolInvocations,
+  computeIfcInputFingerprint,
   computeWebCheckConfigFingerprint,
   fingerprintWebCheckCache,
   prepareWebCheckCache,
+  readIfcPassCache,
   resolveWebCheckCacheDir,
   resolveWebCheckCacheMode,
+  writeIfcPassCache,
   writeWebCheckCacheMeta,
 } from "./run-check-ci.mjs";
 
@@ -165,4 +168,62 @@ test("CLI --fingerprint and --check-dirty detect cache updates for GitHub Action
     env: { ...process.env, GITHUB_OUTPUT: ghDirty },
   });
   assert.match(fs.readFileSync(ghDirty, "utf8"), /^dirty=true$/mu);
+});
+
+test("IFC pass cache tracks web production sources, gate scripts, protocol d.ts, and hub boundary files fail-closed", (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const srcDir = path.join(webDir, "src", "components", "dashboard");
+  const scriptsDir = path.join(root, "scripts");
+  const hubDir = path.join(root, "packages", "hub", "src");
+  const protoDist = path.join(root, "packages", "protocol", "dist");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.mkdirSync(hubDir, { recursive: true });
+  fs.mkdirSync(protoDist, { recursive: true });
+
+  const prodFile = path.join(srcDir, "view.tsx");
+  const testFile = path.join(srcDir, "view.test.ts");
+  const ifcScript = path.join(scriptsDir, "check-unidirectional-ifc.mjs");
+  const hubSession = path.join(hubDir, "channel-block-session.ts");
+  const protoDts = path.join(protoDist, "index.d.ts");
+
+  fs.writeFileSync(prodFile, "export const x = 1;\n");
+  fs.writeFileSync(testFile, "export const t = 1;\n");
+  fs.writeFileSync(ifcScript, "// v1\n");
+  fs.writeFileSync(hubSession, "export class ChannelBlockSession {}\n");
+  fs.writeFileSync(protoDts, "export type Msg = string;\n");
+
+  const fp1 = computeIfcInputFingerprint({ repoRoot: root, webDir });
+
+  // Editing a web unit test file does not invalidate the production IFC fingerprint.
+  fs.writeFileSync(testFile, "export const t = 2;\n");
+  assert.equal(computeIfcInputFingerprint({ repoRoot: root, webDir }), fp1);
+
+  // Save pass cache + meta and verify warm reuse hits.
+  const initial = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  writeIfcPassCache(initial, fp1, "OK: gate passed");
+  writeWebCheckCacheMeta(initial);
+  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  assert.equal(warm.reused, true);
+  assert.equal(readIfcPassCache(warm, fp1)?.summary, "OK: gate passed");
+
+  // Editing any production web source, gate script, Hub boundary file, or protocol .d.ts misses fail-closed.
+  for (const [label, target, content] of [
+    ["web prod file", prodFile, "export const x = 2;\n"],
+    ["ifc script", ifcScript, "// v2\n"],
+    ["hub boundary file", hubSession, "export class ChannelBlockSession { hasAttachments = true; }\n"],
+    ["protocol d.ts", protoDts, "export type Msg = number;\n"],
+  ]) {
+    const prev = fs.readFileSync(target, "utf8");
+    fs.writeFileSync(target, content);
+    const nextFp = computeIfcInputFingerprint({ repoRoot: root, webDir });
+    assert.notEqual(nextFp, fp1, `${label} must change IFC input fingerprint`);
+    assert.equal(readIfcPassCache(warm, nextFp), null, `${label} change must miss IFC pass cache`);
+    fs.writeFileSync(target, prev);
+  }
+
+  // write-only mode discards cached IFC pass fail-closed.
+  const writeOnly = prepareWebCheckCache({ cacheDir, mode: "write-only", repoRoot: root, webDir });
+  assert.equal(readIfcPassCache(writeOnly, fp1), null);
+  assert.equal(fs.existsSync(writeOnly.ifcPassPath), false);
 });
