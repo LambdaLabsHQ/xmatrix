@@ -176,6 +176,7 @@ async function fetchAndCacheShell(cache, event) {
 }
 
 self.addEventListener("message", event => {
+  if (event.origin !== self.location.origin) return;
   if (event.data?.type !== "PREPARE_APP" || !event.source?.url) return;
   const source = new URL(event.source.url);
   if (source.origin !== self.location.origin || !isAppShellPath(source.pathname)) return;

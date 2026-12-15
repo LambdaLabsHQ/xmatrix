@@ -88,9 +88,9 @@ function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLin
       credentials: "same-origin",
       ...opts,
     });
-  const prepare = async (url = "https://beta.xmatrix.sh/app") => {
+  const prepare = async (url = "https://beta.xmatrix.sh/app", origin = new URL(url).origin) => {
     const waits = [];
-    listeners.get("message")({ data: { type: "PREPARE_APP" }, source: { url }, waitUntil: p => waits.push(p) });
+    listeners.get("message")({ origin, data: { type: "PREPARE_APP" }, source: { url }, waitUntil: p => waits.push(p) });
     await Promise.all(waits);
   };
   return { prepare, navigate, fetchStatic, fetched, putCalls, clientMessages, store, response };
@@ -227,6 +227,8 @@ test("shell staging accepts only same-origin hashed assets and app clients", asy
   for (const entry of ["/api/session", "//other.test/app.js", "/assets/../api/stored-12345678.js", "/assets/a.js"]) {
     const worker = loadWorker({ cachedShell: "held", freshShell: '<meta name="xmatrix-opening-files" content="' + entry + '">' });
     await worker.prepare("https://other.test/app");
+    await worker.prepare("https://beta.xmatrix.sh/app", "https://other.test");
+    await worker.prepare("https://beta.xmatrix.sh/app", "");
     await worker.prepare("https://beta.xmatrix.sh/login");
     assert.equal(worker.fetched.length, 0);
     await worker.prepare();
