@@ -136,6 +136,7 @@ export async function fetchWithHubTransport(
           renewedAfter401 = true;
           continue;
         }
+        if (isExtension) return response;
         noteRejectedToken(401, true);
         return web();
       }

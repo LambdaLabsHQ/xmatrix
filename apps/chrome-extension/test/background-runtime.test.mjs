@@ -455,6 +455,27 @@ test("external web-app messages enforce origin allowlist, protocol version, and 
   assert.deepEqual(buckets.response.value.buckets, ["pubsite_prod_rev_12345678901234567890"]);
 });
 
+test("a late renewal cannot restore a signed-out session or clear a subsequent sign-in", async () => {
+  for (const refused of [false, true]) {
+    const initial = { token: makeJwt(1), refreshToken: "first", user: { id: "first" } };
+    const next = { token: makeJwt(2, "second"), refreshToken: "second", user: { id: "second" } };
+    const h = createChromeHarness({ local: { session: initial }, asyncStorage: true });
+    let complete;
+    const { fetchFn } = createHubFetch({
+      "POST /api/auth/refresh": () => new Promise((resolve) => { complete = resolve; }),
+      "POST /api/auth/cli/sign-out": () => ({ body: {} }),
+    });
+    bootRuntime(h, { fetch: fetchFn });
+    const reading = h.sendRuntime({ type: "session", args: { renew: true } }, h.extSender());
+    await waitUntil(() => Boolean(complete), "worker waiting on renewal");
+    await h.sendRuntime({ type: "signOut" }, h.extSender());
+    if (refused) await h.storageLocal.set({ session: next });
+    complete(refused ? { status: 401, body: {} } : { body: { ...initial, token: makeJwt(3) } });
+    assert.equal((await reading).response.value, null);
+    assert.deepEqual(h.storageLocal.data.session, refused ? next : undefined);
+  }
+});
+
 test("session renewal serializes concurrent refreshes, pins account identity, and drives device sign-in/out", async () => {
   const clock = Date.now();
   const expiringToken = makeJwt(Math.floor(clock / 1000) + 60);
@@ -497,6 +518,10 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
   assert.equal(refreshCalls, 1);
   assert.equal(s1.response.value.token, renewedToken);
   assert.equal(s2.response.value.token, renewedToken);
+
+  // Explicit renewals from two active frames must also share one refresh.
+  await Promise.all([1, 2].map(() => h.sendRuntime({ type: "session", args: { renew: true } }, h.extSender())));
+  assert.equal(refreshCalls, 2);
 
   // rememberAccount updates own account, and refuses to overwrite with a different user ID.
   await h.sendRuntime({ type: "rememberAccount", args: { user: { id: "u1", name: "Alice Updated" } } }, h.extSender());

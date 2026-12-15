@@ -4,6 +4,8 @@ import {
   AUTH_TOKEN_REJECTED_EVENT,
   createSessionTokenRenewer,
   registerLiveSessionTokenBridge,
+  resolveLiveSessionToken,
+  sameSubjectReplacementJwt,
 } from "@/lib/auth-events";
 import { withCurrentSignupSource } from "@/lib/signup-source";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
@@ -274,11 +276,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void refreshSessionState().catch(() => undefined);
     }
 
+    // The packaged app has no cookie session. Ask its owner directly: loading
+    // the account here would make a rejected /me wait for its own renewal.
+    async function loadAccessToken({ forceRefresh }: { forceRefresh: boolean }) {
+      const parent = extensionEmbedParent();
+      if (!parent) return refreshSessionState({ forceRefresh });
+      const before = stateRef.current.session;
+      const embed = await requestEmbedSession(parent, { renew: forceRefresh });
+      if (cancelled || !embed) return null;
+      const { session, user } = stateRef.current;
+      if (!before) return session?.access_token ?? embed.token; // Initial account lookup.
+      if (!session || session.access_token !== before.access_token) return session?.access_token ?? null;
+      if (embed.user && embed.user.id !== user?.id) return null;
+      const token = sameSubjectReplacementJwt(session.access_token, embed.token, {
+        requireStrictlyLaterExp: !forceRefresh,
+      });
+      if (token) applySessionState({ session: { ...session, access_token: token }, user });
+      return token;
+    }
+
     /* Single-flight token renewer shared by HTTP /_hub transport and socket/event
        401 rejections. Transient failures never lock out retries for 10 s. */
     const renewToken = createSessionTokenRenewer({
       getCurrentToken: () => stateRef.current.session?.access_token ?? null,
-      loadSession: ({ forceRefresh }) => refreshSessionState({ forceRefresh }),
+      loadSession: loadAccessToken,
       isTransientError: isTransientSessionLoadError,
     });
     const unregisterBridge = registerLiveSessionTokenBridge({
@@ -588,11 +609,9 @@ async function loadEmbedSessionState(parent: string): Promise<Omit<AuthState, "l
         }
       }
     } catch (error) {
-      // The Hub refused the extension's session: it signs in again in the panel.
-      if (isRejectedTokenError(error)) {
-        announceEmbedSignOut(parent);
-        return { session: null, user: null };
-      }
+      // Only the worker can declare its refresh session ended. A stale
+      // account read must never sign out a newer session in another frame.
+      if (isRejectedTokenError(error)) return { session: null, user: null };
       throw error;
     }
     // What the extension opens the app with next time.
@@ -600,7 +619,8 @@ async function loadEmbedSessionState(parent: string): Promise<Omit<AuthState, "l
   }
   return {
     session: {
-      access_token: embed.token,
+      // A concurrent /me or write may already have renewed this token.
+      access_token: resolveLiveSessionToken(embed.token),
       token_type: "bearer",
       user: { id: user.id, email: user.email, user_metadata: { name: user.name, avatarUrl: user.avatarUrl,
         avatar_url: user.avatarUrl, picture: user.avatarUrl } },
