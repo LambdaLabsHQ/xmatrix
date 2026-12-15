@@ -71,11 +71,21 @@ test("compatible clients below the recommended .page release receive a non-block
   assert.equal(oldCli.advisory?.updateCommand, "xmatrix update");
   assert.equal(oldCli.advisory?.upgradeUrl, "https://xmatrix.page/download");
 
-  const currentApp = compatibility.evaluateClientCompatibility({
-    component: "app", version: "5.0.2", protocolVersion: 2, platform: "ios",
-  });
-  assert.equal(currentApp.compatible, true);
-  assert.equal(currentApp.advisory, undefined);
+  for (const platform of ["ios", "android"]) {
+    const legacyMobile = compatibility.evaluateClientCompatibility({
+      component: "app", version: "5.0.2", protocolVersion: 2, platform,
+    });
+    assert.equal(legacyMobile.compatible, true, platform);
+    assert.equal(legacyMobile.advisory?.code, "client_update_recommended", platform);
+    assert.equal(legacyMobile.advisory?.recommendedVersion, "5.1.5", platform);
+    assert.equal(legacyMobile.advisory?.upgradeUrl, "https://xmatrix.page/download", platform);
+
+    const currentMobile = compatibility.evaluateClientCompatibility({
+      component: "app", version: "5.1.5", protocolVersion: 2, platform,
+    });
+    assert.equal(currentMobile.compatible, true, platform);
+    assert.equal(currentMobile.advisory, undefined, platform);
+  }
 });
 
 test("desktop platforms require fixed #3177 updater builds without blocking mobile or extension shells", () => {

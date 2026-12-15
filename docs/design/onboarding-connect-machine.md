@@ -24,7 +24,7 @@ The Space's empty screen ("Bring your agents into xMatrix") shows one command
 for the reader's platform:
 
 ```
-curl -fsSL https://xmatrix.sh/install.sh | bash -s -- --connect <intent>
+curl -fsSL https://xmatrix.page/install.sh | bash -s -- --connect <intent>
 ```
 
 The same screen then narrates what happens, live, without a refresh:

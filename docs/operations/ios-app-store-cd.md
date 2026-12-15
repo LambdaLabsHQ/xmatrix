@@ -52,14 +52,14 @@ receipt do not establish those results.
 
 ## Version and retry behavior
 
-The public support URL is `https://xmatrix.sh/support`, which provides direct
+The public support URL is `https://xmatrix.page/support`, which provides direct
 contact information without requiring an account; the user guide is separate.
 
 Apple's store version is the release's `X.Y.Z`: a beta `X.Y.Z-beta.N` and the
 stable `X.Y.Z` it precedes upload under the same store version, told apart by
 build number. The archive carries the channel in the Web it loads, set from the
-release version: a beta's build loads `https://beta.xmatrix.sh/app`, a
-stable's `https://xmatrix.sh/app` (`XMATRIX_WEB_URL` in
+release version: a beta's build loads `https://beta.xmatrix.page/app`, a
+stable's `https://xmatrix.page/app` (`XMATRIX_WEB_URL` in
 `scripts/ios-testflight.sh`). CI builds with Xcode 27, signs, uploads to App
 Store Connect, and waits until Apple processes the exact build as `VALID`. It
 never writes App Store metadata or submits to App Review directly:

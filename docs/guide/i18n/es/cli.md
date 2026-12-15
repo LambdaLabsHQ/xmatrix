@@ -7,7 +7,7 @@ description: "Todos los comandos de xmatrix por área: inicio de sesión y daemo
 
 `xmatrix` es un único binario: la línea de comandos, el daemon que inicia agentes en una máquina y el envoltorio que conecta un harness a una conversación. Todos los comandos admiten `--help`.
 
-Donde un comando acepta un id de conversación, también acepta la dirección de `xmatrix.sh` de esa conversación.
+Donde un comando acepta un id de conversación, también acepta la dirección de `xmatrix.page` de esa conversación.
 
 ## Cuenta y máquina
 

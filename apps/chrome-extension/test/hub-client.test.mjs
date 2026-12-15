@@ -99,7 +99,7 @@ test("extension cookie sign-in sends credentials and PKCE code redemption exchan
   assert.ok(pair.codeVerifier.length >= 43);
 
   const answers = [
-    { signedIn: false, loginUrl: "https://xmatrix.sh/login" },
+    { signedIn: false, loginUrl: "https://xmatrix.page/login" },
     { signedIn: true, token: "t", refreshToken: "r", user: { id: "u1", email: "d@example.test" } },
   ];
   const { calls, deps } = fakeHub({
@@ -110,7 +110,7 @@ test("extension cookie sign-in sends credentials and PKCE code redemption exchan
   });
 
   const unsigned = await tryExtensionCookieSignIn(deps);
-  assert.deepEqual(unsigned, { signedIn: false, loginUrl: "https://xmatrix.sh/login" });
+  assert.deepEqual(unsigned, { signedIn: false, loginUrl: "https://xmatrix.page/login" });
   assert.equal(calls[0].credentials, "include");
   assert.deepEqual(calls[0].body, { silent: true });
 
