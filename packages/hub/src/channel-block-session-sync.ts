@@ -71,7 +71,7 @@ export async function submitLiveChannelBlockExternalEdit(
 ): Promise<
   | { handled: false }
   | { handled: true; receipt: Record<string, unknown> }
-  | { handled: true; error: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown } }
+  | { handled: true; error: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown; details?: Record<string, unknown> } }
 > {
   const stub = channelBlockSessionStub(env, input.channelId, input.blockId);
   if (!stub) return { handled: false };
@@ -87,7 +87,7 @@ export async function submitLiveChannelBlockExternalEdit(
     const json = await response.json<{
       handled?: boolean;
       receipt?: Record<string, unknown>;
-      error?: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown };
+      error?: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown; details?: Record<string, unknown> };
     }>().catch(() => null);
     if (!json || json.handled !== true) return { handled: false };
     if (json.error) return { handled: true, error: json.error };
@@ -113,6 +113,7 @@ export function syncLiveChannelBlockEdit(
     authorLabel: string;
     authorId?: string;
     notifyAgents?: boolean;
+    hasAttachments?: boolean;
   },
 ): Promise<void> {
   return postChannelBlockInternal(
@@ -120,6 +121,25 @@ export function syncLiveChannelBlockEdit(
     input.channelId,
     input.blockId,
     "/internal/channel-block/sync",
+    input,
+  );
+}
+
+/** Syncs non-body authoritative block metadata (e.g. attachment add/remove) into any live/persisted block DO. */
+export function syncLiveChannelBlockMeta(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    entityVersion?: number;
+    hasAttachments?: boolean;
+  },
+): Promise<void> {
+  return postChannelBlockInternal(
+    env,
+    input.channelId,
+    input.blockId,
+    "/internal/channel-block/sync-meta",
     input,
   );
 }
