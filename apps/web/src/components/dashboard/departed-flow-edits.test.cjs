@@ -53,23 +53,65 @@ test("a departed Flow only warms previously verified reads, coalesces pushes, an
   t.mock.timers.tick(10 * 60_000);
   assert.deepEqual(requests, []);
   write(2);
+  t.mock.timers.tick(100);
   write(2, ["a", "b"]);
-  t.mock.timers.tick(3_000);
+  t.mock.timers.tick(149);
+  assert.deepEqual(requests, []);
+  t.mock.timers.tick(1);
   await new Promise(setImmediate);
   assert.deepEqual(requests, [{ channelId: "c", ids: ["a", "b"] }]);
   assert.deepEqual(client.getQueryData(key(2, ["a", "b"])), { contentRevision: 2, edits: [] });
+  // A second distinct update can arrive after the first read already settled.
+  t.mock.timers.tick(4_200);
   write(3);
-  t.mock.timers.tick(59_999);
-  assert.equal(requests.length, 1);
-  answerWith(4);
-  t.mock.timers.tick(1);
+  answerWith(3);
+  t.mock.timers.tick(150);
   await new Promise(setImmediate);
   assert.equal(requests.length, 2);
-  assert.equal(client.getQueryState(key(3)), undefined, "a mismatched answer must not satisfy the visit");
+  assert.equal(client.getQueryData(key(3)).contentRevision, 3);
   write(4);
+  t.mock.timers.tick(59_999);
+  assert.equal(requests.length, 2);
+  answerWith(5);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 3);
+  assert.equal(client.getQueryState(key(4)), undefined, "a mismatched answer must not satisfy the visit");
+  write(5);
   stop();
   t.mock.timers.tick(60_000);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
+});
+
+test("a late background response cannot replace the edit scope of a newer push", async (t) => {
+  const { client, book, write } = createTimedClient(t, 2);
+  const key = (rev) => edits.pageEditsQueryKey("u", "c", rev, ["a"]);
+  const editPrefix = xmatrixQueryKeys.domain({ userId: "u" }, "page-message-edits", ["c"]);
+  const pending = [];
+  t.mock.method(edits, "readMessagePageEdits", () => new Promise((resolve) => {
+    pending.push((contentRevision) => resolve({ edits: [], contentAuthority: { protocolVersion: 1, contentRevision } }));
+  }));
+  write(1);
+  client.setQueryData(key(1), { contentRevision: 1, edits: [] });
+  const synced = [];
+  const stop = watchDepartedFlowEdits(book, client, "u", "c", () => "test", {
+    onSynced: (id) => synced.push(id),
+  });
+  write(2);
+  t.mock.timers.tick(150);
+  await client.invalidateQueries({ queryKey: editPrefix });
+  write(3);
+  t.mock.timers.tick(150);
+  assert.equal(pending.length, 2);
+  pending[1](3);
+  await new Promise(setImmediate);
+  pending[0](2);
+  await new Promise(setImmediate);
+  assert.equal(client.getQueryState(key(2)), undefined);
+  assert.equal(client.getQueryData(key(3)).contentRevision, 3);
+  assert.deepEqual(client.getQueryData(edits.pageEditsScopeKey("u", "c")), { revision: 3, messageIds: ["a"] });
+  assert.deepEqual(synced, ["c"]);
+  stop();
 });
 
 test("after the retention period a push spends no prefetch budget", (t) => {
@@ -134,10 +176,13 @@ test("recent Flow sync pool keeps multiple visited Flows warm across A -> B -> C
   pool.onChannelChange("ch-b", "ch-c", spaceOf);
   assert.equal(pool.size(), 2);
 
+  assert.equal(pool.has("ch-a"), true);
+  assert.equal(pool.has("ch-c"), false);
+
   // Live pushes hit both ch-a and ch-b while reader is on ch-c.
   write("ch-a", 2);
   write("ch-b", 2);
-  t.mock.timers.tick(3_000);
+  t.mock.timers.tick(150);
   await new Promise(setImmediate);
   await new Promise(setImmediate);
 
@@ -160,6 +205,7 @@ test("recent Flow sync pool keeps multiple visited Flows warm across A -> B -> C
   // Navigate ch-c -> ch-d (exceeding maxFlows=2): ch-a (LRU) is evicted, ch-b and ch-c remain watched.
   pool.onChannelChange("ch-c", "ch-d", spaceOf);
   assert.equal(pool.size(), 2);
+  assert.equal(pool.has("ch-a"), false);
   write("ch-a", 3);
   t.mock.timers.tick(65_000);
   await new Promise(setImmediate);

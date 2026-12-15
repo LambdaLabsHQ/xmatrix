@@ -121,6 +121,7 @@ export interface HumanRelayContext {
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   hasToken: boolean;
   historyBook: HistoryBook;
+  isWarmingFlow: (channelId: string) => boolean;
   historyChannelIdRef: React.RefObject<string | null>;
   humanConnectionRef: React.RefObject<ReconnectingSocket<HumanSocketTransport> | null>;
   humanHistoryFallback: HumanFocusHistoryHttpFallback;
@@ -214,10 +215,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     const reconnectAttempt = relayReconnectAttemptRef;
     const socketHistoryGeneration = new Map<string, number>();
     let connectedBefore = false;
-    // A burst of pushes into one Flow re-reads each sidecar once per window (channel-sidecar-refresh.ts).
+    // Rate-limit foreground refetches. A departed Flow has its own bounded prefetch schedule.
     const sidecarRefresh = createChannelSidecarRefresh((kind, channelId) => {
       void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, kind, [channelId]) });
-    });
+    }, ctx.isWarmingFlow);
 
     function relayUrl() {
       const hubUrl = normalizeHubUrl(

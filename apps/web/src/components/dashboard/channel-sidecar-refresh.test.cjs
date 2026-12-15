@@ -20,10 +20,10 @@ function manualTimers() {
   };
 }
 
-function createHarness() {
+function createHarness(isWarming = () => false) {
   const timers = manualTimers();
   const reads = [];
-  const refresh = createChannelSidecarRefresh((kind, channelId) => reads.push(`${kind}:${channelId}`), 1000, timers);
+  const refresh = createChannelSidecarRefresh((kind, channelId) => reads.push(`${kind}:${channelId}`), isWarming, 1000, timers);
   return { timers, reads, refresh };
 }
 
@@ -74,4 +74,21 @@ test("dispose cancels pending trailing reads", () => {
   assert.equal(timers.open, 0);
   timers.elapse();
   assert.equal(reads.length, 1);
+});
+
+test("leaving a Flow and receiving a new push cancels its pending foreground invalidation", () => {
+  let selected = "ch-1";
+  const { timers, reads, refresh } = createHarness((id) => id !== selected);
+  const push = () => refresh.request("conversation-memory-cursor-trail", "ch-1");
+  push();
+  push();
+  assert.equal(reads.length, 1);
+  selected = "ch-2";
+  push();
+  push();
+  assert.equal(reads.length, 3, "the inactive cache is stale immediately");
+  assert.equal(timers.open, 0);
+  selected = "ch-1";
+  timers.elapse();
+  assert.equal(reads.length, 3, "no old timer invalidates newly verified data on return");
 });

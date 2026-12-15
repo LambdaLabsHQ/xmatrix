@@ -75,13 +75,14 @@ back, revert this change and publish a verified Web beta.
 
 ## Unreleased — verify edits after leaving a Flow on desktop
 
-Web can refresh the last visited Flow’s edit index and invalidated Memory cursor trail
-after a push changes its history. Only a previously verified window is eligible.
-A burst settles for three seconds, with at most one refresh per minute for an hour
-and no polling. The next opening uses the same account, revision and message keys
-as a foreground read. Missing or mismatched results still wait for verification.
-Native mobile shells skip these background reads. No migration is required.
-Revert this change to restore on-demand reads for changed Flows.
+Desktop Web verifies edits and invalidated Memory cursor trails in recently
+visited Flows after 150 ms of quiet following a push. A second burst can
+trigger one early follow-up per departure. Further background refreshes are
+limited to one per minute for the rest of the hour. There is no polling.
+Only previously verified windows qualify. Opening still requires the same
+account, revision and message coverage. Native mobile shells skip these reads.
+Verify by switching A → B → C, updating A twice, then blocking all channel
+reads and reopening A. Revert and redeploy Web to restore the longer delay.
 
 ## Unreleased — eliminate full-Space page scan and merge Wave 2+3 in Flow open bundles
 

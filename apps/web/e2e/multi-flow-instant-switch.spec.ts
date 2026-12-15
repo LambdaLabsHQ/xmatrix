@@ -206,27 +206,31 @@ test("multi-flow A -> B -> C -> A switch keeps A warm across live WS edits and p
   await page.locator('[data-channel-row-id="channel-gamma"]').click();
   await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
 
-  // While on C, an Agent edits a message in A (rev 5 -> rev 6).
-  const rev6Authority = { protocolVersion: 1, contentRevision: 6 };
-  await fixtureRule(page, {
-    id: "sync-a-rev6-edits",
-    pattern: `**/api/xmatrix/channels/${chA.id}/page-edits/query`,
-    method: "POST",
-    responder: { kind: "static", json: { contentAuthority: rev6Authority, edits: buildSwitchBundle(chA.id).pageEdits.edits } },
-  });
-  const updatedBody = "Confirmed rev 6 notes synced while on gamma.";
-  socket.send({
-    type: "channel_message_updated",
-    channelId: chA.id,
-    contentAuthority: rev6Authority,
-    message: {
-      ...msgsA[1]!,
-      entityVersion: 2,
-      body: updatedBody,
-      editedAt: new Date(Date.parse(E2E_NOW) + 3_000).toISOString(),
-    },
-  });
-  await expect.poll(async () => (await fixtureRequests(page, "sync-a-rev6-edits")).length, { timeout: 10_000 }).toBe(1);
+  // Stay on C through two separate edits. The second arrives after the
+  // first refresh and must not have to wait out a minute of throttling.
+  const updatedBody = "Confirmed rev 7 notes synced while on gamma.";
+  for (const revision of [6, 7]) {
+    const contentAuthority = { protocolVersion: 1, contentRevision: revision };
+    const id = `sync-a-rev${revision}-edits`;
+    await fixtureRule(page, {
+      id,
+      pattern: `**/api/xmatrix/channels/${chA.id}/page-edits/query`,
+      method: "POST",
+      responder: { kind: "static", json: { contentAuthority, edits: buildSwitchBundle(chA.id).pageEdits.edits } },
+    });
+    socket.send({
+      type: "channel_message_updated",
+      channelId: chA.id,
+      contentAuthority,
+      message: {
+        ...msgsA[1]!,
+        entityVersion: revision - 4,
+        body: revision === 7 ? updatedBody : "Intermediate rev 6 notes.",
+        editedAt: new Date(Date.parse(E2E_NOW) + revision * 1_000).toISOString(),
+      },
+    });
+    await expect.poll(async () => (await fixtureRequests(page, id)).length).toBe(1);
+  }
 
   // Hold every read on A (simulating stalled US-VPN -> Singapore RTT) and click back to A.
   await deferAllChannelReads(page, chA.id);
