@@ -15,7 +15,7 @@ name: CI Cache Warm
 # scopes and cancels superseded warm runs on rapid `beta` merges.
 on:
   push:
-    branches: [main, beta]
+    branches: [beta]
   workflow_dispatch:
     inputs:
       target:

@@ -11,7 +11,6 @@ run-name: Web Beta Prebuild at ${{ github.sha }}
 on:
   push:
     branches:
-      - main
       - beta
     paths:
       - package.json

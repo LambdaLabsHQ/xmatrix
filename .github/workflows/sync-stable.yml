@@ -1,0 +1,68 @@
+name: Sync stable source
+run-name: Sync stable from release ${{ inputs.release_run || github.event.workflow_run.id }}
+
+# A release receipt can advance a source pointer. This workflow has no
+# production environment and cannot build, deploy or modify a release tag.
+on:
+  workflow_run:
+    workflows: ["Production Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Successful Production Release run ID for bootstrap or reconciliation
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: sync-stable-source
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.ref == 'refs/heads/beta' && github.event.repository.default_branch == 'beta' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         startsWith(github.event.workflow_run.head_branch, 'xmatrix-v') &&
+         !contains(github.event.workflow_run.head_branch, '-beta.')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the successful tagged deployment and source history
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN: ${{ inputs.release_run || github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_RUN" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN" |
+            node scripts/sync-stable.mjs
+      - uses: actions/create-github-app-token@v2
+        if: steps.plan.outputs.target != ''
+        id: app
+        with:
+          app-id: ${{ vars.XMATRIX_BRANCH_CREATOR_APP_ID }}
+          private-key: ${{ secrets.XMATRIX_BRANCH_CREATOR_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Publish the verified source only if stable has not moved
+        if: steps.plan.outputs.target != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          EXPECTED: ${{ steps.plan.outputs.expected }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="refs/heads/stable:$EXPECTED" origin "$TARGET:refs/heads/stable"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" --jq .object.sha)" = "$TARGET"

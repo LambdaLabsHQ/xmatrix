@@ -8,7 +8,7 @@ name: CLI Release Cache
 # hits kache byte-for-byte when `cli-build.yml` stamps a release version.
 on:
   push:
-    branches: [main, beta]
+    branches: [beta]
     paths:
       - packages/cli-rs/**
       - .github/workflows/cli-build.yml
