@@ -1138,7 +1138,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       hostedThreads: inlineComments.threadById.values(),
       hostedMessageIds: inlineComments.hostedMessageIds,
       isFilteredOut: (m) => Boolean(
-        m.recalledAt
+        (m.recalledAt && m.localSave !== "failed")
         || continuedTurnFailures.has(m.id)
         || isTimelineItemSuppressedByLiveInsert(m, inlineInsertOwner.suppressedIds)
         || isHostedCommentItem(m, inlineComments.hostedMessageIds),

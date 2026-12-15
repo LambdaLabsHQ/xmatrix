@@ -46,6 +46,7 @@ import type {
   DesktopWorkspaceCandidate,
 } from "@/lib/desktop/bridge";
 
+import { flowFailure, rebaseFlowBody, type FlowChange } from "./flow-edit-memory";
 import { earliestPositionCursor } from "./channel-history";
 import { INITIAL_HISTORY_LIMIT, TIMELINE_BOTTOM_STICK_MS } from "./workspace-shell-constants";
 
@@ -449,6 +450,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   const handleTimelineUnsentAction = useStableCallback((message: TimelineItem, action: UnsentMessageAction) => {
+    if (message.localSave && message.channelId && message.messageId) {
+      const change = s.historyBook.localChange(message.channelId, message.messageId);
+      if (change?.status !== "failed") return;
+      if (action === "discard") {
+        s.historyBook.discardChange(change);
+      } else if (change.recalledAt) {
+        void recallMessage(message, { commandId: change.commandId, expectedEntityVersion: change.expectedEntityVersion });
+      } else {
+        void editMessage(message, message.body, {
+          notifyAgents: change.notifyAgents, baseBody: change.baseBody,
+        }).catch(() => undefined);
+      }
+      return;
+    }
     resolveUnsentMessage(message, action);
   });
 
@@ -508,7 +523,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!s.historyRenderAuthorized || !s.selectedChannelId || s.historyCacheRevision < 0 || !s.channels) {
       return new Map<string, ChannelHistoryCacheEntry>();
     }
-    return new Map(s.historyBook.channelIds().map((id) => [id, s.historyBook.get(id)!]));
+    return new Map(s.historyBook.channelIds().map((id) => [id, s.historyBook.document(id)!]));
   }, [s.channels, s.historyBook, s.historyCacheRevision, s.historyRenderAuthorized, s.selectedChannelId]);
 
   const renderableOutgoingMessages = useMemo(() => {
@@ -618,7 +633,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           s.outboundClientIdsByMessageIdRef.current,
           s.outboundPreviewByClientIdRef.current,
           s.currentSpace?.members,
-        ).map((item) => (item.messageId && writingIds.has(item.messageId) ? { ...item, writing: true as const } : item)),
+        ).map((item) => {
+          if (!item.messageId || !item.channelId) return item;
+          const local = s.historyBook.localChange(item.channelId, item.messageId);
+          if (local) {
+            const base = s.historyBook.messages(item.channelId).find(row => row.messageId === item.messageId);
+            const conflict = local.status === "failed" && base && (local.failure === "conflict"
+              || rebaseFlowBody(local, base.body).conflict);
+            return {
+              ...item, localSave: local.crdt && local.status === "saving" ? "flushing" as const : local.status,
+              localFailure: local.failure, conflictingBody: conflict ? base.body : undefined,
+            };
+          }
+          return writingIds.has(item.messageId) ? { ...item, writing: true as const } : item;
+        }),
         renderableOutgoingMessages,
         s.selectedChannel?.id,
         s.user
@@ -627,7 +655,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return shared;
     },
     [
-      blockStreamNew, s.historyRenderAuthorized,
+      blockStreamNew, s.historyRenderAuthorized, s.historyBook,
       s.currentSpace?.members,
       timelineReadCounts,
       timelineReferencedChannels,
@@ -3925,7 +3953,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    */
   async function changeMessageInSelectedChannel<T extends ChannelMessage>(
     message: TimelineItem,
-    change: (accessToken: string, channelId: string, messageId: string) => Promise<T>,
+    change: (accessToken: string, channelId: string, messageId: string, publish: (intent: FlowChange) => () => boolean) => Promise<T>,
     options?: { readonly rethrow?: boolean },
   ): Promise<T | undefined> {
     const targetChannelId = message.channelId || s.selectedChannel?.id;
@@ -3936,13 +3964,21 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return undefined;
     }
 
+    let saving: ReturnType<typeof s.historyBook.beginChange> | undefined;
     try {
-      const updatedMessage = await change(s.token, targetChannelId, message.messageId);
+      const updatedMessage = await change(s.token, targetChannelId, message.messageId, intent => {
+        saving = s.historyBook.beginChange(intent);
+        return saving.current;
+      });
+      if (saving && !saving.current()) return updatedMessage;
       mergeAndRememberChannelHistory(targetChannelId, [updatedMessage]);
+      saving?.acknowledge();
       setHistoryError(null);
       return updatedMessage;
     } catch (err) {
-      setHistoryError(userErrorMessage(err, "Couldn't update the message"));
+      if (saving && !saving.current()) return undefined;
+      if (saving) saving.fail(err instanceof XMatrixApiError ? flowFailure(err.status, err.code) : "temporary");
+      else setHistoryError(userErrorMessage(err, "Couldn't update the message"));
       if (options?.rethrow) throw err;
       return undefined;
     }
@@ -3966,9 +4002,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ?? (s.selectedChannel?.id === targetChannelId ? s.selectedChannel : null);
     const committed = await changeMessageInSelectedChannel<ChannelMessageEditReceipt>(
       message,
-      async (accessToken, channelId, messageId) => {
-        const existingAttachments = message.attachments ?? [];
-        const newAttachments = options?.attachments ?? [];
+      async (accessToken, channelId, messageId, publish) => {
+        const previousHeld = s.historyBook.get(channelId)?.messages.find(entry => entry.messageId === messageId);
+        const prior = s.historyBook.localChange(channelId, messageId);
+        const existingAttachments = previousHeld?.attachments ?? (prior ? [] : message.attachments ?? []);
+        const newAttachments = [...(prior?.addedFiles ?? []), ...(options?.attachments ?? [])]
+          .filter((file, index, files) => files.findIndex(item => item.id === file.id) === index
+            && !existingAttachments.some(item => item.id === file.id || (file.contentHash && item.contentHash === file.contentHash)));
+        const baseBody = prior && previousHeld && prior.baseBody !== previousHeld.body
+          ? previousHeld.body
+          : prior?.baseBody ?? options?.baseBody ?? previousHeld?.body;
         const allAttachments = [...existingAttachments, ...newAttachments];
         const normalized = newAttachments.length > 0 || body.includes("](attachment:")
           ? sentPictures(
@@ -3983,111 +4026,90 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               },
             )
           : { body };
-        // Optimistically reflect the edited body and newly committed attachments
-        // before the network round-trips start so closing the editor never flashes
-        // the old body or missing `image.png` alt text while commits are in flight;
-        // roll back cleanly if any request fails.
-        const heldMessages = s.historyBook.get(channelId)?.messages;
-        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
         const attachmentsOnly = options?.attachmentsOnly === true;
-        const optimisticUpdateNeeded = Boolean(
-          previousHeld
-          && !previousHeld.recalledAt
-          && !attachmentsOnly
-          && (newAttachments.length > 0 || previousHeld.body !== normalized.body),
-        );
-        if (newAttachments.length > 0 && s.user?.id) {
-          seedChannelAttachmentMedia(
-            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-            newAttachments,
-            allAttachments,
-          );
-        }
-        const rollback = optimisticUpdateNeeded && previousHeld
-          ? s.historyBook.optimistic(channelId, previousHeld, {
-              body: normalized.body,
-              ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
+        const repeat = prior?.status === "failed" && prior.failure === "temporary"
+          && prior.body === normalized.body && prior.baseBody === baseBody && prior.notifyAgents === options?.notifyAgents;
+        const commandId = (repeat && prior.commandId) || crypto.randomUUID();
+        const current = !attachmentsOnly && !previousHeld?.recalledAt && !previousHeld?.deletedAt
+          ? publish({
+              channelId, messageId, commandId, body: normalized.body, baseBody: baseBody ?? message.body,
+              notifyAgents: options?.notifyAgents,
+              ...(newAttachments.length ? { addedFiles: newAttachments } : {}),
             })
           : undefined;
-        try {
-          let resolvedAttachments = allAttachments;
-          if (newAttachments.length && channel) {
-            const bindings = messageAttachmentBindings(newAttachments);
-            const committed = await commitMessageAttachmentRefs({
-              token: accessToken,
-              messageId,
-              visibilityScopeId: channelVisibilityScope({
-                mode: channel.mode,
-                channelId: channel.id,
-                spaceId: channel.spaceId,
-              }),
-              attachments: bindings,
-            });
-            await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
-            const reconciledNew = newAttachments.map((item) => {
-              const matched = committed.find((entry) =>
-                entry.attachmentId === item.id
-                || (Boolean(item.contentHash) && entry.contentHash === item.contentHash),
-              );
-              const nextId = matched?.attachmentId ?? item.id;
-              const nextVersion = Number.isSafeInteger(item.version) && (item.version ?? 0) >= 1 ? item.version! : 1;
-              return { ...item, id: nextId, version: nextVersion };
-            });
-            resolvedAttachments = [...existingAttachments, ...reconciledNew];
-            if (s.user?.id) {
-              seedChannelAttachmentMedia(
-                { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-                newAttachments,
-                resolvedAttachments,
-              );
-            }
-          }
-          if (attachmentsOnly) {
-            // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
-            // Update held attachments right after commit (immediately before CRDT flushes the body)
-            // so `underWords` never flashes a duplicate image below the editor during upload/commit.
-            const latestHeld = s.historyBook.get(channelId)?.messages.find((entry) => entry.messageId === messageId) ?? previousHeld;
-            if (latestHeld && !latestHeld.recalledAt && newAttachments.length > 0) {
-              const merged = { ...latestHeld, attachments: resolvedAttachments };
-              mergeAndRememberChannelHistory(channelId, [merged], undefined, false);
-              return merged;
-            }
-            if (previousHeld) {
-              return { ...previousHeld, attachments: resolvedAttachments };
-            }
-            return {
-              messageId,
-              channelId,
-              body: message.body,
-              sentAt: message.sentAt,
-              from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
-              attachments: resolvedAttachments,
-            } as unknown as ChannelMessage;
-          }
-          const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
-            notifyAgents: options?.notifyAgents,
-            ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
-            ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
-            ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
-          });
-          const mergedAttachments = updated.attachments && updated.attachments.length > 0
-            ? updated.attachments
-            : (resolvedAttachments.length > 0 ? resolvedAttachments : updated.attachments);
-          const resolvedUpdated = mergedAttachments !== updated.attachments
-            ? { ...updated, attachments: mergedAttachments }
-            : updated;
-          if (newAttachments.length > 0 && s.user?.id) {
+        const seedMedia = (files?: readonly ChannelAttachment[]) => {
+          if (newAttachments.length && s.user?.id) {
             seedChannelAttachmentMedia(
               { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
               newAttachments,
-              resolvedUpdated.attachments,
+              files,
             );
           }
-          return resolvedUpdated;
-        } catch (err) {
-          rollback?.();
-          throw err;
+        };
+        seedMedia(allAttachments);
+        let resolvedAttachments = allAttachments;
+        if (newAttachments.length && channel) {
+          const bindings = messageAttachmentBindings(newAttachments);
+          const committed = await commitMessageAttachmentRefs({
+            token: accessToken,
+            messageId,
+            visibilityScopeId: channelVisibilityScope({
+              mode: channel.mode,
+              channelId: channel.id,
+              spaceId: channel.spaceId,
+            }),
+            attachments: bindings,
+          });
+          await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+          const reconciledNew = newAttachments.map((item) => {
+            const matched = committed.find((entry) =>
+              entry.attachmentId === item.id
+              || (Boolean(item.contentHash) && entry.contentHash === item.contentHash),
+            );
+            const nextId = matched?.attachmentId ?? item.id;
+            const nextVersion = Number.isSafeInteger(item.version) && (item.version ?? 0) >= 1 ? item.version! : 1;
+            return { ...item, id: nextId, version: nextVersion };
+          });
+          resolvedAttachments = [...existingAttachments, ...reconciledNew];
+          seedMedia(resolvedAttachments);
         }
+        if (attachmentsOnly) {
+          // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
+          // Update held attachments right after commit (immediately before CRDT flushes the body)
+          // so `underWords` never flashes a duplicate image below the editor during upload/commit.
+          const latestHeld = s.historyBook.get(channelId)?.messages.find((entry) => entry.messageId === messageId) ?? previousHeld;
+          if (latestHeld && !latestHeld.recalledAt && newAttachments.length > 0) {
+            const merged = { ...latestHeld, attachments: resolvedAttachments };
+            mergeAndRememberChannelHistory(channelId, [merged], undefined, false);
+            return merged;
+          }
+          if (previousHeld) {
+            return { ...previousHeld, attachments: resolvedAttachments };
+          }
+          return {
+            messageId,
+            channelId,
+            body: message.body,
+            sentAt: message.sentAt,
+            from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
+            attachments: resolvedAttachments,
+          } as unknown as ChannelMessage;
+        }
+        const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
+          commandId, current,
+          notifyAgents: options?.notifyAgents,
+          ...(baseBody !== undefined ? { baseBody } : {}),
+          ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
+          ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
+        });
+        const mergedAttachments = updated.attachments && updated.attachments.length > 0
+          ? updated.attachments
+          : (resolvedAttachments.length > 0 ? resolvedAttachments : updated.attachments);
+        const resolvedUpdated = mergedAttachments !== updated.attachments
+          ? { ...updated, attachments: mergedAttachments }
+          : updated;
+        seedMedia(resolvedUpdated.attachments);
+        return resolvedUpdated;
       },
       { rethrow: true },
     );
@@ -4103,49 +4125,33 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function recallMessage(message: TimelineItem, options?: RecallMessageOptions) {
     await changeMessageInSelectedChannel(
       message,
-      async (accessToken, channelId, messageId) => {
-        const heldMessages = s.historyBook.get(channelId)?.messages;
-        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
-        const optimisticRecalledAt = new Date().toISOString();
-        const rollback = previousHeld && !previousHeld.recalledAt
-          ? s.historyBook.optimistic(channelId, previousHeld, { body: "", recalledAt: optimisticRecalledAt })
-          : undefined;
-        try {
-          if (options?.crdtFlushed) {
-            try {
-              await options.settled;
-              return previousHeld
-                ? { ...previousHeld, body: "", recalledAt: optimisticRecalledAt }
-                : ({
-                    messageId,
-                    channelId,
-                    body: "",
-                    sentAt: message.sentAt,
-                    recalledAt: optimisticRecalledAt,
-                    from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
-                  } as unknown as ChannelMessage);
-            } catch (err) {
-              if (err instanceof Error && err.message === "tombstone_unconfirmed") {
-                return await recallChannelMessage(accessToken, channelId, messageId, {
-                  ...(options.commandId ? { commandId: options.commandId } : {}),
-                  ...(options.expectedEntityVersion !== undefined
-                    ? { expectedEntityVersion: options.expectedEntityVersion }
-                    : {}),
-                });
-              }
-              throw err;
-            }
+      async (accessToken, channelId, messageId, publish) => {
+        const previousHeld = s.historyBook.get(channelId)?.messages.find(entry => entry.messageId === messageId);
+        const recalledAt = new Date().toISOString();
+        const commandId = options?.commandId ?? crypto.randomUUID();
+        const expectedEntityVersion = options?.expectedEntityVersion ?? previousHeld?.entityVersion;
+        const current = publish({
+          channelId, messageId, body: "", baseBody: previousHeld?.body ?? message.body, recalledAt,
+          commandId, expectedEntityVersion,
+        });
+        if (options?.crdtFlushed) {
+          try {
+            await options.settled;
+            return previousHeld
+              ? { ...previousHeld, body: "", recalledAt }
+              : ({
+                  messageId,
+                  channelId,
+                  body: "",
+                  sentAt: message.sentAt,
+                  recalledAt,
+                  from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
+                } as unknown as ChannelMessage);
+          } catch (err) {
+            if (!(err instanceof Error && err.message === "tombstone_unconfirmed")) throw err;
           }
-          return await recallChannelMessage(accessToken, channelId, messageId, {
-            ...(options?.commandId ? { commandId: options.commandId } : {}),
-            ...(options?.expectedEntityVersion !== undefined
-              ? { expectedEntityVersion: options.expectedEntityVersion }
-              : {}),
-          });
-        } catch (err) {
-          rollback?.();
-          throw err;
         }
+        return recallChannelMessage(accessToken, channelId, messageId, { commandId, expectedEntityVersion, current });
       },
     );
   }

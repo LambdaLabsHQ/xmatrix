@@ -42,6 +42,7 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
+import { clearFlowChanges } from "@/components/dashboard/flow-edit-memory";
 import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
@@ -469,6 +470,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     rememberAppSignOut();
     configureDiagnosticsConsent(null);
     clearPersistedDraftBook(state.user?.id);
+    clearFlowChanges(state.user?.id);
     faceDirectory.clear();
     if (mockAuthState) {
       setState(mockAuthState || { session: null, user: null, loading: false });
