@@ -5,9 +5,10 @@ import { KeyRound } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { addAccountPasskey, deleteAccountPasskey, listAccountPasskeys } from "@/lib/auth-client";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { isAbort, userErrorMessage } from "@/lib/user-facing-error";
+import { isAbort } from "@/lib/user-facing-error";
 
 const QUERY_KEY = ["auth", "passkeys"] as const;
 
@@ -52,7 +53,16 @@ export function PasskeySettings() {
             ))}
           </ul>
         ) : null}
-        {failure ? <p className="mt-2 text-xs text-destructive">{userErrorMessage(failure, "That didn't work")}</p> : null}
+        {failure ? (
+          <ErrorNotice
+            error={failure}
+            action="That didn't work"
+            variant="banner"
+            density="compact"
+            onRetry={passkeys.error ? () => void passkeys.refetch() : undefined}
+            className="mt-2"
+          />
+        ) : null}
       </div>
     </div>
   );

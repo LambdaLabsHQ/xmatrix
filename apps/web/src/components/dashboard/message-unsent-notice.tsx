@@ -1,3 +1,8 @@
+import { LogIn } from "lucide-react";
+
+import { errorSlipSignInActionClass, triggerErrorSignIn } from "@/components/ui/error-notice";
+import { isSessionEndedMessage } from "@/lib/user-facing-error";
+
 /** What a determinate send failure says when the server gave no reason of its own. */
 export const MESSAGE_SEND_FAILED_FALLBACK = "Couldn't send the message";
 
@@ -24,14 +29,26 @@ export function MessageUnsentNotice({ status, error, onAction }: {
 }) {
   const failed = status === "failed";
   const reason = failed && error && error !== MESSAGE_SEND_FAILED_FALLBACK ? error : null;
+  const needsSignIn = Boolean(failed && isSessionEndedMessage(reason));
   return (
     <div role={failed ? "alert" : "status"} data-message-unsent={status}
       title={failed ? undefined : "The send timed out, so it may or may not have been written."}
-      className="app-message-unsent [--app-unsent-ink:var(--m-ink-alert,var(--destructive))] data-[message-unsent=unconfirmed]:[--app-unsent-ink:var(--m-ink-attention,var(--accent))] mt-1 flex max-w-full flex-wrap items-center gap-x-2 text-[13px] leading-5">
+      className="app-message-unsent [--app-unsent-ink:var(--m-ink-alert,var(--destructive))] data-[message-unsent=unconfirmed]:[--app-unsent-ink:var(--m-ink-attention,var(--accent))] mt-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5">
       <span aria-hidden="true" className="app-message-unsent-badge inline-flex flex-none items-center justify-center size-[18px] rounded-full bg-[var(--app-unsent-ink)] text-white text-[12px] font-extrabold leading-none">{failed ? "!" : "?"}</span>
       <span className="app-message-unsent-ink text-[var(--app-unsent-ink)] min-w-0 font-bold [overflow-wrap:anywhere]">
         {failed ? "Not sent" : "Not confirmed"}{reason ? ` · ${reason}` : null}
       </span>
+      {needsSignIn ? (
+        <button
+          type="button"
+          data-error-sign-in=""
+          className={errorSlipSignInActionClass()}
+          onClick={() => triggerErrorSignIn({ preserveDraft: true })}
+        >
+          <LogIn className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>Sign in again</span>
+        </button>
+      ) : null}
       <button type="button" className={ACTION_CLASS_NAME} data-unsent-action="retry" onClick={() => onAction("retry")}>
         Send again
       </button>
