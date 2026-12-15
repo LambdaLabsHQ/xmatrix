@@ -24,6 +24,22 @@ test("a store build cannot replace the unpacked extension directory", async (t) 
   assert.equal(fs.readFileSync(previous, "utf8"), "previous");
 });
 
+test("a version the production Hub refuses cannot replace a working package", async (t) => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-build-compatibility-"));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const previous = path.join(out, "manifest.json");
+  fs.writeFileSync(previous, "previous");
+  for (const options of [
+    { release: "1.0.0", unpacked: true },
+    { release: "1.0.0-beta.2", hubUrl: "https://xmatrix-hub.xmatrix.sh/" },
+  ]) {
+    await assert.rejects(packageExtension({ out, ...options }), /1\.0\.0.*Hub minimum.*--release/u);
+    assert.equal(fs.readFileSync(previous, "utf8"), "previous");
+  }
+  await assert.rejects(packageExtension({ out, release: "invalid" }), /Not a release version/u);
+  assert.equal(fs.readFileSync(previous, "utf8"), "previous");
+});
+
 // The extension ships the Web's workspace app built from apps/web. This is the
 // one place that build runs outside a hand-made package: a Web change that
 // brings Next's server runtime into the shell, or a route into the page that

@@ -45,11 +45,14 @@ A Manifest V3 extension that puts the person's xMatrix Space in Chrome's side pa
 pnpm --filter @xmatrix/protocol build                         # once: the app imports the built protocol
 pnpm --filter @xmatrix/chrome-extension test                  # unit tests, and a build of the whole package
 pnpm --filter @xmatrix/chrome-extension test:sidepanel       # side panel and on-page conversation picker (Playwright Chromium)
+# Run the following packaging commands from a stamped release checkout.
 pnpm --filter @xmatrix/chrome-extension package --unpacked    # dist/chrome-extension-unpacked, to load in Chrome
 pnpm --filter @xmatrix/chrome-extension package               # dist/chrome-extension, the Chrome Web Store upload
 ```
 
-`--release X.Y.Z` overrides `version.json`, for an upload that must exceed the last one. `--hub <url>` builds for another Hub (a local `pnpm dev:stack`): the service worker, the app and the content policy all follow it.
+For an unpacked preview from a development checkout, pass `--release` with the intended preview version. Development checkouts contain a placeholder in `version.json`. Before replacing the output directory, the packager checks the numeric version Chrome reports against the production Hub policy. The full preview name remains in `version_name`.
+
+`--hub <url>` builds for another Hub such as a local `pnpm dev:stack`. The worker, app and content policy all use that Hub, which can have its own compatibility rules.
 
 For a local installation, build from a stamped release checkout using `--unpacked`. The store upload omits the public key, so renaming its folder will give the app a different ID. Verify the loaded ID is `kaickfjmldmlelnfijaahialjpnebnak` and the version name matches the chosen build.
 

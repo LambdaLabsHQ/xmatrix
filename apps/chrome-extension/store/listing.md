@@ -73,4 +73,4 @@ Certify all three:
 
 ## Package
 
-Build the upload with `pnpm --filter @xmatrix/chrome-extension package` (after `pnpm --filter @xmatrix/protocol build`). Zip the contents of `dist/chrome-extension` with `manifest.json` at the root of the zip.
+From the stamped release checkout, run `pnpm --filter @xmatrix/protocol build` followed by `pnpm --filter @xmatrix/chrome-extension package`. Check that `manifest.json` reports the intended release and a numeric version higher than the previous upload. Zip the contents of `dist/chrome-extension` with `manifest.json` at the root of the zip.
