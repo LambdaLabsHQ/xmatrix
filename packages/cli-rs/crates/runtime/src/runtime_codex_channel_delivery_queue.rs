@@ -164,7 +164,7 @@ impl InboundChannelMessage {
             })
             .collect();
         let evicted = agent_instance_connection::take_context_evicted_count(&self.channel_id);
-        // Index contextual edits and recalls before suggesting an answer target.
+        // Apply contextual edits and recalls before collecting document excerpts.
         let context = runtime_channel_history_bootstrap::render_channel_context_block_with_evictions(
             &self.channel_id,
             &context,
@@ -185,52 +185,32 @@ impl InboundChannelMessage {
     fn append_placement_hint(&self, text: &mut String) {
         let Some(anchor) = self.reply_anchor() else { return };
         let (placement, source) = anchor.marker();
+        let insert = format!("For new material here use `⟦doc {placement}:{source}⟧`.");
         let Some(version) = self.entity_version.filter(|&v| v > 1) else {
-            text.push_str(&format!(
-                "\n\n[xMatrix document placement] For a new answer to block {source}, use `⟦doc {placement}:{source}⟧`. Edit the passage itself only if requested."
-            ));
+            text.push_str(&format!("\n\n[xMatrix document placement] {insert}"));
             return;
         };
-        let downstream = crate::runtime_marked_reply::downstream_channel_blocks(
-            &self.channel_id,
-            source,
-            12,
-        );
-        if !downstream.is_empty() {
-            text.push_str("\n\n[xMatrix downstream blocks]");
-            for item in &downstream {
-                match item.sequence {
-                    Some(seq) => text.push_str(&format!(
-                        "\n- #{seq} [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                    None => text.push_str(&format!(
-                        "\n- [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                }
-            }
-        }
-        text.push_str(&format!(
-            "\n\n[xMatrix document placement] Block {source} was revised (v{version}). Keep one answer to the evolving question. Leave the author's text intact unless asked to edit it."
-        ));
-        if let Some(id) = crate::runtime_marked_reply::unique_answer_to(&self.channel_id, source) {
-            text.push_str(&format!(
-                " Your earlier block here is {id}. If it answers this question, incorporate changes there with `⟦doc patch:{id}⟧` or `⟦doc edit:{id}⟧`. Stay silent if it already covers the revision."
-            ));
-        } else {
-            text.push_str(
-                " Continue any answer in progress. If already answered, update your answer by id (or `edit:self` for that answer in this turn). Check history if uncertain."
-            );
-            if downstream.is_empty() {
+        let excerpts = crate::runtime_marked_reply::edit_context_blocks(&self.channel_id, source, 12);
+        if !excerpts.is_empty() {
+            text.push_str("\n\n[xMatrix document excerpts]");
+            for item in &excerpts {
+                let seq = item.sequence.map(|n| format!("#{n} ")).unwrap_or_default();
+                let placement = if item.placed_here { " [placed here by you]" } else { "" };
                 text.push_str(&format!(
-                    " Only for a first answer, use `⟦doc {placement}:{source}⟧`."
+                    "\n- {seq}[id={}]{placement}: {}",
+                    item.message_id, item.preview
                 ));
             }
         }
-        if !downstream.is_empty() {
+        text.push_str(&format!(
+            "\n\n[xMatrix document placement] Block {source} changed (v{version}). Continue work in place. Patch only passages affected by the change (`patch:<id>` or `edit:<id>`). Preserve the author's wording unless asked to revise it. Check current placement if uncertain. Skip content already covered."
+        ));
+        if excerpts.is_empty() {
+            text.push(' ');
+            text.push_str(&insert);
+        } else {
             text.push_str(&format!(
-                " Leave unaffected blocks alone. Patch only stale passages. Fold fully superseded blocks with a fenced ```` ```superseded\\nby: {source}\\nreason: <one-line reason>\\n``` ```` header above the original. Use `append` only for independent new material."
+                " Fold fully superseded blocks with a fenced ```` ```superseded\\nby: {source}\\nreason: <one-line reason>\\n``` ```` header above the original. Use `append` only for independent new material."
             ));
         }
     }
