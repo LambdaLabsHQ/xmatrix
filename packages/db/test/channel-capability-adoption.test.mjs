@@ -37,6 +37,8 @@ const migratedAuthorities = [
   "user-preferences.ts",
   "channel-stop-fence.ts",
   "page-control.ts",
+  // Human open-bundle seed/gate queries enforce channelCapabilityPredicate("message_content_read").
+  "page-bundle-batch-read.ts",
   "page-conversations.ts",
   // The registration catalog names a registration's running Instances only in
   // Channels the reader may read.
