@@ -53,6 +53,7 @@ import {
   announceEmbedSignOut,
   extensionEmbedParent,
   requestEmbedSession,
+  subscribeEmbedSession,
   subscribeEmbedSignOut,
 } from "./extension-embed";
 
@@ -188,12 +189,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(reviewTimer);
   }, [mockAuthState, signedInUserId]);
 
-  // In the extension's side panel, signing out there signs this frame out too.
+  // In the extension's side panel, mirror explicit sign-out and accept in-place
+  // sign-in sessions pushed by the host without unmounting the editor or draft.
   useEffect(() => {
     const parent = extensionEmbedParent();
     if (mockAuthState || !parent) return;
-    return subscribeEmbedSignOut(parent, () => setState({ session: null, user: null, loading: false }));
-  }, [mockAuthState]);
+    const stopSignOut = subscribeEmbedSignOut(parent, () => setState({ session: null, user: null, loading: false }));
+    const stopSession = subscribeEmbedSession(parent, (embed) => {
+      const { session, user } = stateRef.current;
+      if (session && user && (!embed.user || embed.user.id === user.id)) {
+        applySessionState({
+          session: { ...session, access_token: embed.token },
+          user: embed.user ?? user,
+        });
+        return;
+      }
+      void loadSessionStateOnce({ forceRefresh: true }).then((next) => {
+        if (next.session) applySessionState(next);
+      }).catch(() => undefined);
+    });
+    return () => {
+      stopSignOut();
+      stopSession();
+    };
+  }, [applySessionState, loadSessionStateOnce, mockAuthState]);
 
   useEffect(() => {
     if (mockAuthState) {

@@ -6,9 +6,11 @@ import Link from "@/web/link";
 import { useRouter } from "@/web/navigation";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
-import { userErrorMessage } from "@/lib/user-facing-error";
+import { XMatrixApiError } from "@/lib/query/api-client";
+import { describeError } from "@/lib/user-facing-error";
 
 /**
  * Joining an open project (docs/design/open-project-governance.md §1): signed
@@ -26,11 +28,14 @@ export function SpaceJoinClient({ spaceId }: { spaceId: string }) {
     onSuccess: () => router.push(`/app/${encodeURIComponent(spaceId)}`),
   });
   const busy = joining.isPending || joining.isSuccess;
-  const error = joining.error ? userErrorMessage(joining.error, "Couldn't join this Space") : null;
+  const failure = joining.error ? describeError(joining.error, "Couldn't join this Space") : null;
+  const sessionExpired = joining.error instanceof XMatrixApiError && joining.error.status === 401;
+  const loginHref = `/login?next=${encodeURIComponent(here)}`;
+  const needsGithub = Boolean(failure?.message && /github/iu.test(failure.message));
 
   const join = () => {
-    if (session?.access_token) joining.mutate(session.access_token);
-    else router.push(`/login?next=${encodeURIComponent(here)}`);
+    if (session?.access_token && !sessionExpired) joining.mutate(session.access_token);
+    else router.push(loginHref);
   };
 
   return (
@@ -41,14 +46,30 @@ export function SpaceJoinClient({ spaceId }: { spaceId: string }) {
           You join as a participant. Conversations you start go to the project&apos;s intake, where its Agents
           bring them to the right place. Your merged pull requests make you a contributor.
         </p>
-        <Button className="w-full" disabled={loading || busy} onClick={() => void join()}>
-          {busy && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />} Join
-        </Button>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}{" "}
-            {/github/iu.test(error) && <Link className="underline" href="/app?view=profile">Open your profile</Link>}
-          </p>
+        {sessionExpired ? (
+          <Button nativeButton={false} className="w-full" render={<Link href={loginHref} />}>
+            Sign in again
+          </Button>
+        ) : (
+          <Button className="w-full" disabled={loading || busy} onClick={() => void join()}>
+            {busy && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />} Join
+          </Button>
+        )}
+        {failure && (
+          <ErrorSlip
+            density="compact"
+            message={failure.message}
+            onRetry={failure.retryable && !sessionExpired ? () => void join() : undefined}
+            actions={sessionExpired ? (
+              <Link href={loginHref} className={errorSlipActionClass("primary")}>
+                Sign in again
+              </Link>
+            ) : needsGithub ? (
+              <Link href="/app?view=profile" className={errorSlipActionClass("primary")}>
+                Open your profile
+              </Link>
+            ) : undefined}
+          />
         )}
       </div>
     </main>

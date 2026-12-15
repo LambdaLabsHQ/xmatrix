@@ -20,7 +20,7 @@ import { buildSharedFormattingBindings, buildSharedMarkdownPlugins, buildSharedY
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
-import { userErrorMessage } from "@/lib/user-facing-error";
+import { describeError } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser } from "../pages/page-cursor-dom";
 import { referencesKey } from "../pages/page-reference-chips";
@@ -46,7 +46,7 @@ import { inlineImageAttachmentIdsOfDoc, liveBlockCodeBlockView, liveBlockImageVi
 import { TIMELINE_HOST_REPARENTING_ATTR } from "./timeline-opening-tail";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
-import type { LiveBlockBindings, PendingLiveUpload, LiveBlockUploadHandle, LiveBlockCaretTarget } from "./live-block-editor";
+import { plainLiveBlockCommitError, type LiveBlockBindings, type PendingLiveUpload, type LiveBlockUploadHandle, type LiveBlockCaretTarget } from "./live-block-editor";
 import type { LiveBlockSession } from "./live-block-session";
 
 // Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
@@ -239,7 +239,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           return;
         }
         if (!uploaded) {
-          setCommitError(`Couldn't upload ${file.name || "file"}`);
+          setCommitError(plainLiveBlockCommitError(`Couldn't upload ${file.name || "file"}.`));
           return;
         }
         // Preserve the live preview blob URL so <img>/<video> elements stay mounted
@@ -290,7 +290,17 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const wasActive = finishPending(false);
         if (!wasActive || pending.controller.signal.aborted || session.dismissed) return;
         if (error instanceof DOMException && error.name === "AbortError") return;
-        setCommitError(userErrorMessage(error, "That didn't work") ?? "Couldn't upload file");
+        const described = describeError(error, "Couldn't upload the file");
+        setCommitError(described ? {
+          text: described.message,
+          retryable: described.retryable,
+          requiresSignIn: Boolean(described.requiresSignIn),
+          ...(described.reference ? { reference: described.reference } : {}),
+          ...(described.report ? { report: described.report } : {}),
+          canRetryCommit: false,
+          failedAccountId: authUserRef.current?.id ?? null,
+          failedAccessToken: bindings.authAccessTokenRef.current ?? null,
+        } : plainLiveBlockCommitError("Couldn't upload the file."));
       });
     }
   };
@@ -1284,7 +1294,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
             return;
           }
           if (error) {
-            setCommitError(error);
+            setCommitError(plainLiveBlockCommitError(error));
             return;
           }
           if (fallbackPlainText) {
@@ -1895,7 +1905,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           session.crdtFallback = true;
           view.dom.dataset.liveBlockCrdt = "fallback";
         } else {
-          setCommitError(event.message);
+          setCommitError(plainLiveBlockCommitError(event.message));
         }
       }
     });
