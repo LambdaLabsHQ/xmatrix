@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import * as esbuild from "esbuild";
 
+import { CLIENT_COMPATIBILITY_HEADERS, evaluateClientCompatibility } from "../../../packages/protocol/dist/index.js";
+import { clientHeaders, hubUrl as manifestHub } from "../src/hub-client.js";
 import { buildApp } from "./build-app.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -102,19 +104,39 @@ export async function buildPageSnapshot(outfile, { minify = true } = {}) {
     `${fs.readFileSync(path.join(vendored, "NOTICE"), "utf8").trim()}\n\n${fs.readFileSync(path.join(vendored, "LICENSE"), "utf8")}`);
 }
 
+// The worker reports Chrome's numeric version, even for a prerelease. Check
+// its real identity against the Hub policy before replacing a working build.
+function checkWorkerCompatibility(manifest) {
+  const names = CLIENT_COMPATIBILITY_HEADERS;
+  const headers = clientHeaders(manifest.version);
+  const decision = evaluateClientCompatibility({
+    component: headers[names.component],
+    platform: headers[names.platform],
+    version: headers[names.version],
+    protocolVersion: headers[names.protocol],
+  });
+  if (decision.compatible) return;
+  if (decision.reason === "version_too_old") {
+    throw new Error(`Chrome version ${manifest.version} is below the Hub minimum ${decision.minimumVersion}. `
+      + "Build from a stamped release or pass --release with the intended preview version.");
+  }
+  throw new Error(`Check the extension's Hub client headers before packaging (${decision.reason}).`);
+}
+
 export async function packageExtension({ out, release, unpacked = false, hubUrl, minify = true } = {}) {
   const target = out ?? path.join(repo, "dist", unpacked ? "chrome-extension-unpacked" : "chrome-extension");
   if (!unpacked && path.basename(target) === "chrome-extension-unpacked") {
     throw new Error("Use --unpacked for chrome-extension-unpacked so Chrome keeps the extension ID.");
   }
   const resolved = release ?? JSON.parse(fs.readFileSync(path.join(repo, "version.json"), "utf8")).version;
+  const source = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+  const manifest = shippedManifest(source, { release: resolved, unpacked, hubUrl });
+  if (manifestHub(manifest) === manifestHub(source)) checkWorkerCompatibility(manifest);
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
   for (const entry of shipped) {
     fs.cpSync(path.join(root, entry), path.join(target, entry), { recursive: true });
   }
-  const manifest = shippedManifest(JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")),
-    { release: resolved, unpacked, hubUrl });
   fs.writeFileSync(path.join(target, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   await buildPageSnapshot(path.join(target, "src", "page-snapshot.js"), { minify });
   const app = await buildApp({ extensionRoot: target, release: resolved, hubUrl, minify });
