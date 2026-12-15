@@ -1354,15 +1354,18 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
+  // A brand-new Flow can consist entirely of the author's local outbox.
+  // No history needs admitting, and scrolling an initial row to the end
+  // would hide the already visible draft media during Virtuoso's first pass.
+  const openingLocalOutbox = channelCreating && timeline.length > 0
+    && timeline.every((item) => item.own && item.sendStatus && !item.messageId);
   // Moving an already focused editable from the temporary opening footer
   // into Virtuoso cancels Chromium's native IME range, even with moveBefore.
   // Inline selections always open at the tail. Mount its final host directly.
   const skipTailOpening =
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail || editorAboveReplies
-    // A new Flow may only contain the author's local outbox. There is no
-    // history to admit until creation returns, so show that pending text now.
-    || (channelCreating && timeline.every((item) => item.own && item.sendStatus && !item.messageId))
+    || openingLocalOutbox
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
   const stableRowKeyById = useMemo(() => {
     const state = stableFoldKeyRef.current;
@@ -4466,7 +4469,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={listRows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
+                    initialTopMostItemIndex={openingLocalOutbox ? 0 : { index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
+                    initialItemCount={openingLocalOutbox ? listRows.length : 0}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}

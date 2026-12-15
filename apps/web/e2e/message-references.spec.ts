@@ -65,7 +65,7 @@ test("# and [[ pick channels, pages and sections as live chips, and the message 
   await draft.press("Enter");
   await Promise.all([
     expectDraft(draft, `ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status `),
-    expect(draft.getByTestId("page-reference-chip").nth(1)).toHaveText("Relay › status"),
+    expect(draft.getByTestId("page-reference-chip").nth(1)).toHaveText("Relay › Status"),
     expect(draft.locator(".page-reference-source:visible")).toHaveCount(0),
   ]);
 
