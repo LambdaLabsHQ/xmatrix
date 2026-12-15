@@ -2052,7 +2052,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       setInlineDraftState({ editOpen: false, insertOpen: false });
       setTailDraftState({
         channelId: id,
-        initialDirty: Boolean(options?.initialDirty || nextBody.trim().length > 0),
+        initialDirty: Boolean(options?.initialDirty || (nextBody.trim() && !stored.attachments.length)),
         ...(options?.initialFiles?.length ? { initialFiles: options.initialFiles } : {}),
         seed: (tailSeedRef.current += 1),
       });
@@ -2062,7 +2062,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const clearTailDraftText = useStableCallback((id: string) => {
     composerDraftAtom.updateChannel(
       channelKey(id),
-      (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
+      (current) => patchDraft(editText(current, ""), { invocationDraft: undefined, attachments: [] }),
       { persist: "immediate" },
     );
   });
@@ -2929,7 +2929,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const boundChannelId = boundChannel?.id ?? null;
     const initialDraft = boundChannelId
       ? composerDraftAtom.read(channelKey(boundChannelId))
-      : { text: newConversationDraft, invocationDraft: undefined };
+      : { text: newConversationDraft, invocationDraft: undefined, attachments: undefined };
     const activeStagedQuote = inlinePopover && !isDraftTarget ? stagedQuote : null;
     const stagedLeadMarkdown = activeStagedQuote?.position === "before"
       ? discussionHead(activeStagedQuote.text, { label: activeStagedQuote.label, href: activeStagedQuote.href })
@@ -3047,6 +3047,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   }
                 : undefined}
               initialBody={initialDraft.text}
+              initialDraftAttachments={initialDraft.attachments}
               initialInvocationDraft={initialDraft.invocationDraft}
               initialCaret={isDraftTarget && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
               initialDirty={Boolean(!isDraftTarget && activeTailDraft?.initialDirty)}
@@ -3062,10 +3063,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 ? (nextBody) => {
                     setNewConversationTitleBody(nextBody);
                   }
-                : (nextBody) => {
+                : (nextBody, attachments) => {
                     composerDraftAtom.updateChannel(
                       channelKey(boundChannelId),
-                      (current) => editText(current, nextBody),
+                      (current) => editText({ ...current, attachments }, nextBody),
                       { persist: "debounced" },
                     );
                   }}

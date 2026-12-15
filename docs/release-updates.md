@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — keep completed uploads when returning to a Flow draft
+
+When a second upload is interrupted, the Web editor restores the completed
+attachments with the text from the same account and Flow in the open tab.
+This uses the existing in-memory draft. Browser storage and the message
+format are unchanged. Verify the preview and the single attachment sent on
+the next edit with the mixed upload cases in new-conversation-image.spec.ts.
+To roll back, revert the Web change and deploy a verified Web beta.
+
 ## Unreleased — multi-Flow warm background sync and Memory open-bundle prewarm
 
 Web now keeps up to 6 recently visited Flows warm in a bounded LRU sync pool
