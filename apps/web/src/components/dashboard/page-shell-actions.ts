@@ -6,7 +6,7 @@ import {
 import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
-import { isVirtualPageId, OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
+import { OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
 import { allowedInternalAppOrigins, allowedInternalShareOrigins } from "@/lib/app-address";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
@@ -115,11 +115,16 @@ export function pageShellActions(input: {
   function openPage(pageId: string, options: { replace?: boolean; spaceId?: string; hash?: string } = {}) {
     const targetSpaceId = options.spaceId || input.currentSpaceId;
     const hash = options.hash ? (options.hash.startsWith("#") ? options.hash : `#${options.hash}`) : "";
-    // Opening a page from the list (a phone's), or from the Overview, is a step Back returns from;
-    // moving between pages replaces it, and so does landing on the Overview.
-    const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
-      || (isVirtualPageId(input.selectedPageId) && pageId !== input.selectedPageId)
-      || (Boolean(options.spaceId) && options.spaceId !== input.currentSpaceId));
+    const currentHash = typeof window !== "undefined" ? window.location.hash : "";
+    // Any navigation to a different view, page, space, or section hash pushes a
+    // viewing-stack entry on desktop (mobile's pushBrowserPath still replaces).
+    const step = !options.replace && (
+      input.view !== "pages"
+      || !input.selectedPageId
+      || pageId !== input.selectedPageId
+      || Boolean(hash && hash !== currentHash)
+      || (Boolean(options.spaceId) && options.spaceId !== input.currentSpaceId)
+    );
     const pushFromList = !options.replace
       && (!input.selectedPageId || (input.view !== "pages" && pageId === OVERVIEW_PAGE_ID));
     const commit = () => {
@@ -178,7 +183,7 @@ export function pageShellActions(input: {
     if (input.selectedChannelId !== conversationId) {
       input.setSelectedChannelId(conversationId);
       // Moving from one conversation to another keeps a single step to go Back from.
-      if (input.selectedChannelId) window.history.replaceState(window.history.state, "", nextPath);
+      if (input.selectedChannelId) replaceBrowserPath(nextPath);
       else pushBrowserPath(nextPath, {});
       input.setBrowserPath(nextPath);
     }

@@ -11,6 +11,7 @@ import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/con
 import { Face } from "@/components/dashboard/face";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
+import { WorkspaceHistoryNav } from "@/components/dashboard/workspace-nav-controls";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
@@ -900,6 +901,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     <div className="flex min-w-0 flex-1 items-center gap-3 text-sm" data-testid="overview-strip">
       {!phone && (
         <span className="inline-flex items-center gap-1.5 text-[17px] font-extrabold tracking-tight">
+          <WorkspaceHistoryNav className="mr-0.5 font-normal tracking-normal" />
           <LayoutDashboard className="size-[17px]" aria-hidden="true" />{OVERVIEW_TITLE}
         </span>
       )}

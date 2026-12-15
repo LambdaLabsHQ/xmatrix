@@ -8,7 +8,9 @@ export interface ShellLocationSyncContext {
   pathname: string;
   setBrowserHash: Dispatch<SetStateAction<string>>;
   setBrowserPath: Dispatch<SetStateAction<string>>;
+  setComposingConversation: Dispatch<SetStateAction<boolean>>;
   setMobileChannelDetailsOpen: Dispatch<SetStateAction<boolean>>;
+  setPendingExplicitSpaceId: Dispatch<SetStateAction<string | null>>;
   setSelectedPageId: Dispatch<SetStateAction<string | null>>;
   timelineActiveRef: RefObject<boolean>;
   timelinePinnedToBottomRef: RefObject<boolean>;
@@ -24,7 +26,8 @@ export interface ShellLocationSyncContext {
 export function useShellLocationSync(ctx: ShellLocationSyncContext) {
   const {
     markSelectedChannelReadNow, messagesEndRef, pathname, setBrowserHash, setBrowserPath,
-    setMobileChannelDetailsOpen, setSelectedPageId, timelineActiveRef, timelinePinnedToBottomRef, timelineScrollRef,
+    setComposingConversation, setMobileChannelDetailsOpen, setPendingExplicitSpaceId,
+    setSelectedPageId, timelineActiveRef, timelinePinnedToBottomRef, timelineScrollRef,
     timelineScrollTopRef,
   } = ctx;
   useEffect(() => {
@@ -35,6 +38,8 @@ export function useShellLocationSync(ctx: ShellLocationSyncContext) {
       setMobileChannelDetailsOpen(isMobileChannelDetailsLocation(window.location.hash));
     };
     const handlePopState = () => {
+      setComposingConversation(false);
+      setPendingExplicitSpaceId(null);
       setBrowserPath(currentBrowserLocation(pathname));
       setBrowserHash(window.location.hash);
       // Back and forward between pages restore the page the URL names.
@@ -54,7 +59,10 @@ export function useShellLocationSync(ctx: ShellLocationSyncContext) {
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("hashchange", handleHashChange);
     };
-  }, [setBrowserHash, setBrowserPath, setMobileChannelDetailsOpen, setSelectedPageId, pathname]);
+  }, [
+    setBrowserHash, setBrowserPath, setComposingConversation, setMobileChannelDetailsOpen,
+    setPendingExplicitSpaceId, setSelectedPageId, pathname,
+  ]);
 
   useEffect(() => {
     const markInactive = () => {

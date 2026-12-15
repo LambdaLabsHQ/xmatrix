@@ -12,6 +12,7 @@ import type {
 import { ArrowDown, Check, Hash, ImagePlus, Loader2, Lock, Target, Users } from "lucide-react";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
+import { WorkspaceHistoryNav } from "./workspace-nav-controls";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
@@ -132,45 +133,48 @@ export function DraftChannelHeaderBar({
       style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
       actionsClassName="app-channel-header-actions"
       left={
-        <div className="min-w-0 flex-1">
-          <DocumentInlineTitle
-            resetKey={draftKey}
-            value={effectiveValue}
-            displayValue={effectiveDisplay}
-            canRename={Boolean(onCustomTitleChange) && !disabled}
-            onRename={(nextName) => onCustomTitleChange?.(nextName)}
-            inputAriaLabel="Flow title"
-            saveLabel="Save flow title"
-            renameTitle="Name this flow"
-            renameAriaLabel="Name this flow"
-            titleTestId="draft-flow-title"
-            formClassName="flex max-w-full items-center gap-1"
-            inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
-            saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
-            titleClassName={cn("truncate", isPlaceholderTitle && "text-muted-foreground/75")}
-            titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
-            renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
-            renameIconClassName="size-4"
-            editingLeading={
-              mode === "closed"
-                ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            }
-            leading={
-              <button
-                type="button"
-                title={modeLabel}
-                aria-label={modeLabel}
-                disabled={disabled}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={onToggleMode}
-                className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-              >
-                {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
-              </button>
-            }
-          />
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <WorkspaceHistoryNav />
+          <div className="min-w-0 flex-1">
+            <DocumentInlineTitle
+              resetKey={draftKey}
+              value={effectiveValue}
+              displayValue={effectiveDisplay}
+              canRename={Boolean(onCustomTitleChange) && !disabled}
+              onRename={(nextName) => onCustomTitleChange?.(nextName)}
+              inputAriaLabel="Flow title"
+              saveLabel="Save flow title"
+              renameTitle="Name this flow"
+              renameAriaLabel="Name this flow"
+              titleTestId="draft-flow-title"
+              formClassName="flex max-w-full items-center gap-1"
+              inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
+              saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+              groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
+              titleClassName={cn("truncate", isPlaceholderTitle && "text-muted-foreground/75")}
+              titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
+              renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+              renameIconClassName="size-4"
+              editingLeading={
+                mode === "closed"
+                  ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              }
+              leading={
+                <button
+                  type="button"
+                  title={modeLabel}
+                  aria-label={modeLabel}
+                  disabled={disabled}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={onToggleMode}
+                  className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
+                </button>
+              }
+            />
+          </div>
         </div>
       }
       actions={

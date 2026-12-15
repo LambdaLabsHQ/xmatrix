@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { DocumentHeaderFrame } from "@/components/document/document-header";
+import { WorkspaceHistoryNav } from "./workspace-nav-controls";
 import {
   PageHistoryBar,
   PageHistoryDocument,
@@ -83,6 +84,7 @@ export function FlowHistoryView({
         testId="flow-history-controls"
         left={
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {!phone && <WorkspaceHistoryNav />}
             <PageHistoryBar
               history={history}
               canEdit={false}
