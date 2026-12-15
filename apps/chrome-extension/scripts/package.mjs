@@ -104,6 +104,9 @@ export async function buildPageSnapshot(outfile, { minify = true } = {}) {
 
 export async function packageExtension({ out, release, unpacked = false, hubUrl, minify = true } = {}) {
   const target = out ?? path.join(repo, "dist", unpacked ? "chrome-extension-unpacked" : "chrome-extension");
+  if (!unpacked && path.basename(target) === "chrome-extension-unpacked") {
+    throw new Error("Use --unpacked for chrome-extension-unpacked so Chrome keeps the extension ID.");
+  }
   const resolved = release ?? JSON.parse(fs.readFileSync(path.join(repo, "version.json"), "utf8")).version;
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });

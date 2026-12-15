@@ -51,4 +51,6 @@ pnpm --filter @xmatrix/chrome-extension package               # dist/chrome-exte
 
 `--release X.Y.Z` overrides `version.json`, for an upload that must exceed the last one. `--hub <url>` builds for another Hub (a local `pnpm dev:stack`): the service worker, the app and the content policy all follow it.
 
-To load it, build with `--unpacked`, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select `dist/chrome-extension-unpacked`. After a rebuild, click the extension's reload button there. The source directory itself is not loadable: the app is built into the package.
+For a local installation, build from a stamped release checkout using `--unpacked`. The store upload omits the public key, so renaming its folder will give the app a different ID. Verify the loaded ID is `kaickfjmldmlelnfijaahialjpnebnak` and the version name matches the chosen build.
+
+To load it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select `dist/chrome-extension-unpacked`. After a rebuild, click the extension's reload button there. The source directory itself is not loadable: the app is built into the package.
