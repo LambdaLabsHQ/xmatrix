@@ -110,12 +110,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   localLandedAtRef.current = undefined;
   setLocalLandedAt(undefined);
   let latestResolvedBlockId: string | null = boundBlockId;
-  let unmountFlushSnapshot: {
+  type UnmountFlushSnapshot = {
     readonly markdown: string;
     readonly attachments: readonly ChannelAttachment[];
     readonly picks: ComposerInvocationDraft | undefined;
     readonly pendingNotifySettle: boolean;
-  } | null = null;
+    readonly clearsCaption: boolean;
+  };
+  let unmountFlushSnapshot: UnmountFlushSnapshot | null = null;
   const committedAttachmentIds = new Set<string>();
   let committedOnce = false;
   // Once an insert editor begins persisting (`committedOnce`) or binds in place
@@ -1213,16 +1215,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   const flushUnmountSnapshot = (
     targetBlockId: string,
-    snapshot: {
-      readonly markdown: string;
-      readonly attachments: readonly ChannelAttachment[];
-      readonly picks: ComposerInvocationDraft | undefined;
-      readonly pendingNotifySettle: boolean;
-    },
+    snapshot: UnmountFlushSnapshot,
   ) => {
     const remainingAttachments = snapshot.attachments.filter((item) => !committedAttachmentIds.has(item.id));
     const trimmedSnapshot = snapshot.markdown.trim();
-    if (!trimmedSnapshot && remainingAttachments.length === 0) return;
+    if (!trimmedSnapshot && remainingAttachments.length === 0 && !snapshot.clearsCaption) return;
     const needsSettleNotify = snapshot.pendingNotifySettle || pendingEditNotifySettle || pendingAutoSummonSettle;
     if (!needsSettleNotify && trimmedSnapshot === baselineMarkdown.trim() && remainingAttachments.length === 0) return;
     const landed = landedMarkdown();
@@ -1236,12 +1233,13 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       ? composerSendDraft(snapshot.picks, plan.body.trim())
       : { body: "" };
     const wireBody = normalizeAttachmentRefs(sent.body, remainingAttachments);
-    if (!wireBody.trim() && remainingAttachments.length === 0) return;
+    if (!wireBody.trim() && remainingAttachments.length === 0 && !snapshot.clearsCaption) return;
     const notifyAgents = !plan.diff.hasIncomplete && !plan.holdsCommands;
     const commitMeta: LiveBlockCommitMeta = {
       reason: "blur",
       notifyAgents,
       baseBody: lastConfirmedServerBody,
+      ...(snapshot.clearsCaption ? { rawText: snapshot.markdown } : {}),
       ...(notifyAgents && lastNotifiedServerBody !== wireBody ? { diffPreviousBody: lastNotifiedServerBody } : {}),
       ...(remainingAttachments.length > 0 ? { attachments: remainingAttachments } : {}),
     };
@@ -1555,13 +1553,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (boundBlockId !== null && propsRef.current.onDeleteBoundBlock),
     );
-    const hasEmptyDeleteOnUnmount =
-      isBoundOrEdit
-      && canDeleteEmptyOnUnmount
-      && hasUserDocChange
-      && currentMdOnUnmount.trim().length === 0
-      && unsentOnUnmount.length === 0
-      && remainingExistingAttachmentsOnUnmount === 0;
+    // A destroyed view also reads as empty. Only capture an actual user edit.
+    const clearedBody = isBoundOrEdit && hasUserDocChange && !view.isDestroyed
+      && currentMdOnUnmount.trim().length === 0 && unsentOnUnmount.length === 0;
+    const clearsCaption = clearedBody && remainingExistingAttachmentsOnUnmount > 0;
+    const hasEmptyDeleteOnUnmount = clearedBody && canDeleteEmptyOnUnmount && !remainingExistingAttachmentsOnUnmount;
     const hasPendingSettleOnUnmount =
       (pendingEditNotifySettle && propsRef.current.mode === "edit")
       || (pendingAutoSummonSettle && isBoundOrEdit && isZeroAgentChannel());
@@ -1570,6 +1566,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       || unsentOnUnmount.length > 0
       || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0))
       || hasPendingSettleOnUnmount
+      || clearsCaption
       || hasEmptyDeleteOnUnmount;
     const unmountAction = liveInsertUnmountFlushAction({
       dismissed,
@@ -1592,6 +1589,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       pendingBlurCommit = false;
       unmountFlushSnapshot = {
         markdown: currentMdOnUnmount,
+        clearsCaption,
         attachments: unsentOnUnmount,
         picks: picksRef.current,
         pendingNotifySettle: hasPendingSettleOnUnmount || propsRef.current.mode === "edit",
