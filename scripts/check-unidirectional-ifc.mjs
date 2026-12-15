@@ -179,17 +179,6 @@ function getFunctionDeclFromSymbol(sym) {
   return null;
 }
 
-function collectBindingSymbols(checker, nameNode, out) {
-  if (ts.isIdentifier(nameNode)) {
-    const sym = resolveSymbol(checker, nameNode);
-    if (sym) out.push(sym);
-  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-    for (const el of nameNode.elements) {
-      if (ts.isBindingElement(el)) collectBindingSymbols(checker, el.name, out);
-    }
-  }
-}
-
 function isTypePosition(node) {
   let cur = node.parent;
   while (cur) {
