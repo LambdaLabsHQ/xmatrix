@@ -149,7 +149,6 @@ export async function listAppSourceRelations(env: PostgresAuthorityBindingEnv, i
   return relations;
 }
 
-/** Every app execution of a Space a user may see, following the cursor. */
 /** A Space member reads what a recorded read needs to run again. */
 export async function appExecutionRetry(env: PostgresAuthorityBindingEnv, input: {
   spaceId: string; executionId: string; actorUserId: string;
@@ -157,23 +156,12 @@ export async function appExecutionRetry(env: PostgresAuthorityBindingEnv, input:
   return appRepository(env).executionRetry({ requestId: crypto.randomUUID(), ...input });
 }
 
+export const DEFAULT_RECENT_APP_EXECUTIONS = 200;
+export const MAX_RECENT_APP_EXECUTIONS = 500;
+
 /** A Space's most recent connector calls, newest first: one bounded page, never the whole history. */
 export async function recentAppExecutions(env: PostgresAuthorityBindingEnv, input: {
   spaceId: string; actorUserId: string; limit: number;
 }): Promise<Record<string, unknown>[]> {
   return (await appRepository(env).listExecutions({ requestId: crypto.randomUUID(), ...input, cursor: null })).executions;
-}
-
-export async function listAppExecutions(env: PostgresAuthorityBindingEnv, input: {
-  spaceId: string; actorUserId: string;
-}): Promise<Record<string, unknown>[]> {
-  const repository = appRepository(env);
-  const executions: Record<string, unknown>[] = [];
-  let cursor: string | null = null;
-  do {
-    const page = await repository.listExecutions({ requestId: crypto.randomUUID(), ...input, cursor, limit: 200 });
-    executions.push(...page.executions);
-    cursor = page.cursor;
-  } while (cursor);
-  return executions;
 }

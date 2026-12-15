@@ -80,14 +80,34 @@ impl TailBuffer {
     }
 }
 
-async fn pump(mut reader: impl AsyncRead + Unpin, buffer: Arc<Mutex<TailBuffer>>) {
+/// Detect non-interactive confirmation prompts that hang headless updaters
+/// (e.g. OpenCode's `@clack/prompts` "Install anyways?" prompt under Bun when
+/// stdin is `/dev/null`).
+fn detect_interactive_prompt_hang(bytes: &[u8]) -> bool {
+    let text = output_tail(bytes);
+    text.contains("may be managed by a package manager") && text.contains("Install anyways?")
+}
+
+async fn pump(
+    mut reader: impl AsyncRead + Unpin,
+    buffer: Arc<Mutex<TailBuffer>>,
+    prompt_hang: Arc<tokio::sync::Notify>,
+) {
     let mut chunk = [0u8; 4096];
+    let mut notified = false;
     while let Ok(read) = reader.read(&mut chunk).await {
         if read == 0 {
             return;
         }
-        if let Ok(mut buffer) = buffer.lock() {
+        let should_notify = if let Ok(mut buffer) = buffer.lock() {
             buffer.push(&chunk[..read]);
+            !notified && detect_interactive_prompt_hang(buffer.tail())
+        } else {
+            false
+        };
+        if should_notify {
+            notified = true;
+            prompt_hang.notify_one();
         }
     }
 }
@@ -96,6 +116,7 @@ async fn pump(mut reader: impl AsyncRead + Unpin, buffer: Arc<Mutex<TailBuffer>>
 struct RunOutcome {
     exit_code: Option<i32>,
     timed_out: bool,
+    prompt_hung: bool,
     output: Vec<u8>,
 }
 
@@ -151,21 +172,32 @@ async fn run_bounded(
     let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
         .map_err(|error| format!("could not guard {}: {error}", recipe.command))?;
     let buffer = Arc::new(Mutex::new(TailBuffer(Vec::new())));
+    let prompt_hang = Arc::new(tokio::sync::Notify::new());
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        pumps.push(tokio::spawn(pump(stdout, buffer.clone())));
+        pumps.push(tokio::spawn(pump(stdout, buffer.clone(), prompt_hang.clone())));
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(tokio::spawn(pump(stderr, buffer.clone())));
+        pumps.push(tokio::spawn(pump(stderr, buffer.clone(), prompt_hang.clone())));
     }
-    let waited = tokio::time::timeout(timeout, child.wait()).await;
-    let (exit_code, timed_out) = match waited {
-        Ok(Ok(status)) => (status.code(), false),
-        Ok(Err(_)) => (None, false),
-        Err(_) => {
-            let _ = tree.terminate();
-            let _ = child.kill().await;
-            (None, true)
+    let (exit_code, timed_out, prompt_hung) = tokio::select! {
+        waited = tokio::time::timeout(timeout, child.wait()) => match waited {
+            Ok(Ok(status)) => (status.code(), false, false),
+            Ok(Err(_)) => (None, false, false),
+            Err(_) => {
+                let _ = tree.terminate();
+                let _ = child.kill().await;
+                (None, true, false)
+            }
+        },
+        _ = prompt_hang.notified() => {
+            if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_millis(250), child.wait()).await {
+                (status.code(), false, false)
+            } else {
+                let _ = tree.terminate();
+                let _ = child.kill().await;
+                (None, false, true)
+            }
         }
     };
     let drain = futures_util::future::join_all(pumps.iter_mut());
@@ -182,6 +214,7 @@ async fn run_bounded(
     Ok(RunOutcome {
         exit_code,
         timed_out,
+        prompt_hung,
         output,
     })
 }
@@ -221,7 +254,7 @@ pub(crate) async fn run_recipe(
             &error,
         ),
         Ok(outcome) => {
-            let status = if outcome.exit_code == Some(0) && !outcome.timed_out {
+            let status = if outcome.exit_code == Some(0) && !outcome.timed_out && !outcome.prompt_hung {
                 HarnessActionStatus::Succeeded
             } else {
                 HarnessActionStatus::Failed
@@ -230,6 +263,10 @@ pub(crate) async fn run_recipe(
             if outcome.timed_out {
                 output.extend_from_slice(
                     format!("\n[stopped after {} seconds]", timeout.as_secs()).as_bytes(),
+                );
+            } else if outcome.prompt_hung {
+                output.extend_from_slice(
+                    b"\n[stopped: interactive confirmation prompt in non-interactive mode]",
                 );
             }
             let mut result = result(preset_id, action, status);
@@ -719,6 +756,77 @@ fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
     }
 }
 
+/// Detect third-party runtime/package managers (such as `orbit10`, Nix, or
+/// Guix) whose managed OpenCode installations cannot be self-upgraded and would
+/// otherwise block on an interactive "Install anyways?" prompt.
+fn detect_opencode_external_manager_from_path(path: &std::path::Path) -> Option<&'static str> {
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    if components.iter().any(|part| part.eq_ignore_ascii_case("orbit10")) {
+        return Some("orbit10");
+    }
+    for window in components.windows(2) {
+        if window[0] == "nix" && window[1] == "store" {
+            return Some("nix");
+        }
+        if window[0] == "gnu" && window[1] == "store" {
+            return Some("guix");
+        }
+    }
+    None
+}
+
+fn detect_opencode_external_manager(
+    launcher: &std::path::Path,
+) -> Option<(&'static str, std::path::PathBuf)> {
+    if let Some(manager) = detect_opencode_external_manager_from_path(launcher) {
+        return Some((manager, launcher.to_path_buf()));
+    }
+    let canonical = std::fs::canonicalize(launcher).ok()?;
+    detect_opencode_external_manager_from_path(&canonical).map(|manager| (manager, canonical))
+}
+
+/// Detect curl-installed OpenCode binaries (`$HOME/.opencode/bin/opencode`) so
+/// older 1.x builds whose self-updater fails on v2 upgrades or GitHub API rate
+/// limits can fall back cleanly to OpenCode's official v2 installer in place.
+fn detect_opencode_curl_install_from_path(path: &std::path::Path) -> bool {
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    components
+        .windows(2)
+        .any(|window| window[0] == ".opencode" && window[1] == "bin")
+}
+
+fn detect_opencode_curl_install(launcher: &std::path::Path) -> bool {
+    if detect_opencode_curl_install_from_path(launcher) {
+        return true;
+    }
+    std::fs::canonicalize(launcher)
+        .ok()
+        .is_some_and(|canonical| detect_opencode_curl_install_from_path(&canonical))
+}
+
+#[cfg(unix)]
+fn opencode_curl_v2_install_recipe() -> HarnessCommand {
+    HarnessCommand {
+        command: "bash".into(),
+        args: vec![
+            "-c".into(),
+            "curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path".into(),
+        ],
+    }
+}
+
 /// Cursor's `cursor-agent update` exits 1 when the machine is not signed in
 /// (`[unauthenticated] Error`) or on older builds whose self-updater endpoint
 /// fails silently. Falling back to Cursor's official installer recipe upgrades
@@ -734,26 +842,70 @@ fn should_fallback_update_to_install(
         && outcome.exit_code.is_some()
 }
 
+fn should_fallback_opencode_curl_to_v2_install(
+    preset_id: &str,
+    launcher: Option<&std::path::Path>,
+    outcome: &HarnessActionResult,
+) -> bool {
+    cfg!(unix)
+        && preset_id == "opencode"
+        && outcome.status == HarnessActionStatus::Failed
+        && outcome.exit_code.is_some()
+        && launcher.is_some_and(detect_opencode_curl_install)
+}
+
 async fn run_update_with_fallback(
     preset: &AgentPreset,
     management: &HarnessManagement,
     recipe: &HarnessCommand,
 ) -> HarnessActionResult {
-    if let Some(package) = resolve_launcher(preset).as_deref().and_then(detect_homebrew_package)
+    let launcher = resolve_launcher(preset);
+    if let Some(package) = launcher.as_deref().and_then(detect_homebrew_package)
         && resolve_recipe_program(&preset.id, "brew").is_some()
     {
         let brew_recipe = homebrew_upgrade_recipe(&package);
         let outcome = run_recipe(&preset.id, HarnessAction::Update, &brew_recipe, ACTION_TIMEOUT).await;
         return verify_launcher(preset, &brew_recipe, outcome).await;
     }
-    let outcome = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
-    let install_recipe = management.install.current();
-    if should_fallback_update_to_install(&preset.id, &outcome, install_recipe.is_some())
-        && let Some(install_recipe) = install_recipe
+    if preset.id == "opencode"
+        && let Some((manager, managed_path)) =
+            launcher.as_deref().and_then(detect_opencode_external_manager)
     {
+        return with_tail(
+            result(&preset.id, HarnessAction::Update, HarnessActionStatus::Failed),
+            &format!(
+                "opencode is managed by {manager} ({}); update it through {manager}",
+                managed_path.display()
+            ),
+        );
+    }
+    let outcome = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
+    let fallback_recipe: Option<HarnessCommand> = if should_fallback_update_to_install(
+        &preset.id,
+        &outcome,
+        management.install.current().is_some(),
+    ) {
+        management.install.current().cloned()
+    } else if should_fallback_opencode_curl_to_v2_install(
+        &preset.id,
+        launcher.as_deref(),
+        &outcome,
+    ) {
+        #[cfg(unix)]
+        {
+            Some(opencode_curl_v2_install_recipe())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(install_recipe) = fallback_recipe {
         let fallback =
-            run_recipe(&preset.id, HarnessAction::Update, install_recipe, ACTION_TIMEOUT).await;
-        let mut verified = verify_launcher(preset, install_recipe, fallback).await;
+            run_recipe(&preset.id, HarnessAction::Update, &install_recipe, ACTION_TIMEOUT).await;
+        let mut verified = verify_launcher(preset, &install_recipe, fallback).await;
         if verified.status != HarnessActionStatus::Succeeded {
             let mut combined = outcome.output_tail.unwrap_or_default();
             if let Some(fallback_tail) = verified.output_tail.take() {
@@ -1560,5 +1712,99 @@ mod tests {
             Some(HomebrewPackage::Formula("gemini-cli".into()))
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn opencode_external_manager_and_curl_install_detection() {
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/Users/apple/.local/share/orbit10/runtime/opencode-1.19.4"
+            )),
+            Some("orbit10")
+        );
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/nix/store/abc123-opencode-1.19.4/bin/opencode"
+            )),
+            Some("nix")
+        );
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/Users/minimax/.opencode/bin/opencode"
+            )),
+            None
+        );
+
+        assert!(detect_opencode_curl_install_from_path(std::path::Path::new(
+            "/Users/minimax/.opencode/bin/opencode"
+        )));
+        assert!(!detect_opencode_curl_install_from_path(std::path::Path::new(
+            "/Users/apple/.local/share/orbit10/runtime/opencode-1.19.4"
+        )));
+        assert!(!detect_opencode_curl_install_from_path(std::path::Path::new(
+            "/usr/local/bin/opencode"
+        )));
+
+        let mut failed_exit_1 = result("opencode", HarnessAction::Update, HarnessActionStatus::Failed);
+        failed_exit_1.exit_code = Some(1);
+        assert_eq!(
+            should_fallback_opencode_curl_to_v2_install(
+                "opencode",
+                Some(std::path::Path::new("/Users/minimax/.opencode/bin/opencode")),
+                &failed_exit_1
+            ),
+            cfg!(unix)
+        );
+        assert!(!should_fallback_opencode_curl_to_v2_install(
+            "opencode",
+            Some(std::path::Path::new("/Users/apple/.local/bin/opencode")),
+            &failed_exit_1
+        ));
+        let hung = result("opencode", HarnessAction::Update, HarnessActionStatus::Failed);
+        assert!(!should_fallback_opencode_curl_to_v2_install(
+            "opencode",
+            Some(std::path::Path::new("/Users/minimax/.opencode/bin/opencode")),
+            &hung
+        ));
+    }
+
+    #[test]
+    fn interactive_prompt_hang_detector_matches_opencode_package_manager_prompt() {
+        let prompt = b"\x1b[31m\xe2\x96\xa0\x1b[39m  opencode is installed to /Users/apple/.local/share/orbit10/runtime/opencode-1.19.4 and may be managed by a package manager\n\x1b[36m\xe2\x97\x86\x1b[39m  Install anyways?\n  Yes / No\n";
+        assert!(detect_interactive_prompt_hang(prompt));
+        assert!(!detect_interactive_prompt_hang(b"Using method: curl\nFrom 1.18.18 -> 2.5.1\n"));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn bounded_runner_aborts_interactive_prompt_hang_without_waiting_for_timeout() {
+        let recipe = HarnessCommand {
+            command: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'opencode is installed to /tmp/orbit10/opencode and may be managed by a package manager\\nInstall anyways?\\n'; sleep 30".into(),
+            ],
+        };
+        let started = std::time::Instant::now();
+        let outcome = run_recipe(
+            "opencode",
+            HarnessAction::Update,
+            &recipe,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "should abort interactive prompt hang quickly, elapsed {:?}",
+            started.elapsed()
+        );
+        assert_eq!(outcome.status, HarnessActionStatus::Failed);
+        assert!(outcome.exit_code.is_none());
+        assert!(
+            outcome
+                .output_tail
+                .unwrap_or_default()
+                .contains("interactive confirmation prompt")
+        );
     }
 }
