@@ -19,16 +19,13 @@ function collectTypeScriptSources(directory, collected = []) {
   return collected;
 }
 
-async function pretranspileHubSources({ hubDir, outDir }) {
-  const srcRoot = path.join(hubDir, "src");
+async function pretranspileDirectory(esbuild, { srcRoot, outDir, withSourceMap }) {
   const entryPoints = collectTypeScriptSources(srcRoot);
-  const transpiledSrcDir = path.join(outDir, "src");
-  mkdirSync(transpiledSrcDir, { recursive: true });
-  writeFileSync(path.join(outDir, "package.json"), '{"type":"module"}\n', "utf8");
-  const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
-  await loadHubEsbuild(hubDir).build({
+  if (entryPoints.length === 0) return "";
+  mkdirSync(outDir, { recursive: true });
+  await esbuild.build({
     entryPoints,
-    outdir: transpiledSrcDir,
+    outdir: outDir,
     outbase: srcRoot,
     bundle: false,
     format: "esm",
@@ -36,7 +33,33 @@ async function pretranspileHubSources({ hubDir, outDir }) {
     target: "node22",
     sourcemap: withSourceMap ? "inline" : false,
   });
-  return transpiledSrcDir;
+  return outDir;
+}
+
+async function pretranspileHubSources({ hubDir, outDir }) {
+  const packagesDir = path.resolve(hubDir, "..");
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(path.join(outDir, "package.json"), '{"type":"module"}\n', "utf8");
+  const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
+  const esbuild = loadHubEsbuild(hubDir);
+  const [hubSrc, dbSrc, protocolSrc] = await Promise.all([
+    pretranspileDirectory(esbuild, {
+      srcRoot: path.join(hubDir, "src"),
+      outDir: path.join(outDir, "hub"),
+      withSourceMap,
+    }),
+    pretranspileDirectory(esbuild, {
+      srcRoot: path.join(packagesDir, "db", "src"),
+      outDir: path.join(outDir, "db"),
+      withSourceMap,
+    }),
+    pretranspileDirectory(esbuild, {
+      srcRoot: path.join(packagesDir, "protocol", "src"),
+      outDir: path.join(outDir, "protocol"),
+      withSourceMap,
+    }),
+  ]);
+  return { hubSrc, dbSrc, protocolSrc };
 }
 
 async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile }) {
@@ -113,11 +136,15 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
 
   try {
     if (!includeWorkers) {
-      const transpiledSrc = await pretranspileHubSources({ hubDir, outDir: transpiledOutDir });
+      const transpiled = await pretranspileHubSources({ hubDir, outDir: transpiledOutDir });
       const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-      console.log(`[hub-tests] pretranspiled hub sources in ${seconds}s`);
+      console.log(`[hub-tests] pretranspiled hub + db + protocol sources in ${seconds}s`);
       return {
-        env: { XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc },
+        env: {
+          XMATRIX_HUB_PRETRANSPILED_SRC: transpiled.hubSrc,
+          ...(transpiled.dbSrc ? { XMATRIX_HUB_PRETRANSPILED_DB_SRC: transpiled.dbSrc } : {}),
+          ...(transpiled.protocolSrc ? { XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC: transpiled.protocolSrc } : {}),
+        },
         async cleanup() {
           await loadHubEsbuild(hubDir).stop?.();
           rmSync(rootDir, { recursive: true, force: true });
@@ -140,7 +167,7 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
       "utf8",
     );
 
-    const [, , transpiledSrc] = await Promise.all([
+    const [, , transpiled] = await Promise.all([
       runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint }),
       buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile: inprocEntry }),
       pretranspileHubSources({ hubDir, outDir: transpiledOutDir }),
@@ -151,7 +178,7 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
 
     const pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-    console.log(`[hub-tests] prebundled pg + inproc workers + hub sources in ${seconds}s`);
+    console.log(`[hub-tests] prebundled pg + inproc workers + hub/db/protocol sources in ${seconds}s`);
 
     return {
       env: {
@@ -163,7 +190,9 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
         XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
         XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
         XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry,
-        XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc,
+        XMATRIX_HUB_PRETRANSPILED_SRC: transpiled.hubSrc,
+        ...(transpiled.dbSrc ? { XMATRIX_HUB_PRETRANSPILED_DB_SRC: transpiled.dbSrc } : {}),
+        ...(transpiled.protocolSrc ? { XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC: transpiled.protocolSrc } : {}),
       },
       async cleanup() {
         await loadHubEsbuild(hubDir).stop?.();

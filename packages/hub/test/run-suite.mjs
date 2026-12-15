@@ -204,8 +204,10 @@ const contentCachePlan = explicitSuiteFiles
         "packages/hub/test/run-suite.mjs",
         "packages/hub/test/hub-suite-inventory.mjs",
         "packages/hub/test/support/platform-preload.mjs",
+        "packages/hub/test/support/platform-preload-hooks.mjs",
         "packages/hub/test/support/prebundle-worker.mjs",
       ],
+      planFile: shard ? "" : (process.env.XMATRIX_HUB_CONTENT_CACHE_PLAN_FILE ?? ""),
     });
 const filesToRun = contentCachePlan.enabled
   ? contentCachePlan.uncachedFiles.map((file) => file.slice("packages/hub/".length))
@@ -522,7 +524,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
       kind: "pure-batch",
       label: `error-reporting-batch (${errorReportingBatched.length} files)`,
       files: errorReportingBatched,
-      estimatedMs: 2_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
+      estimatedMs: 5_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
     });
   }
   const pureBatches = [];

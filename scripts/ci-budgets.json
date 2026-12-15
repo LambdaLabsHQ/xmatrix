@@ -22,7 +22,7 @@
       "node-tests": 60,
       "node-tests (static)": 65,
       "web-unit": 60,
-      "web-build": 75,
+      "web-build": 60,
       "web-check": 90,
       "rust-clippy": 105,
       "hub (static)": 60,

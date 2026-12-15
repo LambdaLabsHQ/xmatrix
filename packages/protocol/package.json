@@ -52,10 +52,10 @@
     "dist"
   ],
   "scripts": {
-    "prebuild": "pnpm --filter @xmatrix/core-mbt build",
+    "prebuild": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/core-mbt packages/core-mbt/dist/index.js",
     "build": "tsc",
     "test": "node scripts/run-tests.mjs",
-    "pretypecheck": "pnpm --filter @xmatrix/core-mbt build",
+    "pretypecheck": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/core-mbt packages/core-mbt/dist/index.js",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
