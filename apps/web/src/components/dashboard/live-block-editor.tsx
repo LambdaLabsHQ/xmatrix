@@ -105,6 +105,8 @@ export interface LiveBlockCommitMeta {
   /** Pre-edit baseline from the last notifying commit, preserved across silent saves. */
   readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
+  /** Pre-trim, pre-normalization editor markdown published to `onBodyChange` so draft conservation clears exact sent text (including `attachment:<uuid>` refs). */
+  readonly rawText?: string;
   /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
@@ -246,7 +248,7 @@ export interface LiveBlockEditorProps {
    * `blockId` (on explicit close, blur, navigation, or unmount) so the timeline row
    * takes over display cleanly.
    */
-  readonly onReleaseBoundBlock?: (blockId: string) => void;
+  readonly onReleaseBoundBlock?: (blockId?: string) => void;
   /** Called when an existing edited block is emptied and committed (blur/shortcut/navigate) so the block is tombstoned instead of reverting to stale PG text. */
   readonly onDeleteEmptyBlock?: (meta: {
     readonly crdtFlushed: boolean;

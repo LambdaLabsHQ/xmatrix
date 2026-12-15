@@ -3595,8 +3595,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ...(browserPage?.href ? { href: browserPage.href } : {}),
       });
     }
+    // Always stage the outgoing row so releasing a suppressed live-insert editor
+    // mid-flight hands off immediately to the pending timeline row (conservation = 1,
+    // never 0). While the editor remains mounted, `suppressedIds` hides this row.
+    setOutgoingMessages((current) =>
+      current.some((item) => item.clientMessageId === clientMessageId)
+        ? current.map((item) => (item.clientMessageId === clientMessageId ? outgoing : item))
+        : [...current, outgoing]
+    );
     if (!options?.silentPending) {
-      setOutgoingMessages((current) => [...current, outgoing]);
       s.broadcastOutgoingUpsert(outgoing);
     }
     return attemptOutgoingSend(

@@ -46,6 +46,8 @@ export interface InlineBlockCommitInput {
   /** Authoritative channel captured when the inline editor opened (immune to mid-unmount channel switches). */
   readonly channelId?: string;
   readonly body: string;
+  /** Pre-normalization editor markdown matching `composerDraftAtom` text for exact `commitSent` clearing. */
+  readonly rawText?: string;
   readonly afterMessageId?: string;
   readonly underMessageId?: string;
   readonly replyTarget?: TimelineItem | null;
@@ -62,6 +64,7 @@ export interface InlineBlockCommitInput {
 export function buildNewConversationSendSnapshotSync(input: {
   readonly channelId: string;
   readonly body: string;
+  readonly rawText?: string;
   readonly attachments: readonly ChannelAttachment[];
   readonly launch?: boolean;
 }): {
@@ -80,7 +83,7 @@ export function buildNewConversationSendSnapshotSync(input: {
   return {
     snapshot: {
       body: normalized.body,
-      rawText: normalized.body,
+      rawText: input.rawText ?? input.body,
       channelId: input.channelId,
       attachments,
       ...(input.launch === false ? { launch: false } : {}),
@@ -333,12 +336,13 @@ export function buildBoundEditOptions(meta: {
 /** Builds an `InlineBlockCommitInput` from a `LiveBlockEditor` commit callback and placement context. */
 export function buildInlineBlockCommitInput(
   body: string,
-  meta: Pick<InlineBlockCommitInput, "attachments" | "launch">,
-  extra?: Omit<InlineBlockCommitInput, "body" | "attachments" | "launch">,
+  meta: Pick<InlineBlockCommitInput, "attachments" | "launch" | "rawText">,
+  extra?: Omit<InlineBlockCommitInput, "body" | "attachments" | "launch" | "rawText">,
 ): InlineBlockCommitInput {
   return {
     body,
     attachments: meta.attachments,
+    ...(meta.rawText !== undefined ? { rawText: meta.rawText } : {}),
     ...(meta.launch === false ? { launch: false } : {}),
     ...extra,
   };

@@ -2282,6 +2282,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const { snapshot } = buildNewConversationSendSnapshotSync({
       channelId: targetChannel.id,
       body: input.body,
+      ...(input.rawText !== undefined ? { rawText: input.rawText } : {}),
       attachments,
       launch: input.launch,
     });
@@ -2843,6 +2844,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         const snapshot = replayed?.snapshot ?? buildNewConversationSendSnapshotSync({
           channelId: ch.id,
           body,
+          ...(meta.rawText !== undefined ? { rawText: meta.rawText } : {}),
           attachments,
           launch: meta.launch,
         }).snapshot;
@@ -3118,10 +3120,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onEditBoundBlock={handleEditTailBoundBlock}
               onDeleteBoundBlock={handleDeleteTailBoundBlock}
               onReleaseBoundBlock={(blockId) => {
-                if (tailActiveBoundBlockIdRef.current === blockId) {
+                if (!blockId || tailActiveBoundBlockIdRef.current === blockId) {
                   tailActiveBoundBlockIdRef.current = null;
                 }
-                releaseTailInsertClientId(blockId);
+                releaseTailInsertClientId(blockId || undefined);
                 newConversationCreatedChannelRef.current = null;
                 newConversationCreateRef.current = null;
                 setDraftChannelSession(null);
