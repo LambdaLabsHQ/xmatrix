@@ -123,10 +123,34 @@ export function announceEmbedUpgradeRequired(parent: string) {
   postToParent(parent, { type: "upgrade-required" });
 }
 
+/**
+ * Asks the framing extension to start sign-in in place while keeping this frame
+ * and any unsent editor draft mounted. Returns true when posted to the extension.
+ */
+export function requestEmbedSignIn(): boolean {
+  const parent = extensionEmbedParent();
+  if (!parent) return false;
+  postToParent(parent, { type: "sign-in-request" });
+  return true;
+}
+
 /** The extension ended its session (the person signed out in the side panel). */
 export function subscribeEmbedSignOut(parent: string, onSignedOut: () => void): () => void {
   const onMessage = (event: MessageEvent) => {
     if (fromParent(event, parent)?.type === "signed-out") onSignedOut();
+  };
+  window.addEventListener("message", onMessage);
+  return () => window.removeEventListener("message", onMessage);
+}
+
+/** The extension pushed a fresh session after in-place sign-in (unsolicited, without a request `id`). */
+export function subscribeEmbedSession(parent: string, onSession: (session: EmbedSession) => void): () => void {
+  const onMessage = (event: MessageEvent) => {
+    const data = fromParent(event, parent);
+    if (!data || data.type !== "session" || data.id !== undefined) return;
+    if (typeof data.token !== "string" || data.token.length >= 8_192) return;
+    const user = parseEmbedUser(data.user);
+    onSession({ token: data.token, ...(user ? { user } : {}) });
   };
   window.addEventListener("message", onMessage);
   return () => window.removeEventListener("message", onMessage);

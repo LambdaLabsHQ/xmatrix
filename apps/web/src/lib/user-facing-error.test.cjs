@@ -4,7 +4,7 @@ const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { XMatrixApiError, unexpectedResponse } = require("./query/api-client.ts");
-const { UserFacingProblem, describeError, userErrorMessage } = require("./user-facing-error.ts");
+const { UserFacingProblem, describeError, isSessionEndedMessage, userErrorMessage } = require("./user-facing-error.ts");
 const { parseClientDefectReport } = require("@xmatrix/protocol");
 const { capturedDiagnosticPosts } = require("./diagnostic-posts-test-capture.cjs");
 
@@ -140,6 +140,26 @@ test("a specific headline is shown, and only its action from the closed set is r
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, "Couldn't connect the app");
+});
+
+test("401 session failures flag requiresSignIn and avoid double-prefixing UserFacingProblem headlines", () => {
+  const expired = describeError(api({ status: 401, message: "Invalid or expired auth token" }), "Couldn't send the message");
+  assert.equal(expired.message, "Couldn't send the message. Your session has ended. Sign in again.");
+  assert.equal(expired.retryable, false);
+  assert.equal(expired.requiresSignIn, true);
+  assert.equal(isSessionEndedMessage(expired.message), true);
+  assert.equal(isSessionEndedMessage("Couldn't send the message. Check your connection and try again."), false);
+
+  const alreadyHeadlined = describeError(
+    new UserFacingProblem("Couldn't send the message. Opening send was interrupted. Press ⌘/Ctrl+Enter to retry the first save.", true),
+    "Couldn't send the message",
+  );
+  assert.equal(
+    alreadyHeadlined.message,
+    "Couldn't send the message. Opening send was interrupted. Press ⌘/Ctrl+Enter to retry the first save.",
+  );
+  assert.equal(alreadyHeadlined.retryable, true);
+  assert.equal(alreadyHeadlined.requiresSignIn, undefined);
 });
 
 test("XMATRIX-WEB-1F: dropped live editing connection is a retryable UserFacingProblem, not a browser defect", async (t) => {

@@ -8,7 +8,7 @@ import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
-import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
+import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
 import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
 import { type ComposerField } from "./composer-editor";
@@ -18,7 +18,7 @@ import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, 
 import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
 import { BlockHistory, buildInitialDoc, detectLiveMediaKind, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
 import { attachmentIdFromImageSrc, captureTableScrollOffsets } from "./live-block-node-views";
-import type { LiveBlockBindings, LiveBlockEditorProps, LiveBlockCommitMeta } from "./live-block-editor";
+import { plainLiveBlockCommitError, type LiveBlockBindings, type LiveBlockEditorProps, type LiveBlockCommitMeta } from "./live-block-editor";
 import { mountLiveBlockView } from "./live-block-view";
 
 function buildDraftPayload(
@@ -58,9 +58,9 @@ export function mountLiveBlockEditor(bindings: LiveBlockBindings) {
 // Own one edit lifetime, including dirty baselines, save ordering, IME and teardown.
 function openLiveBlockSession(bindings: LiveBlockBindings) {
   const {
-    hostRef, propsRef, docCacheRef, setLandedDraft, viewRef, setBoundBlockIdState, localLandedAtRef,
+    hostRef, propsRef, docCacheRef, authUserRef, authAccessTokenRef, setLandedDraft, viewRef, setBoundBlockIdState, localLandedAtRef,
     setLocalLandedAt, canPublishDraftRef, picksRef, setPicks, setDraftText, setIsEmptyDoc,
-    setCommitError, wrapRef, menuRef, openDraftImageIdRef, uploadingCountRef, completionRef,
+    setCommitError, retryCommitRef, wrapRef, menuRef, openDraftImageIdRef, uploadingCountRef, completionRef,
     setMentionQuery, syncMentionDecorations,
     syncSelectionBarRef, imeGuardRef, mentionOpenRef, sendDraftRef, liveChannelRef,
     committedAttachmentsByPlaceRef, attachedFilesRef, setAttachedFiles, updatePicks,
@@ -812,7 +812,15 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     dismissed = false;
     if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
     if (restorePicks) updatePicks(restorePicks);
-    setCommitError(userErrorMessage(error, "That didn't work"));
+    const failureAction = propsRef.current.mode === "insert" ? "Couldn't send the message" : "That didn't work";
+    const described = describeError(error, failureAction);
+    setCommitError(described ? {
+      ...described,
+      requiresSignIn: Boolean(described.requiresSignIn),
+      canRetryCommit: true,
+      failedAccountId: authUserRef.current?.id ?? null,
+      failedAccessToken: authAccessTokenRef.current ?? null,
+    } : null);
     if (!view.isDestroyed) {
       if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown());
       emitDraft(true, true);
@@ -869,7 +877,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     });
 
     if (decision.kind === "reject_incomplete") {
-      setCommitError(decision.errorMessage);
+      setCommitError(plainLiveBlockCommitError(decision.errorMessage));
       return false;
     }
     if (decision.kind === "noop" || decision.kind === "hold") {
@@ -1185,6 +1193,19 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       }
     })();
   };
+
+  const retryCommit = () => {
+    if (dismissed || view.isDestroyed) return;
+    setCommitError(null);
+    void executeCommitRequest({
+      reason: "shortcut",
+      closeAfter: false,
+      settleAutoSummon: false,
+      settleEditNotify: false,
+    });
+    if (!view.isDestroyed) view.focus();
+  };
+  retryCommitRef.current = retryCommit;
 
   const flushUnmountSnapshot = (
     targetBlockId: string,
@@ -1623,6 +1644,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     completionFieldRef.current = null;
     activeCompletionBlockRef.current = null;
+    if (retryCommitRef.current === retryCommit) retryCommitRef.current = null;
     viewRef.current = null;
     setEditorView(null);
     unregisterLiveView();
