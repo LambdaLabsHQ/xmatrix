@@ -127,13 +127,17 @@ test("expanded desktop workspace switcher is one glass panel floating over the l
   await expect(page.getByRole("textbox", { name: "Workspace name" })).toHaveValue("Lambda Labs");
 });
 
-/** Team, opened from the switcher while you are in "Lambda Labs" and also belong to another workspace. */
-async function openTeam(page: Page) {
+async function openTwoSpaces(page: Page) {
   const otherSpace = { ...E2E_SPACE, id: "space-team", name: "Lambda Labs" };
   await openWorkspaceWithStubs(page, {
     spaces: [otherSpace, E2E_SPACE],
     channels: [{ ...E2E_CHANNEL, spaceId: otherSpace.id }],
   });
+}
+
+/** Team, opened from the switcher while you are in "Lambda Labs" and also belong to another workspace. */
+async function openTeam(page: Page) {
+  await openTwoSpaces(page);
   await page.locator(".app-space-switcher-trigger").click();
   await page.getByRole("button", { name: "Manage", exact: true }).click();
 }
@@ -229,11 +233,7 @@ test("a workspace the plan refuses shows an actionable ErrorSlip beside the form
 });
 
 test("a Space rename error renders below the 52px sidebar header as a full-width dismissible ErrorSlip", async ({ page }) => {
-  const otherSpace = { ...E2E_SPACE, id: "space-team", name: "Lambda Labs" };
-  await openWorkspaceWithStubs(page, {
-    spaces: [otherSpace, E2E_SPACE],
-    channels: [{ ...E2E_CHANNEL, spaceId: otherSpace.id }],
-  });
+  await openTwoSpaces(page);
   await fixtureJson(page, "space-rename-failed", /\/api\/xmatrix\/spaces\/space-team$/u,
     { error: "Only workspace owners can rename this Space", code: "rename_denied", retryable: false },
     { status: 403, method: "PATCH" });
