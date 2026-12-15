@@ -27,6 +27,21 @@ in-memory draft. Browser storage and the message format are unchanged. Verify th
 the next edit with the mixed upload cases in new-conversation-image.spec.ts.
 To roll back, revert the Web change and deploy a verified Web beta.
 
+## Unreleased — reopen the desktop workspace with fewer waits
+
+The desktop app checks sign-in while the workspace loads, connects to the
+current Hub and sign-in origins, and prioritizes the last conversation.
+A verified local copy can catch up in one request even when a message was
+edited or deleted. A background download prepares the next complete app
+shell before switching versions. The first visit still needs connectivity.
+
+The existing optional startup report can include process, window, entry
+and visible conversation timings. Old clients keep working. Verify with the
+channel startup, offline shell and cold-start persistence browser suites
+and the Desktop launch clock tests. Release Hub, Web and Desktop with its
+required CLI. Roll back through the release train with a reviewed revert.
+The previous shell and existing account partitions remain readable.
+
 ## Unreleased — multi-Flow warm background sync and Memory open-bundle prewarm
 
 Web now keeps up to 6 recently visited Flows warm in a bounded LRU sync pool

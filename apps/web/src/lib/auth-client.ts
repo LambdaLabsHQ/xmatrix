@@ -8,7 +8,7 @@ import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { authBaseUrl } from "@/lib/auth-base-url";
 import type { AuthUser } from "@/lib/auth-context";
 import { classifyAuthClientFailure } from "@/lib/auth-error-policy";
-import { isTransientAuthStatus } from "@/lib/auth-session-policy";
+import { isTransientAuthStatus, SESSION_READ_TIMEOUT_MS } from "@/lib/auth-session-policy";
 import { xmatrixRawResponse } from "@/lib/query/api-client";
 import { isSiteOnlyOrigin } from "@/lib/site-url";
 import { UserFacingProblem } from "@/lib/user-facing-error";
@@ -94,8 +94,7 @@ function signInStep(data: unknown): SignInStep {
 
 export { authBaseUrl };
 
-/** How long one session read may take before it counts as unanswered. */
-export const SESSION_READ_TIMEOUT_MS = 15_000;
+export { SESSION_READ_TIMEOUT_MS };
 
 /** A signed-in session arrived without `set-auth-jwt`. The name is what a later report keeps. */
 class MissingAuthJwtError extends Error {

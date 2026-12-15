@@ -53,7 +53,7 @@ function installWindowStubs() {
   };
 }
 
-function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessages = [row("ch-1", 1, "v1")] }) {
+function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialMessages = [row("ch-1", 1, "v1")] }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
     historyBook.set("ch-1", initialMessages, false);
@@ -83,7 +83,7 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessage
     historyBook,
     historyChannelIdRef: { current: "ch-1" },
     historyPreloadKey: (_token, cid) => cid,
-    historyPreloadRef: { current: { has: () => false } },
+    historyPreloadRef: { current: { has: () => Boolean(disk?.preload) } },
     historyRefreshInFlightRef: { current: false },
     tailContiguity,
     historyTailContiguous: () => true,
@@ -91,8 +91,8 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessage
     lastHumanHistoryResponseRef: { current: null },
     mobileListFixture: null,
     preloadChannelHistory: () => {},
-    productTailCacheGapRef: { current: new Map() },
-    productTailCacheHydratedStampsRef: { current: new Map() },
+    productTailCacheGapRef: { current: new Map(disk ? [["ch-1", 1]] : []) },
+    productTailCacheHydratedStampsRef: { current: new Map(disk ? [["ch-1", { appliedContentRevision: 1 }]] : []) },
     queryClient: new QueryClient(),
     queueChannelTimelineScroll: () => {},
     relaySocketLive: () => false,
@@ -233,6 +233,34 @@ test("entering a catalog-stale window rebuilds its prefix despite a confirmed in
     assert.deepEqual(harness.historyBook.messages("ch-1"), full);
   } finally {
     harness.cleanup?.();
+    restore();
+  }
+});
+
+for (const preload of [false, true]) test(`disk verification consumes one authoritative window after an edit (preloaded=${preload})`, async () => {
+  const restore = installWindowStubs();
+  const revisions = require("../../lib/relay-v2/channel-content-revision.ts");
+  const requests = [];
+  revisions.noteChannelContentRevision("ch-1", 1);
+  const harness = makeReadHarness({
+    disk: { preload },
+    initialMessages: [row("ch-1", 1, "old")],
+    fetchChannelHistoryQuery: async (_tok, _cid, opts) => {
+      requests.push(opts);
+      return { messages: [row("ch-1", 2, "updated")], hasMore: false, contentRevision: 2,
+        ...(!preload ? { replacesWindow: true } : {}) };
+    },
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].afterSequence, preload ? undefined : 1);
+    assert.equal(requests[0].ifContentRevision, preload ? undefined : 1);
+    assert.equal(harness.replacedCalls.length, 1);
+    assert.deepEqual(harness.historyBook.messages("ch-1").map(m => m.messageId), ["ch-1-2"]);
+  } finally {
+    harness.cleanup?.();
+    revisions.clearChannelContentRevision("ch-1");
     restore();
   }
 });

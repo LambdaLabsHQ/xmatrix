@@ -219,11 +219,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         isCachedHistoryStaleForChannel(historyBook.get(channelId), getCatalogChannel?.(channelId))
       );
       const manifestGap = productTailCacheGapRef.current.get(channelId);
+      const hasPreload = historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId));
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
-        hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
+        hasPreload,
         hasPaintedWindow: !isSparseTail() && !isStaleAgainstCatalog() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
@@ -245,9 +246,15 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // of querying past an unretrieved mid-document insert.
         const sparseTail = isSparseTail();
         const heldWindow = historyBook.get(channelId);
+        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
         const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
         const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
-        const afterSequence = authoritativeRebuild
+        // The address may have started a complete authorized open while IDB
+        // was reading. Consume that same window instead of racing it with a
+        // second HTTP read. Only do this for the initial disk snapshot.
+        const openingReplica = manifestGap !== undefined && productTailCacheHydratedStampsRef.current.has(channelId);
+        const useOpeningWindow = openingReplica && hasPreload;
+        const afterSequence = authoritativeRebuild || useOpeningWindow
           ? undefined
           : resolveIncrementalCatchUpWatermark({
               confirmedHead,
@@ -256,12 +263,16 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
               forceRefresh,
               tailContiguous: historyTailContiguous(channelId),
             });
+        let replacement: { page: ChannelHistoryPage; mark: (id: string) => void } | undefined;
         let caughtUpRows: ChannelMessage[] = [];
-        let rebuildAuthoritativeWindow = Boolean((authoritativeRebuild || (forceRefresh && afterSequence === undefined)) && held().length > 0);
+        let rebuildAuthoritativeWindow = Boolean((authoritativeRebuild || useOpeningWindow || (forceRefresh && afterSequence === undefined)) && held().length > 0);
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
           const heldRevision = latestChannelContentRevision(channelId);
+          const diskRevision = productTailCacheHydratedStampsRef.current.get(channelId)?.appliedContentRevision;
+          const conditional = openingReplica && !forceRefresh && !needsPositionCursor &&
+            diskRevision !== undefined && diskRevision === heldRevision;
           // Capture socket generation BEFORE the HTTP request starts so a
           // disconnect/reconnect during the fetch cannot claim tail contiguity.
           const markIncrementalTailRead = beginHistoryTailRead();
@@ -272,8 +283,16 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             const newerPage = await fetchChannelHistoryQuery(accessToken, channelId, {
               limit: OLDER_HISTORY_LIMIT,
               afterSequence: cursor,
+              ...(conditional && pageIdx === 0 ? { ifContentRevision: diskRevision, includeOpenBundle: true } : {}),
             });
             if (!readStillCurrent(read)) return false;
+            // An edit, deletion or overflow made a delta unsafe. The same
+            // response already contains the replacement plus its sidecars.
+            if (newerPage.replacesWindow) {
+              replacement = { page: newerPage, mark: markIncrementalTailRead };
+              heldRowsChanged = true;
+              break;
+            }
             if (heldRevision !== undefined && newerPage.contentRevision !== undefined &&
                 newerPage.contentRevision !== heldRevision) {
               heldRowsChanged = true;
@@ -306,20 +325,19 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           // way resync with a full latest page.
           tailContiguity.forget(channelId);
         }
-        const markFullTailRead = beginHistoryTailRead();
-        // Legacy replies may omit the head. Include the rows already held
-        // when we asked so an absent, deleted tail is never mistaken for a
-        // concurrent append.
-        const headAtFetchStart = Math.max(
-          channelCatalogHeadSequence(getCatalogChannel?.(channelId)),
-          rebuildAuthoritativeWindow ? newestSequence(held()) : 0,
-        );
-        const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
+        const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
+        const onlinePage = replacement?.page ?? await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        const resolvedHeadSequence = onlinePage.historyHeadSequence
-          ?? Math.max(newestSequence(onlinePage.messages), headAtFetchStart);
+        // A legacy response may omit its head. Use the window captured
+        // before either read, so a deleted tail is not mistaken for a live
+        // append and appends during a conditional read still survive.
+        const resolvedHeadSequence = onlinePage.historyHeadSequence ?? Math.max(
+          newestSequence(onlinePage.messages),
+          catalogHeadAtFetchStart,
+          rebuildAuthoritativeWindow && heldWindow ? newestSequence(heldWindow.messages) : 0,
+        );
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,

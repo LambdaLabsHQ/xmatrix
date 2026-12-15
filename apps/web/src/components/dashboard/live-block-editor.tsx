@@ -64,7 +64,8 @@ import { useDocumentSessionPool } from "@/components/document/document-session-c
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useLiveBlockReferenceTargets } from "./use-live-block-reference-targets";
 import { isSafeMessageImageSrc } from "./attachment-media-type";
-import { flowInlineEmbedsKey, type FlowEditInlineEmbedsConfig } from "./flow-inline-embeds";
+import { flowInlineEmbedsKey } from "./live-block-decorations";
+import type { FlowEditInlineEmbedsConfig } from "./flow-inline-embeds";
 import { externalWorkingCursorsKey } from "./live-block-external-cursors";
 import type { BlockAttachedCursorItem } from "./working-cursor-row";
 import { attachmentIdFromImageSrc, type LiveBlockImageResolver, type LiveBlockImageViewHandle, type LiveBlockMediaPortalTarget } from "./live-block-node-views";

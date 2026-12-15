@@ -34,5 +34,5 @@ test("an app start carries the device, whether it painted from this device's cac
   const point = await startupTimingDataPoint({ device: "phone", cache: "warm", shell: 180, signedIn: 640, list: 900 }, "user-1", "key");
   assert.match(point.indexes[0], /^[0-9a-f]{16}$/u);
   assert.deepEqual(point.blobs.slice(0, 4), ["startup", "phone", "startup_timing", "warm"]);
-  assert.deepEqual(point.doubles.slice(2), [180, 640, 900, -1]);
+  assert.deepEqual(point.doubles.slice(2), [180, 640, 900, -1, -1, -1, -1, -1]);
 });

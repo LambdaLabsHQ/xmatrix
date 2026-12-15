@@ -64,7 +64,9 @@ export async function desktopDaemonFailureDataPoint(report: DesktopDaemonFailure
 
 /** index1 the person's keyed hash; blob1 `startup`, blob2 the device, blob3
  * `startup_timing`, blob4 `warm` or `cold`; doubles 3–6 the shell, signed-in,
- * list and messages times in ms since navigation, -1 for a stage not reached. */
+ * list and messages times in ms since navigation. Doubles 7 and 8 are JS
+ * entry and visible timeline since navigation. Doubles 9 and 10 are
+ * navigation and window show since process start. Missing stages are -1. */
 export async function startupTimingDataPoint(report: StartupTimingReport, userId: string, hashKey: string | undefined) {
   const point = await diagnosticsDataPoint({ userId, hashKey, routeGroup: "startup", eventType: "startup_timing",
     clientKind: report.device, reason: report.cache });

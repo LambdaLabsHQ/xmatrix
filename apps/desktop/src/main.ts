@@ -93,6 +93,7 @@ import {
 import { readableUpdateErrorMessage } from "./update-errors";
 import { createAutoUpdaterInitializer, loadAutoUpdater } from "./auto-updater";
 import { installWhenIdle } from "./idle-update-install";
+import { DesktopLaunchClock, startupOrigins } from "./desktop-launch";
 import { desktopUpdateFeedUrl, desktopWebUrl, isDesktopWebOrigin } from "./release-channel";
 import { daemonFailureNeedsLogin, redactDaemonDetail } from "./daemon-failure";
 import { DEFAULT_SHELL_BACKGROUND_COLOR, desktopTitleBarOptions } from "./window-chrome";
@@ -370,21 +371,12 @@ function newWindowPosition(openedFrom: BrowserWindow | null) {
 
 /** Longest a new window stays hidden waiting for its first paint. */
 const WINDOW_SHOW_DEADLINE_MS = 1_500;
-const DEFAULT_HUB_PRECONNECT_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
+const firstLaunch = new DesktopLaunchClock();
 
 function preconnectStartupOrigins(startUrl: string): void {
-  const origins = new Set<string>([DEFAULT_HUB_PRECONNECT_ORIGIN]);
-  try {
-    const parsed = new URL(startUrl);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      origins.add(parsed.origin);
-    }
-  } catch {
-    // Ignore malformed startUrl; loadURL handles fallback.
-  }
-  for (const url of origins) {
+  for (const url of startupOrigins(startUrl)) {
     try {
-      session.defaultSession.preconnect({ url, numSockets: 4 });
+      session.defaultSession.preconnect({ url, numSockets: 2 });
     } catch {
       // Preconnect is a best-effort warm-up hint.
     }
@@ -420,6 +412,13 @@ function createWindow(targetUrl?: string): BrowserWindow {
     },
   });
   appWindows.push(window);
+  const launchId = window.webContents.id;
+  if (firstLaunch.claim(launchId)) {
+    window.webContents.on("did-start-navigation", details => {
+      if (details.isMainFrame && !details.isSameDocument) firstLaunch.navigated();
+    });
+    window.once("show", () => firstLaunch.shown());
+  }
 
   // A failed load is not handled by the page, which never arrived: the window
   // shows what happened in the app's paper and tries again on its own.
@@ -2904,6 +2903,7 @@ function registerIpcHandlers() {
     if (!went) loadAfresh?.();
   });
 
+  ipcMain.handle("desktop:launch-timing", secureIpc(event => firstLaunch.read(event.sender.id)));
   ipcMain.handle("desktop:get-context", secureIpc(() => {
     return {
       client: "desktop",

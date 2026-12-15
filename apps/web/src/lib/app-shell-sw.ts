@@ -14,7 +14,13 @@ export function registerAppShellServiceWorker(): void {
   if (!window.isSecureContext || extensionEmbedParent() || !("serviceWorker" in navigator)) return;
 
   const register = () => {
-    void navigator.serviceWorker.register(APP_SHELL_SW_PATH, { scope: "/", updateViaCache: "none" }).catch(() => undefined);
+    const firstVisit = !navigator.serviceWorker.controller;
+    void navigator.serviceWorker.register(APP_SHELL_SW_PATH, { scope: "/", updateViaCache: "none" })
+      .then(async () => {
+        // The first navigation preceded registration, so no fetch event
+        // could have prepared the local copy for the next launch.
+        if (firstVisit) (await navigator.serviceWorker.ready).active?.postMessage({ type: "PREPARE_APP" });
+      }).catch(() => undefined);
   };
   const schedule = () => {
     const win = window as Window & {

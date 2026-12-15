@@ -12,26 +12,18 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { loneMessageReference, type PageMessageEdit } from "@xmatrix/protocol";
-import type { Node as PmNode } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
-import { Decoration, DecorationSet } from "prosemirror-view";
+import type { PageMessageEdit } from "@xmatrix/protocol";
 import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import type { SelectionHastNode } from "./collaborative-selection";
 import { PullRequestSlip } from "./conversation-activity-row";
-import {
-  CONNECTOR_EMBED_LINK_CLASS,
-  CONNECTOR_EMBED_SCHEME,
-  parseConnectorEmbedHref,
-  planProseMirrorParagraphEmbeds,
-  type MessageInlineEmbedItems,
-  type MessageInlineEmbedLayout,
-  type ParagraphInlineEmbedSlot,
+import type {
+  MessageInlineEmbedItems,
+  MessageInlineEmbedLayout,
+  ParagraphInlineEmbedSlot,
 } from "./flow-inline-embeds-model";
 import { useMarkdownSourceBaseOffset } from "./mention-read-chip";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
 import { PageEditCards } from "./page-edit-cards";
-import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import type { PrReviewState } from "./timeline-auto-fold";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -230,91 +222,6 @@ export const FlowParagraphInlineEmbeds = memo(function FlowParagraphInlineEmbeds
   }
   return <EmbeddedSlotContent slot={slot} ctx={ctx} />;
 });
-
-export const flowInlineEmbedsKey = new PluginKey<DecorationSet>("flow-inline-embeds");
-
-function buildFlowInlineEmbedDecorations(
-  doc: PmNode,
-  config: FlowEditInlineEmbedsConfig | undefined,
-): DecorationSet {
-  const decorations: Decoration[] = [];
-
-  // Always match Read mode's pill/chip rendering for connector and `page:`/`channel:` markdown links.
-  doc.descendants((node, pos) => {
-    if (!node.isText) return true;
-    for (const mark of node.marks) {
-      if (mark.type.name !== "link") continue;
-      const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-      if (href.startsWith(CONNECTOR_EMBED_SCHEME)) {
-        const provider = parseConnectorEmbedHref(href);
-        if (!provider) continue;
-        decorations.push(
-          Decoration.inline(pos, pos + node.nodeSize, {
-            class: CONNECTOR_EMBED_LINK_CLASS,
-            "data-connector-embed-ref": provider,
-          }),
-        );
-        continue;
-      }
-      const refSpan = loneMessageReference(href);
-      if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
-        decorations.push(
-          Decoration.inline(pos, pos + node.nodeSize, {
-            class: PAGE_REFERENCE_CHIP_CLASS,
-            ...(refSpan.kind === "page"
-              ? {
-                  "data-page-id": refSpan.pageId,
-                  ...(refSpan.blockId ? { "data-block-id": refSpan.blockId } : {}),
-                }
-              : { "data-channel-id": refSpan.channelId }),
-          }),
-        );
-      }
-    }
-    return false;
-  });
-
-  if (config) {
-    const placements = planProseMirrorParagraphEmbeds(doc, config.items);
-    for (const { paraEndPos, slot } of placements) {
-      const host = config.getSlotHost(slot.slotKey);
-      if (!host) continue;
-      decorations.push(
-        Decoration.widget(paraEndPos, () => host, {
-          key: `flow-embed:${slot.slotKey}`,
-          side: -1,
-          ignoreSelection: true,
-          stopEvent: () => true,
-        }),
-      );
-    }
-  }
-
-  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
-}
-
-/**
- * ProseMirror plugin mounted inside `LiveBlockEditor` that places the exact same
- * persistent `MessageRow` inline-embed portal hosts right beneath their referencing
- * paragraphs (and styles `xmatrix:connector/` links identically to Read mode).
- */
-export function flowInlineEmbedsPlugin(
-  getConfig: () => FlowEditInlineEmbedsConfig | undefined,
-): Plugin<DecorationSet> {
-  return new Plugin<DecorationSet>({
-    key: flowInlineEmbedsKey,
-    state: {
-      init: (_config, state) => buildFlowInlineEmbedDecorations(state.doc, getConfig()),
-      apply: (tr, prev, _old, state) =>
-        tr.docChanged || tr.getMeta(flowInlineEmbedsKey)
-          ? buildFlowInlineEmbedDecorations(state.doc, getConfig())
-          : prev,
-    },
-    props: {
-      decorations: (state) => flowInlineEmbedsKey.getState(state) ?? DecorationSet.empty,
-    },
-  });
-}
 
 /** Renders any absorbed GitHub slips or Connector groups that did not map to a `<p>` (e.g. headings/tables). */
 export const FlowUnplacedEmbeddedCards = memo(function FlowUnplacedEmbeddedCards({

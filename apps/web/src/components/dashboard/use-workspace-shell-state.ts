@@ -246,6 +246,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const routeInfo = useMemo(() => appRouteInfo(browserPath), [browserPath]);
 
+  const exactRouteHistoryId = routeInfo.view === "messages"
+    ? exactChannelIdFromRouteKey(routeInfo.channelKey || "") || routeInfo.legacyChannelId
+    : routeInfo.conversationKey;
+
   const desktopBridge = useMemo(() => getDesktopBridge(), []);
 
   const desktopUpdateBridgeAvailable = Boolean(
@@ -511,7 +515,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
         [channelId, queryScopeHead, contentRevision, options.limit, options.before ?? null,
-          options.beforeSequence ?? null, options.afterSequence ?? null,
+          options.beforeSequence ?? null, options.afterSequence ?? null, options.ifContentRevision ?? null,
           options.beforePosition ?? null, options.beforeMessageId ?? null],
       ),
       networkMode: "always",
@@ -568,7 +572,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (!page) throw new Error("Channel history query returned no page");
     const provesSequenceHead = historyPageProvesSequenceHead({
       hasMore: page.hasMore,
-      afterSequence: options.afterSequence,
+      afterSequence: page.replacesWindow ? undefined : options.afterSequence,
       beforeSequence: options.beforeSequence,
       beforePosition: options.beforePosition,
       before: options.before,
@@ -578,7 +582,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     } else if (
       options.beforeSequence === undefined &&
       options.beforePosition === undefined &&
-      options.afterSequence === undefined &&
+      (options.afterSequence === undefined || page.replacesWindow) &&
       options.before === undefined &&
       !authoritativeHistoryHeadRef.current.has(channelId) &&
       typeof page.historyHeadSequence === "number" &&
@@ -1108,6 +1112,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     user, token, queryClient, mobileListFixture, channels, channelsRef,
     getChannel: realtimeChannels.get,
     selectedChannelId,
+    openingChannelId: exactRouteHistoryId,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
@@ -1389,10 +1394,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       )?.id || null,
     [channels, routeInfo.channelKey, routeInfo.conversationKey, routeInfo.legacyChannelId, routeSpaceId]
   );
-
-  const exactRouteHistoryId = routeInfo.view === "messages"
-    ? exactChannelIdFromRouteKey(routeInfo.channelKey || "") || routeInfo.legacyChannelId
-    : routeInfo.conversationKey;
 
   const selectedChannel = useMemo(
     () =>
