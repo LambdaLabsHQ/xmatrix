@@ -78,7 +78,7 @@ const fakeRequire = (name) => {
   };
 };
 
-async function runAuthorization({ scope = "web", overrides = {}, authorityScope = scope, authorityConclusion = "success",
+async function runAuthorization({ scope = "web", requestBranch = "beta", defaultBranch = "beta", overrides = {}, authorityScope = scope, authorityConclusion = "success",
   authorityStatus = "completed", authorityCount = 1, requestSha = sha, deploySha = sha, lagging = 0, laggingGates = 0, reader = authorize,
   tag = "xmatrix-v0.16.339", authorityTag = tag, channel = "beta", laggingRuns = 0, otherProductionRuns = [], capture,
   jobFaults = 0, jobFaultStatus = 502, runFaults = 0, runFaultStatus = 502, counts } = {}) {
@@ -123,7 +123,7 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
           path: ".github/workflows/production-release.yml", event: "workflow_dispatch", head_sha: deploySha,
         } : {
           id: 123, path: ".github/workflows/production-release-request.yml",
-          event: "workflow_dispatch", head_branch: "main", head_sha: requestSha,
+          event: "workflow_dispatch", head_branch: requestBranch, head_sha: requestSha,
         } }),
       },
     },
@@ -148,6 +148,7 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
     },
   };
   await reader(github, {
+    payload: { repository: { default_branch: defaultBranch } },
     repo: { owner: "LambdaLabsHQ", repo: "xmatrix" }, ref: `refs/tags/${tag}`, runId: 456,
   }, { setFailed: (message) => failures.push(message) }, {
     env: {
@@ -296,6 +297,16 @@ test("a GitHub 502 while reading release evidence is retried inside the window a
   const reuseUnread = {};
   assert.notDeepEqual(await runAuthorization({ reader: hub, scope: "hub", jobFaults: Infinity, counts: reuseUnread }), []);
   assert.equal(reuseUnread.jobReads, 24, "gate reuse stops after its transport budget");
+});
+
+test("both deployment checks accept only the active development branch across a rename", async () => {
+  for (const reader of [authorize, gate]) {
+    assert.deepEqual(await runAuthorization({ reader, requestBranch: "main", defaultBranch: "main" }), []);
+    for (const requestBranch of ["main", "stable", "topic"]) {
+      assert.notDeepEqual(await runAuthorization({ reader, requestBranch }), []);
+    }
+    assert.notDeepEqual(await runAuthorization({ reader, defaultBranch: "", requestBranch: "" }), []);
+  }
 });
 
 test("exact-scope job authorization works without steps and never accepts failed, missing or ambiguous evidence", async () => {

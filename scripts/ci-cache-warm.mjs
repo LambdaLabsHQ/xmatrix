@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Selects which `refs/heads/main` fast-tier cache scopes to warm after a push
-// to `main` (`.github/workflows/ci-cache-warm.yml`). Purely skips scopes whose
+// Selects which `refs/heads/beta` fast-tier cache scopes to warm after a push
+// to `beta` (`.github/workflows/ci-cache-warm.yml`). Purely skips scopes whose
 // inputs were untouched so commits confined to Hub, Rust CLI, or native clients
 // do not spend hosted Linux runner slots.
 import fs from "node:fs";
@@ -62,7 +62,7 @@ const RUST_CACHE_PATHS = [
 ];
 
 // Inputs that invalidate `turbo-Linux-hub-*`, `pg17-seeded-*`, or
-// `test-pass-cache-Linux-hub-packages-*` on `refs/heads/main`.
+// `test-pass-cache-Linux-hub-packages-*` on `refs/heads/beta`.
 const HUB_PACKAGES_CACHE_PATHS = [
   ...SHARED_CONFIG_PATHS,
   "packages/core-mbt",
@@ -87,7 +87,7 @@ const HUB_PACKAGES_CACHE_PATHS = [
 ];
 
 // Inputs that invalidate `test-pass-cache-Linux-hub-files-*` (or the seeded
-// PostgreSQL 17 template cluster) on `refs/heads/main`.
+// PostgreSQL 17 template cluster) on `refs/heads/beta`.
 const HUB_FILES_CACHE_PATHS = [
   ...HUB_PACKAGES_CACHE_PATHS,
   "packages/hub",
@@ -105,7 +105,7 @@ function touches(files, roots) {
 
 /**
  * Pure: returns `{ node, web, rust, hubPackages, hubFiles }` indicating which
- * `refs/heads/main` fast-tier cache scopes need incremental warming for the
+ * `refs/heads/beta` fast-tier cache scopes need incremental warming for the
  * given changed repository paths.
  */
 export function cacheWarmTargets(changedFiles) {

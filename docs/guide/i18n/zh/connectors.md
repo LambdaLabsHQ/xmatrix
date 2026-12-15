@@ -94,7 +94,7 @@ GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`�
 | Stripe | `stripe` | 支付失败、争议、订阅变更。可直接通过 Stripe 授权，或接收自建 Webhook 的全部对象事件 | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute`（只读） |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`、站点地图、属性、验证 |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（写操作默认先询问；详见[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)） |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（写操作默认先询问；详见[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)） |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`；`mutate`, `set_campaign_status`（默认先询问） |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -161,7 +161,7 @@ X 的付费动作需要 Pro 方案的 Space；无论是 Agent 执行还是成员
 @googleads:set_campaign_status:1234567890/987654321 {"status":"ENABLED","currencyCode":"USD","expectedDailyBudgetMicros":"1000000"}
 ```
 
-1,000,000 micros 等于 1 个账户货币单位。日均预算并非硬性花费上限，Google 单日实际支出可能高于平均值。广告审核与投放均异步生效。若某次写操作结果未确认，请先查询确认状态再决定是否重试。完整配置与稳定验收契约见 [Google Ads 连接器文档](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md)。
+1,000,000 micros 等于 1 个账户货币单位。日均预算并非硬性花费上限，Google 单日实际支出可能高于平均值。广告审核与投放均异步生效。若某次写操作结果未确认，请先查询确认状态再决定是否重试。完整配置与稳定验收契约见 [Google Ads 连接器文档](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md)。
 
 ## 发布应用到 App Store
 
@@ -210,7 +210,7 @@ X 的付费动作需要 Pro 方案的 Space；无论是 Agent 执行还是成员
 
 `review_messages` 可读取最新的审核沟通记录，包括话题 ID、消息 ID 与附件元数据。追加话题 ID 可查阅历史记录，追加消息 ID 可读取较长正文。配合已保存的 Web 会话，`review_attachments` 可列出附件，`review_attachment` 会返回一个带签名的限时下载链接，无需携带 Apple Cookie 或 API 密钥即可拉取文件。
 
-`review_draft` 用于读取尚未发送的草稿及其摘要（digest）；`edit_review_draft` 创建草稿，或凭摘要更新、删除指定草稿；`send_review_draft` 精确发送该草稿并校验 Apple 侧生成的消息。在显式调用发送前草稿始终保持未发送状态，且发送回复不会重新提交应用审核。如发送结果不确定，请先检查沟通记录再重试。参数与限制详见[审核工作流文档](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md)。
+`review_draft` 用于读取尚未发送的草稿及其摘要（digest）；`edit_review_draft` 创建草稿，或凭摘要更新、删除指定草稿；`send_review_draft` 精确发送该草稿并校验 Apple 侧生成的消息。在显式调用发送前草稿始终保持未发送状态，且发送回复不会重新提交应用审核。如发送结果不确定，请先检查沟通记录再重试。参数与限制详见[审核工作流文档](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md)。
 
 ### 上传文件
 

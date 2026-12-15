@@ -1,25 +1,25 @@
 name: CI Cache Warm
 
-# Maintains warm fast-tier PR caches on the default branch (`refs/heads/main`)
+# Maintains warm fast-tier PR caches on the default branch (`refs/heads/beta`)
 # for ephemeral GitHub-hosted runners, matching `cli-release-cache.yml` for CLI
 # releases. Pull requests (`refs/pull/<N>/merge`) can restore caches scoped to
-# `main` but cannot read caches written by earlier pull requests; because
-# `ci.yml` does not run on `push: main` and release trains skip ledgered CI
-# partitions, `main`'s `node-tests`, `web-build`/`web-check`/`web-unit`,
+# `beta` but cannot read caches written by earlier pull requests; because
+# `ci.yml` does not run on `push: beta` and release trains skip ledgered CI
+# partitions, `beta`'s `node-tests`, `web-build`/`web-check`/`web-unit`,
 # `rust-clippy`, and `hub` (`turbo-Linux-hub`, `hub-packages`, `hub-files`,
 # `pg17-seeded`) caches otherwise drift stale and force every new PR to
 # cold-compile and re-run unchanged tests.
 #
 # This workflow holds read-only repository permissions and never writes to
 # `refs/ci-ledger/`; it only warms Actions caches incrementally for changed
-# scopes and cancels superseded warm runs on rapid `main` merges.
+# scopes and cancels superseded warm runs on rapid `beta` merges.
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   workflow_dispatch:
     inputs:
       target:
-        description: Cache scope to warm on main
+        description: Cache scope to warm on the default branch
         required: false
         default: all
         type: choice
@@ -46,7 +46,7 @@ jobs:
       hub_files: ${{ steps.select.outputs.hub_files }}
       hub_matrix: ${{ steps.select.outputs.hub_matrix }}
     steps:
-      - name: Checkout main for changed-path detection
+      - name: Checkout the default branch for changed-path detection
         if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@v6
         with:
@@ -121,7 +121,7 @@ jobs:
           turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
           chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
           test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
-      - name: Save built Hub workspace dist cache on main for release tags
+      - name: Save built Hub workspace dist cache on the default branch for release tags
         if: success()
         uses: actions/cache/save@v6
         continue-on-error: true
@@ -134,7 +134,7 @@ jobs:
           key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
 
   # Fast-tier Web splits Turbo by non-prefix scopes (`product`, `web-check`,
-  # `web-unit`). Warm each on `main` so PR jobs do not cold-run `check:ci` /
+  # `web-unit`). Warm each on `beta` so PR jobs do not cold-run `check:ci` /
   # `test:ci` after Actions prune drops the last PR-written entry.
   warm-web:
     needs: detect
@@ -265,7 +265,7 @@ jobs:
           cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
           cache-matched-key: ${{ steps.kache-cache.outputs.cache-matched-key }}
 
-  # Keeps `main`'s `turbo-Linux-hub-*`, `pg17-seeded-*`, and
+  # Keeps `beta`'s `turbo-Linux-hub-*`, `pg17-seeded-*`, and
   # `test-pass-cache-Linux-hub-{packages,files}-*` warm via the exact same
   # composite actions `ci.yml` uses. Only `hub-packages` saves `turbo-Linux-hub-*`
   # and only `hub-files` saves `pg17-seeded-*` so sibling warm jobs never collide.

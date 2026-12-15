@@ -91,10 +91,10 @@ function isAncestor(root, ancestor, descendant) {
   }
 }
 
-/** A release commit: one parent on main, differing from it only by the release version. */
-export function isReleaseCommitOfMain(root, sha) {
+/** A release commit: one parent on the default branch, differing from it only by the release version. */
+export function isReleaseCommitOfDefaultBranch(root, sha, tip) {
   const parents = git(root, ["rev-list", "--parents", "-n", "1", sha]).split(" ").slice(1);
-  if (parents.length !== 1 || !isAncestor(root, parents[0], "origin/main")) return false;
+  if (parents.length !== 1 || !isAncestor(root, parents[0], tip)) return false;
   try {
     verifyReleaseCommit(root, sha, parents[0]);
     return true;
@@ -104,6 +104,13 @@ export function isReleaseCommitOfMain(root, sha) {
 }
 
 function validateCheckout(root, tag) {
+  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  const defaultBranch = event.repository?.default_branch;
+  // Resolve only the workflow event's default ref. A cached origin/main, a
+  // same-named tag or a stale origin/HEAD must never authorize an old cut.
+  if (!["main", "beta"].includes(defaultBranch)) throw new Error("Unexpected development branch");
+  git(root, ["fetch", "--no-tags", "origin", `refs/heads/${defaultBranch}`]);
+  const tip = git(root, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
   const parsed = parseReleaseTag(tag);
   const version = JSON.parse(readFileSync(resolve(root, "version.json"), "utf8")).version;
   const checkoutSha = git(root, ["rev-parse", "HEAD"]);
@@ -114,8 +121,8 @@ function validateCheckout(root, tag) {
   if (git(root, ["status", "--porcelain"])) {
     throw new Error("Production checkout must be clean.");
   }
-  if (!isAncestor(root, tagSha, "origin/main") && !isReleaseCommitOfMain(root, tagSha)) {
-    throw new Error(`Tag ${tag} is neither in main history nor a release commit of a main revision.`);
+  if (!isAncestor(root, tagSha, tip) && !isReleaseCommitOfDefaultBranch(root, tagSha, tip)) {
+    throw new Error(`Tag ${tag} is neither in default branch history nor a release commit of a default branch revision.`);
   }
   if (parsed.wave > 1) {
     const primaryTag = `xmatrix-v${parsed.version}`;

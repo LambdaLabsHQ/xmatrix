@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { releaseCommitProblem, verifyRelease, verifyReleaseCommit, verifyReleaseCut } from "./release-commit.mjs";
-import { isReleaseCommitOfMain } from "./production-release-policy.mjs";
+import { isReleaseCommitOfDefaultBranch } from "./production-release-policy.mjs";
 import { stampVersionText } from "./version.mjs";
 
 import { fixtureRepository } from "./release-commit-test-fixture.mjs";
@@ -103,12 +103,11 @@ test("verification accepts the stamped release commit and nothing more", () => {
 test("main history admits a release commit whose parent is on main", () => {
   const repo = fixtureRepository();
   try {
-    repo.git("update-ref", "refs/remotes/origin/main", repo.source);
     repo.git("checkout", "--quiet", "--detach");
     const release = repo.commit("Release 99.0.0", repo.stamp("99.0.0"));
-    assert.equal(isReleaseCommitOfMain(repo.root, release), true);
+    assert.equal(isReleaseCommitOfDefaultBranch(repo.root, release, repo.source), true);
     const other = repo.commit("unrelated", () => writeFileSync(path.join(repo.root, "source.txt"), "x\n"));
-    assert.equal(isReleaseCommitOfMain(repo.root, other), false);
+    assert.equal(isReleaseCommitOfDefaultBranch(repo.root, other, repo.source), false);
   } finally {
     rmSync(repo.root, { recursive: true, force: true });
   }

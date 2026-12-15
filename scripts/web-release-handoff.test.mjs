@@ -102,7 +102,7 @@ test("the train builds the Web beside its gates and only a tagged job deploys", 
   for (const job of ["hub", "web"]) {
     assert.match(server.jobs[job].if, /^startsWith\(github\.ref, 'refs\/tags\/xmatrix-v'\) && inputs\.target == '/u, job);
   }
-  assert.match(server.jobs.build.if, /github\.ref == 'refs\/heads\/main' && github\.event_name == 'workflow_dispatch' && inputs\.target == 'web-prebuild'/u);
+  assert.match(server.jobs.build.if, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\) && github\.event_name == 'workflow_dispatch' && inputs\.target == 'web-prebuild'/u);
   const steps = server.jobs.build.steps;
   const built = steps.filter((step) => /Typecheck and build|source maps|Prepare verified Web build handoff/u.test(step.name ?? ""));
   assert.equal(built.length, 3);

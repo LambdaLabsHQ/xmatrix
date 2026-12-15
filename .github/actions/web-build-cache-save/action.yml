@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   is-main:
-    description: Whether the job runs on the default branch (refs/heads/main)
+    description: Whether the job runs on the default branch
     required: false
     default: "false"
   min-pr-elapsed-sec:

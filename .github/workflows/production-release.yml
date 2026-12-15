@@ -92,7 +92,6 @@ jobs:
           RELEASE_SCOPE: ${{ inputs.release_scope }}
         run: |
           set -euo pipefail
-          git fetch --force origin refs/heads/main:refs/remotes/origin/main
           sha="$(git rev-parse HEAD)"
           tag="$GITHUB_REF_NAME"
           version="$(node -p "require('./version.json').version")"
@@ -325,21 +324,22 @@ jobs:
             const requestRun = requestRows[0];
             if (requestRun.path !== ".github/workflows/production-release-request.yml" ||
                 requestRun.event !== "workflow_dispatch" ||
-                requestRun.head_branch !== "main") {
-              core.setFailed("Production request does not authorize this exact main revision");
+                !context.payload.repository.default_branch ||
+                requestRun.head_branch !== context.payload.repository.default_branch) {
+              core.setFailed("Production request does not authorize this exact default-branch revision");
               return;
             }
-            // A beta request tested either this exact main revision or its
+            // A beta request tested either this exact default-branch revision or its
             // release commit (that revision plus the stamped release version). A
             // stable request tested the release commit of a verified beta's
-            // source, which the request's main revision contains.
+            // source, which the request's default-branch revision contains.
             try {
               require("child_process").execFileSync("node",
                 ["scripts/release-commit.mjs", process.env.RELEASE_CHANNEL === "stable" ? "verify-cut" : "verify",
                   process.env.DEPLOY_SHA, requestRun.head_sha],
                 { stdio: "inherit" });
             } catch {
-              core.setFailed("Production request does not authorize this exact main revision");
+              core.setFailed("Production request does not authorize this exact default-branch revision");
               return;
             }
             // Scope and tag are durable job evidence, not optional step

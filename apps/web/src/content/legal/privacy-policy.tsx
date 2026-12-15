@@ -698,7 +698,7 @@ export function PrivacyPolicyContent() {
           version and effective date and preserve accessible version history in our{" "}
           <a
             className="font-medium text-foreground underline underline-offset-4"
-            href="https://github.com/LambdaLabsHQ/xmatrix/commits/main/apps/web/src/content/legal"
+            href="https://github.com/LambdaLabsHQ/xmatrix/commits/HEAD/apps/web/src/content/legal"
           >
             public legal document history
           </a>

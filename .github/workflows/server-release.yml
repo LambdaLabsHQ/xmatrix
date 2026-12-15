@@ -459,7 +459,7 @@ jobs:
           fi
 
   # The production Web build. Building mutates nothing users can reach, so a
-  # release train on main also runs it beside its gates (web-prebuild): the
+  # release train on beta also runs it beside its gates (web-prebuild): the
   # tagged release then picks that bundle up instead of spending three and a
   # half minutes building after the gates passed. The bundle is bound to the
   # exact release commit; a tagged build that finds none, or one that does not
@@ -468,7 +468,7 @@ jobs:
     name: ${{ (inputs.target == 'web-build' || inputs.target == 'web-prebuild') && 'build' || 'inactive-build' }}
     if: >-
       (startsWith(github.ref, 'refs/tags/xmatrix-v') && inputs.target == 'web-build') ||
-      (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'web-prebuild')
+      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name == 'workflow_dispatch' && inputs.target == 'web-prebuild')
     permissions:
       contents: read
     environment: production
@@ -517,7 +517,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
           if [ "$XMATRIX_SERVER_RELEASE_TARGET" = web-prebuild ]; then
-            # No tag yet: the commit must be the release this train's main
+            # No tag yet: the commit must be the release this train's beta
             # revision may ship (itself, its beta stamp, or a stable stamp).
             node scripts/release-commit.mjs verify-release "$XMATRIX_DEPLOY_SHA" "$GITHUB_SHA"
           else
@@ -585,7 +585,7 @@ jobs:
           fi
 
       # Keep an isolated `web-compiler-cache-prod-*` family restored by both `web-prebuild`
-      # and fallback `web-build`, written only by trusted `main` prebuild runs.
+      # and fallback `web-build`, written only by trusted `beta` prebuild runs.
       - name: Point the production React Compiler cache at the Actions cache
         if: steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted'
         shell: bash
@@ -667,7 +667,7 @@ jobs:
           fi
 
       - name: Save the production React Compiler cache
-        if: github.ref == 'refs/heads/main' && inputs.target == 'web-prebuild' && steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && steps.web-compiler-cache.outputs.cache-hit != 'true'
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.target == 'web-prebuild' && steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && steps.web-compiler-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/web-compiler-cache/prod
@@ -957,7 +957,7 @@ jobs:
 
   server-beta:
     name: ${{ inputs.target == 'server-beta' && format('Deploy server beta ({0})', inputs.release_scope) || 'inactive-server-beta' }}
-    if: github.ref == 'refs/heads/main' && inputs.target == 'server-beta'
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.target == 'server-beta'
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 25

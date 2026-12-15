@@ -8044,10 +8044,10 @@ manifests synchronized with:
 pnpm version:check
 ```
 
-A release no longer needs a version change on `main`. The Production Release
-Request stamps the requested version onto the frozen `main` SHA as a single
+A release no longer needs a version change on `beta`. The Production Release
+Request stamps the requested version onto the frozen `beta` SHA as a single
 release commit (`scripts/release-commit.mjs`): every manifest carries that
-version in the released artifacts, and `main`'s own `version.json` may lag the
+version in the released artifacts, and `beta`'s own `version.json` may lag the
 newest tag. `pnpm version:set <version>` (which updates `version.json` first and
 syncs the package manifests, Rust crate metadata, and native release metadata)
 is what the request runs; use it on a branch only to make local builds report a
@@ -8061,16 +8061,16 @@ All releases form one ascending SemVer line:
 `X.Y.Z-beta.1 < … < X.Y.Z-beta.N < X.Y.Z < X.Y.(Z+1)-beta.1`.
 
 - **Beta.** Any Agent requests one after merging, as before:
-  `gh workflow run production-release-intent.yml --ref main -f release_components=<list>`.
-  The train freezes `main`, ships the union of the open betas it contains, and
+  `gh workflow run production-release-intent.yml --ref beta -f release_components=<list>`.
+  The train freezes `beta`, ships the union of the open betas it contains, and
   versions the release as a beta of the patch after the last stable (or of a
-  higher `X.Y.Z` that `main`'s `version.json` or an earlier beta already names).
+  higher `X.Y.Z` that `beta`'s `version.json` or an earlier beta already names).
   The Hub and the beta Web (`beta.xmatrix.sh`) deploy to production; CLI,
   Desktop and Android publish to their dev channel; iOS goes to TestFlight
   only. Its GitHub Release is a prerelease.
 - **Stable.** Only the stable release Agent requests one, naming a beta it
   verified and the bump its changes call for:
-  `gh workflow run production-release-intent.yml --ref main -f channel=stable -f candidate=xmatrix-vX.Y.Z-beta.N -f bump=patch|minor|major -f release_components=web,cli,desktop,android,ios`.
+  `gh workflow run production-release-intent.yml --ref beta -f channel=stable -f candidate=xmatrix-vX.Y.Z-beta.N -f bump=patch|minor|major -f release_components=web,cli,desktop,android,ios`.
   The version is the last stable raised by `bump`; it must reach the
   candidate's `X.Y.Z` and exceed every release. The intent and the train check
   that the candidate is an immutable beta tag whose Production Release
@@ -8096,11 +8096,11 @@ All releases form one ascending SemVer line:
   commit. The Hub suite gates each beta that ships the Hub; the Web suites and
   client suites (Rust on Linux and Windows, Desktop, Android, the iOS
   simulator) gate the stable that ships them. CodeQL runs independently on
-  pushes to `main` and on its own schedule (`.github/workflows/codeql.yml`).
+  pushes to `beta` and on its own schedule (`.github/workflows/codeql.yml`).
 - **Evidence.** Each tag's annotation records the `scope`, `source` and
   `channel` later trains read back. The request's authorization job is named
   `authorize <scope> production <tag>`, and stable preflight accepts only the
-  release commit of a revision the request's `main` contains
+  release commit of a revision the request's `beta` contains
   (`release-commit.mjs verify-cut`).
 - **Clients.** Every build machine checks the artifact it built runs as exactly
   the release version before uploading it: the CLI's `--version` on each
@@ -8124,7 +8124,7 @@ a stable-only version shape.
 
 When a beta ships, acceptance finishes or a blocker changes, compare each
 component's live stable build with its verified beta. Repeat that comparison
-on each scheduled review, even if `main` has no new commits. Use the component's
+on each scheduled review, even if `beta` has no new commits. Use the component's
 own published source and scope. A newer tag for another component says
 nothing about whether this one reached users.
 
@@ -8149,8 +8149,8 @@ in production. Investigate new failures as they appear.
 
 The stable release Agent also authors the release's user-facing changes since
 the previous stable, following [Authoring release notes](releases/README.md).
-Merge `docs/releases/<version>/` through a PR on `main` before requesting
-stable. The intent and train check the notes on `main`. The train stamps the
+Merge `docs/releases/<version>/` through a PR on `beta` before requesting
+stable. The intent and train check the notes on `beta`. The train stamps the
 validated files and version manifests into the release commit built from
 the verified beta's source. Editing the notes alone requires no new beta.
 
@@ -8186,7 +8186,7 @@ Production request authorization is the completed successful job named
 all selected gates. The dispatcher depends on this job. Production preflight
 and the independent Hub/Web reuse checks require exactly one such job, its
 completed/success conclusion, successful plan/gates, the authorizing workflow
-identity, and the same verified main/release SHA. A caller-supplied scope or a
+identity, and the same verified beta/release SHA. A caller-supplied scope or a
 successful dispatcher alone cannot authorize a deployment. Step logs and an
 empty `steps` array supply no authorization evidence.
 
@@ -8202,7 +8202,7 @@ Migration evidence: v1.0.367's production request and its plan/gates/dispatcher
 succeeded, but the jobs and per-job APIs returned `steps: []`. Production
 preflight failed on the missing marker in three attempts; every build/deploy
 job was skipped and the live Web build stayed unchanged. The writer and all
-request-proof readers migrate together in a new reviewed main revision. The
+request-proof readers migrate together in a new reviewed beta revision. The
 scope-specific job preserves the former marker's exact selection while using
 job conclusion evidence that remained available. Runtime workflow tests cover
 empty steps, missing/wrong/duplicate scope, failed/skipped/cancelled/incomplete
@@ -8233,7 +8233,7 @@ logs were available while the API still reported pending jobs for several
 minutes. This changes only the bounded evidence read, retaining the same exact
 source, workflow, tag, scope and successful-job requirements.
 
-Recovery: preserve failed tags and use a new beta from the CI-validated main
+Recovery: preserve failed tags and use a new beta from the CI-validated beta
 revision containing this fix and its authored stable notes. Verify its successful
 production run and live Web before requesting stable. The normal same-run
 failed-job recovery remains available when GitHub accepts it; no direct deploy,
@@ -8282,7 +8282,7 @@ CLI, Desktop and Android build machines upload their verified files straight int
 
 Migration evidence: before consolidation, the effective YAML definitions were saved and compared with the selected shared jobs. Every original step, environment, runner selector, timeout, credential binding, and component lock matched; release-policy tests validate the new caller bindings and authorization order. Historical immutable tags continue to contain and use their previous workflow definitions. Android's new nested publication evidence is `android / release / release`; archival accepts that name or historical `android / release`, rejects multiple matching records, and still verifies exact train SHA, attempt, scope marker, PostgreSQL readiness, and finalizer outcome.
 
-Recovery remains the established Production Release Recovery workflow: it may cancel only the exact preflight-success/PostgreSQL-readiness-waiting shape before any build or deploy job materializes, then resume the same authorized replacement run. The parent graph and that proof are unchanged. A consolidation failure must be fixed through a new CI-validated main revision and Release Intent; do not modify immutable tags, publish unverified assets, or bypass train authorization. The existing CLI manifest/envelope `workflow: "cli-release.yml"` value remains the compatibility label expected by installed Rust update and Windows continuity consumers; relocating the reusable publisher does not rewrite that wire field. Signing helpers retain the original Developer ID leaf/team checks, pinned Apple intermediate, private keychain isolation, and cleanup; no signing identity or artifact format changed.
+Recovery remains the established Production Release Recovery workflow: it may cancel only the exact preflight-success/PostgreSQL-readiness-waiting shape before any build or deploy job materializes, then resume the same authorized replacement run. The parent graph and that proof are unchanged. A consolidation failure must be fixed through a new CI-validated beta revision and Release Intent; do not modify immutable tags, publish unverified assets, or bypass train authorization. The existing CLI manifest/envelope `workflow: "cli-release.yml"` value remains the compatibility label expected by installed Rust update and Windows continuity consumers; relocating the reusable publisher does not rewrite that wire field. Signing helpers retain the original Developer ID leaf/team checks, pinned Apple intermediate, private keychain isolation, and cleanup; no signing identity or artifact format changed.
 
 
 ## Unreleased: Web per release channel
