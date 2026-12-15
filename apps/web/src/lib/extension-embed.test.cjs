@@ -63,12 +63,34 @@ test("a session answer's account is taken only when it is whole", async (t) => {
   assert.equal(await ask("u1"), undefined);
 });
 
-test("a signed-out extension answers no token", async (t) => {
+test("renewal refusal answers the matching request without signing the editor out", async (t) => {
   const { win, embed } = load(t, EXTENSION);
-  const pending = embed.requestEmbedSession(EXTENSION, { timeoutMs: 1_000 });
+  const send = (type, id) => win.dispatch({ source: win.parent, origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type, ...(id === undefined ? {} : { id }) } });
+  let signOuts = 0;
+  const stop = embed.subscribeEmbedSignOut(EXTENSION, () => { signOuts += 1; });
+  const refused = embed.requestEmbedSession(EXTENSION, { renew: true, timeoutMs: 1_000 });
+  const another = embed.requestEmbedSession(EXTENSION, { timeoutMs: 1_000 });
+  const [first, second] = win.parent.posted;
+  send("signed-out", first.message.id);
+  assert.equal(await refused, null);
+  send("session-unavailable", second.message.id);
+  await assert.rejects(another, /temporarily unavailable/u);
+  assert.equal(signOuts, 0);
+  send("signed-out");
+  assert.equal(signOuts, 1);
+  stop();
+  send("signed-out");
+  assert.equal(signOuts, 1);
+});
+
+test("an unanswered panel read is transient and a late response cannot sign out the editor", async (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const stop = embed.subscribeEmbedSignOut(EXTENSION, () => assert.fail("unexpected sign-out"));
+  await assert.rejects(embed.requestEmbedSession(EXTENSION, { timeoutMs: 1 }), /temporarily unavailable/u);
   const { id } = win.parent.posted[0].message;
   win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "signed-out", id } });
-  assert.equal(await pending, null);
+  stop();
 });
 
 test("announceEmbedReady notifies only the framing extension parent", (t) => {
