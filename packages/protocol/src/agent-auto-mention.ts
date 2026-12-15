@@ -2,6 +2,7 @@ import { INTERACTION_CONDITION_FIELDS_SOURCE, INTERACTION_LAUNCH_FIELDS, MESSAGE
 import { isHarnessParameterId, parseHarnessParameterValues } from "./harness-parameters.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { createInstanceMentionScanner, isAbsoluteLocalPath, repoSummonReference } from "./agent-mention.js";
+import { CONDITION_DELIMITER_SOURCE, isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
@@ -80,12 +81,18 @@ export interface AutoLaunchMention {
   error?: string;
 }
 
+const QUOTE_CONDITION = new RegExp(`[${CONDITION_DELIMITER_SOURCE}]`, "u");
+
+function formatConditionValue(value: string): string {
+  return QUOTE_CONDITION.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
 /**
  * The portable text of an invocation, in the grammar the rest of `@` uses.
  *
  * Conditions are `key:value` words after the mention, because a colon is
  * already this grammar's separator (`:once`, `:1:reborn`). A value carrying
- * whitespace is quoted the way a workspace tail is — doubled quotes, not
+ * whitespace or a delimiter is quoted the way a workspace tail is — doubled quotes, not
  * backslash escapes — so one convention covers both.
  */
 export function formatAutoLaunchMention(tags: AutoLaunchTags, directHarness = false): string {
@@ -94,12 +101,12 @@ export function formatAutoLaunchMention(tags: AutoLaunchTags, directHarness = fa
     if (key === "harness" && harness) return text;
     if (key === "parameters" && tags.parameters) {
       return Object.entries(launchHarnessParameters(tags)).reduce((result, [id, value]) =>
-        `${result} param.${id}:${/[\s"]/u.test(value) ? `"${value.replaceAll('"', '""')}"` : value}`, text);
+        `${result} param.${id}:${formatConditionValue(value)}`, text);
     }
     const value = key === "machine" && tags.machine !== undefined
       ? machineLaunchTagValue(tags.machine) : tags[key];
     return value === undefined ? text
-      : `${text} ${key}:${/[\s"]/u.test(value) ? `"${value.replaceAll('"', '""')}"` : value}`;
+      : `${text} ${key}:${formatConditionValue(value)}`;
   }, harness ? `@${harness}` : "@auto");
 }
 
@@ -189,7 +196,7 @@ const CONDITION_FIELDS = INTERACTION_CONDITION_FIELDS_SOURCE;
 const QUOTED_DOUBLE = '"(?:[^"\\\\]|""|\\\\"|\\\\)*"';
 const QUOTED_SINGLE = "'(?:[^'\\\\]|\\\\'|\\\\)*'";
 const CONDITION = new RegExp(
-  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^\\s"'()]+)(?=[\\s()]|$)`, "u");
+  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^${CONDITION_DELIMITER_SOURCE}]+)`, "u");
 const BROKEN_CONDITION = new RegExp(`^${CONDITION_BREAK}+(?:${CONDITION_FIELDS}|param\\.[^\\s:]*):`, "u");
 const RETIRED_MODE = new RegExp(`^${CONDITION_BREAK}+(?:mode|oneshot):`, "u");
 
@@ -225,19 +232,38 @@ function assignConditionField(
  * is ordinary prose rather than an error. A repeated or conflicting field is
  * still refused: those are a launch the author did not unambiguously ask for.
  */
-export function parseLaunchConditions(body: string, from: number): Omit<AutoLaunchMention, "start" | "text"> {
+export function parseLaunchConditions(
+  body: string,
+  from: number,
+  mentionStart?: number,
+): Omit<AutoLaunchMention, "start" | "text"> {
   const tags: AutoLaunchTags = {};
   const conditions: AutoLaunchCondition[] = [];
+  const openedByUnderscore = mentionStart !== undefined && body[mentionStart - 1] === "_";
   let end = from;
-  for (let match = CONDITION.exec(body.slice(end)); match; match = CONDITION.exec(body.slice(end))) {
-    const start = end + match[0].length - match[1]!.length - match[2]!.length - 1;
-    const itemEnd = end + match[0].length;
+  // Condition-first syntax treats the leading @ as one space without
+  // changing the source used for Markdown offsets or later conditions.
+  const initial = from === mentionStart ? ` ${body.slice(from + 1)}` : body.slice(from);
+  for (let match = CONDITION.exec(initial); match; match = CONDITION.exec(body.slice(end))) {
+    const key = match[1]!;
+    let rawValue = match[2]!;
+    const start = end + match[0].length - key.length - rawValue.length - 1;
+    let itemEnd = end + match[0].length;
+    if (openedByUnderscore && rawValue.endsWith("_")) {
+      // The single AST pass below verifies that the suffix really closes
+      // emphasis. Interior underscores remain part of the condition.
+      const trimmed = rawValue.replace(/_+$/u, "");
+      if (trimmed.length) {
+        itemEnd -= rawValue.length - trimmed.length;
+        rawValue = trimmed;
+      }
+    }
     const err = assignConditionField(
-      match[1]!,
-      match[2]!,
+      key,
+      rawValue,
       start,
       itemEnd,
-      start + match[1]!.length + 1,
+      start + key.length + 1,
       tags,
       conditions,
     );
@@ -256,7 +282,7 @@ export function parseLaunchConditions(body: string, from: number): Omit<AutoLaun
 }
 
 /** `@machine:Laptop`: a condition written as the summon's first word. */
-const CONDITION_SUMMON = new RegExp(`(?:^|[\\s([{])[@＠](?=(?:${CONDITION_FIELDS}):)`, "gu");
+const CONDITION_SUMMON = new RegExp(`[@＠](?=(?:${CONDITION_FIELDS}):)`, "gu");
 const CONDITION_SUMMON_TEXT = new RegExp(`^[@＠](?:${CONDITION_FIELDS}):`, "u");
 
 /** Whether a summon's text starts with a condition rather than an address. */
@@ -266,7 +292,9 @@ export function isConditionSummonText(text: string): boolean {
 
 /** Whether a summon lets Jev choose the harness: `@auto …`, `@auto? …` or `@machine:…`. */
 export function isAutoLaunchSummonText(text: string): boolean {
-  return /^[@＠]auto\??(?=\s|\(|$)/iu.test(text) || isConditionSummonText(text);
+  const autoMatch = /^[@＠]auto\??/iu.exec(text);
+  if (autoMatch && isMentionCloseBoundary(text, autoMatch[0].length)) return true;
+  return isConditionSummonText(text);
 }
 
 /**
@@ -276,54 +304,8 @@ export function isAutoLaunchSummonText(text: string): boolean {
  */
 export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchMention, "start" | "text"> | undefined {
   if (!isConditionSummonText(body.slice(at))) return undefined;
-  const synthetic = `${body.slice(0, at)} ${body.slice(at + 1)}`;
-  const firstMatch = CONDITION.exec(synthetic.slice(at));
-  if (!firstMatch) return undefined;
-  const firstEnd = at + firstMatch[0].length;
-  const tags: AutoLaunchTags = {};
-  const conditions: AutoLaunchCondition[] = [];
-  const start = at + firstMatch[0].length - firstMatch[1]!.length - firstMatch[2]!.length - 1;
-  const firstErr = assignConditionField(
-    firstMatch[1]!,
-    firstMatch[2]!,
-    start,
-    firstEnd,
-    start + firstMatch[1]!.length + 1,
-    tags,
-    conditions,
-  );
-  if (firstErr) return { end: firstEnd, tags, conditions, error: firstErr };
-  const rest = parseLaunchConditions(body, firstEnd);
-  const mergedTags: AutoLaunchTags = { ...tags };
-  const mergedConditions = [...conditions];
-  let mergedError = rest.error;
-  for (const cond of rest.conditions) {
-    if (cond.field === "parameters") {
-      const prevParams = mergedTags.parameters ? launchHarnessParameters(mergedTags) : {};
-      const nextParams = rest.tags.parameters ? launchHarnessParameters(rest.tags) : {};
-      for (const key of Object.keys(nextParams)) {
-        if (Object.hasOwn(prevParams, key)) {
-          mergedError ??= "Each launch parameter can appear only once.";
-        }
-      }
-      mergedTags.parameters = JSON.stringify({ ...prevParams, ...nextParams });
-    } else if (Object.hasOwn(mergedTags, cond.field)) {
-      mergedError ??= "Each launch parameter can appear only once.";
-    } else {
-      mergedTags[cond.field] = rest.tags[cond.field];
-    }
-    mergedConditions.push(cond);
-  }
-  if (!mergedError) {
-    try { validateTags(mergedTags); }
-    catch (failure) { mergedError = (failure as Error).message; }
-  }
-  return {
-    end: rest.end,
-    tags: mergedTags,
-    conditions: mergedConditions,
-    ...(mergedError ? { error: mergedError } : {}),
-  };
+  const parsed = parseLaunchConditions(body, at, at);
+  return parsed.conditions.length ? parsed : undefined;
 }
 
 /** Shared Auto/direct-runtime grammar. The exported name remains compatible
@@ -334,7 +316,7 @@ export function parseAutoLaunchMentions(
 ): AutoLaunchMention[] {
   const mentions: AutoLaunchMention[] = [];
   /* `@auto[…]` was the shipped spelling and is no longer a mention at all: the
-     lookahead refuses the bracket, so such a body reads as the prose it looks
+     close-boundary check refuses `[`, so such a body reads as the prose it looks
      like and starts nothing. */
   const starts = [
     ...matchInteractionGrammar("launch.address.v1", body).map(match => ({
@@ -344,7 +326,8 @@ export function parseAutoLaunchMentions(
       reuseSugar: Boolean(match.arguments.reuse),
     })),
     ...(body.length > MESSAGE_INTERACTION_LIMITS.bodyLength ? [] : [...body.matchAll(CONDITION_SUMMON)]
-      .map(match => ({ start: match.index! + match[0].length - 1, end: match.index! + match[0].length - 1, name: undefined, reuseSugar: false }))),
+      .map(match => ({ start: match.index!, end: match.index!, name: undefined, reuseSugar: false }))
+      .filter(candidate => isMentionOpenBoundary(body, candidate.start))),
   ].sort((left, right) => left.start - right.start);
   let consumedUntil = 0;
   for (const { start, end, name, reuseSugar } of starts) {
@@ -354,7 +337,7 @@ export function parseAutoLaunchMentions(
     else {
       const harness = name.toLowerCase() === "auto" ? undefined : agentPresetForLauncher(name)?.id;
       if (name.toLowerCase() !== "auto" && !harness) continue;
-      parsed = parseLaunchConditions(body, end);
+      parsed = parseLaunchConditions(body, end, start);
       if (reuseSugar) {
         if (parsed.tags.reuse !== undefined) {
           parsed.error ??= "Each launch parameter can appear only once.";
@@ -370,8 +353,10 @@ export function parseAutoLaunchMentions(
       }
     }
     if (!parsed) continue;
-    mentions.push({ start, text: body.slice(start, parsed.end), ...parsed });
+    // A declined outer mention still owns its quoted values.
     consumedUntil = parsed.end;
+    if (!isMentionCloseBoundary(body, parsed.end)) continue;
+    mentions.push({ start, text: body.slice(start, parsed.end), ...parsed });
   }
   return filterOperationalMentions(body, mentions, excludedRanges);
 }

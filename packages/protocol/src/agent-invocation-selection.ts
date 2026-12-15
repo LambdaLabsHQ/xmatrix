@@ -1,15 +1,16 @@
 import { utf8ByteLength } from "./hex.js";
 import { canonicalRegistrationHarness, parseSpaceAgentRegistrationKey,
   type SpaceAgentRegistrationKey } from "./agent-registration.js";
-import { isOperationalMentionStart, nonOperationalMentionRanges,
-  type NonOperationalMentionRange } from "./operational-mention-context.js";
-import { createInstanceMentionScanner, parseHarnessCapabilityMentions } from "./agent-mention.js";
+import { filterOperationalMentions, isOperationalMentionSpan, operationalMentionContext,
+  type NonOperationalMentionRange, type OperationalMentionContext } from "./operational-mention-context.js";
+import { createInstanceMentionScanner } from "./agent-mention.js";
 import { hasReuseSugarSuffix, isAutoLaunchSummonText, isConditionSummonText, parseAutoLaunchMentions, parseConditionSummon,
   parseLaunchConditions } from "./agent-auto-mention.js";
 
-function autoMentionHeadEnd(mention: { start: number; end: number; text: string; conditions: readonly { end: number }[] }): number {
+function summonHeadEnd(mention: { start: number; end: number; text: string; conditions: readonly { end: number }[] }): number {
   if (isConditionSummonText(mention.text)) return mention.conditions[0]?.end ?? mention.end;
-  return mention.start + (/^[@＠]auto\?/iu.test(mention.text) ? 6 : 5);
+  const separator = mention.text.search(/\s/u);
+  return separator < 0 ? mention.end : mention.start + separator;
 }
 
 /** A capability invocation and an explicitly selected location are different
@@ -75,10 +76,11 @@ function selectionText(value: unknown): value is string {
 /** The context of a selected token can change even when its text does not.
  * Shared by draft tracking and strict envelope validation; this grants no target authority. */
 export function isOperationalInvocationSpan(body: string, start: number, end: number,
-  ranges: readonly NonOperationalMentionRange[] = nonOperationalMentionRanges(body)): boolean {
-  return (start === 0 || /[\s([{]/u.test(body[start - 1]!)) &&
-    (end === body.length || /[\s\]})(.!?;,，。！？；]/u.test(body[end]!)) &&
-    isOperationalMentionStart(start, ranges);
+  ranges?: readonly NonOperationalMentionRange[],
+  context?: OperationalMentionContext): boolean {
+  if (context) return isOperationalMentionSpan(body, start, end, context);
+  if (ranges) return filterOperationalMentions(body, [{ start, end }], ranges).length === 1;
+  return isOperationalMentionSpan(body, start, end);
 }
 
 /**
@@ -88,11 +90,12 @@ export function isOperationalInvocationSpan(body: string, start: number, end: nu
  */
 export function agentInvocationSelectionWireOk(body: string, selection: {
   start: number; end: number; text: string;
-}, ranges: readonly NonOperationalMentionRange[] = nonOperationalMentionRanges(body)): boolean {
+}, ranges?: readonly NonOperationalMentionRange[],
+  context?: OperationalMentionContext): boolean {
   return Number.isSafeInteger(selection.start) && Number.isSafeInteger(selection.end) &&
     selection.start >= 0 && selection.end > selection.start && selection.end <= body.length &&
     selectionText(selection.text) && body.slice(selection.start, selection.end) === selection.text &&
-    isOperationalInvocationSpan(body, selection.start, selection.end, ranges);
+    isOperationalInvocationSpan(body, selection.start, selection.end, ranges, context);
 }
 
 /** The server supplies the authoritative body hash/revision, not values copied
@@ -109,7 +112,7 @@ export function parseAgentInvocationSelections(value: unknown, source: {
       row.selections.length > 32 || utf8ByteLength(source.body) > 64 * 1024) {
     throw new Error("Invalid or stale invocation selections");
   }
-  const ranges = nonOperationalMentionRanges(source.body);
+  const context = row.selections.length ? operationalMentionContext(source.body) : undefined;
   let previousEnd = 0;
   const selections = row.selections.map(value => {
     const item = record(value, ["start", "end", "text", "target"]);
@@ -118,7 +121,7 @@ export function parseAgentInvocationSelections(value: unknown, source: {
     const text = item.text;
     if (typeof start !== "number" || typeof end !== "number" || typeof text !== "string" ||
         start < previousEnd ||
-        !agentInvocationSelectionWireOk(source.body, { start, end, text }, ranges)) {
+        !agentInvocationSelectionWireOk(source.body, { start, end, text }, undefined, context)) {
       throw new Error("Invalid invocation selection span");
     }
     previousEnd = end;
@@ -139,29 +142,39 @@ export function deriveHarnessInvocationSelections(source: {
   spaceId: string; body: string; bodyHash: string; revision: number;
 }, createTargets: ReadonlyMap<string, AgentInvocationTarget> = new Map()): AgentInvocationSelections {
   // The body is parsed as Markdown only when some mention needs its context.
-  let ranges: ReturnType<typeof nonOperationalMentionRanges> | undefined;
+  let context: OperationalMentionContext | undefined;
   const envelope = (selections: unknown[]) => ({ schemaVersion: 1, sourceRevision: source.revision,
     sourceBodyHash: source.bodyHash, selections });
-  const autos = parseAutoLaunchMentions(source.body)
-    .filter(mention => isAutoLaunchSummonText(mention.text))
-    // `@machine:Laptop` is bound by its first condition, `@auto` / `@auto?` by its address.
-    .map(mention => ({ start: mention.start, end: autoMentionHeadEnd(mention), harness: undefined }));
+  // Derive both harness shouts and `@auto` / condition-first summons from the
+  // full condition-consuming parse so `@name` tokens inside quoted condition
+  // values (e.g. `@auto goal:"先请 @codex 看看"`, `@machine:"请 @claude 查看"`)
+  // are never emitted as separate or overlapping invocation selections.
+  const parsedLaunches = parseAutoLaunchMentions(source.body);
+  const launchSelections = parsedLaunches.flatMap(mention => {
+    const headEnd = summonHeadEnd(mention);
+    if (isAutoLaunchSummonText(mention.text)) {
+      return [{ start: mention.start, end: headEnd, target: { kind: "auto" } as AgentInvocationTarget }];
+    }
+    if (mention.tags.harness) {
+      return [{ start: mention.start, end: headEnd, target: { kind: "capability", harness: mention.tags.harness } as AgentInvocationTarget }];
+    }
+    return [];
+  });
   // `@name:new` / `@name:once`: the caller resolved each name in this Space;
-  // an unresolved name stays text.
+  // an unresolved name stays text. Exclude spans inside already-consumed launch conditions.
   const creates = createInstanceMentions(source.body).flatMap(mention => {
+    if (parsedLaunches.some(launch => mention.start >= launch.start && mention.start < launch.end)) return [];
     const target = createTargets.get(mention.name.toLowerCase());
     return target ? [{ start: mention.start, end: mention.end, target }] : [];
   });
-  const selections = [...parseHarnessCapabilityMentions(source.body).map(mention => ({ ...mention,
-    target: { kind: "capability", harness: mention.harness } as AgentInvocationTarget })),
-  ...autos.map(mention => ({ ...mention, target: { kind: "auto" } as AgentInvocationTarget })), ...creates]
-    .filter(mention => isOperationalMentionStart(mention.start, ranges ??= nonOperationalMentionRanges(source.body)))
+  const selections = [...launchSelections, ...creates]
     .sort((left, right) => left.start - right.start)
     .map(mention => ({ start: mention.start, end: mention.end, text: source.body.slice(mention.start, mention.end),
       target: mention.target }))
     // A shout the composer could not have bound (odd delimiters) stays text.
     .filter(selection => {
-      try { parseAgentInvocationSelections(envelope([selection]), source); return true; }
+      if (!agentInvocationSelectionWireOk(source.body, selection, undefined, context ??= operationalMentionContext(source.body))) return false;
+      try { target(selection.target, source.spaceId); return true; }
       catch { return false; }
     })
     .slice(0, 32);
@@ -172,16 +185,11 @@ export function deriveHarnessInvocationSelections(source: {
  * `@auto` and condition summons. Each starts an Agent only when its send asks to
  * launch (`xmatrix send --launch`, the web composer). */
 export function summonMentions(body: string): Array<{ start: number; end: number; text: string }> {
-  let ranges: ReturnType<typeof nonOperationalMentionRanges> | undefined;
-  const summons = [...parseHarnessCapabilityMentions(body),
-    ...parseAutoLaunchMentions(body).filter(mention => isAutoLaunchSummonText(mention.text))
-      .map(mention => ({ start: mention.start, end: autoMentionHeadEnd(mention) }))]
-    .filter(mention => isOperationalMentionStart(mention.start, ranges ??= nonOperationalMentionRanges(body)))
-    .sort((left, right) => left.start - right.start);
-  return summons.map(({ start, end }) => {
-    const options = selectionLaunchConditions(body, { start, end, text: body.slice(start, end) });
-    return { start, end: options.end, text: body.slice(start, options.end) };
-  });
+  return parseAutoLaunchMentions(body).map(mention => ({
+    start: mention.start,
+    end: mention.end,
+    text: mention.text,
+  }));
 }
 
 /** Create-instance mentions (`@name:new[:workspace]`, `@name:once`) with the
@@ -205,7 +213,7 @@ export function selectionLaunchConditions(body: string, selection: { start: numb
   ReturnType<typeof parseLaunchConditions> {
   // `@machine:Laptop`'s selection is its first condition; the rest follow it.
   const options = (isConditionSummonText(selection.text) ? parseConditionSummon(body, selection.start) : undefined) ??
-    parseLaunchConditions(body, selection.end);
+    parseLaunchConditions(body, selection.end, selection.start);
   const withSugar = (() => {
     if (!hasReuseSugarSuffix(selection.text)) return options;
     if (options.tags.reuse !== undefined) {

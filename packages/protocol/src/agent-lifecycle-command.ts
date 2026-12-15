@@ -94,7 +94,7 @@ export function parseHandoffInstanceMentions(
     if (candidate.headEnd === undefined) continue;
     const target = parseHandoffInstanceTarget(body.slice(candidate.start + 1, candidate.headEnd));
     if (!target) continue;
-    const parsed = parseLaunchConditions(body, candidate.headEnd);
+    const parsed = parseLaunchConditions(body, candidate.headEnd, candidate.start);
     const auto = isAutoHandoffSuccessor(target.successorName);
     const harness = auto ? undefined : agentPresetForLauncher(target.successorName)?.id;
     const error = parsed.error ?? (harness && parsed.tags.harness && parsed.tags.harness !== harness

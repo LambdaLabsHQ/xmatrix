@@ -16,7 +16,7 @@ import type {
 } from "@xmatrix/protocol";
 import {
   agentModelEntry, channelPresenceInstances, presenceInstanceId, harnessParameterValueLabel,
-  isAddressableAgentInstance, isLiveAgentStatus,
+  isAddressableAgentInstance, isLiveAgentStatus, isMentionOpenBoundary,
 } from "@xmatrix/protocol";
 import {
   agentInteractionTarget,
@@ -181,18 +181,9 @@ export type MentionDesktopContext = {
 
 type MentionSpace = Pick<SerializedSpace, "id" | "members">;
 
-/** Characters the protocol's mention/summon grammar accepts immediately before `@`. */
-export const MENTION_GRAMMAR_OPEN_BEFORE_RE = /[\s([{]/u;
-/**
- * Characters after which typing `@`/`＠` opens mention completion: whitespace,
- * brackets/quotes, CJK punctuation, or CJK ideographs/kana/hangul. Emails and
- * ASCII identifiers/paths (`user@host`, `a.b@c`, `scope/@pkg`, `@@`) stay excluded.
- */
-const MENTION_OPEN_BEFORE_RE =
-  /[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const MENTION_QUERY_RE =
-  /(?:^|[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[@＠](\S*)$/u;
-const MENTION_TERMINATOR_RE = /[\s\]})，。！？；、）】》」』]/u;
+/** Characters after which completion should not insert a leading space (spaces, brackets, Markdown emphasis). */
+export const MENTION_GRAMMAR_OPEN_BEFORE_RE = /[\s([{*（【《「『]/u;
+const MENTION_TERMINATOR_RE = /[\s\]})*，。！？；、）】》」』]/u;
 const COMPOSABLE_AGENT_MENTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,123}$/;
 const AGENT_COMMAND_QUERY_RE = /^\S+[\t\p{Zs}]+\/[^\r\n]*$/u;
 
@@ -1120,14 +1111,14 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   if (cursor < 0) return null;
   const beforeCursor = draft.slice(0, cursor);
   const at = lastMentionAtIndex(beforeCursor);
-  if (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
+  if (at < 0) return null;
+  if (!isMentionOpenBoundary(beforeCursor, at)) {
     return null;
   }
-  if (at < 0) return null;
 
   const query = beforeCursor.slice(at + 1);
+  if (/\*/u.test(query)) return null;
   if (/\s/u.test(query) && !AGENT_COMMAND_QUERY_RE.test(query)) return null;
-  if (!/\s/u.test(query) && !MENTION_QUERY_RE.test(beforeCursor)) return null;
 
   return {
     start: at,

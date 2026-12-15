@@ -1003,4 +1003,15 @@ test("findActiveMention opens after CJK text and punctuation while excluding ema
   // ASCII opening bracket already satisfies grammar; no extra space is inserted.
   const afterParen = completeMention("(@ant", "(@ant".length, agent);
   assert.deepEqual(afterParen, { value: "(@antigravity ", cursor: "(@antigravity ".length });
+
+  // Markdown bold and fullwidth parentheses open completion without inserting a space that would break bold.
+  assert.ok(findActiveMention("**@ant", "**@ant".length));
+  assert.equal(findActiveMention("**@ant**", "**@ant**".length), null);
+  assert.equal(findActiveMention("foo_@ant", "foo_@ant".length), null);
+  const afterBold = completeMention("**@ant", "**@ant".length, agent);
+  assert.deepEqual(afterBold, { value: "**@antigravity ", cursor: "**@antigravity ".length });
+  const insideBold = completeMention("**@ant**", "**@ant".length, agent);
+  assert.deepEqual(insideBold, { value: "**@antigravity **", cursor: "**@antigravity ".length });
+  const afterCjkParen = completeMention("（@ant", "（@ant".length, agent);
+  assert.deepEqual(afterCjkParen, { value: "（@antigravity ", cursor: "（@antigravity ".length });
 });

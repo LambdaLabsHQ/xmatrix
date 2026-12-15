@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Node as DocNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
+import { isMentionOpenBoundary } from "@xmatrix/protocol";
 
 export interface CaretRect {
   readonly left: number;
@@ -34,8 +35,6 @@ const DEFAULT_GAP = 6;
 const HORIZONTAL_SPACE_CHAR_RE = /^[\t\p{Zs}]$/u;
 const WHITESPACE_CHAR_RE = /^\s$/u;
 const OPENER_CHAR_RE = /^[\s([{"'“‘（【《「『]$/u;
-const MENTION_OPENER_CHAR_RE =
-  /^[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u;
 const LAUNCH_OPTION_KEYS = new Set(["machine", "model", "effort", "repo", "pwd", "harness", "fast"]);
 
 function isTriggerBoundary(text: string, index: number): boolean {
@@ -43,7 +42,7 @@ function isTriggerBoundary(text: string, index: number): boolean {
 }
 
 function isMentionTriggerBoundary(text: string, index: number): boolean {
-  return index === 0 || MENTION_OPENER_CHAR_RE.test(text[index - 1]!);
+  return isMentionOpenBoundary(text, index);
 }
 
 function isLaunchOptionKey(token: string): boolean {

@@ -111,3 +111,39 @@ test("broadcast names are stated once for both sides to share", () => {
     { token: "everyone", text: "@everyone" },
   ]);
 });
+
+test("Turkish dotted capital I does not shift UTF-16 offsets when scanning mentions", () => {
+  const body = "İ 请 @codex";
+  const found = scanMentionAddresses(body, TOKENS);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].token, "codex");
+  assert.equal(body.slice(found[0].start, found[0].end), "@codex");
+});
+
+test("unified boundaries handle emphasis, spaceless scripts, RFC 6531 emails, and fullwidth question marks", () => {
+  assert.deepEqual(matches("**@codex**、（@claude）"), [
+    { token: "codex", text: "@codex" },
+    { token: "claude", text: "@claude" },
+  ]);
+  assert.deepEqual(matches("请@codex看下"), [{ token: "codex", text: "@codex" }]);
+  assert.deepEqual(matches("確認@codexお願い"), [{ token: "codex", text: "@codex" }]);
+  assert.deepEqual(matches("ให้@codexดู"), [{ token: "codex", text: "@codex" }]);
+  assert.deepEqual(matches("«@codex»"), [{ token: "codex", text: "@codex" }]);
+  assert.deepEqual(matches("_@codex_"), [{ token: "codex", text: "@codex" }]);
+  assert.deepEqual(matches("Hey @codex?"), [{ token: "codex", text: "@codex" }]);
+
+  for (const body of [
+    "用户@claude.com",
+    "**@claude**.com",
+    "@codex/pkg",
+    "@codex_v2",
+    "要不要叫 @claude？",
+    "**@claude**？",
+    "müller@codex",
+    "иван@codex",
+    "철수@codex",
+    "foo_@codex_",
+  ]) {
+    assert.deepEqual(matches(body), [], `must not match: ${body}`);
+  }
+});
