@@ -69,6 +69,14 @@ function deliverServerSyncStep1(socket) {
   return server;
 }
 
+function encodeNoticeFrame(notice) {
+  const encoding = require("lib0/encoding");
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 2);
+  encoding.writeVarString(encoder, JSON.stringify(notice));
+  return encoding.toUint8Array(encoder).buffer;
+}
+
 test("a renewed token is used for the next ticket and keeps the document", async () => {
   tickets.length = 0;
   sockets.length = 0;
@@ -296,14 +304,6 @@ test("startParked prewarms without ghost awareness, emits ticket canEdit, and pa
 });
 
 test("session-reset notice, 4009 close, and changed docEpoch stop reconnecting and prevent parking", async () => {
-  const encoding = require("lib0/encoding");
-  const encodeNoticeFrame = (notice) => {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 2);
-    encoding.writeVarString(encoder, JSON.stringify(notice));
-    return encoding.toUint8Array(encoder).buffer;
-  };
-
   // Case 1: explicit session-reset notice
   sockets.length = 0;
   const notices1 = [];
@@ -379,15 +379,8 @@ test("destroying a parked session lifts the parked guard before removing awarene
 
 test("reconnect gates SyncStep1 and buffers MESSAGE_SYNC behind docEpoch verification, and IME composing gate holds L0 updates until settled", async () => {
   const Y = require("yjs");
-  const encoding = require("lib0/encoding");
   const { encodePageSync } = require("./page-sync-codec.ts");
   const syncProtocol = require("y-protocols/sync");
-  const encodeNoticeFrame = (notice) => {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 2);
-    encoding.writeVarString(encoder, JSON.stringify(notice));
-    return encoding.toUint8Array(encoder).buffer;
-  };
   sockets.length = 0;
   const notices = [];
   const live = new PageLiveSession({
