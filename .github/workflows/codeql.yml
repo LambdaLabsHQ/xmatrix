@@ -17,7 +17,7 @@ name: CodeQL
 # setup must stay disabled: it refuses a workflow's upload while it is on.
 on:
   push:
-    branches: [main, beta]
+    branches: [beta]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
