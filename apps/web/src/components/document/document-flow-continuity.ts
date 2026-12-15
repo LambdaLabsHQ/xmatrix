@@ -6,7 +6,7 @@ import type { TimelineItem } from "@/components/dashboard/workspace-shell-messag
 
 export interface TimelineEditBridge {
   focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
-  mergeTailWithLastCoEditable: (tailBody: string) => boolean;
+  mergeTailWithLastCoEditable: (tailBody: string, boundBlockId?: string) => boolean;
   openBlockEdit: (
     blockId: string,
     caret: LiveBlockCaretTarget,
