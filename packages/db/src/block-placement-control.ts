@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
 import {
   defaultMessagePosition,
@@ -243,10 +244,6 @@ function bounded(value: unknown, field: string, max = 300): string {
     throw new BlockPlacementError("invalid_request", 400, `${field} is invalid`);
   }
   return value.trim();
-}
-
-function iso(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function normalizeRole(role: unknown, containerKind: ContainerKind): ContainerBlockRole {

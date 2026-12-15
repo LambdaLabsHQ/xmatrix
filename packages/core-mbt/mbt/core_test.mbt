@@ -1241,24 +1241,28 @@ test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short ce
   assert_eq(@core.local_cursor_use_custom_caret(true, true, false, true), true)
   assert_eq(@core.local_cursor_use_custom_caret(true, true, true, true), false)
 
-  // Inline placement at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
-  let inline_l = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, false, false, 240, false, 0, 0)
-  assert_eq(inline_l.visible, true)
-  assert_eq(inline_l.placement, 0)
-  assert_eq(inline_l.bar_left_x2, 358)
-  assert_eq(inline_l.pill_left_x2, 371)
-  assert_eq(inline_l.pill_top_x2, 62)
+  // Floating placement (28px line) at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
+  let floating = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, 56, 240, false, 0, 0)
+  assert_eq(floating.visible, true)
+  assert_eq(floating.placement, 1)
+  assert_eq(floating.bar_left_x2, 358)
+  assert_eq(floating.pill_left_x2, 371)
+  assert_eq(floating.pill_top_x2, 34)
+
+  let at_top = @core.local_cursor_layout_x2(8, 4, 24, 160, 0, 40, 4, false, 0, 0)
+  assert_eq(at_top.placement, 2)
+  assert_eq(at_top.pill_top_x2, 42)
 
   // Caret scrolled past right edge of table scrollport [0..760] (x2: 0..1520) hides cursor
-  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, 56, 240, true, 0, 1520)
   assert_eq(clipped_right.visible, false)
 
   // Caret scrolled past left edge of table scrollport hides cursor
-  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, 56, 240, true, 0, 1520)
   assert_eq(clipped_left.visible, false)
 
   // Caret near right edge of table scrollport lifts above and clamps pill inside scrollport
-  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, false, false, 160, true, 0, 1520)
+  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, 56, 160, true, 0, 1520)
   assert_eq(near_edge.visible, true)
   assert_eq(near_edge.placement, 1)
   assert_eq(near_edge.pill_left_x2, 1328)
@@ -2606,56 +2610,6 @@ test "region window render: top spacer conservation and per-block reveal isolati
 }
 
 ///|
-test "flow_opening_region_gate: atomic reveal invariants for stale tail, sparse tail, target seek, frame-0 measure, and handover" {
-  // Window readiness checks
-  assert_eq(@core.flow_opening_window_incomplete(120, 100, false, false, false, false, false), true)
-  assert_eq(@core.flow_opening_window_incomplete(100, 100, true, false, false, false, false), true)
-  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, false, false, false), true)
-  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, true, false, false), false)
-  assert_eq(@core.flow_opening_window_incomplete(100, 100, false, true, false, true, false), false)
-  assert_eq(@core.flow_opening_window_incomplete(120, 100, true, true, false, false, true), false)
-
-  // Viewport readiness checks
-  assert_eq(@core.flow_opening_viewport_incomplete(true, false, false, true, true, true, false), false)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, true, false, false, false, false, false), true)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, false, true, false, false, false, false), true)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, true, false, false, false), true)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, true, false, false), true)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, false, true, false), true)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, true, true, false, false, false, false), false)
-  assert_eq(@core.flow_opening_viewport_incomplete(false, false, false, false, false, true, true), false)
-
-  // Phase gate: already open / empty / skipped bypasses overlay
-  let empty = @core.flow_opening_region_gate(false, false, false, true, true)
-  assert_eq(empty.phase, 2)
-  assert_eq(empty.mount_virtual_list, false)
-  let open_rows = @core.flow_opening_region_gate(true, false, true, false, false)
-  assert_eq(open_rows.phase, 2)
-  assert_eq(open_rows.mount_virtual_list, true)
-  assert_eq(open_rows.hide_virtual_list, false)
-
-  // Incomplete window or viewport MUST hold hidden and NOT mount Virtuoso
-  let hold_window = @core.flow_opening_region_gate(true, false, false, true, false)
-  assert_eq(hold_window.phase, 0)
-  assert_eq(hold_window.hide_opening_tail, true)
-  assert_eq(hold_window.show_opening_skeleton, true)
-  assert_eq(hold_window.mount_virtual_list, false)
-  assert_eq(hold_window.freeze_opening_anchor, false)
-
-  let hold_viewport = @core.flow_opening_region_gate(true, false, false, false, true)
-  assert_eq(hold_viewport.phase, 0)
-  assert_eq(hold_viewport.mount_virtual_list, false)
-
-  // Complete window & viewport enters exclusive RevealHandover
-  let reveal = @core.flow_opening_region_gate(true, false, false, false, false)
-  assert_eq(reveal.phase, 1)
-  assert_eq(reveal.hide_opening_tail, false)
-  assert_eq(reveal.mount_virtual_list, true)
-  assert_eq(reveal.hide_virtual_list, true)
-  assert_eq(reveal.freeze_opening_anchor, true)
-}
-
-///|
 test "cold_start_list_paint_policy: zero frame-0 skeleton flash, zero blank virtual frame, monotonic live takeover" {
   // Frame 0 while cache is resolving: wait silently, never flash skeleton
   let wait0 = @core.cold_start_list_paint_policy(false, 0, false, 0, 0, true, false, false, 40)
@@ -2766,4 +2720,36 @@ test "task marker edits stay inside the selected source item and check its old s
   assert_eq(@core.task_checkbox_replacement([91, 120, 93], 0, 3, 1, true), 32)
   assert_eq(@core.task_checkbox_replacement([91, 33, 93], 0, 3, 1, false), -1)
   assert_eq(@core.task_checkbox_replacement([91, 32, 41], 0, 3, 1, false), -1)
+}
+
+///|
+test "frame dependencies retain incompatible and missing evidence across rows" {
+  assert_eq(@core.channel_frame_dependency_step(0, true, 0L, 0L), 0)
+  assert_eq(@core.channel_frame_dependency_step(0, true, -1L, -1L), 0)
+  let missing = @core.channel_frame_dependency_step(0, false, 3L, -1L)
+  assert_eq(missing, 1)
+  assert_eq(@core.channel_frame_dependency_step(missing, true, 3L, 3L), 1)
+  let stale = @core.channel_frame_dependency_step(missing, true, 3L, 2L)
+  assert_eq(stale, 2)
+  assert_eq(@core.channel_frame_dependency_step(stale, false, 3L, 3L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 3L, 4L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 3L, -1L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, -2L, 0L), 2)
+  assert_eq(@core.channel_frame_dependency_step(0, true, 1L, -2L), 2)
+}
+
+///|
+test "frame requires the right visit, both watermarks, visible data and layout" {
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, true, false, false), 2)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 80L, 2L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 1L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 2, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 1, true, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, false, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, false, -1L, -1L, 0, true, true, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, false, false, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 81L, 2L, 0, true, true, true, false), 0)
+  assert_eq(@core.decide_channel_frame(81L, 2L, true, 80L, 1L, 2, true, false, true, true), 3)
+  assert_eq(@core.decide_channel_frame(-2L, 2L, true, 81L, 2L, 0, true, true, false, false), 1)
+  assert_eq(@core.decide_channel_frame(81L, -2L, true, 81L, 2L, 0, true, true, false, false), 1)
 }

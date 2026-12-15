@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
+import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
-import { extractBundleWindowTargets } from "../src/channel-open-bundle.ts";
+import { editsMatchOpeningHistory, extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
+import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
+import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
+import { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } from "../src/relay-v2-message-record.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
+
+test("bundled page edits must match the independently read history, including an empty answer", () => {
+  const authority = (contentRevision) => ({ protocolVersion: 1, contentRevision });
+  assert.equal(editsMatchOpeningHistory(0, authority(0)), true);
+  assert.equal(editsMatchOpeningHistory(4, authority(4)), true);
+  for (const edits of [undefined, null, authority(3), authority(5), authority("4"), { protocolVersion: 2, contentRevision: 4 }]) {
+    assert.equal(editsMatchOpeningHistory(4, edits), false);
+  }
+  assert.equal(editsMatchOpeningHistory(null, authority(0)), false);
+  assert.equal(editsMatchOpeningHistory(null, undefined), false);
+});
 
 function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
   const extraFrames = [];
@@ -37,10 +52,10 @@ function makeFocusHarness({ openBundleAtomicTimeoutMs, readOpenBundle }) {
 }
 
 test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_history when ready within budget", async () => {
-  let seenHistoryMessages;
+  let seenWindow;
   const { focus, extraFrames } = makeFocusHarness({
     readOpenBundle: async ({ historyPromise }) => {
-      seenHistoryMessages = await historyPromise;
+      seenWindow = await historyPromise;
       return {
         channelId: "ch-1",
         spaceId: "sp-1",
@@ -55,7 +70,8 @@ test("PostgresHumanPort.focusChannel embeds openBundle atomically in channel_his
 
   assert.equal(historyFrame.type, "channel_history");
   assert.equal(historyFrame.channelId, "ch-1");
-  assert.equal(seenHistoryMessages.length, 1);
+  assert.equal(seenWindow.messages.length, 1);
+  assert.equal(seenWindow.contentRevision, 1);
   assert.equal(historyFrame.openBundle?.spaceId, "sp-1");
   assert.equal(extraFrames.length, 0);
 });
@@ -86,6 +102,7 @@ test("PostgresHumanPort.focusChannel degrades gracefully to streaming channel_op
   assert.equal(extraFrames.length, 1);
   assert.equal(extraFrames[0].type, "channel_open_bundle");
   assert.equal(extraFrames[0].requestId, "req-slow");
+  assert.deepEqual(extraFrames[0].contentAuthority, historyFrame.contentAuthority);
 });
 
 test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bundle when readHistory rejects", async () => {
@@ -109,6 +126,43 @@ test("PostgresHumanPort.focusChannel fails closed and emits no channel_open_bund
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(bundleSawNull, true);
   assert.equal(extraFrames.length, 0);
+});
+
+test("PostgresHumanPort.focusChannel enables fold-aware position expansion and accepts up to 100 fold-expanded rows", async () => {
+  const seenReads = [];
+  const expandedMessages = Array.from({ length: 65 }, (_, idx) => ({
+    channelId: "ch-health",
+    messageId: `msg-${idx + 1}`,
+    body: idx < 10 ? `Summary ${idx + 1}` : "@cloudflare:query_database:123 SELECT 1",
+    sentAt: "2026-12-14T14:00:00.000Z",
+    from: { kind: "agent", identityId: "agent:antigravity", instanceId: "ins-8", label: "antigravity" },
+  }));
+  const port = new PostgresHumanPort({
+    authenticate: async () => { throw new Error("unused"); },
+    readHistory: async (read) => {
+      seenReads.push(read);
+      return {
+        channelId: "ch-health",
+        messages: expandedMessages,
+        hasMore: true,
+        historyHeadSequence: 343,
+        contentAuthority: { protocolVersion: 1, contentRevision: 9 },
+      };
+    },
+  });
+
+  const frame = await port.focusChannel(
+    { user: { id: "u1", email: "ada@example.com", name: "Ada" }, connectedAt: "", lastSeenAt: "", focusedChannelId: null },
+    { type: "user_focus_channel", requestId: "req-fold", channelId: "ch-health", historyLimit: 10, order: "position" },
+  );
+
+  assert.equal(seenReads.length, 1);
+  assert.equal(seenReads[0].limit, 10);
+  assert.equal(seenReads[0].order, "position");
+  assert.equal(seenReads[0].expandFoldedTo, 100);
+  assert.equal(frame.type, "channel_history");
+  assert.equal(frame.messages.length, 65);
+  assert.equal(frame.hasMore, true);
 });
 
 test("committedChannelWithLiveHumanPresence skips redundant getChannel re-read when there are no live human sessions", async () => {
@@ -180,6 +234,300 @@ test("registerDirectReadCors answers 204 preflights for static /api/channels/ope
   assert.match(direct.headers.get("access-control-expose-headers") ?? "", /content-range/u);
 });
 
+async function encodeSqlMessageRow({ channelId, messageId, seq, body, metadata }) {
+  const sender = {
+    identityId: "agent:antigravity",
+    kind: "agent",
+    agentId: "agent:antigravity",
+    label: "antigravity:8",
+    name: "antigravity",
+    instanceId: "ins-8",
+    channelInstanceId: "8",
+    instanceLabel: "antigravity:8",
+    userId: "u1",
+  };
+  const sentAt = new Date(Date.parse("2026-12-14T14:00:00.000Z") + seq * 1000).toISOString();
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId,
+    channelId,
+    timelineSequence: seq,
+    senderKind: "agent",
+    senderId: "agent:antigravity",
+    messageKind: "text",
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: 1,
+    sentAt,
+    body,
+    senderSnapshot: sender,
+    ...(metadata ? { residual: { appMetadata: metadata } } : {}),
+  });
+  return {
+    message_id: messageId,
+    channel_id: channelId,
+    timeline_sequence: seq,
+    position: String(seq).padStart(19, "0"),
+    entity_version: 1,
+    author_kind: "agent",
+    author_id: "agent:antigravity",
+    message_kind: "text",
+    content_hash: prepared.bodyHash,
+    payload_kind: "inline",
+    payload_ref: "inline:1",
+    reactions_json: [],
+    annotations_json: [],
+    attachments_json: [],
+    sent_at: sentAt,
+    edited_at: null,
+    recalled_at: null,
+    deleted_at: null,
+    updated_at: sentAt,
+    search_rank_sequence: seq,
+    codec_id: prepared.codecId,
+    payload_schema_version: prepared.payloadSchemaVersion,
+    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    body_hash: prepared.bodyHash,
+    sender_snapshot_digest: prepared.senderSnapshotDigest,
+    record_digest: prepared.recordDigest,
+    record_encoded_bytes: prepared.recordEncodedBytes,
+    history_authorized: true,
+    acknowledged_sequence: 0,
+    content_revision: 1,
+    history_head_sequence: seq,
+    thread_channel_id: null,
+    thread_updated_at: null,
+    reply_count: null,
+    reply_rows: null,
+  };
+}
+
+function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemory = new Map()) {
+  const historyQueries = [];
+  const batchQueries = [];
+  const query = async (q) => {
+    if (q.name === "channel_space_directory_resolve_placed_v1") {
+      return [{
+        channel_id: q.values[0], space_id: "sp-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1,
+        placement_space_id: "sp-1", placement_shard_id: "shard-0", placement_placement_epoch: 1,
+        placement_state: "active", placement_target_shard_id: null, placement_plan_class: "standard",
+        placement_fencing_token: "fence-1", placement_updated_at: "2026-12-14T14:00:00.000Z",
+      }];
+    }
+    if (q.name === "channel_space_directory_resolve_v2") {
+      return [{ channel_id: q.values[0], space_id: "sp-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
+    }
+    if (q.name === "space_placement_resolve_v1") {
+      return [{
+        space_id: "sp-1", shard_id: "shard-0", placement_epoch: 1, state: "active",
+        plan_class: "standard", fencing_token: "fence-1", target_shard_id: null, updated_at: "2026-12-14T14:00:00.000Z",
+      }];
+    }
+    if (q.name === "message_history_position_tail_v3" || q.name === "message_history_position_before_pair_v3") {
+      const channelId = q.values[1];
+      const limitPlusOne = q.values[5];
+      historyQueries.push({ name: q.name, channelId, limit: limitPlusOne - 1 });
+      const all = rowsByChannel.get(channelId) ?? [];
+      const filtered = q.name === "message_history_position_before_pair_v3"
+        ? all.filter((r) => r.position < q.values[7] || (r.position === q.values[7] && r.message_id < q.values[8]))
+        : all;
+      const headSeq = all.at(-1)?.timeline_sequence ?? 0;
+      const desc = filtered.slice().reverse().slice(0, limitPlusOne);
+      return desc.map((r) => ({ ...r, history_head_sequence: headSeq }));
+    }
+    if (q.name === "message_history_batch_tails_v2") {
+      const requestedIds = q.values[3];
+      const perChannelLimit = q.values[4];
+      batchQueries.push({ channelIds: [...requestedIds], limit: perChannelLimit });
+      return [{
+        principal_authorized: true,
+        tails: requestedIds.map((cid) => {
+          const all = rowsByChannel.get(cid) ?? [];
+          return {
+            channel_id: cid,
+            content_revision: 1,
+            history_head_sequence: all.at(-1)?.timeline_sequence ?? 0,
+            has_page_edits: pageEditsByChannel.get(cid),
+            empty_memory_context: emptyMemory.get(cid),
+            raw_rows: all.slice(-(perChannelLimit + 1)),
+          };
+        }),
+      }];
+    }
+    return [];
+  };
+  const database = {
+    cacheMode: "disabled",
+    query,
+    transaction: async (_ctx, run) => run({ query }),
+    openSession: () => ({
+      cacheMode: "disabled",
+      query,
+      transaction: async (_tctx, trun) => trun({ query }),
+      close: async () => {},
+    }),
+  };
+  return { database, historyQueries, batchQueries };
+}
+
+test("Hub post-decode fold expansion expands encoded connector tails in single-channel and batch-tail reads with zero extra SQL on prose channels", async () => {
+  const healthRows = [];
+  for (let i = 1; i <= 25; i += 1) {
+    healthRows.push(await encodeSqlMessageRow({ channelId: "ch-health", messageId: `prose-${i}`, seq: i, body: `Health update ${i}.` }));
+  }
+  for (let i = 1; i <= 37; i += 1) {
+    healthRows.push(await encodeSqlMessageRow({
+      channelId: "ch-health", messageId: `call-${i}`, seq: 25 + i,
+      body: `@cloudflare:query_database:acct-123/demo-db SELECT ${i}`,
+    }));
+  }
+  const shortFoldRows = [];
+  for (let i = 1; i <= 13; i += 1) {
+    shortFoldRows.push(await encodeSqlMessageRow({ channelId: "ch-short-fold", messageId: `sp-${i}`, seq: i, body: `Short note ${i}.` }));
+  }
+  for (let i = 1; i <= 37; i += 1) {
+    shortFoldRows.push(await encodeSqlMessageRow({
+      channelId: "ch-short-fold", messageId: `sc-${i}`, seq: 13 + i,
+      body: `@cloudflare:query_database:acct-123/demo-db SELECT ${i}`,
+    }));
+  }
+  const alternatingRows = [];
+  for (let i = 1; i <= 22; i += 1) {
+    alternatingRows.push(await encodeSqlMessageRow({ channelId: "ch-alt", messageId: `alt-p-${i}`, seq: i * 2 - 1, body: `Check ${i}.` }));
+    alternatingRows.push(await encodeSqlMessageRow({
+      channelId: "ch-alt", messageId: `alt-ro-${i}`, seq: i * 2,
+      body: `@sentry:list_issues:acme/service limit=${i}`,
+      metadata: { xmatrixConnectorResultVisibility: "public" },
+    }));
+  }
+  const proseRows = [];
+  for (let i = 1; i <= 20; i += 1) {
+    proseRows.push(await encodeSqlMessageRow({ channelId: "ch-prose", messageId: `plain-${i}`, seq: i, body: `Ordinary paragraph ${i}.` }));
+  }
+
+  const rowsByChannel = new Map([
+    ["ch-health", healthRows],
+    ["ch-short-fold", shortFoldRows],
+    ["ch-alt", alternatingRows],
+    ["ch-prose", proseRows],
+  ]);
+  const { database, historyQueries, batchQueries } = makeFoldMockDb(rowsByChannel);
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-0" };
+  const principal = { kind: "user", id: "u1" };
+
+  // 1. Single-channel read on 25 prose + 37 trailing connector calls -> 9 prose + 37 calls = 46 rows.
+  const health = await postgresMessageHistory(env, {
+    channelId: "ch-health", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database });
+  assert.equal(health.messages.length, 46);
+  assert.equal(health.messages[0].messageId, "prose-17");
+  assert.equal(health.messages.at(-1).messageId, "call-37");
+  assert.equal(health.hasMore, true);
+
+  // 1b. Short folded channel (13 prose + 37 calls = 50 rows, reached start in Phase 2) ->
+  //     returns all 50 rows with hasMore=false in one response so Frame 0 renders top-aligned.
+  const shortFold = await postgresMessageHistory(env, {
+    channelId: "ch-short-fold", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database });
+  assert.equal(shortFold.messages.length, 50);
+  assert.equal(shortFold.messages[0].messageId, "sp-1");
+  assert.equal(shortFold.messages.at(-1).messageId, "sc-37");
+  assert.equal(shortFold.hasMore, false);
+
+  // 2. Single-channel read on alternating same-author prose + read-only calls -> 20 rows (10 visible blocks).
+  const alt = await postgresMessageHistory(env, {
+    channelId: "ch-alt", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database });
+  assert.equal(alt.messages.length, 20);
+  assert.equal(alt.messages[0].messageId, "alt-p-13");
+  assert.equal(alt.messages.at(-1).messageId, "alt-ro-22");
+  assert.equal(alt.hasMore, true);
+
+  // 3. Ordinary prose channel -> exact 10 rows and exact 1 SQL query (zero Phase-2 overhead).
+  const queriesBeforeProse = historyQueries.length;
+  const plain = await postgresMessageHistory(env, {
+    channelId: "ch-prose", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database });
+  assert.equal(plain.messages.length, 10);
+  assert.equal(plain.messages[0].messageId, "plain-11");
+  assert.equal(plain.hasMore, true);
+  assert.equal(historyQueries.length - queriesBeforeProse, 1);
+
+  // 4. Batch warmup tails -> expands ch-health (46 rows) and ch-short-fold (all 50 rows, hasMore=false),
+  //    never re-queries ch-prose (stays 10 rows).
+  const batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1", channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10, principal,
+  }, { database });
+  const healthTail = batch.tails.find((t) => t.channelId === "ch-health");
+  const shortFoldTail = batch.tails.find((t) => t.channelId === "ch-short-fold");
+  const proseTail = batch.tails.find((t) => t.channelId === "ch-prose");
+  assert.equal(healthTail?.messages.length, 46);
+  assert.equal(healthTail?.messages[0].messageId, "prose-17");
+  assert.equal(healthTail?.messages.at(-1).messageId, "call-37");
+  assert.equal(healthTail?.hasMore, true);
+  assert.equal(shortFoldTail?.messages.length, 50);
+  assert.equal(shortFoldTail?.messages[0].messageId, "sp-1");
+  assert.equal(shortFoldTail?.hasMore, false);
+  assert.equal(proseTail?.messages.length, 10);
+  assert.equal(proseTail?.messages[0].messageId, "plain-11");
+  assert.equal(batchQueries.length, 2);
+  assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10 });
+  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health", "ch-short-fold"], limit: 100 });
+
+  // 4b. Omitting `limit` in batch warmup uses the DB default (25 visible blocks), matching explicit `limit: 25`.
+  const defaultBatch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1", channelIds: ["ch-health"], principal,
+  }, { database });
+  const explicit25Batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1", channelIds: ["ch-health"], limit: 25, principal,
+  }, { database });
+  assert.equal(defaultBatch.tails[0]?.messages.length, 62);
+  assert.equal(defaultBatch.tails[0]?.messages[0].messageId, "prose-1");
+  assert.equal(defaultBatch.tails[0]?.hasMore, false);
+  assert.deepEqual(
+    defaultBatch.tails[0]?.messages.map((m) => m.messageId),
+    explicit25Batch.tails[0]?.messages.map((m) => m.messageId),
+  );
+  assert.equal(defaultBatch.tails[0]?.hasMore, explicit25Batch.tails[0]?.hasMore);
+
+  // 5. Concurrent move + append between Phase 1 and Phase 2 -> Phase 2 re-reads one atomic snapshot
+  //    from the original boundary with zero duplicate IDs and matching historyHeadSequence.
+  const liveRows = healthRows.map((row) => ({ ...row }));
+  const appendedRow = await encodeSqlMessageRow({
+    channelId: "ch-live", messageId: "call-38", seq: 63,
+    body: "@cloudflare:query_database:acct-123/demo-db SELECT 38",
+  });
+  let liveReadCount = 0;
+  const liveMock = makeFoldMockDb(new Map([["ch-live", liveRows]]));
+  const origQuery = liveMock.database.query;
+  const wrappedQuery = async (q) => {
+    if (q.name === "message_history_position_tail_v3") {
+      liveReadCount += 1;
+      if (liveReadCount === 2) {
+        // Simulate moving a tail call earlier AND appending seq 63 between Phase 1 and Phase 2.
+        const moved = liveRows.splice(liveRows.length - 2, 1)[0];
+        moved.position = "0000000000000000025.5";
+        liveRows.splice(25, 0, moved);
+        liveRows.push(appendedRow);
+      }
+    }
+    return origQuery(q);
+  };
+  const liveDb = {
+    ...liveMock.database,
+    query: wrappedQuery,
+    transaction: async (_ctx, run) => run({ query: wrappedQuery }),
+    openSession: () => ({ cacheMode: "disabled", query: wrappedQuery, transaction: async (_c, r) => r({ query: wrappedQuery }), close: async () => {} }),
+  };
+  const concurrent = await postgresMessageHistory(env, {
+    channelId: "ch-live", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  }, { database: liveDb });
+  const uniqueIds = new Set(concurrent.messages.map((m) => m.messageId));
+  assert.equal(uniqueIds.size, concurrent.messages.length);
+  assert.equal(concurrent.messages.length, 47);
+  assert.equal(concurrent.messages.at(-1).messageId, "call-38");
+  assert.equal(concurrent.historyHeadSequence, 63);
+});
+
 test("extractBundleWindowTargets skips pure connector invocations from agent page-edit and launch queries", () => {
   const targets = extractBundleWindowTargets(
     [
@@ -244,4 +592,47 @@ test("extractBundleWindowTargets prioritizes newest tail messages and inline Mem
   // Newest tail inline Memory targets must come first so document/summary caps keep Frame-0 refs.
   assert.equal(targets.inlineEmbedPageIds[0], "11111111-1111-1111-1111-000000000119");
   assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
+});
+
+test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves has_page_edits=false", async () => {
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
+  const principal = { kind: "user", id: "u1" };
+  const agentRow = await encodeSqlMessageRow({
+    channelId: "ch-no-edits", messageId: "msg-agent-1", seq: 1, body: "Status report without memory edits",
+  });
+  const agentRowEdited = await encodeSqlMessageRow({
+    channelId: "ch-has-edits", messageId: "msg-agent-2", seq: 1, body: "Status report with memory edits",
+  });
+  const { database: mockDb } = makeFoldMockDb(
+    new Map([["ch-no-edits", [agentRow]], ["ch-has-edits", [agentRowEdited]]]),
+    new Map([["ch-no-edits", false], ["ch-has-edits", true]]),
+    new Map([["ch-no-edits", true], ["ch-has-edits", false]]),
+  );
+
+  const batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1",
+    channelIds: ["ch-no-edits", "ch-has-edits"],
+    limit: 25,
+    principal,
+  }, { database: mockDb });
+
+  const noEditsTail = batch.tails.find((t) => t.channelId === "ch-no-edits");
+  const hasEditsTail = batch.tails.find((t) => t.channelId === "ch-has-edits");
+  assert.deepEqual(noEditsTail?.pageEdits, {
+    spaceId: "sp-1",
+    messageIds: ["msg-agent-1"],
+    edits: [],
+  });
+  assert.equal(hasEditsTail?.pageEdits, undefined);
+  assert.equal(hasEditsTail?.emptyMemoryContext, undefined);
+  assert.equal(noEditsTail?.emptyMemoryContext, true);
+});
+
+test("readBatchTailPageSummaries skips DB entirely when no tail message contains a page reference", async () => {
+  const result = await readBatchTailPageSummaries({}, {
+    spaceId: "sp-1",
+    actorUserId: "u1",
+    tails: [{ messages: [{ messageId: "m1", body: "Plain status text with no refs" }] }],
+  });
+  assert.equal(result, undefined);
 });

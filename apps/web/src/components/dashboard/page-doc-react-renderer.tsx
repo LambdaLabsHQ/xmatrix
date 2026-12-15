@@ -63,7 +63,7 @@ import { MessageMarkdownImage } from "./message-markdown-image";
 import { useMessageProgramExecution, useMessageProgramFlow } from "./message-program-flow";
 import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
-import { attachmentPlaceFromSrc } from "./page-doc-hast";
+import { attachmentPlaceFromSrc, PAGE_DOC_DIFF_ELIDED_TAG } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
@@ -118,9 +118,22 @@ export interface PageHastRenderOptions {
   readonly allowExternalMedia?: boolean;
   readonly renderCollaborativeCursor?: (cursorGroup?: string) => ReactNode;
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+  /** Compact diff presentation mode for Memory cards (skips recursive inline embeds & task-plan chrome). */
+  readonly diffMode?: boolean;
+  /** True when rendering a whole-removed block so `<del>` avoids a nested pill background. */
+  readonly wholeRemoved?: boolean;
+  /** Renders an interactive elided-context button (`…`) for compacted unchanged stretches in diff mode. */
+  readonly renderDiffElided?: (chars: number) => ReactNode;
   /** UTF-16 offset floor above which emerging streaming text renders with progressive opacity fade. */
   readonly streamFadeFloorOffset?: number;
 }
+
+const DIFF_INS_CLASS =
+  "rounded-[3px] bg-[oklch(0.62_0.14_148/0.18)] px-[0.22em] py-[0.02em] text-[oklch(0.28_0.11_148)] dark:bg-[oklch(0.62_0.14_148/0.24)] dark:text-[oklch(0.86_0.11_148)] no-underline [box-decoration-break:clone] [-webkit-box-decoration-break:clone] [del+&]:ml-[0.2em]";
+const DIFF_DEL_CLASS =
+  "rounded-[3px] bg-[oklch(0.58_0.17_24/0.13)] px-[0.22em] py-[0.02em] text-[oklch(0.42_0.15_24)] dark:bg-[oklch(0.58_0.17_24/0.20)] dark:text-[oklch(0.78_0.13_24)] line-through decoration-[oklch(0.44_0.155_24/0.72)] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]";
+const DIFF_WHOLE_REMOVED_DEL_CLASS =
+  "line-through decoration-[oklch(0.44_0.155_24/0.65)] dark:decoration-[oklch(0.74_0.12_24/0.65)]";
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
 const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, diagram: Workflow, source: FileCode2 };
@@ -602,6 +615,7 @@ function renderTaskListItem(
   stepState: TaskStepState,
 ): ReactNode {
   const dataChecked = checked ? "true" : "false";
+  const change = typeof node.properties?.dataChange === "string" ? node.properties.dataChange : undefined;
   return (
     <CommentPassage
       key={key}
@@ -610,6 +624,7 @@ function renderTaskListItem(
       className="page-task"
       data-checked={dataChecked}
       data-step-state={stepState}
+      data-change={change}
     >
       <input
         type="checkbox"
@@ -639,7 +654,7 @@ function renderHastChildren(
   for (let index = 0; index < children.length; index += 1) {
     const child = children[index]!;
     const attributed =
-      index + 1 < children.length
+      !options.diffMode && index + 1 < children.length
         ? extractAttributedQuoteFromHastPair(child, children[index + 1], PAGE_DOC_COLLABORATIVE_CURSOR_TAG)
         : null;
     if (attributed) {
@@ -743,6 +758,7 @@ function renderHastNode(
 
   const props = node.properties ?? {};
   const allowExternalMedia = options.allowExternalMedia !== false;
+  const change = typeof props.dataChange === "string" ? props.dataChange : undefined;
 
   switch (node.tagName) {
     case PAGE_DOC_COLLABORATIVE_CURSOR_TAG: {
@@ -761,17 +777,22 @@ function renderHastNode(
           : undefined;
       return <Fragment key={key}>{options.renderInlineCommentSlot?.(rawIds) ?? null}</Fragment>;
     }
+    case PAGE_DOC_DIFF_ELIDED_TAG: {
+      const chars = Number(props.dataElidedChars ?? props["data-elided-chars"] ?? 0);
+      return <Fragment key={key}>{options.renderDiffElided?.(Number.isFinite(chars) ? chars : 0) ?? "…"}</Fragment>;
+    }
     case "h1":
     case "h2":
     case "h3":
     case "h4":
     case "h5":
-    case "h6":
+    case "h6": {
       return (
-        <CommentPassage key={key} as={node.tagName} node={node}>
+        <CommentPassage key={key} as={node.tagName} node={node} data-change={change}>
           {renderHastChildren(node.children, options, true)}
         </CommentPassage>
       );
+    }
     case "hr":
       return <hr key={key} />;
     case "p": {
@@ -785,17 +806,18 @@ function renderHastNode(
       // A delivery's "**Request** `request:<ref>`" line is the request itself: shown in full as paragraphs.
       const delivered = /^Request\s+(request:\S+)$/u.exec(hastTextContent(node).trim());
       const span = delivered && node.children?.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
-      if (span?.kind === "request") {
+      if (!options.diffMode && span?.kind === "request") {
         return <RequestReferenceBlock key={key} requestRef={span.requestRef} />;
       }
       const splitGroup = typeof props.dataCommentSplitGroup === "string" ? props.dataCommentSplitGroup : undefined;
       const splitPart = typeof props.dataCommentSplitPart === "string" ? props.dataCommentSplitPart : undefined;
-      const embeddedGitHubFiles = extractParagraphGitHubFiles(node);
+      const embeddedGitHubFiles = options.diffMode ? [] : extractParagraphGitHubFiles(node);
       const paragraph = (
         <CommentPassage
           key={key}
           as="p"
           node={node}
+          data-change={change}
           {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
           {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
           className={splitPart === "cont" ? "mt-0! whitespace-pre-wrap" : undefined}
@@ -803,6 +825,7 @@ function renderHastNode(
           {renderHastChildren(node.children, options, true)}
         </CommentPassage>
       );
+      if (options.diffMode) return paragraph;
       return (
         <Fragment key={key}>
           {paragraph}
@@ -831,7 +854,8 @@ function renderHastNode(
         (child) => child.type === "element" && child.tagName === "li",
       );
       const isPureTaskList =
-        directItems.length > 0
+        !options.diffMode
+        && directItems.length > 0
         && directItems.every(
           (child) =>
             child.properties?.dataChecked === "true" || child.properties?.dataChecked === "false",
@@ -863,7 +887,7 @@ function renderHastNode(
       }
       const children = renderHastChildren(node.children, options, true, true);
       return (
-        <CommentPassage key={key} as="li" node={node}>
+        <CommentPassage key={key} as="li" node={node} data-change={change}>
           <div>{children}</div>
         </CommentPassage>
       );
@@ -874,7 +898,7 @@ function renderHastNode(
       }
       const language = typeof props.dataLanguage === "string" ? props.dataLanguage : "";
       const rawRunIndex = typeof props.dataNornRunIndex === "string" ? props.dataNornRunIndex : "";
-      const runBlockIndex = /^\d+$/u.test(rawRunIndex) ? Number(rawRunIndex) : null;
+      const runBlockIndex = !options.diffMode && /^\d+$/u.test(rawRunIndex) ? Number(rawRunIndex) : null;
       const text = hastTextContent(node).replace(/\n$/u, "");
       return (
         <MarkdownCodeBlock
@@ -926,8 +950,9 @@ function renderHastNode(
       );
     case "tbody":
       return <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>;
-    case "tr":
-      return <tr key={key}>{renderHastChildren(node.children, options, true)}</tr>;
+    case "tr": {
+      return <tr key={key} data-change={change}>{renderHastChildren(node.children, options, true)}</tr>;
+    }
     case "th":
     case "td": {
       const align = typeof props.dataAlign === "string"
@@ -940,6 +965,7 @@ function renderHastNode(
           as={node.tagName}
           node={node}
           {...(node.tagName === "th" ? { scope: "col" } : {})}
+          data-change={change}
           style={align ? { textAlign: align } : undefined}
           data-short-cell={shortCell ? "" : undefined}
         >
@@ -965,6 +991,19 @@ function renderHastNode(
             </a>
           );
         }
+      }
+      if (props.dataStreamingLink === "pending") {
+        // Match finalized `<a>` font weight (`font-medium`) and underline metrics so
+        // closing `)` enables clickability with 0px width or line-wrap shift.
+        return (
+          <span
+            key={key}
+            data-streaming-link="pending"
+            className="font-medium text-primary/75 underline decoration-dotted underline-offset-2"
+          >
+            {children}
+          </span>
+        );
       }
       if (href.startsWith(CONNECTOR_EMBED_SCHEME) && parseConnectorEmbedHref(href)) {
         return (
@@ -1033,6 +1072,7 @@ function renderHastNode(
     case "img": {
       const src = typeof props.src === "string" ? props.src : "";
       const alt = typeof props.alt === "string" ? props.alt : "";
+      if (options.diffMode) return <span key={key}>{alt || "Image"}</span>;
       const place = attachmentPlaceFromSrc(src);
       if (place !== null) {
         return <MessagePicture key={key} place={place} alt={alt} />;
@@ -1047,11 +1087,25 @@ function renderHastNode(
     case "em":
       return <em key={key}>{renderHastChildren(node.children, options, mentionsActive)}</em>;
     case "s":
-    case "del":
       return (
         <s key={key}>
           <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
         </s>
+      );
+    case "ins":
+      return (
+        <ins key={key} className={options.diffMode ? DIFF_INS_CLASS : undefined}>
+          {renderHastChildren(node.children, options, mentionsActive)}
+        </ins>
+      );
+    case "del":
+      return (
+        <del
+          key={key}
+          className={options.diffMode ? (options.wholeRemoved ? DIFF_WHOLE_REMOVED_DEL_CLASS : DIFF_DEL_CLASS) : undefined}
+        >
+          <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
+        </del>
       );
     case "span": {
       const domProps = toSpanDomProps(props);

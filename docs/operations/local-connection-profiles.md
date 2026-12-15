@@ -122,6 +122,16 @@ for clearing sessions across every registered state root.
 - `degraded` with `login required`: run `xmatrix --profile <name> login`; the
   runtime watches for the saved session and reconnects without restarting
   siblings.
+- If setup saved the login but could not confirm the connection, run
+  `xmatrix daemon profile-status` on that computer. Use the same `--profile`
+  as setup. While `starting`, the detail distinguishes opening the session,
+  checking the Machine name and enrollment, and waiting for socket admission.
+  For a prolonged wait or `reconnecting`, check network and proxy connectivity
+  to the Hub, including WebSockets. The daemon retries automatically.
+  To interrupt a stalled enrollment, use `xmatrix daemon restart-profile`.
+  Once `ready`, check for the expected Agent and confirm a first reply.
+  For triage, record only the CLI version, platform, stage, time spent and
+  recovery outcome. Session counts alone cannot identify the failed step.
 - `backoff`: inspect `xmatrix --profile <name> daemon profile-status`; only that
   actor is retrying.
 - `unsupported`: update and restart the installed daemon once. Newer CLIs do not

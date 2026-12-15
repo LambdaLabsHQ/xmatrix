@@ -57,7 +57,7 @@ use agent_presentation::{
     resolve_switchable_model,
 };
 use cli::{
-    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, ProfileCommand, RequestCommand, SecretCommand,
+    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, NotionDuplicatePolicy, ProfileCommand, RequestCommand, SecretCommand,
     SetupCommand,
 };
 use config::CliSession;
@@ -941,6 +941,9 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             if !installed.has_watchdog() {
                 println!("Warning: {WATCHDOG_RESTART_ABSENT}");
             }
+            if config::load_session_for_hub(&hub_url).await.is_some() {
+                xmatrix_cli_account::report_daemon_connection().await;
+            }
             Ok(())
         }
         Some(Commands::Setup {
@@ -986,7 +989,11 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             command: Some(command),
         }) => {
             // JSON output stays parseable: no banner before it.
-            if !matches!(command, DaemonCommand::WakeMetrics { json: true, .. }) {
+            if !matches!(
+                command,
+                DaemonCommand::ProfileStatus { json: true }
+                    | DaemonCommand::WakeMetrics { json: true, .. }
+            ) {
                 print_daemon_environment(&hub_url);
             }
             cmd_daemon_command(command).await

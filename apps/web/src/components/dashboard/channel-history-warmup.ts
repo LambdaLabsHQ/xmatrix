@@ -1,5 +1,9 @@
 // @xmatrix-pure
-import { ifcHistoryRowMergeDecision } from "@xmatrix/core-mbt";
+import {
+  decideChannelFrame,
+  ifcHistoryRowMergeDecision,
+  type ChannelFrameVersion,
+} from "@xmatrix/core-mbt";
 
 /** How many of a Space's first Channels get their latest page read ahead for 0-RTT switching. */
 export const HISTORY_WARMUP_CHANNELS = 64;
@@ -12,15 +16,86 @@ export const HISTORY_WARMUP_DELAY_MS = 80;
 /** A Channel whose warm-up was attempted is not read again for this long. */
 export const HISTORY_WARMUP_RETRY_MS = 60_000;
 
-type WarmupChannel = {
+export type ChannelCatalogVersion = {
+  readonly historyHeadSequence?: number;
+  readonly lastMessageSequence?: number;
+  readonly contentAuthority?: { readonly contentRevision?: number };
+};
+
+type WarmupChannel = ChannelCatalogVersion & {
   id: string;
   spaceId: string;
-  historyHeadSequence?: number;
   messageCount?: number;
 };
 
+/** Highest authoritative sequence known for a Channel in the catalog. */
+export function channelCatalogHeadSequence(channel: {
+  readonly historyHeadSequence?: number;
+  readonly lastMessageSequence?: number;
+  readonly messageCount?: number;
+} | null | undefined): number {
+  if (!channel) return 0;
+  return Math.max(channel.historyHeadSequence ?? 0, channel.lastMessageSequence ?? 0);
+}
+
+/** Authoritative content revision known for a Channel in the catalog, when present. */
+export function channelCatalogContentRevision(channel: {
+  readonly contentAuthority?: { readonly contentRevision?: number };
+} | null | undefined): number | undefined {
+  const rev = channel?.contentAuthority?.contentRevision;
+  return typeof rev === "number" && Number.isSafeInteger(rev) && rev > 0 ? rev : undefined;
+}
+
+/** Required history watermark tuple for `decideChannelFrame` from a catalog snapshot. */
+export function channelFrameRequiredVersion(channel: ChannelCatalogVersion | null | undefined): ChannelFrameVersion {
+  const head = channelCatalogHeadSequence(channel);
+  const rev = channelCatalogContentRevision(channel);
+  return {
+    headSequence: head > 0 ? head : null,
+    contentRevision: rev ?? null,
+  };
+}
+
+/** Observed history watermark tuple for `decideChannelFrame` from a cached window. */
+export function channelFrameHistoryVersion(cached: {
+  readonly messages: readonly { sequence?: number }[];
+  readonly contentRevision?: number;
+  readonly historyHeadSequence?: number;
+} | undefined): ChannelFrameVersion | null {
+  // An explicit empty reply has a version to validate. Only the absence
+  // of a reply is unknown (e.g. hover raced the first message).
+  if (!cached) return null;
+  return {
+    headSequence: Math.max(newestSequence(cached.messages), cached.historyHeadSequence ?? 0),
+    contentRevision: typeof cached.contentRevision === "number" ? cached.contentRevision : null,
+  };
+}
+
+/**
+ * True when a cached history window is already known to lag behind the live
+ * channel catalog's head sequence or `contentRevision` (delegated directly to
+ * the Z3-verified `@xmatrix/core-mbt` `decideChannelFrame` gate).
+ * Fresh windows return `false` so 0-RTT cache opens stay immediate.
+ */
+export function isCachedHistoryStaleForChannel(
+  cached: Parameters<typeof channelFrameHistoryVersion>[0],
+  channel: ChannelCatalogVersion | null | undefined,
+): boolean {
+  const history = channelFrameHistoryVersion(cached);
+  if (!history || !channel) return false;
+  return decideChannelFrame({
+    required: channelFrameRequiredVersion(channel),
+    history,
+    dependencies: [],
+    sameOpening: true,
+    viewportReady: true,
+    layoutPending: false,
+    alreadyRevealed: false,
+  }) === "refresh";
+}
+
 /** The exact head that made this Channel eligible for this read. */
-export type HistoryWarmupTarget = { id: string; head: number };
+export type HistoryWarmupTarget = { id: string; head: number; contentRevision?: number };
 
 /**
  * The Channels whose latest page is worth reading ahead, in catalog order:
@@ -39,10 +114,10 @@ export function channelsToWarmHistory(input: {
   channels: readonly WarmupChannel[];
   spaceId: string;
   selectedChannelId: string | null;
-  /** A cached window holds the Channel up to `headSequence`, with nothing missed since it was read. */
-  hasCurrentHistory: (channelId: string, headSequence: number) => boolean;
-  /** When this Channel was last read ahead for this head (a newer head is a new read). */
-  lastAttemptAt: (channelId: string, headSequence: number) => number | undefined;
+  /** A cached window holds the Channel up to `headSequence` and `contentRevision`, with nothing missed since it was read. */
+  hasCurrentHistory: (channelId: string, headSequence: number, contentRevision?: number) => boolean;
+  /** When this Channel was last read ahead for this head and revision (a newer head or revision is a new read). */
+  lastAttemptAt: (channelId: string, headSequence: number, contentRevision?: number) => number | undefined;
   now: number;
   /** Bound how many of this Space's entries are considered, including cache hits. */
   limit?: number;
@@ -57,13 +132,16 @@ export function channelsToWarmHistory(input: {
     .reduce<HistoryWarmupTarget[]>((targets, channel) => {
       const { id } = channel;
       if (targets.length >= batchSize || id === input.selectedChannelId) return targets;
-      const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
+      const head = Math.max(channelCatalogHeadSequence(channel), channel.messageCount ?? 0);
       if (head <= 0) return targets;
-      const attemptedAt = input.lastAttemptAt(id, head);
+      const contentRevision = channelCatalogContentRevision(channel);
+      const attemptedAt = input.lastAttemptAt(id, head, contentRevision);
       if (attemptedAt !== undefined && input.now - attemptedAt < HISTORY_WARMUP_RETRY_MS) return targets;
       // A matching attempt already settles this head and connection. Only
       // inspect cached messages for a candidate we're still considering.
-      return input.hasCurrentHistory(id, head) ? targets : [...targets, { id, head }];
+      return input.hasCurrentHistory(id, head, contentRevision)
+        ? targets
+        : [...targets, { id, head, ...(contentRevision !== undefined ? { contentRevision } : {}) }];
     }, []);
 }
 

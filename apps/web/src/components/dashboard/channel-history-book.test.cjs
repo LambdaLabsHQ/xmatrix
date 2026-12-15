@@ -111,3 +111,30 @@ test("olderPositionCursor tracks contiguous order=position pages, ignores isolat
   book.set("disk", rows("disk", 1, 2, 3, 4, 5), true, 0);
   assert.equal(book.get("disk").olderPositionCursor, undefined);
 });
+
+test("contentRevision clears when an authoritative page explicitly omits revision info (null), while live writes preserve it", () => {
+  const book = createHistoryBook({ maxMessages: 200, maxChannels: 5, maxAgeMs: 60_000 }, () => 0);
+  book.set("c", [row("c", 13)], true, 0, { contentRevision: 1 });
+  assert.equal(book.get("c").contentRevision, 1);
+  // Live WS append (omits contentRevision): preserves held revision 1.
+  book.set("c", [row("c", 13), row("c", 14)], true, 0);
+  assert.equal(book.get("c").contentRevision, 1);
+  // Authoritative older page omitting server contentAuthority (contentRevision: null): clears revision.
+  book.set("c", [row("c", 1), row("c", 13), row("c", 14)], false, 0, { contentRevision: null });
+  assert.equal(book.get("c").contentRevision, undefined);
+});
+
+test("compacting an unpinned window preserves contentRevision and historyHeadSequence so reopening stays fresh", () => {
+  const book = createHistoryBook({ maxMessages: 3, maxChannels: 5, maxAgeMs: 60_000 }, () => 0);
+  book.pin("a");
+  book.set("a", rows("a", 1, 2, 3, 4, 5), false, 0, { contentRevision: 7, historyHeadSequence: 5 });
+  assert.equal(book.get("a").contentRevision, 7);
+  assert.equal(book.get("a").historyHeadSequence, 5);
+  // Leaving channel "a" for "b" triggers compaction on "a" (> 3 messages).
+  book.pin("b");
+  book.set("b", rows("b", 1), false, 1, { contentRevision: 1, historyHeadSequence: 1 });
+  const compactedA = book.get("a");
+  assert.equal(compactedA.messages.length, 3);
+  assert.equal(compactedA.contentRevision, 7);
+  assert.equal(compactedA.historyHeadSequence, 5);
+});

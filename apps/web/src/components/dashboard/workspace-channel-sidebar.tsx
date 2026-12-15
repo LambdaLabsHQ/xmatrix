@@ -345,15 +345,16 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       .filter((channel) => !currentSpaceId || channel.spaceId === currentSpaceId), pinState.pinnedChannelIds),
     [rootCatalogPage.rows, currentSpaceId, pinState.pinnedChannelIds]
   );
+  const pinsReady = pinState.ready !== false;
   const paintedChannels = usePaintedChannelRows(
-    currentSpaceId, rootCatalogPage.loaded, liveChannels, fallbackChannels,
+    currentSpaceId, rootCatalogPage.loaded && pinsReady, liveChannels, fallbackChannels,
   );
   const visibleChannels = paintedChannels.rows;
   // A skeleton replaces the list only while it has never had rows to paint.
   // A refresh of rows already on screen keeps them.
   const showChannelSkeleton = useEmptySurfaceSkeleton(
     !paintedChannels.confirmed && visibleChannels.length === 0
-      && (loading || rootCatalogPage.loading),
+      && (loading || rootCatalogPage.loading || !pinsReady),
   );
   const listRef = useRef<HTMLDivElement | null>(null);
   const [listScrollRoot, setListScrollRootElement] = useState<HTMLDivElement | null>(null);
@@ -596,12 +597,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           (top 3 newest Needs you → Pinned → remaining Flows by latest activity). */}
       {unifiedDesktop ? (() => {
         const listPaint = coldStartListPaintPolicy({
-          liveLoaded: rootCatalogPage.loaded,
+          liveLoaded: rootCatalogPage.loaded && pinsReady,
           liveCount: orderedUnifiedFlows.length,
           hasHeldRows: paintedChannels.confirmed,
           heldCount: orderedUnifiedFlows.length,
           cachedCount: orderedUnifiedFlows.length,
-          loadingOrAuthPending: loading || rootCatalogPage.loading,
+          loadingOrAuthPending: loading || rootCatalogPage.loading || !pinsReady,
           skeletonDelayElapsed: showChannelSkeleton,
           virtualScrollRootReady: Boolean(listScrollRoot),
           directRowLimit: 15,
@@ -1318,11 +1319,12 @@ export function StartupShell({
     pinnedChannelIds: ReadonlySet<string>;
     readCounts: Record<string, number>;
   }>({ spaceId: null, pinnedChannelIds: NO_PINNED_CHANNEL_IDS, readCounts: {} });
+  const fallbackSpaceId = channels[0]?.spaceId ?? null;
   useLayoutEffect(() => {
     setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
     const lastUserId = ProductTailCacheStore.lastCatalogUserId();
     if (!lastUserId) return;
-    const spaceId = readWorkingSpaceCache(lastUserId);
+    const spaceId = readWorkingSpaceCache(lastUserId) ?? fallbackSpaceId;
     const cachedPins = readCachedPinRecord(lastUserId, spaceId);
     const readCounts = readChannelReadCounts(lastUserId);
     setStartupMirrorMeta({
@@ -1330,7 +1332,7 @@ export function StartupShell({
       pinnedChannelIds: cachedPins?.pinnedChannelIds.length ? new Set(cachedPins.pinnedChannelIds) : NO_PINNED_CHANNEL_IDS,
       readCounts,
     });
-  }, []);
+  }, [fallbackSpaceId]);
   const scopedChannels = useMemo(() => {
     if (!startupMirrorMeta.spaceId) return channels;
     const matching = channels.filter((channel) => channel.spaceId === startupMirrorMeta.spaceId);
@@ -1993,12 +1995,13 @@ export function MobileChannelChatList({
       .filter((channel) => !currentSpaceId || channel.spaceId === currentSpaceId), pinState.pinnedChannelIds),
     [currentSpaceId, page.rows, pinState.pinnedChannelIds]
   );
+  const pinsReady = pinState.ready !== false;
   const paintedConversations = usePaintedChannelRows(
-    currentSpaceId, page.loaded, liveConversations, fallbackChannels,
+    currentSpaceId, page.loaded && pinsReady, liveConversations, fallbackChannels,
   );
   const conversations = paintedConversations.rows;
   const showChannelSkeleton = useEmptySurfaceSkeleton(
-    !paintedConversations.confirmed && conversations.length === 0 && page.loading,
+    !paintedConversations.confirmed && conversations.length === 0 && (page.loading || !pinsReady),
   );
   const closeChannelActions = useCallback(() => setActionChannelId(null), []);
   const openConversation = useStableCallback((channel: ChannelSnapshot) => {

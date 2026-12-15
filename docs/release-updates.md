@@ -1,20 +1,68 @@
 # Release Updates
 
-## Unreleased — atomic Flow opening and zero-flash cold-start list
+## Unreleased — zero-flash cold-start Flow list and pin stability
 
-Opening a Flow no longer flashes an outdated cached tail, sparse socket
-preview, or wrong scroll anchor before switching to the latest content.
-A formally verified opening gate holds stale, sparse, untargeted, or
-unmeasured openings behind the skeleton until the authoritative window,
-target row, and visible sidecar layout are ready, then reveals the screen
-in one pass without early virtual-list bleed-through. Hover and mobile
-pointer-down preloads now refresh behind-head tails and open bundles
-immediately, and behind-head switches skip the 900 ms socket grace window.
-Cold-starting the app hydrates the active Space's cached list and pinned
-order synchronously before first paint with the same filtering, pinning,
-and sorting as the signed-in view, avoiding skeleton flashes and list
-reordering. Web only. To roll back, revert this change and ship a verified
-Web beta.
+Cold-starting the app hydrates the active Space's cached Flow list and
+pinned order synchronously before first paint using the same filtering,
+pinning, and sorting as the signed-in view, avoiding Frame-0 skeleton
+flashes, blank virtual-list frames, and pinned-channel reordering when
+preference reads are delayed. Hover and mobile pointer-down preloads also
+refresh stale or sparse cached tails immediately, and behind-catalog
+switches skip the 900 ms socket grace window. Core-MBT and Web. To roll
+back, revert this change and ship a verified Web beta.
+
+## Unreleased — isolate standalone CLI tests
+
+The CLI startup and configuration tests now use their own profile even
+when run from an Agent with a standby wrapper. This only changes test
+processes. Revert the test change on main to roll it back.
+
+## Unreleased — direct editing from Flow Memory diffs
+
+Clicking live text inside a Flow Memory diff now opens the inline editor
+directly at the clicked position instead of requiring a manual Diff toggle
+first. Long sections focus on the clicked passage, local saves stay in the
+live editor, and folded old text or read-only pages remain safe from
+accidental edits. Web only, with no Hub or data migration.
+To roll back, revert this change and ship a verified Web beta.
+
+## Unreleased — floating collaboration cursors
+
+Human and Agent nameplates now float half a line above the insertion point.
+Changing an action or timer leaves the text and scroll position in place.
+Hover to read underneath, or tap an Agent label for details. Web only.
+To roll back, revert the change and publish a verified Web beta.
+
+## Unreleased — voice greetings at pickup
+
+Codex Voice waits through the pickup chime and gives early speech time
+to register. Steady microphone noise alone can no longer postpone the
+greeting until it expires. Once a conversation starts, the assistant
+skips the greeting. If Realtime acknowledges the opening but the call
+stays silent, the browser can send one brief reminder over the live
+connection. Optional updates still wait for a pause. Web only.
+To roll back, revert this change and ship a verified Web beta.
+
+## Unreleased — confirm the first daemon connection
+
+The CLI waits for the Hub to confirm the connection before reporting the
+Machine online and starting Agent discovery. A profile restart can interrupt
+a stalled enrollment. Login and daemon setup give recovery steps if the
+connection is still pending. `xmatrix daemon profile-status --json` prints a
+single JSON document so automation can read the connection stage. CLI only,
+with no Hub or data migration.
+To roll back, revert this change and publish a verified CLI beta.
+
+## Unreleased — readable Memory edits in Flow
+
+Flow now keeps formatting in Memory changes, including lists, links, code
+and tables. A thin green line marks a new passage. Small edits in long
+paragraphs highlight the changed words and let readers expand the surrounding
+text. The Diff switch still returns to the live editable section. The recent
+changes feed also keeps small edits in long lines local. No data migration is
+required. To roll back, revert the change and publish a verified Hub and Web
+beta.
+>>>>>>> origin/main
 
 ## Unreleased — steadier Flow and Memory scrolling
 

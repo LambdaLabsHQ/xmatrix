@@ -1,6 +1,10 @@
 import { faceInitials, staticFace, type FaceOf } from "@xmatrix/protocol";
 import { collaborativeSelectionBackground } from "../dashboard/collaborative-selection";
 
+// Keep hit testing stable while the flag fades so clicks still open Agent
+// details. Tailwind scopes hover to pointing devices with hover support.
+export const CURSOR_FLAG_CLASS = "ProseMirror-yjs-cursor-label hover:not-focus-visible:opacity-0 active:opacity-0 motion-safe:transition-opacity motion-safe:duration-[120ms]";
+
 export interface PageCursorAwarenessUser {
   readonly id?: string;
   readonly name?: string;
@@ -115,15 +119,14 @@ export function buildUnifiedPageCursorElement(
   cursor.style.borderLeftStyle = "none";
   cursor.style.display = "inline-block";
   cursor.style.width = "0";
-  cursor.style.height = "1.15em";
-  cursor.style.verticalAlign = "-0.18em";
   cursor.style.margin = "0";
   cursor.style.overflow = "visible";
   cursor.style.zIndex = "20";
   if (actorKind === "agent") cursor.dataset.agent = "";
 
   const label = document.createElement("div");
-  label.className = "ProseMirror-yjs-cursor-label";
+  label.className = CURSOR_FLAG_CLASS;
+  if (actorKind === "agent") label.style.cursor = "pointer";
   label.dataset.workingCursorFlag = "true";
   label.dataset.workingCursorActorKind = actorKind;
   label.style.backgroundColor = color;
@@ -303,28 +306,6 @@ export function isPrimaryAgentAwarenessClient(
     }
   }
   return true;
-}
-
-/**
- * Chooses whether a Pages remote collaborative cursor pill sits inline beside
- * its vertical bar (end of line / empty line with room to the right, matching
- * `LocalHumanEditorCursor` and Flow's `PageCollaborativeCursor`) or above the
- * line (when characters follow on the same visual line or right margin is tight).
- */
-export function resolvePageCursorPillPlacement(input: {
-  readonly hasContentAfterOnLine: boolean;
-  readonly caretRightX: number;
-  readonly pillWidth: number;
-  readonly containerRightX: number;
-  readonly inlineGapPx?: number;
-}): "inline" | "above" {
-  if (input.hasContentAfterOnLine) return "above";
-  const gap = input.inlineGapPx ?? 6;
-  const pillWidth = input.pillWidth > 0 ? input.pillWidth : 88;
-  if (input.containerRightX > 0 && input.caretRightX + gap + pillWidth > input.containerRightX) {
-    return "above";
-  }
-  return "inline";
 }
 
 /**

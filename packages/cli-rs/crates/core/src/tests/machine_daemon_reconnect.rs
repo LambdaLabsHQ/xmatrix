@@ -22,6 +22,8 @@ enum Enroll {
 enum Dialed {
     /// Authenticates the socket and answers liveness until told to go silent.
     Session,
+    /// The Hub has read the connect frame, but has not yet admitted this socket.
+    SlowAdmission,
     /// Accepts the socket and never answers the connect frame.
     SilentHandshake,
     /// Answers the connect frame with a refusal it does not call retryable.
@@ -167,6 +169,7 @@ impl MachineDaemonDial for ScriptedHub {
                 return;
             }
             match step {
+                Dialed::SlowAdmission => tokio::time::sleep(Duration::from_secs(5)).await,
                 Dialed::SilentHandshake => {
                     // Hold the socket open and say nothing.
                     while outgoing_rx.recv().await.is_some() {}
@@ -247,19 +250,10 @@ async fn connected_client(
 ) {
     let mut client = client();
     client.register_with(hub.clone()).await.expect("registered");
-    let events = client.event_rx.take().expect("event stream");
-    wait_until_connected(&client).await;
+    let mut events = client.event_rx.take().expect("event stream");
+    assert_connected(next_event(&mut events).await);
+    assert!(client.is_connected());
     (client, events)
-}
-
-async fn wait_until_connected(client: &MachineDaemonConnectionClient) {
-    tokio::time::timeout(Duration::from_secs(600), async {
-        while !client.is_connected() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the control connection is established");
 }
 
 /// The next connection event, or a failure once the loop has plainly stopped.
@@ -281,10 +275,10 @@ fn disconnected(event: MachineDaemonConnectionEvent) -> String {
     }
 }
 
-fn assert_reconnected(event: MachineDaemonConnectionEvent) {
+fn assert_connected(event: MachineDaemonConnectionEvent) {
     assert!(
-        matches!(event, MachineDaemonConnectionEvent::Reconnected { .. }),
-        "expected a reconnect, got {event:?}"
+        matches!(event, MachineDaemonConnectionEvent::Connected { .. }),
+        "expected a connection, got {event:?}"
     );
 }
 
@@ -299,9 +293,59 @@ async fn recovers_after_one_failed_attempt(
     hub.lose_the_network_path();
     assert!(disconnected(next_event(&mut events).await).contains("heartbeat timed out"));
     assert_eq!(disconnected(next_event(&mut events).await), reason);
-    assert_reconnected(next_event(&mut events).await);
+    assert_connected(next_event(&mut events).await);
     assert!(client.is_connected(), "{reason}");
     client
+}
+
+// A stop or restart can cancel registration during an outage. A detached
+// enrollment must never acquire a new epoch behind the replacement's back.
+#[tokio::test(start_paused = true)]
+async fn cancelled_enrollment_cannot_reconnect_after_shutdown() {
+    let hub = ScriptedHub::new(vec![Enroll::Stall], Vec::new());
+    let mut client = client();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), client.register_with(hub.clone()))
+            .await
+            .is_err()
+    );
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(hub.sessions(), 0);
+}
+
+// The first inventory probe can finish between sending the connect frame
+// and receiving its reply. The host needs a signal to start discovery on a
+// usable socket even when there was never a disconnect.
+#[tokio::test(start_paused = true)]
+async fn first_admission_wakes_discovery_and_the_connection_stays_up() {
+    let hub = ScriptedHub::new(vec![Enroll::Stall], vec![Dialed::SlowAdmission]);
+    let mut client = client();
+    client.register_with(hub.clone()).await.unwrap();
+    let mut events = client.event_rx.take().unwrap();
+    assert_eq!(client.connection_epoch(), None);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .is_err()
+    );
+    let admitted = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("first authenticated connection wakes the host")
+        .unwrap();
+    assert_connected(admitted);
+    assert_eq!(client.connection_epoch(), Some(1));
+    let inventory = serde_json::json!({"schemaVersion":1, "capturedAt":"2026-12-01T00:00:00Z",
+        "items":[{"id":"codex","installed":true,"probeStatus":"ok","login":"signed_in"}]});
+    client.report_harness_inventory(inventory.clone()).unwrap();
+    tokio::time::sleep(Duration::from_secs(180)).await;
+    assert_eq!(hub.sessions(), 1);
+    assert!(client.is_connected());
+    assert!(events.try_recv().is_err());
+    let reports = hub.0.reports.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].1["harnessInventory"], inventory);
+    assert_eq!(reports[0].1["registryConnectionEpoch"], 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -353,8 +397,8 @@ async fn every_failed_dial_step_is_reported_with_its_reason_and_retried() {
 
 #[tokio::test(start_paused = true)]
 async fn a_first_session_that_follows_a_failed_dial_is_announced_as_restored() {
-    // Enrollment alone completes registration, so the host already shows the
-    // daemon as ready when the first dial fails and it is told otherwise.
+    // Enrollment starts the host, but it must see the failed dial before
+    // the first successful connection.
     let hub = ScriptedHub::new(Vec::new(), vec![Dialed::Unreachable]);
     let mut client = client();
     client.register_with(hub.clone()).await.expect("registered");
@@ -365,7 +409,7 @@ async fn a_first_session_that_follows_a_failed_dial_is_announced_as_restored() {
         "Machine Daemon connection timed out"
     );
     // Without this the host stayed on `reconnecting` while connected.
-    assert_reconnected(next_event(&mut events).await);
+    assert_connected(next_event(&mut events).await);
     assert!(client.is_connected());
     assert_eq!(hub.sessions(), 1);
 }
@@ -391,7 +435,7 @@ async fn an_outage_of_any_length_ends_with_the_next_session() {
     loop {
         match next_event(&mut events).await {
             MachineDaemonConnectionEvent::Disconnected { .. } => reported += 1,
-            MachineDaemonConnectionEvent::Reconnected { .. } => break,
+            MachineDaemonConnectionEvent::Connected { .. } => break,
             other => panic!("unexpected event {other:?}"),
         }
     }
@@ -442,7 +486,7 @@ async fn reconnect_discards_queued_snapshots_without_rebinding_effect_results() 
         .instruction_tx
         .send(ConnectionInstruction::Report(spawn.clone()))
         .unwrap();
-    assert_reconnected(next_event(&mut events).await);
+    assert_connected(next_event(&mut events).await);
     assert_eq!(client.connection_epoch(), Some(2));
     let fresh = snapshots();
     for report in &fresh {
@@ -502,7 +546,7 @@ async fn reconnect_discards_old_auth_refreshes_and_keeps_current_refreshes() {
             connection_epoch: None,
         })
         .unwrap();
-    assert_reconnected(next_event(&mut events).await);
+    assert_connected(next_event(&mut events).await);
     // An enrollment that began before reconnect can also finish afterwards.
     client
         .instruction_tx

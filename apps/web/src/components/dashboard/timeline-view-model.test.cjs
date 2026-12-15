@@ -3,6 +3,7 @@ const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
+  assignStableTimelineRowKeys,
   collectVisibleRowScopes,
   computeExposedHighWater,
   estimateTimelineRowHeight,
@@ -340,4 +341,43 @@ test("Law 12: resolveNextFirstItemIndex preserves exact prepend shift across bou
   // 6. Pure shrinks/deletions without a prepend still leave `firstItemIndex` unchanged.
   assertShift([row(50), row(51), row(52)], [row(51), row(52)], 0);
   assertShift([row(50), row(51), row(52)], [row(50), row(52)], 0);
+});
+
+test("assignStableTimelineRowKeys preserves fold keys across prepends/appends and never duplicates keys on mid-fold splits", () => {
+  const call = (n) => ({ id: `call-${n}` });
+  const fold = (nums) => ({
+    id: `connector-calls:call-${nums[0]}`,
+    connectorCalls: nums.map(call),
+  });
+
+  // 1. Initial 8-call fold group.
+  const pass1 = assignStableTimelineRowKeys(
+    [fold([1, 2, 3, 4, 5, 6, 7, 8])],
+    new Map(),
+  );
+  assert.equal(pass1.rowKeyById.get("connector-calls:call-1"), "connector-calls:call-1");
+
+  // 2. Older prepend merges calls 0 into the same fold group -> retains original key.
+  const pass2 = assignStableTimelineRowKeys(
+    [fold([0, 1, 2, 3, 4, 5, 6, 7, 8])],
+    pass1.nextByMemberId,
+  );
+  assert.equal(pass2.rowKeyById.get("connector-calls:call-0"), "connector-calls:call-1");
+
+  // 3. Live append adds call 9 -> retains original key.
+  const pass3 = assignStableTimelineRowKeys(
+    [fold([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])],
+    pass2.nextByMemberId,
+  );
+  assert.equal(pass3.rowKeyById.get("connector-calls:call-0"), "connector-calls:call-1");
+
+  // 4. Editing call-3 into prose splits [0..9] into [0..2], prose(call-3), [4..9]:
+  //    at most one group inherits the prior key; all three rows get strictly distinct keys.
+  const splitRows = [fold([0, 1, 2]), { id: "call-3" }, fold([4, 5, 6, 7, 8, 9])];
+  const pass4 = assignStableTimelineRowKeys(splitRows, pass3.nextByMemberId);
+  const splitKeys = splitRows.map((r) => pass4.rowKeyById.get(r.id));
+  assert.equal(new Set(splitKeys).size, 3);
+  assert.equal(pass4.rowKeyById.get("connector-calls:call-0"), "connector-calls:call-1");
+  assert.equal(pass4.rowKeyById.get("call-3"), "call-3");
+  assert.equal(pass4.rowKeyById.get("connector-calls:call-4"), "connector-calls:call-4");
 });

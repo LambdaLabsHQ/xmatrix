@@ -36,6 +36,7 @@ import {
   editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
+  type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import {
@@ -47,7 +48,12 @@ import {
   hasMissingWindowLayoutDeps,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
+  purgeStaleChannelPageEdits,
 } from "./channel-open-bundle-cache";
+import {
+  channelCatalogContentRevision,
+  channelCatalogHeadSequence,
+} from "./channel-history-warmup";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
@@ -93,7 +99,14 @@ export interface HumanRelayContext {
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyFocusHistory: ApplyFocusHistory;
-  applyChannelHistory: (channelId: string, messages: ChannelMessage[], hasMore: boolean) => void;
+  applyChannelHistory: (
+    channelId: string,
+    messages: ChannelMessage[],
+    hasMore: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
+    historyHeadSequence?: number,
+  ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -115,10 +128,18 @@ export interface HumanRelayContext {
   lastHumanFocusRequestRef: React.RefObject<{ socket: SocketTransport; channelId: string | null; sentAt: number; } | null>;
   lastHumanHistoryResponseRef: React.RefObject<{ channelId: string; receivedAt: number; } | null>;
   markNativeMessageNotified: (messageId: string | null | undefined) => void;
-  mergeAndRememberChannelHistory: (channelId: string, incoming: ChannelMessage[], nextHasOlderMessages?: boolean | undefined, summarize?: boolean) => ChannelMessage[];
+  mergeAndRememberChannelHistory: (
+    channelId: string,
+    incoming: ChannelMessage[],
+    nextHasOlderMessages?: boolean | undefined,
+    summarize?: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
+  ) => ChannelMessage[];
   nativeNotifiedMessageIdsRef: React.RefObject<Set<string>>;
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
   noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
+  observeCatalogHighWater?: (channel: ChannelSnapshot) => void;
   observeChannelReadSequence: (channelId: string, sequence: number) => void;
   scheduleProductTailCachePersist?: (channelId: string) => void;
   outboundClientIdsByMessageIdRef: React.RefObject<Map<string, string>>;
@@ -174,7 +195,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
-    observeChannelReadSequence,
+    observeCatalogHighWater, observeChannelReadSequence,
     outboundClientIdsByMessageIdRef, outboundPreviewByClientIdRef, outgoingMessagesRef, queryClient,
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
@@ -381,6 +402,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               }
             } else if (frame.type === "channel_updated") {
               flushPresence();
+              observeCatalogHighWater?.(frame.channel);
               let presenceOnly = false;
               const { previous, updated } = channels().applyChannel(frame.channel, (previous, updated) => {
                 const catalogPrevious = realtimeChannels.getCatalog(frame.channel.id);
@@ -389,6 +411,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 if (!presenceOnly) invalidateAgentTraceChannels([frame.channel.id], "reload");
                 if (previous && (previous.mode !== updated.mode || previous.spaceId !== updated.spaceId)) {
                   clearChannelHistory(frame.channel.id);
+                }
+                const prevHead = channelCatalogHeadSequence(previous);
+                const nextHead = channelCatalogHeadSequence(updated);
+                const prevRev = channelCatalogContentRevision(previous) ?? 0;
+                const nextRev = channelCatalogContentRevision(updated) ?? 0;
+                if (previous && (nextHead > prevHead || nextRev > prevRev)) {
+                  if (updated.id !== selectedChannelIdRef.current) {
+                    purgeStaleChannelPageEdits(queryClient, userId, updated.id);
+                  } else {
+                    invalidateChannelOpenBundleSidecars(queryClient, userId, updated.id);
+                  }
                 }
               });
               // Roster/access/catalog transitions publish before their side
@@ -823,7 +856,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const heldRevision = latestChannelContentRevision(message.channelId);
           if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
           if (message.openBundle) {
-            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
+            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
           if (message.unchanged === true && historyBook.has(message.channelId)) {
             if (socketContentRevision !== undefined) {
@@ -833,7 +866,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
             if (onlineMessages.length > 0) {
-              applyChannelHistory(message.channelId, onlineMessages, false);
+              applyChannelHistory(
+                message.channelId,
+                onlineMessages,
+                false,
+                undefined,
+                socketContentRevision,
+                message.historyHeadSequence,
+              );
               channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
               const activeToken = tokenRef.current;
               if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
@@ -841,6 +881,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                   userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
                   timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
                 });
+              }
+            } else if (socketContentRevision !== undefined || typeof message.historyHeadSequence === "number") {
+              const heldWindow = historyBook.get(message.channelId);
+              if (heldWindow) {
+                historyBook.set(
+                  message.channelId,
+                  heldWindow.messages,
+                  heldWindow.hasOlderMessages,
+                  heldWindow.cachedAt,
+                  {
+                    ...(socketContentRevision !== undefined ? { contentRevision: socketContentRevision } : {}),
+                    ...(typeof message.historyHeadSequence === "number" ? { historyHeadSequence: message.historyHeadSequence } : {}),
+                  },
+                );
               }
             }
             productTailCacheGapRef.current.delete(message.channelId);
@@ -941,7 +995,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           break;
         }
         case "channel_open_bundle": {
-          applyChannelOpenBundleToCaches(queryClient, userId, message);
+          const revision = parseChannelContentRevision(message.contentAuthority);
+          applyChannelOpenBundleToCaches(queryClient, userId, message, revision);
           break;
         }
         case "channel_message_received": {
@@ -1127,6 +1182,19 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
             return true;
           };
+          const stampAdvancedHistoryRevision = () => {
+            if (nextContentRevision === undefined) return;
+            const heldWindow = historyBook.get(message.channelId);
+            if (!heldWindow) return;
+            historyBook.set(
+              message.channelId,
+              heldWindow.messages,
+              heldWindow.hasOlderMessages,
+              heldWindow.cachedAt,
+              { contentRevision: nextContentRevision },
+            );
+            scheduleProductTailCachePersist?.(message.channelId);
+          };
           if (message.message.deletedAt || message.message.recalledAt) {
             composerDraftAtom.updateChannel(
               channelKey(message.channelId),
@@ -1138,9 +1206,16 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               const recalled = message.message;
               const advanced = advanceContentRevisionIfContiguous();
               if (historyBook.messages(message.channelId).some((held) => held.messageId === recalled.messageId)) {
-                mergeAndRememberChannelHistory(message.channelId, [recalled]);
-              } else if (advanced && historyBook.has(message.channelId)) {
-                scheduleProductTailCachePersist?.(message.channelId);
+                mergeAndRememberChannelHistory(
+                  message.channelId,
+                  [recalled],
+                  undefined,
+                  true,
+                  undefined,
+                  advanced ? nextContentRevision : undefined,
+                );
+              } else if (advanced) {
+                stampAdvancedHistoryRevision();
               }
             } else if (invalidateStaleChannelHistory) {
               invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
@@ -1157,11 +1232,18 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const currentChannelMessages = historyBook.messages(message.channelId);
           const edited = editedHistoryMessage(currentChannelMessages, message.message);
           if (edited) {
-            mergeAndRememberChannelHistory(message.channelId, [edited]);
+            mergeAndRememberChannelHistory(
+              message.channelId,
+              [edited],
+              undefined,
+              true,
+              undefined,
+              advanced ? nextContentRevision : undefined,
+            );
             channelLive.blockStream.committed(edited);
           } else {
-            if (advanced && historyBook.has(message.channelId)) {
-              scheduleProductTailCachePersist?.(message.channelId);
+            if (advanced) {
+              stampAdvancedHistoryRevision();
             }
             const held = currentChannelMessages.find((item) => item.messageId === message.message.messageId);
             if (held) {

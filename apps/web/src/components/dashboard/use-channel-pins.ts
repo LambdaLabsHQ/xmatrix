@@ -56,13 +56,14 @@ export function useChannelPins(input: { token?: string; userId?: string; spaceId
   const mutatePin = mutation.mutate;
   const toggleChannelPinned = useCallback((channelId: string) => {
     if (!enabled) return;
-    const pinned = client.getQueryData<PinRecord>(key)?.pinnedChannelIds.includes(channelId) ?? false;
+    const pinned = (client.getQueryData<PinRecord>(key) ?? cachedPins)?.pinnedChannelIds.includes(channelId) ?? false;
     mutatePin({ channelId, pinned: !pinned });
-  }, [client, enabled, key, mutatePin]);
+  }, [cachedPins, client, enabled, key, mutatePin]);
   const pinnedChannelIds = pins.data?.pinnedChannelIds;
+  const ready = !enabled || pins.data !== undefined || pins.isError || pins.failureCount > 0;
   const channelPinState: ChannelPinState = useMemo(() => {
     const ids = pinnedChannelIds ?? [];
-    return { pinnedChannelIds: ids, orderedChannelIds: ids };
-  }, [pinnedChannelIds]);
+    return { pinnedChannelIds: ids, orderedChannelIds: ids, ready };
+  }, [pinnedChannelIds, ready]);
   return { channelPinState, toggleChannelPinned };
 }

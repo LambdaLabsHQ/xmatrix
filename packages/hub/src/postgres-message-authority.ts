@@ -40,8 +40,8 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -929,6 +929,7 @@ type PostgresMessageHistoryInput = {
   afterPosition?: string;
   afterMessageId?: string;
   limit?: number;
+  expandFoldedTo?: number;
   senderKind?: "user" | "agent" | "app";
   principal: AuthorityPrincipal;
 };
@@ -1024,30 +1025,91 @@ export async function postgresMessageHistory(
   input: PostgresMessageHistoryInput,
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {
+  const forward = input.afterSequence !== undefined || input.afterPosition !== undefined;
+  const requestedLimit = input.limit ?? 50;
+  if (
+    input.expandFoldedTo !== undefined
+    && (!Number.isSafeInteger(input.expandFoldedTo)
+      || input.expandFoldedTo < 1
+      || input.expandFoldedTo > MAX_FOLD_EXPANDED_HISTORY_LIMIT)
+  ) {
+    throw new MessageAuthorityError("invalid_request", 400, "History fold scan limit is invalid");
+  }
+  const expandCap = !forward && input.order === "position" && input.expandFoldedTo !== undefined
+    ? Math.min(MAX_FOLD_EXPANDED_HISTORY_LIMIT, Math.max(requestedLimit, input.expandFoldedTo))
+    : requestedLimit;
   // The Channel's route and its Space placement are non-authoritative routing
   // hints cached per isolate database; the history read itself still takes the
   // placement fence and checks the reader's membership/grants in PostgreSQL.
-  const { channelId, value: result } = await runChannelReadWithCachedRoute(
+  // Phase 1 always reads exact `limit` rows (zero overhead on ordinary prose
+  // Channels). Only when decoded messages fold to fewer than `limit` visible
+  // blocks does Phase 2 scan older rows in the same session.
+  const { channelId, value: loaded } = await runChannelReadWithCachedRoute(
     env,
     input,
     "message-history",
     dependencies,
-    ({ repository, requestId, channelId: scopedChannelId, actor, route }) => repository.history({
-      requestId, spaceId: route.spaceId, channelId: scopedChannelId, principal: actor, resolvedPlacement: route.placement,
-      before: input.before,
-      beforeSequence: input.beforeSequence,
-      afterSequence: input.afterSequence,
-      order: input.order,
-      beforePosition: input.beforePosition,
-      beforeMessageId: input.beforeMessageId,
-      afterPosition: input.afterPosition,
-      afterMessageId: input.afterMessageId,
-      limit: input.limit,
-      authorKind: input.senderKind,
-    }),
+    async ({ repository, requestId, channelId: scopedChannelId, actor, route }) => {
+      const initial = await repository.history({
+        requestId, spaceId: route.spaceId, channelId: scopedChannelId, principal: actor, resolvedPlacement: route.placement,
+        before: input.before,
+        beforeSequence: input.beforeSequence,
+        afterSequence: input.afterSequence,
+        order: input.order,
+        beforePosition: input.beforePosition,
+        beforeMessageId: input.beforeMessageId,
+        afterPosition: input.afterPosition,
+        afterMessageId: input.afterMessageId,
+        limit: input.limit,
+        authorKind: input.senderKind,
+      });
+      const initialDecoded = initial.messages.map(postgresProductMessage);
+      if (expandCap <= requestedLimit || !initial.hasMore || initialDecoded.length === 0) {
+        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+      }
+      const initialFold = selectFoldAwareHistoryWindow(
+        initialDecoded as readonly FoldableHistoryMessageLike[],
+        { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
+      );
+      if (initialFold.visibleBlocks >= requestedLimit) {
+        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+      }
+      // Re-read from the original request boundary so the entire expanded page
+      // and its version metadata (historyHeadSequence, contentRevision, read
+      // cursors) come from one atomic PostgreSQL snapshot — never splicing two
+      // reads across concurrent appends or moves.
+      const expandedPage = await repository.history({
+        requestId: `${requestId}:fold`,
+        spaceId: route.spaceId,
+        channelId: scopedChannelId,
+        principal: actor,
+        resolvedPlacement: route.placement,
+        before: input.before,
+        beforeSequence: input.beforeSequence,
+        order: "position",
+        beforePosition: input.beforePosition,
+        beforeMessageId: input.beforeMessageId,
+        limit: expandCap,
+        authorKind: input.senderKind,
+      });
+      const expandedDecoded = expandedPage.messages.map(postgresProductMessage);
+      const expanded = selectFoldAwareHistoryWindow(
+        expandedDecoded as readonly FoldableHistoryMessageLike[],
+        {
+          targetVisibleBlocks: requestedLimit,
+          minRawRows: requestedLimit,
+          maxRawRows: expandCap,
+          absorbSmallHeadToStart: !expandedPage.hasMore,
+        },
+      );
+      return {
+        result: expandedPage,
+        candidates: expanded.messages as Record<string, unknown>[],
+        hasMore: expandedPage.hasMore || expanded.hasMoreFromScan,
+      };
+    },
   );
-  const candidates = result.messages.map(postgresProductMessage);
-  const forward = input.afterSequence !== undefined || input.afterPosition !== undefined;
+  const { result, candidates, hasMore: baseHasMore } = loaded;
   const ordered = forward ? candidates : candidates.slice().reverse();
   const selected: typeof candidates = [];
   let pageBytes = 0;
@@ -1066,7 +1128,7 @@ export async function postgresMessageHistory(
   return {
     channelId,
     messages,
-    hasMore: result.hasMore || selected.length < candidates.length,
+    hasMore: baseHasMore || selected.length < candidates.length,
     historyHeadSequence: result.historyHeadSequence,
     contentAuthority: { protocolVersion: 1, contentRevision: result.contentRevision },
     principalAckedSequence: result.principalAckedSequence,
@@ -1158,6 +1220,8 @@ export interface PostgresBatchChannelHistoryTail {
   hasMore: boolean;
   historyHeadSequence: number;
   contentAuthority: { protocolVersion: 1; contentRevision: number };
+  emptyMemoryContext?: true;
+  pageEdits?: { spaceId: string; messageIds: string[]; edits: unknown[] };
 }
 
 export async function postgresBatchChannelHistoryTails(
@@ -1172,17 +1236,82 @@ export async function postgresBatchChannelHistoryTails(
 ): Promise<{ tails: PostgresBatchChannelHistoryTail[] }> {
   const actor = principal(input.principal);
   const authorityDatabase = dependencies.database ?? database(env);
+  // Mirror `DEFAULT_BATCH_TAIL_LIMIT` (25) in `@xmatrix/db` so omitted `limit`
+  // expands to the exact same 25 visible-block target as an explicit `limit: 25`.
+  const requestedLimit = input.limit ?? 25;
+  const expandCap = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
+  const requestId = `message-batch-tails:${crypto.randomUUID()}`;
   const result = await readBatchChannelHistoryTails(authorityDatabase, {
-    requestId: `message-batch-tails:${crypto.randomUUID()}`,
+    requestId,
     spaceId: input.spaceId,
     channelIds: input.channelIds,
     limit: input.limit,
     principal: actor,
   });
+  const decodedByChannel = new Map<string, {
+    messages: Record<string, unknown>[];
+    hasMore: boolean;
+    historyHeadSequence: number;
+    contentRevision: number;
+    hasPageEdits?: boolean;
+    emptyMemoryContext?: true;
+  }>();
+  const underfilledChannelIds: string[] = [];
+  for (const tail of result.tails) {
+    const decoded = tail.messages.map(postgresProductMessage);
+    decodedByChannel.set(tail.channelId, {
+      messages: decoded,
+      hasMore: tail.hasMore,
+      historyHeadSequence: tail.historyHeadSequence,
+      contentRevision: tail.contentRevision,
+      ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
+      ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
+    });
+    if (expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
+      const fold = selectFoldAwareHistoryWindow(
+        decoded as readonly FoldableHistoryMessageLike[],
+        { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
+      );
+      if (fold.visibleBlocks < requestedLimit) {
+        underfilledChannelIds.push(tail.channelId);
+      }
+    }
+  }
+  if (underfilledChannelIds.length > 0) {
+    const expanded = await readBatchChannelHistoryTails(authorityDatabase, {
+      requestId: `${requestId}:fold`,
+      spaceId: input.spaceId,
+      channelIds: underfilledChannelIds,
+      limit: expandCap,
+      principal: actor,
+    });
+    for (const tail of expanded.tails) {
+      const decoded = tail.messages.map(postgresProductMessage);
+      const selection = selectFoldAwareHistoryWindow(
+        decoded as readonly FoldableHistoryMessageLike[],
+        {
+          targetVisibleBlocks: requestedLimit,
+          minRawRows: requestedLimit,
+          maxRawRows: expandCap,
+          absorbSmallHeadToStart: !tail.hasMore,
+        },
+      );
+      decodedByChannel.set(tail.channelId, {
+        messages: selection.messages as Record<string, unknown>[],
+        hasMore: tail.hasMore || selection.hasMoreFromScan,
+        historyHeadSequence: tail.historyHeadSequence,
+        contentRevision: tail.contentRevision,
+        ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
+        ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
+      });
+    }
+  }
   const tails: PostgresBatchChannelHistoryTail[] = [];
   let totalBytes = 0;
   for (const tail of result.tails) {
-    const decoded = tail.messages.map(postgresProductMessage);
+    const resolved = decodedByChannel.get(tail.channelId);
+    if (!resolved) continue;
+    const decoded = resolved.messages;
     const kept: Record<string, unknown>[] = [];
     // Walk newest-first so if budget truncates a large Channel, we keep its newest tail.
     for (let i = decoded.length - 1; i >= 0; i -= 1) {
@@ -1194,12 +1323,24 @@ export async function postgresBatchChannelHistoryTails(
     }
     kept.reverse();
     if (decoded.length > 0 && kept.length === 0) break;
+    const agentMessageIds = resolved.hasPageEdits === false
+      ? kept
+        .filter((entry) => {
+          const from = entry.from as { kind?: unknown } | undefined;
+          return from?.kind === "agent" && typeof entry.messageId === "string" && entry.messageId.length > 0;
+        })
+        .map((entry) => entry.messageId as string)
+      : undefined;
     tails.push({
       channelId: tail.channelId,
       messages: kept,
-      hasMore: tail.hasMore || kept.length < decoded.length,
-      historyHeadSequence: tail.historyHeadSequence,
-      contentAuthority: { protocolVersion: 1, contentRevision: tail.contentRevision },
+      hasMore: resolved.hasMore || kept.length < decoded.length,
+      historyHeadSequence: resolved.historyHeadSequence,
+      contentAuthority: { protocolVersion: 1, contentRevision: resolved.contentRevision },
+      ...(resolved.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
+      ...(agentMessageIds !== undefined
+        ? { pageEdits: { spaceId: input.spaceId, messageIds: agentMessageIds, edits: [] } }
+        : {}),
     });
   }
   return { tails };

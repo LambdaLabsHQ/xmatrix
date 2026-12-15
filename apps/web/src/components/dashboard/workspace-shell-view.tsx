@@ -204,6 +204,7 @@ import { summarizeSpaceAgentRegistrations } from "./draft-standby-state";
 import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
 import type { CreateAction } from "./list-create";
 import {
+  DESKTOP_DETAILS_DRAWER_CLASS_NAME,
   DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
@@ -290,17 +291,18 @@ function ChannelAttachmentDropBridge({
 
 /** The rail can catch up after the timeline paints without scheduling
  * another render of the entire workspace on every incoming message. */
-function DeferredDetails({ channel, timeline, history, children }: {
+function DeferredDetails({ channel, timeline, history, fallback = null, children }: {
   channel: WorkspaceShellModel["selectedChannel"];
   timeline: WorkspaceShellModel["timeline"];
   history: WorkspaceShellModel["renderableHistory"];
+  fallback?: ReactNode;
   children: (channel: NonNullable<WorkspaceShellModel["selectedChannel"]>,
     timeline: WorkspaceShellModel["timeline"], history: WorkspaceShellModel["renderableHistory"]) => ReactNode;
 }) {
   const shown = useDeferredValue(channel);
   const rows = useDeferredValue(timeline);
   const messages = useDeferredValue(history);
-  return shown ? children(shown, rows, messages) : null;
+  return shown ? children(shown, rows, messages) : fallback;
 }
 
 export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
@@ -402,6 +404,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openWorkspaceSearch,
     selectedChannel,
     historyRenderAuthorized,
+    openingFrameVersion,
     renderableHistory,
     currentSpaceId,
     currentSpace,
@@ -414,6 +417,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineScrollGesture,
     handleTimelineNearTop,
     handleTimelineLoadOlder,
+    handleConsumePrefetchedOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
@@ -673,7 +677,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
      wood carries only liquid glass and this screen has none. */
   const showSpaceFirstTask =
     !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && emptyLanding;
-  const linkedConversationPages = useConversationPages({
+  const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
     token: selectedChannel && !composingConversation
@@ -3332,6 +3336,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const isDraftSurface = placement === "main" && isMainDraftChannel;
     const openHistory = placement === "main" && token ? openChannelHistory : undefined;
     const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
+    const desktopDetailsRailPlaceholder = (
+      <aside
+        aria-hidden="true"
+        data-details-drawer="docked"
+        data-testid="desktop-details-rail-placeholder"
+        className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "app-skeleton-inert xl:flex")}
+      />
+    );
+    const shouldReserveDesktopRail =
+      !companion && placement === "main" && !canDockDesktopDetails && !mobileChannelDetailsOpen && (isDraftSurface || Boolean(selectedChannel));
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
       : (welcomeLocale === "zh" ? "新建 Flow" : "New flow");
@@ -3355,6 +3369,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainInert={mobileChannelDetailsOpen}
     detailsDrawer={
       <>
+        {shouldReserveDesktopRail && desktopDetailsRailPlaceholder}
         {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
@@ -3362,7 +3377,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           />
         )}
         {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && (
-          <DeferredDetails channel={selectedChannel} timeline={timeline} history={renderableHistory}>
+          <DeferredDetails
+            channel={selectedChannel}
+            timeline={timeline}
+            history={renderableHistory}
+            fallback={canDockDesktopDetails && Boolean(selectedChannel) ? desktopDetailsRailPlaceholder : null}
+          >
             {(deferredDetailsChannel, deferredDetailsTimeline, deferredDetailsRenderableHistory) => (
               <ChannelDetails
                 channel={deferredDetailsChannel}
@@ -3561,6 +3581,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
         loading={isDraftSurface ? false : timelineLoading}
+        openingFrameVersion={isDraftSurface ? undefined : openingFrameVersion}
         openingJumpTarget={isDraftSurface ? undefined : (openingJumpTarget ?? undefined)}
         highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
         timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}
@@ -3578,6 +3599,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onScrollGesture={handleTimelineScrollGesture}
         onNearTop={handleTimelineNearTop}
         onLoadOlder={handleTimelineLoadOlder}
+        onConsumePrefetchedOlder={handleConsumePrefetchedOlder}
         onOpenAgentTrace={openAgentTraceStable}
         onOpenHumanProfile={openTimelineHumanProfile}
         currentUserIdentityId={`user:${user.id}`}
@@ -3599,6 +3621,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
         documentHeaderSlot={!isDraftSurface ? memoizedDocumentHeaderSlot : undefined}
+        pendingMemoryPages={isDraftSurface ? undefined : pendingConversationPages}
         linkedMemoryPages={
           isDraftSurface
             ? undefined

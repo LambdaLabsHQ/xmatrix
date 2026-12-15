@@ -392,6 +392,22 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
 
+export function decide_channel_frame(required_head: MoonBit.Int64,
+                                     required_revision: MoonBit.Int64,
+                                     has_history: MoonBit.Bool,
+                                     head: MoonBit.Int64,
+                                     revision: MoonBit.Int64,
+                                     dependencies: MoonBit.Int,
+                                     same_opening: MoonBit.Bool,
+                                     viewport_ready: MoonBit.Bool,
+                                     layout_pending: MoonBit.Bool,
+                                     already_revealed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_frame_dependency_step(previous: MoonBit.Int,
+                                              covered: MoonBit.Bool,
+                                              required: MoonBit.Int64,
+                                              received: MoonBit.Int64): MoonBit.Int;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,
@@ -1297,28 +1313,6 @@ export function cold_start_list_paint_policy(live_loaded: MoonBit.Bool,
                                              virtual_scroll_root_ready: MoonBit.Bool,
                                              direct_row_limit: MoonBit.Int): any;
 
-export function flow_opening_region_gate(has_rows: MoonBit.Bool,
-                                         skip_tail_opening: MoonBit.Bool,
-                                         list_already_open: MoonBit.Bool,
-                                         window_incomplete: MoonBit.Bool,
-                                         viewport_incomplete: MoonBit.Bool): any;
-
-export function flow_opening_viewport_incomplete(in_page_margin: MoonBit.Bool,
-                                                 viewport_has_height: MoonBit.Bool,
-                                                 viewport_measured: MoonBit.Bool,
-                                                 needs_local_expansion: MoonBit.Bool,
-                                                 needs_older_fetch: MoonBit.Bool,
-                                                 visible_layout_pending: MoonBit.Bool,
-                                                 read_failed_or_timed_out: MoonBit.Bool): MoonBit.Bool;
-
-export function flow_opening_window_incomplete(known_head_seq: MoonBit.Int,
-                                               window_tail_seq: MoonBit.Int,
-                                               is_sparse_tail: MoonBit.Bool,
-                                               has_opening_target: MoonBit.Bool,
-                                               target_in_rows: MoonBit.Bool,
-                                               target_seek_exhausted: MoonBit.Bool,
-                                               read_failed_or_timed_out: MoonBit.Bool): MoonBit.Bool;
-
 export function channel_block_reveal_policy(already_revealed: MoonBit.Bool,
                                             layout_deps_ready: MoonBit.Bool,
                                             dep_failed_or_timed_out: MoonBit.Bool,
@@ -1447,8 +1441,7 @@ export function local_cursor_layout_x2(caret_left_x4: MoonBit.Int,
                                        caret_height_x2: MoonBit.Int,
                                        container_width_x2: MoonBit.Int,
                                        pill_width_x2: MoonBit.Int,
-                                       has_content_after: MoonBit.Bool,
-                                       has_placeholder: MoonBit.Bool,
+                                       line_height_x2: MoonBit.Int,
                                        available_above_x2: MoonBit.Int,
                                        has_clip_x: MoonBit.Bool,
                                        clip_left_x2: MoonBit.Int,

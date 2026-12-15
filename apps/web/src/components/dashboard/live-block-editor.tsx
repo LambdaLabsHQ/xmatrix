@@ -1402,7 +1402,6 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
             color={localCursorIdentity.color}
             barColor={localCursorBarColor}
             face={localCursorIdentity.face}
-            hasPlaceholder={showRotatingHint || showStaticPlaceholder}
             editable
             // A name flag above an empty insertion or a brand-new solo draft
             // would clutter the paper before collaboration begins.

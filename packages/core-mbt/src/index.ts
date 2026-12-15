@@ -1825,7 +1825,7 @@ export const findTrailingConditionSummonField = (text: string): string | null =>
 
 // --- 31. Wide-table horizontal scrollport, short-cell width & local cursor clip/layout ---
 
-const LOCAL_CURSOR_PLACEMENTS = ["inline", "above", "below"] as const;
+const LOCAL_CURSOR_PLACEMENTS = ["hidden", "above", "below"] as const;
 export type LocalCursorPlacement = (typeof LOCAL_CURSOR_PLACEMENTS)[number];
 
 const pxToX10 = (value: number): number =>
@@ -1888,8 +1888,7 @@ export function localCursorLayout(input: {
   readonly caretHeight: number;
   readonly containerWidth: number;
   readonly pillWidth: number;
-  readonly hasContentAfterCaretOnLine: boolean;
-  readonly hasPlaceholder: boolean;
+  readonly lineHeight: number;
   readonly availableSpaceAbove: number;
   readonly horizontalClip?: { readonly left: number; readonly right: number } | null;
 }): {
@@ -1915,8 +1914,7 @@ export function localCursorLayout(input: {
     safeHeight,
     safeContainerW,
     safePillW,
-    input.hasContentAfterCaretOnLine,
-    input.hasPlaceholder,
+    Number.isFinite(input.lineHeight) ? Math.max(0, Math.round(input.lineHeight * 2)) : Math.max(0, safeHeight),
     safeAbove,
     hasClip,
     hasClip ? Math.round(clip!.left * 2) : 0,
@@ -1937,7 +1935,7 @@ export function localCursorLayout(input: {
     barHeight: raw.bar_height_x2 / 2,
     pillLeft: raw.pill_left_x2 / 2,
     pillTop: raw.pill_top_x2 / 2,
-    placement: LOCAL_CURSOR_PLACEMENTS[raw.placement] ?? "inline",
+    placement: LOCAL_CURSOR_PLACEMENTS[raw.placement] ?? "hidden",
   };
 }
 
@@ -4821,86 +4819,6 @@ export function channelBlockRevealPolicy(i: {
   };
 }
 
-export type FlowOpeningRegionPhase = "hold_hidden" | "reveal_handover" | "open";
-
-const FLOW_OPENING_REGION_PHASES: readonly FlowOpeningRegionPhase[] = [
-  "hold_hidden",
-  "reveal_handover",
-  "open",
-];
-
-export interface FlowOpeningRegionDecision {
-  readonly phase: FlowOpeningRegionPhase;
-  readonly showOpeningTail: boolean;
-  readonly hideOpeningTail: boolean;
-  readonly showOpeningSkeleton: boolean;
-  readonly mountVirtualList: boolean;
-  readonly hideVirtualList: boolean;
-  readonly freezeOpeningAnchor: boolean;
-}
-
-export function flowOpeningRegionGate(i: {
-  readonly hasRows: boolean;
-  readonly skipTailOpening: boolean;
-  readonly listAlreadyOpen: boolean;
-  readonly inPageMargin: boolean;
-  readonly knownHeadSeq: number;
-  readonly windowTailSeq: number;
-  readonly isSparseTail: boolean;
-  readonly hasOpeningTarget: boolean;
-  readonly targetInRows: boolean;
-  readonly targetSeekExhausted: boolean;
-  readonly viewportMeasured: boolean;
-  readonly viewportHasHeight: boolean;
-  readonly needsLocalExpansion: boolean;
-  readonly needsOlderFetch: boolean;
-  readonly visibleLayoutPending: boolean;
-  readonly readFailedOrTimedOut: boolean;
-}): FlowOpeningRegionDecision {
-  const windowIncomplete = mbt.flow_opening_window_incomplete(
-    Math.max(0, Math.trunc(i.knownHeadSeq)),
-    Math.max(0, Math.trunc(i.windowTailSeq)),
-    i.isSparseTail,
-    i.hasOpeningTarget,
-    i.targetInRows,
-    i.targetSeekExhausted,
-    i.readFailedOrTimedOut,
-  );
-  const viewportIncomplete = mbt.flow_opening_viewport_incomplete(
-    i.inPageMargin,
-    i.viewportHasHeight,
-    i.viewportMeasured,
-    i.needsLocalExpansion,
-    i.needsOlderFetch,
-    i.visibleLayoutPending,
-    i.readFailedOrTimedOut,
-  );
-  const raw = mbt.flow_opening_region_gate(
-    i.hasRows,
-    i.skipTailOpening,
-    i.listAlreadyOpen,
-    windowIncomplete,
-    viewportIncomplete,
-  ) as {
-    phase: number;
-    show_opening_tail: boolean;
-    hide_opening_tail: boolean;
-    show_opening_skeleton: boolean;
-    mount_virtual_list: boolean;
-    hide_virtual_list: boolean;
-    freeze_opening_anchor: boolean;
-  };
-  return {
-    phase: FLOW_OPENING_REGION_PHASES[raw.phase] ?? "hold_hidden",
-    showOpeningTail: raw.show_opening_tail,
-    hideOpeningTail: raw.hide_opening_tail,
-    showOpeningSkeleton: raw.show_opening_skeleton,
-    mountVirtualList: raw.mount_virtual_list,
-    hideVirtualList: raw.hide_virtual_list,
-    freezeOpeningAnchor: raw.freeze_opening_anchor,
-  };
-}
-
 export type ColdStartListPaintSource =
   | "live"
   | "held"
@@ -4971,4 +4889,64 @@ export function coldStartListPaintPolicy(i: {
     showSkeleton: raw.show_skeleton,
     confirmed: raw.confirmed,
   };
+}
+
+/** Independent history watermarks. An append need not change the revision. */
+export type ChannelFrameVersion = Readonly<{
+  headSequence: number | null;
+  contentRevision: number | null;
+}>;
+
+/** One visible dependency. Compare revisions within the owning domain:
+ * edits against the snapshot they describe, references against their Page.
+ * Covered also requires the correct scope and every requested ID. An
+ * authoritative empty answer is covered, a missing answer is not. */
+export type ChannelFrameDependency = Readonly<{
+  requiredRevision: number | null;
+  revision: number | null;
+  covered: boolean;
+}>;
+
+export type ChannelFrameInput = Readonly<{
+  required: ChannelFrameVersion;
+  history: ChannelFrameVersion | null;
+  dependencies: readonly ChannelFrameDependency[];
+  /** Includes the visit identity, even when revisiting the same channel. */
+  sameOpening: boolean;
+  /** The measured window covers the viewport or hit its bounded fill limit. */
+  viewportReady: boolean;
+  layoutPending: boolean;
+  /** Scoped to the current visit. Subsequent live changes use normal updates. */
+  alreadyRevealed: boolean;
+}>;
+
+const frameActions = ["wait", "refresh", "publish", "keep"] as const;
+export type ChannelFrameDecision = (typeof frameActions)[number];
+
+// A null requirement means no lower bound is known. Never coerce malformed
+// values into that case, or truncate sequence numbers to 32 bits.
+function channelFrameVersionValue(value: number | null): MoonBit.Int64 {
+  if (value === null) return -1n as MoonBit.Int64;
+  return (Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : -2n) as MoonBit.Int64;
+}
+
+/** Only "publish" permits the first visible frame. "refresh" rejects stale
+ * evidence, "wait" defers to pending work, and "keep" leaves a revealed visit
+ * alone. Data fetching, cancellation and rendering stay with the caller. */
+export function decideChannelFrame(input: ChannelFrameInput): ChannelFrameDecision {
+  let evidence = 0;
+  for (const dependency of input.dependencies) {
+    evidence = mbt.channel_frame_dependency_step(
+      evidence, dependency.covered, channelFrameVersionValue(dependency.requiredRevision), channelFrameVersionValue(dependency.revision),
+    );
+  }
+  const { history, required } = input;
+  const decision = mbt.decide_channel_frame(
+    channelFrameVersionValue(required.headSequence), channelFrameVersionValue(required.contentRevision),
+    history !== null,
+    channelFrameVersionValue(history === null ? null : history.headSequence),
+    channelFrameVersionValue(history === null ? null : history.contentRevision),
+    evidence, input.sameOpening, input.viewportReady, input.layoutPending, input.alreadyRevealed,
+  );
+  return frameActions[decision] ?? "wait";
 }

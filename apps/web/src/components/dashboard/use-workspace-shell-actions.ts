@@ -24,11 +24,14 @@ import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
 import { XMatrixApiError } from "@/lib/query/api-client";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
 import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
+import { channelCatalogHeadSequence } from "./channel-history-warmup";
+import { isSupersededPreviewTarget } from "./live-redex-index";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
 import { useHumanProfileViewState } from "./use-human-profile-view-state";
 import {
@@ -313,13 +316,25 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const olderHistoryInFlightChannelRef = useRef<string | null>(null);
   const olderHistoryAbortRef = useRef<AbortController | null>(null);
   const olderHistoryGenerationRef = useRef(0);
-  useEffect(() => {
-    olderHistoryGenerationRef.current += 1;
-    olderHistoryAbortRef.current?.abort();
-    olderHistoryAbortRef.current = null;
-    olderHistoryInFlightChannelRef.current = null;
-    setOlderLoadingChannelId(null);
+  useLayoutEffect(() => {
+    const activeChannelId = s.selectedChannelId;
+    // Run in `useLayoutEffect` so switching channels cancels any stale older-history
+    // read BEFORE child `MessageTimeline` `useEffect` kicks off opening fill for
+    // the newly selected channel.
+    if (olderHistoryInFlightChannelRef.current !== activeChannelId) {
+      olderHistoryGenerationRef.current += 1;
+      olderHistoryAbortRef.current?.abort();
+      olderHistoryAbortRef.current = null;
+      olderHistoryInFlightChannelRef.current = null;
+      setOlderLoadingChannelId(null);
+    }
     setOlderErrorChannelId(null);
+    return () => {
+      olderHistoryGenerationRef.current += 1;
+      olderHistoryAbortRef.current?.abort();
+      olderHistoryAbortRef.current = null;
+      olderHistoryInFlightChannelRef.current = null;
+    };
   }, [s.selectedChannelId, setOlderErrorChannelId, setOlderLoadingChannelId]);
 
   // Stable timeline handlers so MessageTimeline memo can skip when only draft-unrelated shell state churns.
@@ -366,7 +381,27 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   const handleTimelineLoadOlder = useStableCallback(() => {
+    // Older-history prepends are anchored by `reconcileUnderfilledTopSpacer` and
+    // `readingAnchor` — cancel any cold-landing bottom-stick timer/observer so it
+    // never slams `scrollTop = scrollHeight` mid-prepend and shifts visible lines.
+    s.timelineBottomStickUntilRef.current = 0;
+    s.timelineBottomStickCleanupRef.current?.();
     void loadOlderMessages();
+  });
+
+  const handleConsumePrefetchedOlder = useStableCallback((): boolean => {
+    if (!s.selectedChannel || s.history.length === 0 || !s.hasOlderMessages) return false;
+    const channelId = s.selectedChannel.id;
+    const { olderCursor, contentRevision, stagedPage } = resolveOlderHistoryPrefetch(s.selectedChannel);
+    if (stagedPage) {
+      commitStagedOlderPage(channelId, olderCursor, stagedPage);
+      return true;
+    }
+    if (olderCursor && olderHistoryPrefetcher.hasInFlight(channelId, olderCursor, contentRevision)) {
+      void loadOlderMessages();
+      return true;
+    }
+    return false;
   });
 
   // Follow-up evidence often carries an exact sequence. Prefer one bounded
@@ -659,13 +694,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const latestTimelineItemId = timeline[timeline.length - 1]?.id || "";
 
   const settleTimelineBottom = useCallback((channelId: string, hash: string, opening = true) => {
-    const stillHoldingBottom = () =>
-      s.selectedChannelIdRef.current === channelId &&
-      !hash &&
-      !s.pendingMessageJumpRef.current &&
-      !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
-      Boolean(s.timelineScrollRef.current) &&
-      s.timelinePinnedToBottomRef.current;
+    const stillHoldingBottom = () => {
+      const root = s.timelineScrollRef.current;
+      if (!root) return false;
+      const underfilledSpacer = root.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
+      if (underfilledSpacer && underfilledSpacer.getBoundingClientRect().height > 0.5) return false;
+      return (
+        s.selectedChannelIdRef.current === channelId &&
+        !hash &&
+        !s.pendingMessageJumpRef.current &&
+        !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
+        s.timelinePinnedToBottomRef.current
+      );
+    };
 
     const scrollIfStillSticky = () => {
       if (!stillHoldingBottom() || Date.now() > s.timelineBottomStickUntilRef.current) return;
@@ -842,10 +883,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // (preserving bottom-stick for late-arriving messages and mid-document open
     // redex anchors). Mid-document preview changes and same-channel re-clicks
     // still run the full jump and highlight path.
+    const previewTargetRow = pendingJumpForChannel?.source === "preview"
+      ? timeline.find((item) => item.messageId === pendingJumpForChannel.messageId || item.id === pendingJumpForChannel.messageId)
+      : undefined;
     if (
       pendingJumpForChannel?.source === "preview"
       && pendingChannelScroll?.channelId === s.selectedChannelId
-      && isTimelineTailMessage(pendingJumpForChannel.messageId)
+      && (
+        isTimelineTailMessage(pendingJumpForChannel.messageId)
+        || isSupersededPreviewTarget(previewTargetRow, timeline[timeline.length - 1])
+      )
     ) {
       cancelMessageJump();
     } else {
@@ -1652,6 +1699,24 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setBrowserHash("");
   }
 
+  function openMigratedSpacePages(space: SerializedSpace) {
+    const nextSpaces = replaceSpace(s.spaces, space);
+    s.spacesRef.current = nextSpaces;
+    setSpaces((current) => replaceSpace(current, space));
+    const spacesKey = xmatrixQueryKeys.spaces({ userId: s.authenticatedUserId || "anonymous" });
+    queryClient.setQueryData<SerializedSpace[]>(spacesKey, (current) => replaceSpace(current ?? [], space));
+    void queryClient.invalidateQueries({ queryKey: spacesKey });
+    s.setSelectedPageId(null);
+    setPendingExplicitSpaceId(space.id);
+    setWorkingSpaceId(space.id);
+    setView("pages");
+    setSelectedChannelId(null);
+    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/pages`;
+    pushBrowserPath(nextPath);
+    setBrowserPath(nextPath);
+    setBrowserHash("");
+  }
+
   const {
     openMobileChannelDetails,
     closeMobileChannelDetails,
@@ -1744,17 +1809,28 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           headingIndexInMessage: resolvedAddress.headingIndex,
         });
       } else if (resolvedAddress?.kind === "block") {
-        // Arm a distinct jump intent every time — including when the channel is
-        // already open. Clearing browserHash after the first landing would
-        // otherwise make a second follow-up click a no-op.
-        queueMessageJump(
-          channelId,
-          resolvedAddress.blockId,
-          sequence,
-          undefined,
-          undefined,
-          includeUrlHash ? "explicit" : "preview",
-        );
+        const channelHead = channelCatalogHeadSequence(channel);
+        const stalePreviewTarget =
+          !includeUrlHash
+          && resolvedAddress.blockId !== channel.lastMessage?.messageId
+          && typeof sequence === "number"
+          && typeof channelHead === "number"
+          && sequence < channelHead;
+        if (stalePreviewTarget) {
+          cancelMessageJump();
+        } else {
+          // Arm a distinct jump intent every time — including when the channel is
+          // already open. Clearing browserHash after the first landing would
+          // otherwise make a second follow-up click a no-op.
+          queueMessageJump(
+            channelId,
+            resolvedAddress.blockId,
+            sequence,
+            undefined,
+            undefined,
+            includeUrlHash ? "explicit" : "preview",
+          );
+        }
       } else if (resolvedAddress?.kind === "section") {
         // Let the section-hash resolver effect match the outline and arm a heading jump.
         s.pendingMessageJumpRef.current = null;
@@ -2667,6 +2743,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         onlinePage.messages,
         onlinePage.hasMore,
         earliestPositionCursor(onlinePage.messages),
+        onlinePage.contentRevision ?? null,
       );
       recordHistoryTailBase(channelId);
       setHistoryError(null);
@@ -2735,6 +2812,45 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  function commitStagedOlderPage(
+    channelId: string,
+    olderCursor: Parameters<typeof olderHistoryPrefetcher.takeReady>[1] | undefined,
+    stagedPage: NonNullable<ReturnType<typeof olderHistoryPrefetcher.takeReady>>,
+  ) {
+    if (stagedPage.openBundle && s.authenticatedUserId) {
+      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle, stagedPage.serverContentRevision);
+    }
+    const noProgress = Boolean(
+      olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
+    );
+    mergeAndRememberChannelHistory(
+      channelId,
+      [...stagedPage.messages],
+      stagedPage.hasMore,
+      true,
+      stagedPage.nextCursor,
+      stagedPage.serverContentRevision,
+      stagedPage.serverContentRevision === undefined,
+    );
+    setHistoryError(null);
+    setOlderErrorChannelId(noProgress ? channelId : null);
+  }
+
+  function resolveOlderHistoryPrefetch(channel: NonNullable<typeof s.selectedChannel>) {
+    const channelId = channel.id;
+    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof channel.contentAuthority?.contentRevision === "number"
+          ? channel.contentAuthority.contentRevision
+          : undefined),
+    );
+    const stagedPage = olderCursor
+      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
+      : undefined;
+    return { olderCursor, contentRevision, stagedPage };
+  }
+
   async function loadOlderMessages() {
     if (
       !s.token ||
@@ -2747,36 +2863,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const accessToken = s.token;
     if (olderHistoryInFlightChannelRef.current === channelId) return;
 
-    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
-    const contentRevision = olderHistoryQueryScopeKey(
-      latestChannelContentRevision(channelId)
-        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
-          ? s.selectedChannel.contentAuthority.contentRevision
-          : undefined),
-    );
-
     // Microsecond RAM fast path: when the lookahead buffer already staged the
     // exact next page for this cursor + contentRevision, commit synchronously
     // on desktop without ever flipping `olderLoading` or flashing a spinner.
-    const stagedPage = olderCursor
-      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
-      : undefined;
+    const { olderCursor, contentRevision, stagedPage } = resolveOlderHistoryPrefetch(
+      s.selectedChannel,
+    );
     if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
-      if (stagedPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
-      }
-      const noProgress = Boolean(
-        olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
-      );
-      mergeAndRememberChannelHistory(
-        channelId,
-        [...stagedPage.messages],
-        stagedPage.hasMore,
-        true,
-        stagedPage.nextCursor,
-      );
-      setHistoryError(null);
-      setOlderErrorChannelId(noProgress ? channelId : null);
+      commitStagedOlderPage(channelId, olderCursor, stagedPage);
       return;
     }
 
@@ -2817,7 +2911,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               signal: controller.signal,
             });
       if ("openBundle" in olderPage && olderPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle);
+        const bundleRev = "serverContentRevision" in olderPage ? olderPage.serverContentRevision : olderPage.contentRevision;
+        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle, bundleRev);
       }
       if (
         controller.signal.aborted ||
@@ -2841,12 +2936,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       const noProgress = Boolean(
         olderCursor && olderPage.hasMore && !olderPageAdvancedCursor(olderCursor, nextCursor),
       );
+      const olderPageContentRevision = "serverContentRevision" in olderPage
+        ? olderPage.serverContentRevision
+        : olderPage.contentRevision;
       mergeAndRememberChannelHistory(
         channelId,
         [...olderPage.messages],
         olderPage.hasMore,
         true,
         nextCursor,
+        olderPageContentRevision,
+        olderPageContentRevision === undefined,
       );
       setHistoryError(null);
       setOlderErrorChannelId(noProgress ? channelId : null);
@@ -4032,6 +4132,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineScrollGesture,
     handleTimelineNearTop,
     handleTimelineLoadOlder,
+    handleConsumePrefetchedOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
@@ -4080,6 +4181,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     openAppsForSpace,
     backToMore,
     selectSpace,
+    openMigratedSpacePages,
     openMobileChannelDetails,
     closeMobileChannelDetails,
     backToChannelList,

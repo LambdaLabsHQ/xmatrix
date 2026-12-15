@@ -5,7 +5,6 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   channelBlockRevealPolicy,
   coldStartListPaintPolicy,
-  flowOpeningRegionGate,
   timelineTopSpacerAnchorStep,
 } = require("@xmatrix/core-mbt");
 const {
@@ -227,62 +226,6 @@ test("pointerdown edit intent prevents cross-document touch hijack and resolves 
   const clean = consumePointerDownEditIntent("flow:sample", 142, 319);
   assert.equal(clean.status, "matched");
   assert.deepEqual(clean.anchor, { offset: lowerM, anchorViewportTop: 312 });
-});
-
-test("flowOpeningRegionGate holds stale/sparse/untargeted/unmeasured openings hidden and prevents Virtuoso mount until ready", () => {
-  const readyBase = {
-    hasRows: true,
-    skipTailOpening: false,
-    listAlreadyOpen: false,
-    inPageMargin: false,
-    knownHeadSeq: 120,
-    windowTailSeq: 120,
-    isSparseTail: false,
-    hasOpeningTarget: false,
-    targetInRows: false,
-    targetSeekExhausted: false,
-    viewportMeasured: true,
-    viewportHasHeight: true,
-    needsLocalExpansion: false,
-    needsOlderFetch: false,
-    visibleLayoutPending: false,
-    readFailedOrTimedOut: false,
-  };
-
-  // Stale disk/warm cache behind catalog head MUST hold hidden and NOT mount Virtuoso
-  const stale = flowOpeningRegionGate({ ...readyBase, windowTailSeq: 100 });
-  assert.equal(stale.phase, "hold_hidden");
-  assert.equal(stale.hideOpeningTail, true);
-  assert.equal(stale.showOpeningSkeleton, true);
-  assert.equal(stale.mountVirtualList, false);
-  assert.equal(stale.freezeOpeningAnchor, false);
-
-  // Unloaded preview/deep-link target MUST hold hidden until target loads
-  const missingTarget = flowOpeningRegionGate({ ...readyBase, hasOpeningTarget: true });
-  assert.equal(missingTarget.phase, "hold_hidden");
-  assert.equal(missingTarget.mountVirtualList, false);
-
-  // Unmeasured Frame 0 MUST hold hidden even for short complete channels
-  const frame0Unmeasured = flowOpeningRegionGate({
-    ...readyBase,
-    knownHeadSeq: 3,
-    windowTailSeq: 3,
-    hasOpeningTarget: true,
-    targetInRows: true,
-    viewportMeasured: false,
-  });
-  assert.equal(frame0Unmeasured.phase, "hold_hidden");
-  assert.equal(frame0Unmeasured.mountVirtualList, false);
-
-  // Once head matches, target is loaded, viewport is measured & full, and layout deps settled:
-  // exclusively reveals opening tail while Virtuoso mounts hidden behind it and anchor freezes.
-  const reveal = flowOpeningRegionGate({ ...readyBase, hasOpeningTarget: true, targetInRows: true });
-  assert.equal(reveal.phase, "reveal_handover");
-  assert.equal(reveal.hideOpeningTail, false);
-  assert.equal(reveal.showOpeningSkeleton, false);
-  assert.equal(reveal.mountVirtualList, true);
-  assert.equal(reveal.hideVirtualList, true);
-  assert.equal(reveal.freezeOpeningAnchor, true);
 });
 
 test("coldStartListPaintPolicy eliminates Frame-0 skeleton flash and blank virtual-list frames", () => {

@@ -126,6 +126,8 @@ pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> In
 
 pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
+pub fn channel_frame_dependency_step(Int32, Bool, Int64, Int64) -> Int32
+
 pub fn cold_start_list_paint_policy(Bool, Int32, Bool, Int32, Int32, Bool, Bool, Bool, Int32) -> ColdStartListPaintDecision
 
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
@@ -210,6 +212,8 @@ pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
 pub fn daemon_spawn_outcome(Bool, Bool, Bool, Bool) -> DaemonSpawnOutcome
 
+pub fn decide_channel_frame(Int64, Int64, Bool, Int64, Int64, Int32, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn default_model_backfill_source(Bool, Bool, Bool, Bool, Bool, Int32, Bool) -> Int32
@@ -247,12 +251,6 @@ pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
 pub fn flow_block_selection_splice_bounds(Int32, Int32, Int32, Int32) -> FlowSelectionSpliceBounds
 
 pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
-
-pub fn flow_opening_region_gate(Bool, Bool, Bool, Bool, Bool) -> FlowOpeningRegionDecision
-
-pub fn flow_opening_viewport_incomplete(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
-
-pub fn flow_opening_window_incomplete(Int32, Int32, Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
@@ -402,7 +400,7 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
-pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
+pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
 
 pub fn local_cursor_should_show(Bool, Bool) -> Bool
 
@@ -893,16 +891,6 @@ pub struct FlowCrossBlockDeletePlan {
   keep_last : Bool
   caret_in_first : Bool
   caret_offset : Int32
-}
-
-pub(all) struct FlowOpeningRegionDecision {
-  phase : Int32
-  show_opening_tail : Bool
-  hide_opening_tail : Bool
-  show_opening_skeleton : Bool
-  mount_virtual_list : Bool
-  hide_virtual_list : Bool
-  freeze_opening_anchor : Bool
 }
 
 pub struct FlowSelectionSpliceBounds {

@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
+import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
-import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
+import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
+import { WEB_PROXY_ROUTES, HUB_ROUTES, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { withAttemptTimeout } from "@/lib/query/api-client";
@@ -14,18 +15,17 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
-import { MemoryActivityBadge } from "./memory-activity-badge";
+import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import {
-  MEMORY_DIFF_LINE_CLASS,
   MemoryChangeResultBanner,
-  MemoryDiffLine,
-  MemoryDiffSegments,
   MemoryDiffStats,
+  MemoryRichDiffBlock,
+  MemoryRichDiffPreviewLine,
 } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
-import { heldPageMessageEdits } from "./page-message-edits-hold";
+import { fetchVersionedMessagePageEdits, heldPageMessageEdits } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
 export interface PageEditOpening {
@@ -45,33 +45,66 @@ const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
  * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
-  messageIds: readonly string[]) {
+  messageIds: readonly string[], windowContentRevision?: number | null) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
-  const query = useQuery<{ edits?: PageMessageEdit[] }>({
+  const expectedRevision = typeof windowContentRevision === "number"
+    ? windowContentRevision
+    : (channelId ? latestChannelContentRevision(channelId) : undefined);
+  const revisionTag = expectedRevision !== undefined ? `rev:${expectedRevision}` : "rev:unversioned";
+  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
+  const query = useQuery<{ edits?: PageMessageEdit[]; contentRevision?: number | null }>({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-message-edits",
-      [channelId ?? "", ...messageIds]),
+      [channelId ?? "", revisionTag, ...messageIds]),
     enabled: Boolean(channelId && token && messageIds.length),
     retry: false,
     staleTime: 60_000,
     ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : {}),
-    placeholderData: (previous) => heldPageMessageEdits(previous, messageIds),
-    queryFn: ({ signal }) => {
-      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
-      if (freshBundled) return freshBundled;
-      return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
-        hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-        body: { messageIds }, token: token!, signal: attempt }));
+    placeholderData: (previous) => {
+      const held = heldPageMessageEdits(previous, messageIds);
+      return held ? { ...held, contentRevision: previous?.contentRevision ?? null } : undefined;
     },
+    queryFn: ({ signal }) => fetchVersionedMessagePageEdits({
+      expectedRevision,
+      signal,
+      readBundled: () => readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision),
+      fetchHttp: () => withAttemptTimeout(15_000, signal, (attempt) =>
+        xmatrixHubRead<{ edits?: PageMessageEdit[]; contentAuthority?: unknown }>({
+          method: "POST",
+          hubPath: HUB_ROUTES.channel_page_edits(channelId!),
+          webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
+          body: { messageIds },
+          token: token!,
+          signal: attempt,
+        })),
+    }),
   });
   const pageEditsByMessage = useMemo(() => {
-    if (!query.data?.edits?.length) return NO_EDITS;
+    if (!query.data?.edits?.length || (expectedRevision !== undefined
+      && query.data.contentRevision !== expectedRevision)) return NO_EDITS;
     const byMessage = new Map<string, PageMessageEdit[]>();
     for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
-  }, [query.data]);
-  return { pageEditsByMessage, loadingPageEdits: query.isLoading };
+  }, [expectedRevision, query.data]);
+  const pageEditsDependency: ChannelFrameDependency = useMemo(() => {
+    if (!channelId || !token || messageIds.length === 0) {
+      return { requiredRevision: null, revision: null, covered: true };
+    }
+    // A failed read does not prove that the required version has no cards.
+    const covered = !query.isPlaceholderData && query.data !== undefined;
+    const requiredRevision = expectedRevision ?? null;
+    const resolvedRevision = query.data?.contentRevision ?? null;
+    return {
+      requiredRevision,
+      revision: covered ? resolvedRevision : null,
+      covered,
+    };
+  }, [channelId, expectedRevision, messageIds.length, query.data, query.isPlaceholderData, token]);
+  return {
+    pageEditsByMessage, loadingPageEdits: query.isLoading, pageEditsDependency,
+    pageEditsFailed: query.isError && !query.data,
+    refetchPageEdits: query.refetch,
+  };
 }
 
 /** The revisions an edit holds as runs that each follow on from the last: one diff per run. */
@@ -86,28 +119,11 @@ function editRuns(edit: PageMessageEdit): Array<{ from: number; to: number }> {
   return runs;
 }
 
-/** The words before a line's first change that a one-line preview keeps, so the change itself stays in view. */
-const LEAD = 28;
-
-/** A changed line cut to its change: a long unchanged start keeps only the words just before what changed. */
-function clippedSegments(glimpse: PageEditGlimpse): PageEditSegment[] {
-  const [first, ...rest] = glimpse.segments;
-  if (!first || first.change || first.text.length <= LEAD || !rest.length) return glimpse.segments;
-  const tail = first.text.slice(-LEAD);
-  const word = tail.search(/\s/u);
-  return [{ text: `…${word > 0 ? tail.slice(word) : tail}` }, ...rest];
-}
-
-/** Renders a changed line in xMatrix's paper-printed green/red diff palette. */
-function Segments({ segments, lineKind }: { segments: readonly PageEditSegment[]; lineKind?: PageEditGlimpse["kind"] }) {
-  return <MemoryDiffSegments segments={segments} lineKind={lineKind} />;
-}
-
 /**
  * The pages an Agent's message changed, drawn with it as a tool call's result is: one folded card per page. Folded,
  * it names the page and the sections changed, counts the lines added and taken out, and previews two changes each
- * on one line, cut to where the words changed, leading with what the page says now. Unfolded, it lists every change
- * by section, new words underlined and words taken out struck through, as History marks what a version changed.
+ * on one line, cut to where the words changed, leading with what the page says now. Unfolded, it renders every
+ * changed rich-text block by section, preserving bold, inline code, links, lists, tables, and code blocks.
  * Open shows the page as it is now, at that change.
  */
 export function PageEditCards({ edits, channelId, messageId }: {
@@ -208,20 +224,20 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     }
     onOpen(blockId, focusTexts);
   }, [documentSessionPool, edit.pageId, latestPage, latestRevision, onOpen, pageDocumentKey, queryClient]);
-  const glimpses = useMemo<PageEditGlimpse[] | null>(() => {
+  const entries = useMemo<PageRichDiffEntry[] | null>(() => {
     // Before the first revision a page was empty.
     const body = (revision: number) => revision > 0 ? read.bodies[revisions.indexOf(revision)] : "";
     if (runs.some(({ from, to }) => body(from) === undefined || body(to) === undefined)) return null;
-    return runs.flatMap(({ from, to }) => pageEditGlimpses(body(from)!, body(to)!));
+    return runs.flatMap(({ from, to }) => pageRichDiffBlocks(body(from)!, body(to)!));
   }, [read.bodies, revisions, runs]);
   const editedSlices = useMemo(
-    () => (glimpses?.length ? extractEditedMemorySlices(glimpses) : []),
-    [glimpses],
+    () => (entries?.length ? extractEditedMemorySlices(entries) : []),
+    [entries],
   );
   // Warm the PagesSurface + editor chunks & AST lazily once an edit card is on screen so the
   // very first click on "Open page ↗" lands synchronously in milliseconds.
   useEffect(() => {
-    if (!glimpses?.length) return;
+    if (!entries?.length) return;
     const warm = () => {
       preloadPageChunks();
       const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
@@ -229,19 +245,19 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     };
     const timer = window.setTimeout(warm, 80);
     return () => window.clearTimeout(timer);
-  }, [documentSessionPool, glimpses?.length, latestPage?.body, pageDocumentKey, queryClient]);
-  // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
+  }, [documentSessionPool, entries?.length, latestPage?.body, pageDocumentKey, queryClient]);
+  // A page the reader cannot open, or an edit that changed nothing visible, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
   if (!failed && read.loading) return <span hidden data-flow-layout-pending />;
-  if (failed || !glimpses?.length) return null;
-  const sections = [...new Set(glimpses.map((glimpse) => glimpse.section))];
+  if (failed || !entries?.length) return null;
+  const sections = [...new Set(entries.map((entry) => entry.section))];
   const named = sections.filter(Boolean);
-  // A rewritten line counts as one line taken out and one added, as a code diff counts it.
-  const added = glimpses.filter((glimpse) => glimpse.kind !== "removed").length;
-  const removed = glimpses.filter((glimpse) => glimpse.kind !== "added").length;
+  // A rewritten block counts as one added and one taken out, as a code diff counts it.
+  const added = entries.filter((entry) => entry.kind !== "removed").length;
+  const removed = entries.filter((entry) => entry.kind !== "added").length;
   // The preview leads with what the page says now; lines only taken out come after, in page order.
-  const preview = [...glimpses.filter((glimpse) => glimpse.kind !== "removed"),
-    ...glimpses.filter((glimpse) => glimpse.kind === "removed")].slice(0, PREVIEW);
+  const preview = [...entries.filter((entry) => entry.kind !== "removed"),
+    ...entries.filter((entry) => entry.kind === "removed")].slice(0, PREVIEW);
   const body = `page-edit-${edit.messageId}-${edit.pageId}`;
   const btnFocus = "cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:rounded-[6px]";
   const canShowLiveWindow = memoryTransclusionRenderMode({
@@ -258,37 +274,37 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const revisionResult = edit.result ?? latestPage?.revisionInfo?.result ?? null;
   return (
     <div
-      className="app-paper-card app-page-edit rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 pt-2.5 pb-3 md:px-4"
+      className={`app-paper-card app-page-edit min-w-0 pt-2.5 pb-3 ${MEMORY_SHEET_CLASS}`}
       data-testid="page-edit-card"
       data-open={open || undefined}
     >
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
-        <MemoryActivityBadge activity="updated" testId="page-edit-memory-badge" />
-        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{sanitizePageChipTitle(edit.title)}</span>
-        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
+        <MemoryActivityBadge compactUpdate activity="updated" testId="page-edit-memory-badge" />
+        <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+          <span className="app-page-edit-title font-[650]">{sanitizePageChipTitle(edit.title)}</span>
+          {named.length > 0 && <span className="app-page-edit-sections ml-1.5 text-muted-foreground">› {named.join(" · ")}</span>}
+        </span>
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
       </button>
-      {revisionResult && (
+      {revisionResult && !open && (
         <MemoryChangeResultBanner result={revisionResult} className="mt-1.5" />
       )}
       <div id={body} className="app-page-edit-body mt-2">
         {open ? sections.map((section) => (
           <section key={section} className="app-page-edit-section">
             {named.length > 1 && section && <p className="app-page-edit-where mt-1.5 mb-0.5 text-[12px] leading-[1.4] text-muted-foreground">{section}</p>}
-            {glimpses.filter((glimpse) => glimpse.section === section).map((glimpse, index) => (
-              <MemoryDiffLine key={index} glimpse={glimpse} />
+            {entries.filter((entry) => entry.section === section).map((entry, index) => (
+              <MemoryRichDiffBlock key={index} entry={entry} />
             ))}
           </section>
-        )) : preview.map((glimpse, index) => (
-          <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind} data-clipped="">
-            <Segments segments={clippedSegments(glimpse)} lineKind={glimpse.kind} />
-          </p>
+        )) : preview.map((entry, index) => (
+          <MemoryRichDiffPreviewLine key={index} entry={entry} />
         ))}
         <p className="app-page-edit-foot mt-0.5 flex items-center justify-between text-[12.5px]">
-          {!open && glimpses.length > PREVIEW
-            ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{glimpses.length - PREVIEW} more</button>
+          {!open && entries.length > PREVIEW
+            ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{entries.length - PREVIEW} more</button>
             : <span />}
           <span className="inline-flex items-center gap-3">
             {canShowLiveWindow && editedSlices.length > 0 && (

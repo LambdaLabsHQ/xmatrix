@@ -28,7 +28,7 @@ const STREAM_LONGEST_FRAME_MS = 64;
 /** Keep the caret solid across consecutive network frames so it never strobes while writing. */
 export const STREAM_TYPING_GRACE_MS = 200;
 /** Max lookahead/lookbehind when avoiding a mid-URL markdown link flash. */
-const LINK_DESTINATION_LOOKAHEAD = 140;
+const LINK_DESTINATION_LOOKAHEAD = 512;
 /** When backlog stays within this many milliseconds of true velocity, glide at true velocity. */
 const VELOCITY_HORIZON_MS = 280;
 
@@ -78,18 +78,44 @@ export function atSafeRevealBoundary(text: string, rawShown: number): number {
   }
   if (shown >= text.length) return shown;
 
-  // If `shown` landed inside a buffered Markdown link destination `](url)`, step past `)`.
+  // Never pause right between `]` and `(` of a buffered Markdown link (`[label](...`),
+  // so `[label]` never flashes for one frame before entering the pending/closed link.
+  if (text.charCodeAt(shown - 1) === 93 /* ] */ && text.charCodeAt(shown) === 40 /* ( */) {
+    shown = atCharBoundary(text, shown + 1);
+  }
+  if (shown >= text.length) return shown;
+
+  // If `shown` landed inside a buffered Markdown link destination `](url)`, step past
+  // the matching `)` (accounting for balanced nested parentheses inside the URL).
   const lookbackStart = Math.max(0, shown - LINK_DESTINATION_LOOKAHEAD);
   const opener = text.lastIndexOf("](", shown - 1);
   if (opener >= lookbackStart) {
-    const between = text.slice(opener + 2, shown);
-    if (!between.includes(")") && !between.includes("\n")) {
+    let depth = 1;
+    let aborted = false;
+    for (let i = opener + 2; i < shown; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code === 10 /* \n */ || code === 13 /* \r */) {
+        aborted = true;
+        break;
+      }
+      if (code === 40 /* ( */) depth += 1;
+      else if (code === 41 /* ) */) {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (!aborted && depth > 0) {
       const closeLimit = Math.min(text.length, shown + LINK_DESTINATION_LOOKAHEAD);
-      const close = text.indexOf(")", shown);
-      if (close !== -1 && close < closeLimit) {
-        const rest = text.slice(shown, close);
-        if (!rest.includes("\n")) {
-          shown = atCharBoundary(text, close + 1);
+      for (let i = shown; i < closeLimit; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code === 10 /* \n */ || code === 13 /* \r */) break;
+        if (code === 40 /* ( */) depth += 1;
+        else if (code === 41 /* ) */) {
+          depth -= 1;
+          if (depth === 0) {
+            shown = atCharBoundary(text, i + 1);
+            break;
+          }
         }
       }
     }

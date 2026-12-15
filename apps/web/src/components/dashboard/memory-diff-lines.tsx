@@ -2,33 +2,57 @@
 
 import { useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import type { PageEditGlimpse, PageRevisionResult } from "@xmatrix/protocol";
+import type { PageDiffJsonNode, PageRevisionResult, PageRichDiffEntry } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
-import { PageReferenceRichText } from "./page-reference-chip";
+import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
+import { NonOperationalMentions } from "./mention-read-chip";
+import { pageJsonToHast } from "./page-doc-hast";
+import { renderPageHastToReact } from "./page-doc-react-renderer";
 import {
-  compactChangedSegments,
+  clipRichDiffPreviewDoc,
+  compactRichDiffDoc,
   formatFoldedTextPreview,
-  glimpsePlainText,
   MEMORY_RESULT_KIND_META,
-  shouldFoldRemovedGlimpse,
-  type CompactDiffSegment,
+  shouldFoldRemovedRichDiff,
 } from "./memory-diff-model";
 
-/**
- * Paper-printed editorial diff palette (explicit OKLCH so it stays immune to the
- * Tailwind emerald/amber monochrome sweep while reading calmly on warm paper).
- *
- * - Additions: botanical sage wash + deep forest green ink + crisp green left bar.
- * - Deletions: vermilion-rose wash + crimson strikethrough ink + crisp red left bar.
- * - Modified lines: warm brass left bar with inline red-old / green-new marks.
- */
-export const MEMORY_DIFF_LINE_CLASS =
-  "app-page-edit-line relative mb-1 pl-[11px] text-[13.5px] leading-[1.58] [overflow-wrap:anywhere] " +
-  "before:content-[''] before:absolute before:left-0 before:top-[0.26em] before:bottom-[0.26em] before:w-[3px] before:rounded-[2px] " +
-  "before:bg-[var(--m-ink-attention,var(--accent))] " +
-  "data-[kind=added]:bg-[oklch(0.62_0.14_148/0.10)] data-[kind=added]:py-[2px] data-[kind=added]:pr-2 data-[kind=added]:text-[oklch(0.32_0.115_148)] data-[kind=added]:before:top-0 data-[kind=added]:before:bottom-0 data-[kind=added]:before:rounded-none data-[kind=added]:before:bg-[oklch(0.48_0.14_148)] " +
-  "data-[kind=removed]:bg-[oklch(0.58_0.17_24/0.09)] data-[kind=removed]:py-[2px] data-[kind=removed]:pr-2 data-[kind=removed]:text-[oklch(0.44_0.155_24)] data-[kind=removed]:before:top-0 data-[kind=removed]:before:bottom-0 data-[kind=removed]:before:rounded-none data-[kind=removed]:before:bg-[oklch(0.53_0.175_24)] " +
-  "data-[clipped]:truncate";
+/** Full changes inherit Flow prose. Only the clipped preview is condensed. */
+const MEMORY_DIFF_LINE_CLASS =
+  "app-page-edit-line app-memory-rich-diff relative min-w-0 mb-3 pl-3 " +
+  "before:content-[''] before:absolute before:left-0 before:top-[0.22em] before:bottom-[0.22em] before:w-[2px] before:rounded-full " +
+  "before:bg-[var(--m-ink-attention,var(--accent))] data-[kind=added]:before:bg-[oklch(0.51_0.12_148)] " +
+  "data-[kind=removed]:before:bg-[oklch(0.53_0.175_24)] data-[kind=removed]:text-muted-foreground " +
+  "data-[clipped]:mb-1 data-[clipped]:text-[13.5px] data-[clipped]:truncate data-[clipped]:[&_p]:inline data-[clipped]:[&_p]:mt-0 data-[clipped]:[&_p]:whitespace-nowrap";
+
+const MEMORY_DIFF_PROSE_CLASS = cn(
+  RICH_MESSAGE_CLASS_NAME,
+  // Diff-specific table row and replaced-cell cues.
+  "[&_tr[data-change=added]]:bg-[oklch(0.62_0.14_148/0.09)] dark:[&_tr[data-change=added]]:bg-[oklch(0.62_0.14_148/0.15)]",
+  "[&_tr[data-change=removed]]:bg-[oklch(0.58_0.17_24/0.08)] dark:[&_tr[data-change=removed]]:bg-[oklch(0.58_0.17_24/0.14)] [&_tr[data-change=removed]]:text-[oklch(0.42_0.12_24)] dark:[&_tr[data-change=removed]]:text-[oklch(0.76_0.11_24)] [&_tr[data-change=removed]]:line-through",
+  "[&_td[data-change=added]]:bg-[oklch(0.62_0.14_148/0.10)] [&_th[data-change=added]]:bg-[oklch(0.62_0.14_148/0.10)]",
+  "[&_td[data-change=removed]]:bg-[oklch(0.58_0.17_24/0.09)] [&_td[data-change=removed]]:line-through [&_th[data-change=removed]]:bg-[oklch(0.58_0.17_24/0.09)] [&_th[data-change=removed]]:line-through",
+  "[&_td[data-change=replaced]>del]:block [&_th[data-change=replaced]>del]:block",
+);
+
+const REMOVED_TEXTBLOCK_TYPES = new Set(["paragraph", "heading", "table_cell", "table_header"]);
+
+/** Marks every inline child of whole-removed textblocks with `deleted` so semantic `<del>` renders cleanly. */
+function markWholeRemovedDoc(doc: PageDiffJsonNode): PageDiffJsonNode {
+  const walk = (node: PageDiffJsonNode): PageDiffJsonNode => {
+    if (!node.content?.length) return node;
+    if (REMOVED_TEXTBLOCK_TYPES.has(node.type)) {
+      return {
+        ...node,
+        content: node.content.map((child) => {
+          if (child.marks?.some((mark) => mark.type === "deleted")) return child;
+          return { ...child, marks: [{ type: "deleted" as const }, ...(child.marks ?? [])] };
+        }),
+      };
+    }
+    return { ...node, content: node.content.map(walk) };
+  };
+  return walk(doc);
+}
 
 export function MemoryDiffStats({
   added,
@@ -48,7 +72,7 @@ export function MemoryDiffStats({
       {added > 0 && (
         <span
           data-kind="added"
-          className="inline-flex items-center rounded-[5px] bg-[oklch(0.62_0.14_148/0.15)] px-1.5 py-0.5 leading-none text-[oklch(0.34_0.12_148)]"
+          className="inline-flex items-center rounded-[5px] bg-[oklch(0.62_0.14_148/0.15)] px-1.5 py-0.5 leading-none text-[oklch(0.34_0.12_148)] dark:bg-[oklch(0.62_0.14_148/0.22)] dark:text-[oklch(0.84_0.11_148)]"
         >
           +{added}
         </span>
@@ -56,7 +80,7 @@ export function MemoryDiffStats({
       {removed > 0 && (
         <span
           data-kind="removed"
-          className="inline-flex items-center rounded-[5px] bg-[oklch(0.58_0.17_24/0.13)] px-1.5 py-0.5 leading-none text-[oklch(0.45_0.165_24)]"
+          className="inline-flex items-center rounded-[5px] bg-[oklch(0.58_0.17_24/0.13)] px-1.5 py-0.5 leading-none text-[oklch(0.45_0.165_24)] dark:bg-[oklch(0.58_0.17_24/0.22)] dark:text-[oklch(0.80_0.13_24)]"
         >
           −{removed}
         </span>
@@ -96,95 +120,114 @@ export function MemoryChangeResultBanner({
   );
 }
 
-export function MemoryDiffSegments({
-  segments,
-  lineKind,
+function RichDiffDocContent({
+  doc,
+  wholeRemoved = false,
   onExpandElided,
 }: {
-  readonly segments: readonly CompactDiffSegment[];
-  readonly lineKind?: PageEditGlimpse["kind"];
+  readonly doc: PageDiffJsonNode;
+  readonly wholeRemoved?: boolean;
   readonly onExpandElided?: () => void;
 }) {
-  const wholeAdded = lineKind === "added";
-  const wholeRemoved = lineKind === "removed";
-  return segments.map((segment, at) => {
-    if (segment.elided) {
-      return (
-        <button
-          key={at}
-          type="button"
-          data-testid="memory-diff-elided-toggle"
-          title={`展开省略的 ${segment.elidedChars ?? 0} 字原文`}
-          aria-label={`Expand ${segment.elidedChars ?? 0} unchanged characters`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpandElided?.();
-          }}
-          className="mx-0.5 inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.07] px-1.5 py-0 align-baseline text-[11.5px] leading-[1.3] text-muted-foreground transition-colors hover:bg-foreground/[0.13] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-        >
-          …
-        </button>
-      );
-    }
-    const content = <PageReferenceRichText text={segment.text} />;
-    if (segment.change === "added") {
-      return (
-        <ins
-          key={at}
-          className={
-            wholeAdded
-              ? "no-underline"
-              : "rounded-[3px] bg-[oklch(0.62_0.14_148/0.16)] px-[0.24em] py-[0.03em] text-[oklch(0.32_0.115_148)] no-underline [box-decoration-break:clone] [-webkit-box-decoration-break:clone] [del+&]:ml-[0.25em]"
-          }
-        >
-          {content}
-        </ins>
-      );
-    }
-    if (segment.change === "removed") {
-      return (
-        <del
-          key={at}
-          className={
-            wholeRemoved
-              ? "line-through decoration-[oklch(0.44_0.155_24/0.7)]"
-              : "rounded-[3px] bg-[oklch(0.58_0.17_24/0.13)] px-[0.24em] py-[0.03em] text-[oklch(0.44_0.155_24)] line-through decoration-[oklch(0.44_0.155_24/0.75)] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
-          }
-        >
-          {content}
-        </del>
-      );
-    }
-    return <span key={at}>{content}</span>;
-  });
+  const hast = useMemo(() => {
+    const target = wholeRemoved ? markWholeRemovedDoc(doc) : doc;
+    return pageJsonToHast(target, new Set(), { count: 0 });
+  }, [doc, wholeRemoved]);
+
+  return (
+    <NonOperationalMentions>
+      {renderPageHastToReact(hast, {
+        diffMode: true,
+        allowExternalMedia: false,
+        wholeRemoved,
+        renderDiffElided: (chars) => (
+          <button
+            type="button"
+            data-testid="memory-diff-elided-toggle"
+            title={`展开省略的 ${chars} 字原文`}
+            aria-label={`Expand ${chars} unchanged characters`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onExpandElided?.();
+            }}
+            className="mx-0.5 inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.07] px-1.5 py-0 align-baseline text-[11.5px] leading-[1.3] text-muted-foreground transition-colors hover:bg-foreground/[0.13] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          >
+            …
+          </button>
+        ),
+      })}
+    </NonOperationalMentions>
+  );
 }
 
 /**
- * Readable diff line renderer for Flow Memory cards:
- * - Heavy rewrites (`replacedText`) show the clean updated text with the old paragraph folded behind a toggle.
- * - In-place `changed` lines elide long unchanged stretches with clickable `…` pills.
- * - Long standalone `removed` paragraphs fold into a single scannable disclosure row.
+ * Single-line clipped rich-text diff preview used inside folded `PageEditCard` headers:
+ * preserves bold, inline code, links, `<ins>`, `<del>`, and `page:` chips while keeping the
+ * first edit in view.
  */
-export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse }) {
+export function MemoryRichDiffPreviewLine({ entry }: { readonly entry: PageRichDiffEntry }) {
+  const clippedDoc = useMemo(() => clipRichDiffPreviewDoc(entry.doc), [entry.doc]);
+  const visualKind = entry.replacedDoc ? "added" : entry.kind;
+  return (
+    <div
+      className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS)}
+      data-kind={visualKind}
+      data-clipped=""
+    >
+      <RichDiffDocContent doc={clippedDoc} wholeRemoved={visualKind === "removed"} />
+    </div>
+  );
+}
+
+/**
+ * Rich-text diff block renderer for Flow Memory cards:
+ * - Preserves full `pageSchema` typography (bold, inline code, links, lists, headings, tables,
+ *   blockquotes, code blocks, `page:`/`channel:` chips) via the single shared HAST renderer.
+ * - Heavy rewrites (`replacedDoc`) show the clean rich-text updated block with the rich-text
+ *   previous version folded behind a toggle (`替换原段（N 字）`).
+ * - In-place `changed` blocks elide long unchanged stretches with clickable `…` pills without
+ *   splitting code spans, links, or references.
+ * - Long standalone `removed` blocks fold into a single scannable disclosure row and unfold
+ *   into full rich text.
+ */
+export function MemoryRichDiffBlock({
+  entry,
+  entryIndex,
+  editable = false,
+}: {
+  readonly entry: PageRichDiffEntry;
+  readonly entryIndex?: number;
+  readonly editable?: boolean;
+}) {
   const [expandedContext, setExpandedContext] = useState(false);
   const [showPrevious, setShowPrevious] = useState(false);
   const [showRemoved, setShowRemoved] = useState(false);
 
-  const isHeavyRewrite = Boolean(glimpse.replacedText);
-  const foldLongRemoved = useMemo(() => shouldFoldRemovedGlimpse(glimpse), [glimpse]);
+  const isHeavyRewrite = Boolean(entry.replacedDoc);
+  const foldLongRemoved = useMemo(() => shouldFoldRemovedRichDiff(entry), [entry]);
   const compacted = useMemo(
-    () => (glimpse.kind === "changed" && !isHeavyRewrite ? compactChangedSegments(glimpse.segments) : null),
-    [glimpse.kind, glimpse.segments, isHeavyRewrite],
+    () => (entry.kind === "changed" && !isHeavyRewrite ? compactRichDiffDoc(entry.doc) : null),
+    [entry.doc, entry.kind, isHeavyRewrite],
   );
 
-  if (isHeavyRewrite && glimpse.replacedText) {
-    const oldLength = [...glimpse.replacedText].length;
+  if (isHeavyRewrite && entry.replacedDoc) {
+    const oldLength = [...(entry.replacedPlainText ?? "")].length;
     return (
-      <div className="mb-1.5" data-testid="memory-diff-rewrite">
-        <p className={cn(MEMORY_DIFF_LINE_CLASS, "mb-0.5")} data-kind="added">
-          <MemoryDiffSegments segments={glimpse.segments} lineKind="added" />
-        </p>
-        <div className="pl-[11px]">
+      <div className="mb-2" data-testid="memory-diff-rewrite">
+        <div
+          className={cn(
+            MEMORY_DIFF_LINE_CLASS,
+            MEMORY_DIFF_PROSE_CLASS,
+            "mb-1",
+            editable && "[@media(hover:hover)]:cursor-text",
+          )}
+          data-kind="added"
+          data-memory-diff-editable={editable ? "true" : undefined}
+          data-memory-diff-entry-index={editable && entryIndex !== undefined ? String(entryIndex) : undefined}
+        >
+          <RichDiffDocContent doc={entry.doc} />
+        </div>
+        <div className="pl-3" data-inline-edit-bypass="true">
           <button
             type="button"
             data-testid="memory-diff-replaced-toggle"
@@ -202,12 +245,13 @@ export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse 
             <span>{showPrevious ? "收起原段" : `替换原段（${oldLength} 字）`}</span>
           </button>
           {showPrevious && (
-            <p className={cn(MEMORY_DIFF_LINE_CLASS, "mt-0.5")} data-kind="removed" data-testid="memory-diff-replaced-body">
-              <MemoryDiffSegments
-                segments={[{ text: glimpse.replacedText, change: "removed" }]}
-                lineKind="removed"
-              />
-            </p>
+            <div
+              className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS, "mt-1")}
+              data-kind="removed"
+              data-testid="memory-diff-replaced-body"
+            >
+              <RichDiffDocContent doc={entry.replacedDoc} wholeRemoved />
+            </div>
           )}
         </div>
       </div>
@@ -215,11 +259,10 @@ export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse 
   }
 
   if (foldLongRemoved) {
-    const fullText = glimpsePlainText(glimpse.segments);
-    const charCount = [...fullText].length;
+    const charCount = [...entry.plainText].length;
     if (!showRemoved) {
       return (
-        <div className="mb-1" data-testid="memory-diff-folded-removed">
+        <div className="mb-1.5" data-testid="memory-diff-folded-removed" data-inline-edit-bypass="true">
           <button
             type="button"
             data-testid="memory-diff-removed-toggle"
@@ -236,7 +279,7 @@ export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse 
           >
             <ChevronRight aria-hidden="true" className="size-3 shrink-0" />
             <span className="truncate line-through decoration-[oklch(0.44_0.155_24/0.7)]">
-              {formatFoldedTextPreview(fullText, 44)}
+              {formatFoldedTextPreview(entry.plainText, 44)}
             </span>
             <span className="ml-auto shrink-0 text-[11px] no-underline opacity-75">
               已删 {charCount} 字
@@ -246,11 +289,14 @@ export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse 
       );
     }
     return (
-      <div className="mb-1" data-testid="memory-diff-folded-removed">
-        <p className={cn(MEMORY_DIFF_LINE_CLASS, "mb-0.5")} data-kind="removed">
-          <MemoryDiffSegments segments={glimpse.segments} lineKind="removed" />
-        </p>
-        <div className="pl-[11px]">
+      <div className="mb-1.5" data-testid="memory-diff-folded-removed" data-inline-edit-bypass="true">
+        <div
+          className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS, "mb-1")}
+          data-kind="removed"
+        >
+          <RichDiffDocContent doc={entry.doc} wholeRemoved />
+        </div>
+        <div className="pl-3">
           <button
             type="button"
             data-testid="memory-diff-removed-toggle"
@@ -270,30 +316,41 @@ export function MemoryDiffLine({ glimpse }: { readonly glimpse: PageEditGlimpse 
   }
 
   const hasElided = Boolean(compacted && compacted.elidedChars > 0);
-  const shownSegments: readonly CompactDiffSegment[] = hasElided && !expandedContext
-    ? compacted!.segments
-    : glimpse.segments;
+  const shownDoc = hasElided && !expandedContext ? compacted!.doc : entry.doc;
 
+  const isLiveBlock = entry.kind !== "removed";
   return (
-    <p className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind}>
-      <MemoryDiffSegments
-        segments={shownSegments}
-        lineKind={glimpse.kind}
+    <div
+      className={cn(
+        MEMORY_DIFF_LINE_CLASS,
+        MEMORY_DIFF_PROSE_CLASS,
+        editable && isLiveBlock && "[@media(hover:hover)]:cursor-text",
+      )}
+      data-kind={entry.kind}
+      data-memory-diff-editable={editable && isLiveBlock ? "true" : undefined}
+      data-memory-diff-entry-index={editable && isLiveBlock && entryIndex !== undefined ? String(entryIndex) : undefined}
+      data-inline-edit-bypass={!isLiveBlock ? "true" : undefined}
+    >
+      <RichDiffDocContent
+        doc={shownDoc}
+        wholeRemoved={entry.kind === "removed"}
         onExpandElided={hasElided ? () => setExpandedContext(true) : undefined}
       />
       {hasElided && expandedContext && (
-        <button
-          type="button"
-          data-testid="memory-diff-collapse-context"
-          onClick={(event) => {
-            event.stopPropagation();
-            setExpandedContext(false);
-          }}
-          className="ml-1.5 inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.06] px-1.5 py-0 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.12] hover:text-foreground"
-        >
-          收起未改
-        </button>
+        <div className="mt-1">
+          <button
+            type="button"
+            data-testid="memory-diff-collapse-context"
+            onClick={(event) => {
+              event.stopPropagation();
+              setExpandedContext(false);
+            }}
+            className="inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.06] px-1.5 py-0 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.12] hover:text-foreground"
+          >
+            收起未改
+          </button>
+        </div>
       )}
-    </p>
+    </div>
   );
 }

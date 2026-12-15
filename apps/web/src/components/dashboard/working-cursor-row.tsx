@@ -586,7 +586,7 @@ export const BlockAttachedCursors = memo(function BlockAttachedCursors({
   return (
     <div
       data-block-attached-cursors={blockId}
-      className={cn("mt-2 flex flex-wrap items-center gap-1.5", className)}
+      className={cn("relative h-0", className)}
     >
       {cursors.map((cursor) => {
         const actorKey = `${cursor.actorKind}:${cursor.actorId}`;

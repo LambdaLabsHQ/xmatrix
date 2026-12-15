@@ -19,6 +19,11 @@ export type HistoryWindow = Readonly<{
   hasOlderMessages: boolean;
   cachedAt: number;
   olderPositionCursor?: HistoryPositionCursor;
+  contentRevision?: number;
+  /** Highest authoritative sequence proven by the server for this tail (covers deleted tail rows). */
+  historyHeadSequence?: number;
+  /** True when an older page merged into this window omitted `contentAuthority` so start-of-channel coverage still needs verification. */
+  olderBoundaryUnverified?: boolean;
 }>;
 
 export type HistoryWindowWriteOptions = {
@@ -33,6 +38,17 @@ export type HistoryWindowWriteOptions = {
    * rebuilding a fresh contiguous tail window after a large disconnect gap).
    */
   readonly resetOlderPositionCursor?: boolean;
+  /**
+   * Server content revision associated with this window write:
+   * - `number`: records the server revision.
+   * - `null`: authoritative server page omitted revision info; clears any previously held revision.
+   * - omitted / `undefined`: preserves the held revision (unless `resetOlderPositionCursor` is true).
+   */
+  readonly contentRevision?: number | null;
+  /** Authoritative tail head sequence reported by the server (e.g. when the newest sequence was hard-deleted). */
+  readonly historyHeadSequence?: number;
+  /** Marks whether the merged older boundary lacked a server `contentRevision`. */
+  readonly olderBoundaryUnverified?: boolean;
 };
 
 export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
@@ -76,6 +92,9 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
           ...compacted,
           cachedAt: window.cachedAt,
           ...(keptCursor ? { olderPositionCursor: keptCursor } : {}),
+          ...(window.contentRevision !== undefined ? { contentRevision: window.contentRevision } : {}),
+          ...(window.historyHeadSequence !== undefined ? { historyHeadSequence: window.historyHeadSequence } : {}),
+          ...(window.olderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
         }] as const;
       });
     windows = new Map(kept);
@@ -107,9 +126,31 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       const nextCursor = samePositionCursor(held?.olderPositionCursor, resolvedCursor)
         ? held?.olderPositionCursor
         : resolvedCursor;
+      const nextContentRevision = options?.contentRevision === null
+        ? undefined
+        : options?.contentRevision !== undefined
+          ? options.contentRevision
+          : options?.resetOlderPositionCursor
+            ? undefined
+            : held?.contentRevision;
+      const nextHistoryHeadSequence = options?.historyHeadSequence !== undefined
+        ? (options.resetOlderPositionCursor
+            ? options.historyHeadSequence
+            : Math.max(held?.historyHeadSequence ?? 0, options.historyHeadSequence))
+        : options?.resetOlderPositionCursor
+          ? undefined
+          : held?.historyHeadSequence;
+      const nextOlderBoundaryUnverified = options?.olderBoundaryUnverified !== undefined
+        ? options.olderBoundaryUnverified
+        : options?.resetOlderPositionCursor
+          ? false
+          : (held?.olderBoundaryUnverified ?? false);
       if (
         held
         && held.hasOlderMessages === older
+        && held.contentRevision === nextContentRevision
+        && held.historyHeadSequence === nextHistoryHeadSequence
+        && Boolean(held.olderBoundaryUnverified) === nextOlderBoundaryUnverified
         && samePositionCursor(held.olderPositionCursor, nextCursor)
         && sameRows(held.messages, rows)
       ) {
@@ -120,6 +161,9 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         hasOlderMessages: older,
         cachedAt,
         ...(nextCursor ? { olderPositionCursor: nextCursor } : {}),
+        ...(nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {}),
+        ...(nextHistoryHeadSequence !== undefined ? { historyHeadSequence: nextHistoryHeadSequence } : {}),
+        ...(nextOlderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
       };
       windows.set(channelId, window);
       compact();

@@ -639,9 +639,12 @@ export function useWorkspaceShellTailCache(deps: {
           messages,
           admission.entry.hasOlderMessages,
           admission.entry.cachedAt,
-          admission.entry.olderPositionCursor
-            ? { olderPositionCursor: admission.entry.olderPositionCursor }
-            : undefined,
+          {
+            ...(admission.entry.olderPositionCursor
+              ? { olderPositionCursor: admission.entry.olderPositionCursor }
+              : {}),
+            contentRevision: entry.appliedContentRevision,
+          },
         );
         productTailCacheHydratedStampsRef.current.set(channelId, {
           appliedContentRevision: entry.appliedContentRevision,

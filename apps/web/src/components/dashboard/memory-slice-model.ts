@@ -1,5 +1,5 @@
 import { memorySliceFocusWindow } from "@xmatrix/core-mbt";
-import { pageBlocks, pageSection, type PageEditGlimpse } from "@xmatrix/protocol";
+import { pageBlocks, pageSection, type PageEditGlimpse, type PageRichDiffEntry } from "@xmatrix/protocol";
 
 /** Default maximum prose/list blocks rendered inside a section-reference Memory slice. */
 export const DEFAULT_SECTION_SLICE_MAX_BLOCKS = 6;
@@ -77,7 +77,9 @@ export function normalizeMemoryMatchText(text: string): string {
   return text
     .replace(/`+/gu, "")
     .replace(/!?\[([^[\]]*)\]\([^()]*\)/gu, "$1")
-    .replace(/[*_~>#]+/gu, " ")
+    .replace(/(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gu, " ")
+    .replace(/[*_~]+/gu, "")
+    .replace(/[>#]+/gu, " ")
     .replace(/\s+/gu, " ")
     .trim()
     .toLowerCase();
@@ -226,6 +228,64 @@ function findFocusBlockRange(
   }
   if (first < 0) return null;
   return { focusStart: first, focusEnd: last };
+}
+
+/**
+ * Locates the exact Markdown block span `[start, end)` inside `markdown` matching `queryText`,
+ * so clicking a diff block inside a multi-block slice maps the caret into that exact block.
+ */
+export function findMemoryProseBlockRange(
+  markdown: string,
+  queryText: string,
+): { readonly start: number; readonly end: number } | null {
+  const needle = normalizeMemoryMatchText(queryText);
+  if (!markdown || needle.length < 2) return null;
+  const proseBlocks = splitSectionProseBlocks(markdown, 0, markdown.length);
+  if (proseBlocks.length === 0) return null;
+
+  let best: { readonly start: number; readonly end: number; readonly score: number } | null = null;
+  for (const block of proseBlocks) {
+    const haystack = normalizeMemoryMatchText(block.text);
+    if (!haystack) continue;
+    if (haystack === needle) {
+      return { start: block.start, end: block.end };
+    }
+    let score = 0;
+    if (haystack.includes(needle)) {
+      score = 100 + needle.length / Math.max(1, haystack.length);
+    } else if (haystack.length >= 12 && needle.includes(haystack)) {
+      score = 80 + haystack.length / Math.max(1, needle.length);
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { start: block.start, end: block.end, score };
+    }
+  }
+  return best ? { start: best.start, end: best.end } : null;
+}
+
+/**
+ * Extracts focus snippets from rich diff entries for a target section (`targetSectionId` or `null`
+ * for preamble). When `clickedEntryIndex` points to a live entry, prioritizes that clicked entry
+ * so opening inline WYSIWYG editing from a diff centers directly on the clicked paragraph.
+ */
+export function resolveMemoryDiffFocusTexts(
+  entries: readonly PageRichDiffEntry[],
+  targetSectionId: string | null,
+  clickedEntryIndex?: number | null,
+): readonly string[] | undefined {
+  if (typeof clickedEntryIndex === "number" && clickedEntryIndex >= 0 && clickedEntryIndex < entries.length) {
+    const clicked = entries[clickedEntryIndex]!;
+    if (clicked.kind !== "removed") {
+      const clickedText = clicked.plainText.trim();
+      if (clickedText.length > 0) return [clickedText];
+    }
+  }
+  const expectedBlockId = targetSectionId ?? "";
+  const texts = entries
+    .filter((entry) => entry.blockId === expectedBlockId && entry.kind !== "removed")
+    .map((entry) => entry.plainText.trim())
+    .filter((text) => text.length > 0);
+  return texts.length > 0 ? texts : undefined;
 }
 
 function capMaxBlocksByCharBudget(
@@ -519,7 +579,7 @@ export function advanceMemorySliceAfterSave(
  * or falling back to the entire page.
  */
 export function extractEditedMemorySlices(
-  glimpses: readonly PageEditGlimpse[],
+  glimpses: readonly (PageEditGlimpse | PageRichDiffEntry)[],
 ): EditedMemorySliceTarget[] {
   const order: string[] = [];
   const byBlock = new Map<string, {
@@ -542,11 +602,13 @@ export function extractEditedMemorySlices(
     }
     if (glimpse.kind !== "removed") {
       entry.hasNonRemoval = true;
-      const lineText = glimpse.segments
-        .filter((segment) => segment.change !== "removed")
-        .map((segment) => segment.text)
-        .join("")
-        .trim();
+      const lineText = "plainText" in glimpse
+        ? glimpse.plainText.trim()
+        : glimpse.segments
+          .filter((segment) => segment.change !== "removed")
+          .map((segment) => segment.text)
+          .join("")
+          .trim();
       if (lineText) {
         entry.focusTexts.push(lineText);
       }

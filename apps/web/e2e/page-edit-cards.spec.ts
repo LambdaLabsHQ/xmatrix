@@ -114,7 +114,7 @@ test("page edit cards render section diffs cleanly without top bookmark cards, w
   await expect(head).toContainText("+2");
   await expect(head).toContainText("−2");
   await expect(card.locator(".app-page-edit-line")).toHaveCount(2);
-  await expect(card.locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await expect(card.locator("ins").first()).toHaveText("from Shanghai on GA 859");
   await expect(card.locator(".app-page-edit-line[data-kind=added]")).toContainText("Two weeks in Ubud, then Canggu.");
   await expect(card.locator("del")).toHaveCount(0);
   await expect(card.locator(".app-page-edit-more")).toHaveText("1 more");
@@ -137,6 +137,35 @@ test("page edit cards render section diffs cleanly without top bookmark cards, w
   await back.click();
   await expect(page).toHaveURL(/channel-general/u);
   await expect(page.locator(".app-message-row", { hasText: "Wrote the outline" })).toBeVisible();
+});
+
+test("expanded Memory diffs keep rich additions and isolate edits inside long paragraphs", async ({ page }) => {
+  await setupPageEditCardFixtures(page);
+  const context = "之前确认的行程和住宿安排保持不变。".repeat(220);
+  const before = "# Bali plan\n\n## Itinerary\n\n" + context + "出发地为北京。";
+  const after = before.replace("北京", "上海") +
+    "\n\n- **出行提醒** 请保留 `<flight_id>` 并查看[时刻表](https://example.org/schedule)。";
+  for (const [revision, body] of [[1, before], [3, after]] as const) {
+    await fixtureJson(page, `rich-${revision}`, new RegExp(`/pages/p-plan\\?revision=${revision}$`, "u"),
+      { page: { ...PAGE, body, revisionInfo: { revision, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } } });
+  }
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const card = page.getByTestId("page-edit-card");
+  await card.locator(".app-page-edit-head").click();
+  const changes = card.locator(".app-page-edit-section");
+  const added = changes.locator('[data-kind="added"]');
+  await expect(added.locator("li strong")).toHaveText("出行提醒");
+  await expect(added).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(added).toHaveCSS("color", await changes.evaluate((el) => getComputedStyle(el).color));
+  await expect(changes.locator("li code")).toHaveText("<flight_id>");
+  await expect(changes.getByRole("link", { name: "时刻表" })).toHaveAttribute("href", "https://example.org/schedule");
+  await expect(changes.locator("del")).toHaveText("北京");
+  await expect(changes.locator("ins")).toHaveText("上海");
+  await expect(changes).not.toContainText(context);
+  await changes.getByTestId("memory-diff-elided-toggle").first().click();
+  await expect(changes).toContainText(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
 test("opening an old edit while the current Page is loading never presents the old revision as live", async ({ page }) => {
@@ -238,7 +267,7 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   const readOnlyPageId = "33333333-3333-4333-8333-333333333333";
   const refPage = { ...PAGE, pageId: refPageId };
   const readOnlyPage = { ...PAGE, pageId: readOnlyPageId, title: "Read Only Notes" };
-  const fullBody = `${AFTER}\n## Notes\n\nSecret untouched notes.\n`;
+  const fullBody = `${AFTER}\n- **Safety** Check \`<booking_id>\` before travel.\n\n## Notes\n\nSecret untouched notes.\n`;
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 3, historyHeadSequence: 3 }] });
   await fixtureJson(page, "ref-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: [
@@ -319,6 +348,10 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(stayWindow).toHaveCount(1);
   await expect(stayWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(stayWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("› Stay");
+  const stayDiff = stayWindow.getByTestId("memory-live-window-diff");
+  await expect(stayDiff.locator("li strong")).toHaveText("Safety");
+  await expect(stayDiff.locator("li code")).toHaveText("<booking_id>");
+  await expect(stayDiff).not.toContainText("Secret untouched notes.");
   await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
 
@@ -330,7 +363,7 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   // Updated inline slice defaults to Diff ON; toggling Diff switches to the live editable body cleanly.
   const diffView = liveWindow.getByTestId("memory-live-window-diff");
   await expect(diffView).toBeVisible();
-  await expect(diffView.locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await expect(diffView.locator("ins").first()).toHaveText("from Shanghai on GA 859");
   await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
@@ -752,7 +785,7 @@ test("Flow-linked Memory shows updated pages and quoted discussion anchors while
   await expect(updatedWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(updatedWin.getByTestId("memory-live-window-diff")).toBeVisible();
   await expect(updatedWin.getByTestId("memory-live-window-diff")).toContainText("r3 → r4");
-  await expect(updatedWin.getByTestId("memory-live-window-diff").locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await expect(updatedWin.getByTestId("memory-live-window-diff").locator("ins").first()).toHaveText("from Shanghai on GA 859");
   await expect(updatedWin).toContainText("+1");
   await expect(updatedWin).toContainText("−1");
   await expect(updatedWin.getByTestId("memory-live-window-body")).toHaveCount(0);
@@ -1069,4 +1102,222 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
   // 3. Manual Diff click still lets the reader inspect r493 -> r494 on demand.
   await allMemoryWindows.first().getByTestId("memory-live-window-diff-toggle").click();
   await expect(allMemoryWindows.first().getByTestId("memory-live-window-diff")).toContainText("r493 → r494 · latest page changes");
+});
+
+test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bullets, folded rich rewrite, and tables)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const contractPage = { ...PAGE, pageId: "p-contract", title: "渠道契约", headRevision: 26 };
+  const contractBefore = [
+    "# 渠道契约",
+    "",
+    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199）：",
+    "",
+    "- **必须显式指定目标**：`⟦doc <target> …⟧` 保持不变。",
+    "- **Agent 划词评论与防膨胀折叠 UI（#3199）**：旧版说明文字仅涵盖人工点击结晶，未包含 Agent 主动发起结晶协议、状态回滚约束、Z3 守恒证明以及双侧命令入口细节说明。".repeat(3),
+    "",
+    "| Surface | Status |",
+    "| --- | --- |",
+    "| Flow | Ready |",
+    "| Memory | Pending |",
+    "",
+  ].join("\n");
+  const contractAfter = [
+    "# 渠道契约",
+    "",
+    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199、#3211）：",
+    "",
+    "- **必须显式指定目标**：`⟦doc <target> …⟧` 保持不变。",
+    "- **Agent 划词评论、主动发起结晶与防膨胀折叠 UI（#3199、#3211）**：讨论收敛后置 `status: resolving` 并派发结晶指令唤醒 `@auto` 或 `to:self`（由 Z3 证明 `comment_crystallize_transition` 守住）。Flow 侧支持 `⟦doc comment:<#seq|id|self> quote:\"…\" [launch] [final]⟧`、`comment crystallize:<#seq|id> [to:@who|self]`；线程默认仅显示**最后 2 条**，单条长评论默认按 **~4 行视觉高度**折叠。",
+    "",
+    "| Surface | Status |",
+    "| --- | --- |",
+    "| Flow | Ready |",
+    "| Memory | **Shipped** |",
+    "",
+  ].join("\n");
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "rich-diff-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-rich", channelId: E2E_CHANNEL.id, sequence: 1, body: "已更新渠道契约。", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [contractPage] });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [{ linkId: "l-contract", conversationId: E2E_CHANNEL.id, pageId: contractPage.pageId, blockId: "渠道契约", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW }],
+  });
+  await fixtureJson(page, "contract-r26", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-contract$/u, {
+    page: {
+      ...contractPage,
+      body: contractAfter,
+      revisionInfo: {
+        revision: 26,
+        basedOnRevision: 25,
+        kind: "edit",
+        authors: [],
+        conversationIds: [E2E_CHANNEL.id],
+        createdAt: E2E_NOW,
+        result: { kind: "shipped", text: "Flow 和 Memory 已支持 Agent 主动发起结晶。" },
+      },
+    },
+  });
+  await fixtureJson(page, "contract-r25", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-contract\?revision=25$/u, {
+    page: { ...contractPage, headRevision: 25, body: contractBefore, revisionInfo: { revision: 25, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  const win = page.locator('[data-testid="memory-live-window"][data-page-id="p-contract"]');
+  const diff = win.getByTestId("memory-live-window-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText("r25 → r26");
+
+  // 1. In-place edited paragraph preserves <strong> and renders <ins> inline.
+  await expect(diff.locator("strong").first()).toHaveText("频道是面向读者的实时求值文档，不是聊天日志");
+  await expect(diff.locator("ins").first()).toHaveText("、#3211");
+
+  // 2. Heavy rewrite renders as a real bullet list (<ul><li>) with bold, inline <code>, and intact angle-bracket placeholders.
+  const rewrite = diff.getByTestId("memory-diff-rewrite");
+  await expect(rewrite.locator("ul > li")).toHaveCount(1);
+  await expect(rewrite.locator("strong", { hasText: "Agent 划词评论、主动发起结晶与防膨胀折叠 UI（#3199、#3211）" })).toBeVisible();
+  await expect(rewrite.locator("strong", { hasText: "最后 2 条" })).toBeVisible();
+  await expect(rewrite.locator("code", { hasText: "status: resolving" })).toBeVisible();
+  await expect(rewrite.locator("code", { hasText: "⟦doc comment:<#seq|id|self>" })).toBeVisible();
+
+  // 3. Expanding 替换原段 renders the previous version as rich text too (<ul><li> + <strong> + <del>).
+  await rewrite.getByTestId("memory-diff-replaced-toggle").click();
+  const replacedBody = rewrite.getByTestId("memory-diff-replaced-body");
+  await expect(replacedBody).toBeVisible();
+  await expect(replacedBody.locator("ul > li")).toHaveCount(1);
+  await expect(replacedBody.locator("strong").first()).toContainText("Agent 划词评论与防膨胀折叠 UI");
+  await expect(replacedBody.locator("del").first()).toBeVisible();
+
+  // 4. Table diff keeps header + changed row only, preserving bold inside the updated cell.
+  await expect(diff.locator("table tbody tr")).toHaveCount(2);
+  await expect(diff.locator("table strong", { hasText: "Shipped" })).toBeVisible();
+  await expect(diff.locator("table")).not.toContainText("Ready");
+
+  await rewrite.getByTestId("memory-diff-replaced-toggle").click();
+  await expect(replacedBody).not.toBeVisible();
+  await win.screenshot({ path: test.info().outputPath("rich-memory-diff-desktop-1280.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await win.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(overflow).toBe(false);
+  await win.screenshot({ path: test.info().outputPath("rich-memory-diff-mobile-390.png") });
+});
+
+test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing directly while keeping replaced-old preview and read-only cards safe", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const onboardingPage = { ...PAGE, pageId: "p-onboarding", title: "Onboarding", headRevision: 197 };
+  const readonlyPage = { ...PAGE, pageId: "p-readonly-diff", title: "Frozen Spec", headRevision: 12, canEdit: false };
+  const earlyBullets = Array.from({ length: 7 }, (_, i) => `- **早期流失点 ${i + 1}**：第 ${i + 1} 条背景观察保持不变。`);
+  const lateBullets = Array.from({ length: 3 }, (_, i) => `- **后续观察 ${i + 1}**：第 ${i + 1} 条后续跟踪保持不变。`);
+  const oldTarget = "- **CLI 授权后仍未连机**。旧版说明文字只记录了历史会话数，尚未补充 12 月 Windows 与 10 月 macOS 两组排查细节以及 CLI 5.1.14-beta.53 修复与排查命令。".repeat(2);
+  const newTarget = "- **CLI 授权后仍未连机**。CLI 5.1.14-beta.53 已修复取消首次登记后旧任务又连机的问题，排查请运行 `xmatrix daemon profile-status`。";
+  const onboardingBefore = ["# Onboarding", "", "## 已知流失点", "", ...earlyBullets, oldTarget, ...lateBullets, ""].join("\n");
+  const onboardingAfter = ["# Onboarding", "", "## 已知流失点", "", ...earlyBullets, newTarget, ...lateBullets, ""].join("\n");
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "direct-diff-edit-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-onboard", channelId: E2E_CHANNEL.id, sequence: 1, body: "已更新 Onboarding 与 Frozen Spec。", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [onboardingPage, readonlyPage] });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      { linkId: "l-onboard", conversationId: E2E_CHANNEL.id, pageId: onboardingPage.pageId, blockId: "已知流失点", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-readonly", conversationId: E2E_CHANNEL.id, pageId: readonlyPage.pageId, blockId: "itinerary", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+    ],
+  });
+  await fixtureJson(page, "onboarding-r197", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u, {
+    page: {
+      ...onboardingPage,
+      body: onboardingAfter,
+      revisionInfo: { revision: 197, basedOnRevision: 196, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "onboarding-r196", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding\?revision=196$/u, {
+    page: {
+      ...onboardingPage,
+      headRevision: 196,
+      body: onboardingBefore,
+      revisionInfo: { revision: 196, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "onboarding-save", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u, {
+    revision: 198,
+    headRevision: 198,
+  }, { method: "PUT" });
+  await fixtureJson(page, "readonly-r12", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-readonly-diff$/u, {
+    page: {
+      ...readonlyPage,
+      body: AFTER,
+      revisionInfo: { revision: 12, basedOnRevision: 11, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "readonly-r11", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-readonly-diff\?revision=11$/u, {
+    page: {
+      ...readonlyPage,
+      headRevision: 11,
+      body: BEFORE,
+      revisionInfo: { revision: 11, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // 1. Read-only Memory diff card stays read-only when clicked.
+  const readonlyWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-readonly-diff"]');
+  await expect(readonlyWin.getByTestId("memory-live-window-readonly")).toBeVisible();
+  await expect(readonlyWin.getByTestId("memory-live-window-diff")).toBeVisible();
+  await readonlyWin.getByTestId("memory-live-window-diff").locator("ins").first().click();
+  await expect(readonlyWin.getByTestId("memory-live-window-editor")).toHaveCount(0);
+  await expect(readonlyWin.getByTestId("memory-live-window-diff")).toBeVisible();
+
+  // 2. Editable Memory diff card (default Diff ON, heavy rewrite inside a long section):
+  const win = page.locator('[data-testid="memory-live-window"][data-page-id="p-onboarding"]');
+  const diff = win.getByTestId("memory-live-window-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText("r196 → r197");
+
+  // Expanding and clicking the folded old text (替换原段) must NOT hijack into edit mode.
+  const rewrite = diff.getByTestId("memory-diff-rewrite");
+  await rewrite.getByTestId("memory-diff-replaced-toggle").click();
+  const replacedBody = rewrite.getByTestId("memory-diff-replaced-body");
+  await expect(replacedBody).toBeVisible();
+  await replacedBody.click();
+  await expect(win.getByTestId("memory-live-window-editor")).toHaveCount(0);
+
+  // Clicking directly on the live updated bullet in Diff immediately enters focused WYSIWYG edit centered on that bullet.
+  const liveDiffBlock = rewrite.locator('[data-memory-diff-editable="true"]');
+  await expect(liveDiffBlock).toHaveCSS("cursor", "text");
+  await liveDiffBlock.locator("strong").click();
+
+  const wysiwyg = win.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await expect(wysiwyg).toBeFocused();
+  await expect(win.getByTestId("memory-live-window-diff")).toHaveCount(0);
+  // Focused slice centers around bullet #8 rather than dumping bullet #1.
+  await expect(win.getByTestId("memory-live-window-omitted-before")).toBeVisible();
+  await expect(wysiwyg).toContainText("CLI 授权后仍未连机");
+  await expect(wysiwyg).not.toContainText("早期流失点 1");
+
+  // User can type immediately without a second click and save losslessly back to Memory.
+  await page.keyboard.type("（人工补充）");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(win.getByTestId("memory-live-window-saved")).toBeVisible();
+
+  await expect.poll(async () => fixtureRequestBodies(page, "onboarding-save")).toEqual([
+    expect.objectContaining({
+      baseRevision: 197,
+      sectionId: "已知流失点",
+      conversationIds: [E2E_CHANNEL.id],
+      notifyAgents: true,
+      body: expect.stringMatching(/^## 已知流失点[\s\S]*早期流失点 1[\s\S]*（人工补充）[\s\S]*后续观察 3/u),
+    }),
+  ]);
+
+  // After saving, stays in live editable mode instead of snapping back into read-only Diff.
+  await expect(win.getByTestId("memory-live-window-body")).toBeVisible();
+  await expect(win.getByTestId("memory-live-window-diff")).toHaveCount(0);
+  await expect(win.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
 });

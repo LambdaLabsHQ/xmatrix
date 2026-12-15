@@ -1254,10 +1254,12 @@ export function TeamView({
           <TeamNewSpace
             token={token}
             userId={user.id}
+            spaces={spaces}
             creatingSpace={creatingSpace}
             error={error}
             onCreateSpace={onCreateSpace}
             onRestoreSpace={onRestoreSpace}
+            onOpenSpacePages={model.openMigratedSpacePages}
           />
         ) },
     ]} />

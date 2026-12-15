@@ -13,6 +13,8 @@ import {
   type HistoryPositionCursor,
 } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
+import { type ChannelCatalogVersion, channelCatalogHeadSequence, isCachedHistoryStaleForChannel, newestSequence } from "./channel-history-warmup";
+import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
 import type { MobileListFixture } from "./workspace-shell-helpers";
@@ -33,16 +35,20 @@ export interface ChannelHistoryReadContext {
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
+    historyHeadSequence?: number,
   ) => void;
   replaceChannelHistoryWindow?: (
     channelId: string,
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
+    olderPositionCursor: HistoryPositionCursor | undefined,
+    contentRevision: number | null,
+    historyHeadSequence?: number,
   ) => void;
-  subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
+  subscribeAuthoritativeRefresh?: (listener: (channelId: string) => Promise<void> | void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
-  getKnownHistoryHead?: (channelId: string) => number | undefined;
+  getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
   fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2]) => Promise<ChannelHistoryPage>;
@@ -80,7 +86,7 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead, getKnownHistoryHead,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead, getCatalogChannel,
     beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
@@ -145,10 +151,15 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     historyChannelIdRef.current = channelId;
     if (enteringChannel) {
       queueChannelTimelineScroll(channelId);
-      if (!cachedHistory?.messages.length) {
-        // Entering an uncached Channel: hold loading state immediately until
-        // the focus page or HTTP history read answers so we never flash
-        // "No messages yet." or poison settledEmptyListKeyRef on frame 0.
+      const cachedStale = isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
+      if (cachedStale) {
+        historyBook.delete(channelId);
+        purgeStaleChannelPageEdits(queryClient, userId, channelId);
+      }
+      if (!cachedHistory?.messages.length || cachedStale) {
+        // Entering an uncached or catalog-stale Channel: hold loading state
+        // immediately until the fresh tail lands so we never paint stale rows
+        // (e.g. prewarmed before `channel_updated` advanced head/contentRevision).
         setHistoryError(null);
         setLoadingHistory(true);
       } else {
@@ -199,20 +210,21 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // page or stall behind the 900ms painted-window socket grace.
       const isSparseTail = (): boolean => {
         const current = historyBook.get(channelId);
-        return Boolean(current?.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
+        // A confirmed watermark can outlive its window (eviction, or a
+        // catalog advance on entry). An incremental reply cannot restore
+        // the discarded prefix, even when its content revision is current.
+        return !current?.messages.length || (current.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
       };
-      const isBehindKnownHead = (): boolean => {
-        const knownHead = getKnownHistoryHead?.(channelId) ?? 0;
-        if (knownHead <= 0) return false;
-        return latestSequence(held()) < knownHead;
-      };
+      const isStaleAgainstCatalog = (): boolean => (
+        isCachedHistoryStaleForChannel(historyBook.get(channelId), getCatalogChannel?.(channelId))
+      );
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
         hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
-        hasPaintedWindow: !isSparseTail() && !isBehindKnownHead() && held().length > 0,
+        hasPaintedWindow: !isSparseTail() && !isStaleAgainstCatalog() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
       if (readPlan === "skip_already_fresh") return true;
@@ -295,16 +307,21 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = beginHistoryTailRead();
+        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
+        const resolvedHeadSequence = onlinePage.historyHeadSequence
+          ?? Math.max(newestSequence(onlinePage.messages), catalogHeadAtFetchStart);
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,
             onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            onlinePage.contentRevision ?? null,
+            resolvedHeadSequence,
           );
         } else {
           applyChannelHistory(
@@ -312,6 +329,8 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
             onlinePage.hasMore,
             earliestPositionCursor(onlinePage.messages),
+            onlinePage.contentRevision ?? null,
+            resolvedHeadSequence,
           );
         }
         productTailCacheGapRef.current.delete(channelId);
@@ -379,7 +398,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       if (targetChannelId !== channelId || selectedChannelIdRef.current !== channelId) return;
       windowRead.abort();
       windowRead = new AbortController();
-      void readLatestHistory(true, true);
+      return readLatestHistory(true, true);
     });
     const interval = window.setInterval(() => {
       const allowPoll = resolveIosThermalPolicy({

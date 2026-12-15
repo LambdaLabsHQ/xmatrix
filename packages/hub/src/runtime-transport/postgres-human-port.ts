@@ -1,5 +1,5 @@
 import type { HumanServerMessage } from "@xmatrix/protocol/connections/human";
-import type { ChannelMessage } from "@xmatrix/protocol";
+import { MAX_FOLD_EXPANDED_HISTORY_LIMIT, type ChannelMessage } from "@xmatrix/protocol";
 import { InvalidAuthTokenError, verifyAuthToken, type AuthUser } from "../auth";
 import type { Env } from "../types";
 import {
@@ -7,7 +7,7 @@ import {
   type HumanRuntimeSession,
 } from "./human-port";
 import { channelHistoryAs } from "./runtime-messages";
-import { finishChannelOpenBundle, startChannelOpenParallelReads } from "../channel-open-bundle";
+import { channelOpenContentAuthority, finishChannelOpenBundle, startChannelOpenParallelReads } from "../channel-open-bundle";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
 import { admitRequest } from "../request-rate-limit";
 import {
@@ -15,6 +15,11 @@ import {
   resolveHubHandshakeIdentity,
   type HubHandshakeIdentity,
 } from "./hub-handshake-metadata";
+
+interface FocusHistoryWindow {
+  readonly messages: ChannelMessage[];
+  readonly contentRevision: number | null;
+}
 
 export interface PostgresHumanPortDependencies {
   authenticate(token: string): Promise<AuthUser>;
@@ -27,7 +32,7 @@ export interface PostgresHumanPortDependencies {
     channelId: string;
     actorUserId: string;
     includeOutline?: boolean;
-    historyPromise: Promise<ChannelMessage[] | null>;
+    historyPromise: Promise<FocusHistoryWindow | null>;
   }): Promise<import("@xmatrix/protocol/connections/human").ChannelOpenBundle | null>;
   /** Max wait (ms) to embed `openBundle` atomically into `channel_history` before streaming out-of-band. */
   openBundleAtomicTimeoutMs?: number;
@@ -50,12 +55,13 @@ export class PostgresHumanPort implements HumanSocketBackend {
           actorUserId,
           includeOutline,
         });
-        const historyMessages = await historyPromise;
-        if (historyMessages === null) return null;
+        const history = await historyPromise;
+        if (history === null) return null;
         return finishChannelOpenBundle(input.env, {
           channelId,
           actorUserId,
-          historyMessages,
+          historyMessages: history.messages,
+          historyContentRevision: history.contentRevision,
           parallelReads,
         });
       },
@@ -123,10 +129,10 @@ export class PostgresHumanPort implements HumanSocketBackend {
         (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
       throw new Error("knownHeadSequence must be a non-negative safe integer");
     }
-    let resolveHistoryMessages: ((messages: ChannelMessage[] | null) => void) | undefined;
+    let resolveHistoryWindow: ((window: FocusHistoryWindow | null) => void) | undefined;
     const shouldBundle = message.includeOpenBundle === true && Boolean(this.dependencies.readOpenBundle);
     const historyPromise = shouldBundle
-      ? new Promise<ChannelMessage[] | null>((resolve) => { resolveHistoryMessages = resolve; })
+      ? new Promise<FocusHistoryWindow | null>((resolve) => { resolveHistoryWindow = resolve; })
       : null;
     const bundlePromise = shouldBundle && historyPromise && this.dependencies.readOpenBundle
       ? this.dependencies.readOpenBundle({
@@ -147,7 +153,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
           afterSequence: message.knownHeadSequence,
           principal: { kind: "user", id: session.user.id },
         });
-        const deltaRev = (delta.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;
+        const deltaRev = channelOpenContentAuthority(delta.contentAuthority)?.contentRevision;
         if (deltaRev === message.knownContentRevision && delta.hasMore === false) {
           rawResult = delta;
           unchanged = true;
@@ -156,6 +162,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
             channelId: message.channelId,
             limit: message.historyLimit,
             ...(message.order ? { order: message.order } : {}),
+            ...(message.order === "position" ? { expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT } : {}),
             principal: { kind: "user", id: session.user.id },
           });
         }
@@ -164,16 +171,18 @@ export class PostgresHumanPort implements HumanSocketBackend {
           channelId: message.channelId,
           limit: message.historyLimit,
           ...(message.order ? { order: message.order } : {}),
+          ...(message.order === "position" ? { expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT } : {}),
           principal: { kind: "user", id: session.user.id },
         });
       }
     } catch (error) {
-      resolveHistoryMessages?.(null);
+      resolveHistoryWindow?.(null);
       throw error;
     }
     const result = rawResult;
     const messages = exactHotChannelHistory(result.messages, message.channelId);
-    resolveHistoryMessages?.(messages);
+    const contentAuthority = channelOpenContentAuthority(result.contentAuthority);
+    resolveHistoryWindow?.({ messages, contentRevision: contentAuthority?.contentRevision ?? null });
     const streamOpenBundleExtra = (pending: typeof bundlePromise): void => {
       if (!pending || !sendExtra) return;
       void pending.then((bundle) => {
@@ -182,6 +191,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
           type: "channel_open_bundle",
           ...(message.requestId ? { requestId: message.requestId } : {}),
           ...bundle,
+          ...(contentAuthority ? { contentAuthority } : {}),
         });
       });
     };
@@ -214,20 +224,6 @@ export class PostgresHumanPort implements HumanSocketBackend {
     if (typeof result.hasMore !== "boolean") {
       throw new Error("PostgreSQL returned invalid channel history coverage");
     }
-    const rawContentAuthority = result.contentAuthority;
-    const contentAuthority =
-      rawContentAuthority &&
-      typeof rawContentAuthority === "object" &&
-      !Array.isArray(rawContentAuthority) &&
-      (rawContentAuthority as { protocolVersion?: unknown }).protocolVersion === 1 &&
-      typeof (rawContentAuthority as { contentRevision?: unknown }).contentRevision === "number" &&
-      Number.isSafeInteger((rawContentAuthority as { contentRevision: number }).contentRevision) &&
-      (rawContentAuthority as { contentRevision: number }).contentRevision >= 0
-        ? {
-            protocolVersion: 1,
-            contentRevision: (rawContentAuthority as { contentRevision: number }).contentRevision,
-          }
-        : undefined;
     const historyHeadSequence =
       typeof result.historyHeadSequence === "number" &&
       Number.isSafeInteger(result.historyHeadSequence) &&
@@ -251,7 +247,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
 }
 
 function exactHotChannelHistory(value: unknown, channelId: string): ChannelMessage[] {
-  if (!Array.isArray(value) || value.length > 50) {
+  if (!Array.isArray(value) || value.length > MAX_FOLD_EXPANDED_HISTORY_LIMIT) {
     throw new Error("PostgreSQL returned an invalid channel history window");
   }
   return value.map((entry) => {
