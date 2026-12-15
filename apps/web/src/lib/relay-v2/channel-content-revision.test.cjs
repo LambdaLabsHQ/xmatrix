@@ -42,6 +42,7 @@ test("the registry keeps the newest noted revision per channel", () => {
   assert.equal(latestChannelContentRevision("registry-a"), 5);
   assert.equal(latestChannelContentRevision("registry-b"), 9);
   noteChannelContentRevision("registry-a", 6);
+  noteChannelContentRevision("registry-a", 4); // A slower history response finishes last.
   assert.equal(latestChannelContentRevision("registry-a"), 6);
 
   // Invalidating one channel drops only its stale revision; clearing all wipes the session.

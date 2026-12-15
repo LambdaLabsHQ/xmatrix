@@ -860,9 +860,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
           if (message.unchanged === true && historyBook.has(message.channelId)) {
-            if (socketContentRevision !== undefined) {
-              noteChannelContentRevision(message.channelId, socketContentRevision);
-            }
             if (typeof message.historyHeadSequence === "number") {
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
@@ -919,9 +916,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
           socketHistoryGeneration.set(message.channelId, generation);
           const commitChannelHistory = () => {
-            if (socketContentRevision !== undefined) {
-              noteChannelContentRevision(message.channelId, socketContentRevision);
-            }
             const onlineMaxSequence = onlineMessages.reduce(
               (max, item) => Math.max(max, typeof item.sequence === "number" ? item.sequence : 0),
               0,

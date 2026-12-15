@@ -6,6 +6,11 @@ const { createHistoryBook } = require("./channel-history-book.ts");
 const { startChannelHistoryRead } = require("./channel-history-read.ts");
 const { createTailContiguity } = require("./tail-contiguity.ts");
 
+const { noteChannelContentRevision, clearChannelContentRevision } = require("../../lib/relay-v2/channel-content-revision.ts");
+
+// Each harness represents a separate workspace session.
+test.afterEach(() => clearChannelContentRevision());
+
 const row = (channelId, sequence, body = `m${sequence}`) => ({
   messageId: `${channelId}-${sequence}`,
   channelId,
@@ -60,9 +65,11 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialM
   const cleanup = startChannelHistoryRead({
     adoptIncrementalHistory: (cid, messages) => historyBook.merge(cid, messages, false),
     applyChannelHistory: (cid, messages, hasOlder) => historyBook.merge(cid, messages, hasOlder),
-    replaceChannelHistoryWindow: (cid, messages, hasOlder) => {
+    replaceChannelHistoryWindow: (cid, messages, hasOlder, olderPositionCursor, contentRevision, historyHeadSequence) => {
       replacedCalls.push({ cid, messages, hasOlder });
-      historyBook.set(cid, messages, hasOlder, undefined, { resetOlderPositionCursor: true });
+      historyBook.set(cid, messages, hasOlder, undefined, {
+        resetOlderPositionCursor: true, olderPositionCursor, contentRevision, historyHeadSequence,
+      });
     },
     subscribeAuthoritativeRefresh: (listener) => {
       refreshListeners.add(listener);
@@ -179,7 +186,6 @@ test("explicit window eviction enters loading state immediately instead of expos
 
 test("incremental catch-up that detects contentRevision drift rebuilds atomically via replaceChannelHistoryWindow so hard-deleted rows vanish", async () => {
   const restore = installWindowStubs();
-  const { noteChannelContentRevision, clearChannelContentRevision } = require("../../lib/relay-v2/channel-content-revision.ts");
   try {
     noteChannelContentRevision("ch-1", 1);
     const harness = makeReadHarness({
@@ -205,7 +211,6 @@ test("incremental catch-up that detects contentRevision drift rebuilds atomicall
     assert.ok(!harness.loadingEvents.includes(true));
     harness.cleanup?.();
   } finally {
-    clearChannelContentRevision("ch-1");
     restore();
   }
 });

@@ -34,7 +34,7 @@ export function noteChannelContentRevision(
   revision: number | undefined,
 ): void {
   if (revision === undefined) return;
-  setBounded(latestRevisions, channelId, revision, MAX_TRACKED_CHANNELS);
+  setBounded(latestRevisions, channelId, Math.max(latestRevisions.get(channelId) ?? 0, revision), MAX_TRACKED_CHANNELS);
 }
 
 export function latestChannelContentRevision(channelId: string): number | undefined {
