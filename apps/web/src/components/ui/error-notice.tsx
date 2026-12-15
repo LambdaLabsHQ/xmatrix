@@ -5,9 +5,11 @@ import { AlertCircle, LogIn, X } from "lucide-react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 
 import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
-import { requestEmbedSignIn } from "@/lib/extension-embed";
+import { buildErrorSignInHref, triggerErrorSignIn } from "@/lib/error-sign-in";
 import { describeError, isSessionEndedMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
+
+export { buildErrorSignInHref, triggerErrorSignIn };
 
 /**
  * Flat warm-paper action button inside an ErrorSlip or ErrorNotice.
@@ -35,31 +37,6 @@ export function errorSlipSignInActionClass(className?: string): string {
     "inline-flex items-center gap-1.5 rounded-full border-0! bg-primary! px-3 py-1.5 text-[12px] leading-none font-semibold text-primary-foreground! [box-shadow:none]! backdrop-blur-none! transition-colors hover:bg-primary/90! before:content-none! after:content-none! disabled:pointer-events-none disabled:opacity-45",
     className,
   );
-}
-
-/** Builds a `/login` destination that returns to the current page after sign-in. */
-export function buildErrorSignInHref(): string {
-  if (typeof window === "undefined") return "/login";
-  const path = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/login")) return "/login";
-  return `/login?next=${encodeURIComponent(path)}`;
-}
-
-/**
- * Starts sign-in recovery from an error surface: inside the Chrome extension
- * side panel it wakes the panel's in-place sign-in bar so the editor and draft
- * stay mounted; in a browser tab with `preserveDraft`, it opens `/login` in a
- * new tab first so unsent editor text survives.
- */
-export function triggerErrorSignIn(options?: { preserveDraft?: boolean }): void {
-  if (typeof window === "undefined") return;
-  if (requestEmbedSignIn()) return;
-  const href = buildErrorSignInHref();
-  if (options?.preserveDraft) {
-    const opened = window.open(href, "_blank", "noopener,noreferrer");
-    if (opened) return;
-  }
-  window.location.assign(href);
 }
 
 /**
