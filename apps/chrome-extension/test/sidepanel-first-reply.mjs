@@ -64,6 +64,14 @@ function injectSelection(worker) {
   });
 }
 
+async function openPanelBeside(context, worker, url) {
+  await context.pages()[0].goto(url);
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const panel = await context.newPage();
+  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
+  return { tabId, panel, app: panel.frameLocator("#app") };
+}
+
 test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
   // The Hub can reject the token before local expiry. The packaged frame must
   // ask its owning worker for a replacement without losing the opening block.
@@ -132,11 +140,7 @@ test("the side panel keeps the first question focused until a click below the re
     }
     return route.fulfill({ json });
   });
-  await context.pages()[0].goto(hubUrl);
-  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
-  const panel = await context.newPage();
-  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
-  const app = panel.frameLocator("#app");
+  const { tabId, panel, app } = await openPanelBeside(context, worker, hubUrl);
   const field = app.getByLabel("What should happen");
   await expect(field).toBeVisible();
   const original = await field.elementHandle();
@@ -756,13 +760,8 @@ test("opening the side panel unsigned-in silently signs in from the browser web 
   await context.addCookies([{ name: "better-auth.session_token", value: "web-cookie-123", url: hubUrl }]);
   await worker.evaluate(() => chrome.storage.local.remove(["session", "signedOutExplicitly"]));
 
-  await context.pages()[0].goto(hubUrl);
-  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
-  const panel = await context.newPage();
-  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
-
   // The side panel silently exchanges the web cookie and opens straight into the app without clicking Sign in.
-  const app = panel.frameLocator("#app");
+  const { app } = await openPanelBeside(context, worker, hubUrl);
   await expect(app.getByLabel("What should happen")).toBeVisible({ timeout: 10_000 });
   assert.equal(cookieCalls.length, 1);
   assert.equal(cookieCalls[0].origin, "chrome-extension://kaickfjmldmlelnfijaahialjpnebnak");

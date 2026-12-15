@@ -229,6 +229,33 @@ test("outside the side panel an Agent's page read goes nowhere", (t) => {
   assert.equal(win.parent.posted.length, 0);
 });
 
+function installExternalWebWindow({ onOpen } = {}) {
+  const sent = [];
+  let replyWith = { ok: true };
+  let lastError;
+  const webWin = {
+    parent: null,
+    location: { origin: "https://xmatrix.sh", ancestorOrigins: [] },
+    ...(onOpen ? { open: onOpen } : {}),
+    chrome: {
+      runtime: {
+        get lastError() { return lastError; },
+        sendMessage(extensionId, message, callback) {
+          sent.push({ extensionId, message });
+          callback(replyWith);
+        },
+      },
+    },
+  };
+  webWin.parent = webWin;
+  globalThis.window = webWin;
+  return {
+    sent,
+    setReply(next) { replyWith = next; },
+    setLastError(next) { lastError = next; },
+  };
+}
+
 test("a web page the person wrote from is brought back in its own tab, and only a web page", (t) => {
   const { win, embed } = load(t, EXTENSION);
   assert.equal(embed.showEmbedWebPage("https://x.com/daniel/status/1"), true);
@@ -242,43 +269,25 @@ test("a web page the person wrote from is brought back in its own tab, and only 
   assert.equal(embed.showEmbedWebPage("https://x.com/daniel/status/1"), false);
 
   // In the Web app on Chrome with the extension installed, it asks the extension over externally_connectable.
-  const sent = [];
   const opened = [];
-  let replyWith = { ok: true };
-  let lastError;
-  const webWin = {
-    parent: null,
-    location: { origin: "https://xmatrix.sh", ancestorOrigins: [] },
-    open: (...args) => opened.push(args),
-    chrome: {
-      runtime: {
-        get lastError() { return lastError; },
-        sendMessage(extensionId, message, callback) {
-          sent.push({ extensionId, message });
-          callback(replyWith);
-        },
-      },
-    },
-  };
-  webWin.parent = webWin;
-  globalThis.window = webWin;
+  const ext = installExternalWebWindow({ onOpen: (...args) => opened.push(args) });
 
   assert.equal(embed.showEmbedWebPage("https://x.com/daniel/status/1"), true);
-  assert.deepEqual(sent.at(-1), {
+  assert.deepEqual(ext.sent.at(-1), {
     extensionId: "kaickfjmldmlelnfijaahialjpnebnak",
     message: { protocol: "xmatrix-embed/1", type: "show-page", href: "https://x.com/daniel/status/1" },
   });
   assert.equal(opened.length, 0);
 
   // If the extension is missing or older (lastError), fall back to opening a new tab.
-  lastError = { message: "Could not establish connection." };
-  replyWith = undefined;
+  ext.setLastError({ message: "Could not establish connection." });
+  ext.setReply(undefined);
   assert.equal(embed.showEmbedWebPage("https://x.com/daniel/status/2"), true);
   assert.deepEqual(opened, [["https://x.com/daniel/status/2", "_blank", "noopener,noreferrer"]]);
 
   // Plain left-click prevents navigation when handled; modifier clicks keep the native link.
-  lastError = undefined;
-  replyWith = { ok: true };
+  ext.setLastError(undefined);
+  ext.setReply({ ok: true });
   let prevented = 0;
   embed.openWebPageLink({ button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, preventDefault: () => { prevented += 1; } }, "https://x.com/daniel/status/3");
   embed.openWebPageLink({ button: 0, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, preventDefault: () => { prevented += 1; } }, "https://x.com/daniel/status/3");
@@ -287,40 +296,23 @@ test("a web page the person wrote from is brought back in its own tab, and only 
 
 test("deliverExtensionSignInCode hands PKCE code + state over externally_connectable and reports failures", async (t) => {
   const { embed } = load(t, EXTENSION);
-  const sent = [];
-  let replyWith = { ok: true };
-  let lastError;
-  const webWin = {
-    parent: null,
-    location: { origin: "https://xmatrix.sh", ancestorOrigins: [] },
-    chrome: {
-      runtime: {
-        get lastError() { return lastError; },
-        sendMessage(extensionId, message, callback) {
-          sent.push({ extensionId, message });
-          callback(replyWith);
-        },
-      },
-    },
-  };
-  webWin.parent = webWin;
-  globalThis.window = webWin;
+  const ext = installExternalWebWindow();
 
   const ok = await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" });
   assert.deepEqual(ok, { ok: true });
-  assert.deepEqual(sent.at(-1), {
+  assert.deepEqual(ext.sent.at(-1), {
     extensionId: "kaickfjmldmlelnfijaahialjpnebnak",
     message: { protocol: "xmatrix-embed/1", type: "auth-code", code: "abc123", state: "state-0123456789ab" },
   });
 
-  replyWith = { ok: false, error: "State mismatch" };
+  ext.setReply({ ok: false, error: "State mismatch" });
   assert.deepEqual(
     await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" }),
     { ok: false, error: "State mismatch" },
   );
 
-  lastError = { message: "Could not establish connection." };
-  replyWith = undefined;
+  ext.setLastError({ message: "Could not establish connection." });
+  ext.setReply(undefined);
   assert.deepEqual(
     await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" }),
     { ok: false, error: "Could not establish connection." },
