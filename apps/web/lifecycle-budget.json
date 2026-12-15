@@ -45,7 +45,6 @@
   "rawStorage": {
     "app/(en)/account/delete/page.tsx": 4,
     "app/(en)/login/page.tsx": 5,
-    "components/dashboard/use-desktop-sidebar-layout.ts": 1,
     "components/dashboard/use-setup-intent.ts": 3,
     "extension-app/ask.tsx": 2,
     "lib/app-client-compatibility.ts": 3,

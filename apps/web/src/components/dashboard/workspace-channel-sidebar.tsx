@@ -5,6 +5,7 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { MemorySectionHeader, overviewRowVisible, StartupOverviewRow } from "@/components/pages/page-tree-panel";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
 import { readCachedPinRecord } from "./channel-pins-client";
 import { readChannelReadCounts, readWorkingSpaceCache } from "./workspace-shell-helpers-extra";
@@ -41,12 +42,13 @@ import {
   UNIFIED_FLOW_ROW_CLASS_NAME,
   UNIFIED_FLOW_ROW_HEIGHT_PX,
 } from "./row-frames";
-import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
+import { DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX } from "./desktop-sidebar-width";
+import { channelRowIndentPx, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
 
 import {
   ChannelPinState,
   type ChannelPinLookup,
-  readStoredDesktopSidebarWidth,
+  useIsMobileViewport,
   usePointerFirstSelect,
   useStableCallback,
 } from "./workspace-shell-helpers";
@@ -207,6 +209,7 @@ export type { AgentTraceTarget, ChannelNavItemProps } from "./workspace-shell-me
 import type { ChannelAgentAvatarItem, ChannelNavItemProps } from "./workspace-shell-message-model";
 
 const MOBILE_FLOW_RECENT_VISIBLE = 30;
+const DESKTOP_INITIAL_ROWS = 24;
 
 function partitionChannelsForFlowList(input: {
   readonly channels: readonly ChannelSnapshot[];
@@ -618,13 +621,14 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               data={orderedUnifiedFlows}
               computeItemKey={(_index, channel) => channel.id}
               fixedItemHeight={UNIFIED_FLOW_ROW_HEIGHT_PX}
+              initialItemCount={Math.min(orderedUnifiedFlows.length, DESKTOP_INITIAL_ROWS)}
               {...CONVERSATION_LIST_WINDOW}
               itemContent={(_index, channel) => renderChannelRow(channel)}
             />
           );
         }
         const directRows = listPaint.renderMode === "direct_first_screen"
-          ? orderedUnifiedFlows.slice(0, 24)
+          ? orderedUnifiedFlows.slice(0, DESKTOP_INITIAL_ROWS)
           : orderedUnifiedFlows;
         return directRows.map(renderChannelRow);
       })() : (
@@ -679,8 +683,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     </div>
   ) : null;
 
-  const flowPaneBounded = orderedUnifiedFlows.length > 6;
-
   return (
     <>
       <SidebarSpaceHeader
@@ -704,54 +706,10 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       )}
       {!unifiedDesktop && <ListCreate action={create} />}
       {unifiedDesktop ? (
-        <div
-          className="app-unified-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
-          data-testid="unified-flow-memory-sidebar"
-        >
-          {overviewSection}
-          <div
-            className={cn(
-              "app-unified-flow-pane flex min-h-0 shrink-0 flex-col",
-              flowPaneBounded && "max-h-[45%] shrink",
-            )}
-            style={{ "--app-row-min-h": `${UNIFIED_FLOW_ROW_HEIGHT_PX}px` } as CSSProperties}
-            data-testid="flow-sidebar-pane"
-          >
-            <div
-              className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.48_0.115_65/0.095)] px-[18px] text-[oklch(0.37_0.10_62)]"
-              data-testid="flow-section-header"
-            >
-              <Waves className="size-[14.5px] shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-hidden="true" />
-              <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Flow</span>
-              {orderedUnifiedFlows.length > 0 && (
-                <span className="ml-0.5 [font-family:var(--font-heading-family)] text-[11.5px] font-[640] tabular-nums opacity-72">{orderedUnifiedFlows.length}</span>
-              )}
-              {unifiedMarkAllDone && (
-                <div className="ml-auto flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={unifiedMarkAllDone.onClick}
-                    className="border-0! bg-transparent! px-0 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
-                  >
-                    {unifiedMarkAllDone.label}
-                  </button>
-                </div>
-              )}
-            </div>
-            <div
-              ref={setListScrollRoot}
-              className={cn(
-                "app-material-scroll-viewport app-sidebar-pane-body min-h-0",
-                flowPaneBounded ? "overflow-y-auto" : "overflow-visible",
-              )}
-            >
-              <div className="app-material-scroll-content">
-                {flowListContent}
-              </div>
-            </div>
-          </div>
-          {memorySection}
-        </div>
+        <UnifiedSidebarBody count={orderedUnifiedFlows.length} overviewSection={overviewSection}
+          memorySection={memorySection} unifiedMarkAllDone={unifiedMarkAllDone} setListScrollRoot={setListScrollRoot}>
+          {flowListContent}
+        </UnifiedSidebarBody>
       ) : (
         /* The material sheet rides the scrolling content so rows and texture
             move together. */
@@ -823,6 +781,70 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     </>
   );
 });
+
+/** Use identical column geometry before and after the account is known. */
+function UnifiedSidebarBody({
+  count, overviewSection, memorySection, unifiedMarkAllDone, setListScrollRoot, children,
+}: {
+  count: number;
+  overviewSection: ReactNode;
+  memorySection: ReactNode;
+  unifiedMarkAllDone?: ReturnType<typeof markAllDoneAction>;
+  setListScrollRoot?: (node: HTMLDivElement | null) => void;
+  children: ReactNode;
+}) {
+  const flowPaneBounded = count > 6;
+  return (
+    <div
+      className="app-unified-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
+      data-testid="unified-flow-memory-sidebar"
+    >
+      {overviewSection}
+      <div
+        className={cn(
+          "app-unified-flow-pane flex min-h-0 shrink-0 flex-col",
+          flowPaneBounded && "max-h-[45%] shrink",
+        )}
+        style={{ "--app-row-min-h": `${UNIFIED_FLOW_ROW_HEIGHT_PX}px` } as CSSProperties}
+        data-testid="flow-sidebar-pane"
+      >
+        <div
+          className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.48_0.115_65/0.095)] px-[18px] text-[oklch(0.37_0.10_62)]"
+          data-testid="flow-section-header"
+        >
+          <Waves className="size-[14.5px] shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-hidden="true" />
+          <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Flow</span>
+          {count > 0 && (
+            <span className="ml-0.5 [font-family:var(--font-heading-family)] text-[11.5px] font-[640] tabular-nums opacity-72">{count}</span>
+          )}
+          {unifiedMarkAllDone && (
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={unifiedMarkAllDone.onClick}
+                className="border-0! bg-transparent! px-0 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+              >
+                {unifiedMarkAllDone.label}
+              </button>
+            </div>
+          )}
+        </div>
+        <div
+          ref={setListScrollRoot}
+          className={cn(
+            "app-material-scroll-viewport app-sidebar-pane-body min-h-0",
+            flowPaneBounded ? "overflow-y-auto" : "overflow-visible",
+          )}
+        >
+          <div className="app-material-scroll-content">
+            {children}
+          </div>
+        </div>
+      </div>
+      {memorySection}
+    </div>
+  );
+}
 
 function prefersReducedMotion() {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -1314,18 +1336,16 @@ export function StartupShell({
   /** False under the iOS shell, whose tab bar is native. */
   showMobileTabDock: boolean;
 }) {
-  /* The width the signed-in sidebar restores, so the plank keeps its size
-     when the shell lands. The server cannot read it: the first frame uses the
-     default and the stored width replaces it before the hydrated paint. */
-  const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
+  // Only mount cached rows for the visible surface. The Worker has no rows.
+  const isMobile = useIsMobileViewport();
   const [startupMirrorMeta, setStartupMirrorMeta] = useState<{
+    overview: boolean;
     spaceId: string | null;
     pinnedChannelIds: ReadonlySet<string>;
     readCounts: Record<string, number>;
-  }>({ spaceId: null, pinnedChannelIds: NO_PINNED_CHANNEL_IDS, readCounts: {} });
+  }>({ overview: true, spaceId: null, pinnedChannelIds: NO_PINNED_CHANNEL_IDS, readCounts: {} });
   const fallbackSpaceId = channels[0]?.spaceId ?? null;
   useLayoutEffect(() => {
-    setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
     const lastUserId = ProductTailCacheStore.lastCatalogUserId();
     if (!lastUserId) return;
     const spaceId = readWorkingSpaceCache(lastUserId) ?? fallbackSpaceId;
@@ -1333,24 +1353,24 @@ export function StartupShell({
     const readCounts = readChannelReadCounts(lastUserId);
     setStartupMirrorMeta({
       spaceId,
+      overview: overviewRowVisible.read({ userId: lastUserId, spaceId }) !== false,
       pinnedChannelIds: cachedPins?.pinnedChannelIds.length ? new Set(cachedPins.pinnedChannelIds) : NO_PINNED_CHANNEL_IDS,
       readCounts,
     });
   }, [fallbackSpaceId]);
   const scopedChannels = useMemo(() => {
     if (!startupMirrorMeta.spaceId) return channels;
-    const matching = channels.filter((channel) => channel.spaceId === startupMirrorMeta.spaceId);
-    return matching.length > 0 ? matching : channels;
+    return channels.filter((channel) => channel.spaceId === startupMirrorMeta.spaceId);
   }, [channels, startupMirrorMeta.spaceId]);
   const desktopOrderedChannels = useMemo(
-    () => orderUnifiedDesktopFlowChannels({
+    () => isMobile ? NO_CHANNELS : orderUnifiedDesktopFlowChannels({
       channels: scopedChannels,
       pinnedChannelIds: startupMirrorMeta.pinnedChannelIds,
     }).orderedChannels,
-    [scopedChannels, startupMirrorMeta.pinnedChannelIds],
+    [isMobile, scopedChannels, startupMirrorMeta.pinnedChannelIds],
   );
   const mobileVisibleChannels = useMemo(
-    () => partitionChannelsForFlowList({
+    () => !isMobile ? NO_CHANNELS : partitionChannelsForFlowList({
       channels: scopedChannels,
       pinnedChannelIds: startupMirrorMeta.pinnedChannelIds,
       selectedChannelId: null,
@@ -1359,7 +1379,7 @@ export function StartupShell({
       expanded: false,
       maxRecentQuiet: MOBILE_FLOW_RECENT_VISIBLE,
     }).visibleChannels,
-    [scopedChannels, startupMirrorMeta.pinnedChannelIds, startupMirrorMeta.readCounts],
+    [isMobile, scopedChannels, startupMirrorMeta.pinnedChannelIds, startupMirrorMeta.readCounts],
   );
   const skeletonDelayElapsed = useEmptySurfaceSkeleton(scopedChannels.length === 0);
   const startupListPaint = coldStartListPaintPolicy({
@@ -1389,7 +1409,7 @@ export function StartupShell({
   const inert = () => {};
   const desktopRows = (row: (channel: ChannelSnapshot) => ReactNode) => (
     startupListPaint.source === "cached"
-      ? desktopOrderedChannels.slice(0, 32).map(row)
+      ? desktopOrderedChannels.slice(0, DESKTOP_INITIAL_ROWS).map(row)
       : startupListPaint.showSkeleton
         ? <ChannelListSkeleton unifiedDesktop rows={4} />
         : null
@@ -1429,7 +1449,7 @@ export function StartupShell({
       {/* The same workspace panel the signed-in shell renders. */}
       <div
         className="app-workspace-panel"
-        style={{ "--app-desktop-sidebar-width": `${desktopSidebarWidth}px` } as CSSProperties}
+        style={{ "--app-desktop-sidebar-width": `var(--app-launch-sidebar-width, ${DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX}px)` } as CSSProperties}
       >
         <aside
           className={cn(
@@ -1448,15 +1468,14 @@ export function StartupShell({
             </div>
           ) : (
             <>
-              {/* The signed-in sidebar's own header and + row, waiting and inert,
-                  so the list below sits where it will stay. */}
-              <div className="pointer-events-none" aria-hidden>
+              <div inert>
                 <SidebarSpaceHeader spaces={[]} currentSpaceId={STARTUP_PENDING_SPACE} renamingSpaceId={null}
                   currentUserId="" onSelectSpace={inert} onRenameSpace={inert} onManageSpaces={inert} />
-                <ListCreate action={{ label: "New flow", onCreate: inert, disabled: true }} />
               </div>
-              <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
-                <div className="app-material-scroll-content pointer-events-none min-h-full py-2 text-[15px] md:pt-0">
+              <div className="flex min-h-0 flex-1 flex-col" inert>
+                <UnifiedSidebarBody count={desktopOrderedChannels.length}
+                  overviewSection={startupMirrorMeta.overview && <StartupOverviewRow />}
+                  memorySection={<MemorySectionHeader />}>
                   {desktopRows((channel) => (
                     <ChannelNavItem
                       key={channel.id}
@@ -1470,7 +1489,7 @@ export function StartupShell({
                       onOpenContextMenu={inert}
                     />
                   ))}
-                </div>
+                </UnifiedSidebarBody>
               </div>
             </>
           )}

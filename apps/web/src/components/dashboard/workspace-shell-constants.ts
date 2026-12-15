@@ -124,21 +124,6 @@ export const CHANNEL_HISTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const AGENT_BUSY_TRACE_STALE_MS = 5 * 60 * 1000;
 
-export const DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY = "xmatrix:desktop-sidebar-width";
-
-/**
- * A desktop row is not just a name: it carries agent presence chips, an unread
- * count and a create action, so the name gets whatever is left. Measured on
- * `product-design` (14 chars, an ordinary name), the label stops clipping at
- * 352 and still clips at 288 — this is the compromise, wide enough that a
- * normal name survives the common case without eating a third of a 1280 laptop.
- */
-export const DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX = 320;
-
-export const DESKTOP_SIDEBAR_MIN_WIDTH_PX = 224;
-
-export const DESKTOP_SIDEBAR_MAX_WIDTH_PX = 420;
-
 export const COLLAPSIBLE_MESSAGE_LENGTH = 3000;
 
 export const COLLAPSIBLE_MESSAGE_LINES = 54;

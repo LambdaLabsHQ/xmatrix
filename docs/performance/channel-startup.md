@@ -26,6 +26,23 @@ Supporting measures:
 
 ## Implemented critical path
 
+On a full launch, the Worker sends a static frame next to the React root.
+The router retires that frame on its first committed screen, including a route
+error. App HTML preloads the workspace layout and its static imports alongside
+the entry script. Login, OAuth and public readers keep their own smaller graph.
+
+The desktop launch frame and the live sidebar share their Flow pane geometry.
+The device sidebar width applies before first paint. A user-and-Space-scoped
+boolean remembers whether the Overview row occupied space while the page tree
+loads. The virtual list starts with a bounded set of rows before measurement.
+When reopening a conversation, the reading column keeps room for the details
+drawer through authentication and route resolution. Launch rows are inert
+until sign-in, and a cached row never authorizes message display.
+
+A late build check cannot reload a visible signed-in workspace. A newer build
+can still take over during sign-in or on a safe background refresh. An explicit
+reload keeps its network-first behavior, and compatibility refusals still block.
+
 App admission is keyed by Hub origin, component, version, protocol, and platform.
 The admission a device remembers across loads (`xmatrix.app-admitted`) omits the
 version: a release of the same client starts at once, subject to its own bundled
