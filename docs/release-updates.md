@@ -7,9 +7,10 @@ Inline passage comments in both Flow live documents and Memory Pages now stay an
 ## Unreleased — Web mobile keyboard confirmation
 
 On touch devices, Return starts a new line in Flow and Memory without picking
-a completion or confirming a pending command. Use the separate Confirm button
-to apply a Flow command. Desktop Enter still confirms a command. The mobile
-attachment row keeps its height when the confirmation controls appear.
+a completion or confirming a pending command. On phones, the active Flow
+message has a full-width bar above the keyboard for confirming or cancelling
+a command. Taps during composition have no effect. On desktop a keyboard
+hint replaces the buttons. Press Enter on the command line to confirm.
 No protocol or storage changes are required. To roll back, revert this Web
 change and deploy a verified Web Beta.
 
