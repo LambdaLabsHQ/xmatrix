@@ -239,8 +239,27 @@ export function buildProductTailCacheEntry(
   return entry;
 }
 
+// Only the successful catalog comparison below issues this capability.
+// Do not let a later mutation of the IDB candidate change the admitted bytes.
+const admissionKey = Symbol();
+class AdmittedTail {
+  readonly decision = "open" as const;
+  readonly #entry: ProductTailCacheEntry;
+  constructor(key: typeof admissionKey, entry: ProductTailCacheEntry) {
+    if (key !== admissionKey) throw new TypeError("Missing tail admission");
+    const messages = entry.messages.map(row => Object.freeze({ ...row }));
+    Object.freeze(messages);
+    this.#entry = Object.freeze({ ...entry, messages });
+    Object.freeze(this);
+  }
+  get entry() { return this.#entry; }
+  get revalidateAfterSequence() { return this.#entry.tailSequence; }
+  static read(admission: AdmittedTail) { return admission.#entry; }
+}
+
+export const admittedHistoryEntry = AdmittedTail.read;
 export type ProductTailCacheAdmission =
-  | { decision: "open"; entry: ProductTailCacheEntry; revalidateAfterSequence: number }
+  | AdmittedTail
   | { decision: "purge"; reason: string }
   | { decision: "closed"; reason: string };
 
@@ -303,11 +322,7 @@ export function decideProductTailCacheAdmission(
   if (head === undefined) return { decision: "closed", reason: "head_unknown" };
   if (!safeCount(head)) return { decision: "purge", reason: "head_invalid" };
   if (entry.tailSequence > head) return { decision: "purge", reason: "head_regressed" };
-  return {
-    decision: "open",
-    entry,
-    revalidateAfterSequence: entry.tailSequence,
-  };
+  return new AdmittedTail(admissionKey, entry);
 }
 
 /**

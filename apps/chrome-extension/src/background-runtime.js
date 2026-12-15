@@ -98,13 +98,16 @@ export function initBackgroundRuntime({
   function fallbackWebLoginUrl(hubOrigin) {
     try {
       const parsed = new URL(hubOrigin);
-      if (parsed.hostname === "xmatrix-hub.xmatrix.sh") return "https://xmatrix.sh/login";
-      if (parsed.hostname === "beta-hub.xmatrix.sh") return "https://beta.xmatrix.sh/login";
-      if (parsed.hostname === "hub.xmatrix.page") return "https://xmatrix.page/login";
-      if (parsed.hostname === "beta-hub.xmatrix.page") return "https://beta.xmatrix.page/login";
+      // Canonical browser login is `.page` (`.sh` App/login routes 302 there).
+      if (parsed.hostname === "xmatrix-hub.xmatrix.sh" || parsed.hostname === "hub.xmatrix.page") {
+        return "https://xmatrix.page/login";
+      }
+      if (parsed.hostname === "beta-hub.xmatrix.sh" || parsed.hostname === "beta-hub.xmatrix.page") {
+        return "https://beta.xmatrix.page/login";
+      }
       return new URL("/login", parsed.origin).toString();
     } catch {
-      return "https://xmatrix.sh/login";
+      return "https://xmatrix.page/login";
     }
   }
 

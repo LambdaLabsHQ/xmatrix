@@ -1,7 +1,7 @@
 import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { test, expect, type Page } from "./fixtures";
-import { fixtureRequestBodies, fixtureRequests } from "./in-page-api-fixtures";
+import { fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_NOW,
@@ -131,6 +131,97 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     const patchBody = (await fixtureRequestBodies(page, "patch-single-1")).at(-1) as { body?: string };
     expect(patchBody.body).toBe("Alpha Omega");
     await expect(editor).toBeVisible();
+  });
+
+  test("a failed Flow edit stays visible across reload until the reader retries the same content", async ({ page }) => {
+    const message = {
+      channelId: E2E_CHANNEL.id, messageId: "retry-edit", sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body: "Keep this text",
+    };
+    await openFlow(page, [message]);
+    const endpoint = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/retry-edit**`;
+    await fixtureJson(page, "offline-edit", endpoint, { error: "unavailable" }, { method: "PATCH", status: 503 });
+    await page.evaluate(() => {
+      const send = window.fetch;
+      const keys: string[] = [];
+      window.fetch = (input, init) => {
+        if (init?.method === "PATCH" && String(input).includes("/messages/retry-edit")) {
+          keys.push(new Headers(init.headers).get("x-xmatrix-idempotency-key") ?? "");
+          document.documentElement.dataset.sameCommand = String(keys[0] !== "" && new Set(keys).size === 1);
+        }
+        return send(input, init);
+      };
+    });
+    const row = page.locator('[id="message:retry-edit"]');
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await dragSelectSnippet(editor, "this ");
+    await page.keyboard.press("Backspace");
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    const notice = row.locator('[data-flow-save="failed"]');
+    await expect(notice).toBeVisible();
+    await expect(editor).toHaveText("Keep text");
+    expect(await fixtureRequests(page, "offline-edit")).toHaveLength(3);
+    await expect(page.locator("html")).toHaveAttribute("data-same-command", "true");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(notice).toBeVisible();
+    await expect(editor).toHaveText("Keep text");
+    await fixtureJson(page, "retry-save", endpoint, {
+      message: { ...message, entityVersion: 2, body: "Keep text" },
+    }, { method: "PATCH" });
+    await notice.getByRole("button", { name: "Retry" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect.poll(() => fixtureRequestBodies(page, "retry-save")).toEqual([
+      expect.objectContaining({ body: "Keep text", baseBody: message.body }),
+    ]);
+    await expect(editor).toHaveText("Keep text");
+  });
+
+  test("a permission rejection recovers in another tab without replaying the write", async ({ page }) => {
+    const message = {
+      channelId: E2E_CHANNEL.id, messageId: "denied-edit", sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body: "Preserve my words",
+    };
+    await openFlow(page, [message]);
+    const endpoint = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/denied-edit**`;
+    await fixtureJson(page, "denied", endpoint, { error: "forbidden" }, { method: "PATCH", status: 403 });
+    const row = page.locator('[id="message:denied-edit"]');
+    await dragSelectSnippet(row.locator('[data-live-block-editor="edit"]'), "my ");
+    await page.keyboard.press("Backspace");
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    await expect(row.getByText(/Check access/)).toBeVisible();
+    await expect(row.locator('[data-flow-save="failed"]').getByRole("button", { name: "Retry" })).toHaveCount(0);
+    expect(await fixtureRequests(page, "denied")).toHaveLength(1);
+    await page.goto("about:blank");
+    const reopened = await page.context().newPage();
+    try {
+      await openFlow(reopened, [message]);
+      const recovered = reopened.locator('[id="message:denied-edit"]');
+      await expect(recovered.getByText(/Check access/)).toBeVisible();
+      await expect(recovered.locator('[data-live-block-editor="edit"]')).toHaveText("Preserve words");
+      expect(await fixtureRequestBodies(reopened, "patch-denied-edit")).toHaveLength(0);
+      await recovered.getByRole("button", { name: "Discard edit" }).click();
+      await expect(recovered.locator('[data-live-block-editor="edit"]')).toHaveText(message.body);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  test("a failed removal stays removed until the author explicitly undoes it", async ({ page }) => {
+    const messages = ["Remove this block", "Keep other blocks"].map((body, index) => ({
+      channelId: E2E_CHANNEL.id, messageId: "recall-" + index, sequence: index + 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body,
+    }));
+    await openFlow(page, messages);
+    await fixtureJson(page, "offline-delete", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/recall-0**`,
+      { error: "unavailable" }, { method: "DELETE", status: 503 });
+    const row = page.locator('[id="message:recall-0"]');
+    await dragSelectSnippet(row.locator('[data-live-block-editor="edit"]'), "Remove this block");
+    await page.keyboard.press("Backspace");
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    await expect(row.getByText("Removal not confirmed")).toBeVisible();
+    await expect(row.getByText("Remove this block")).toHaveCount(0);
+    await row.getByRole("button", { name: "Undo removal" }).click();
+    await expect(row.locator('[data-live-block-editor="edit"]')).toHaveText("Remove this block");
   });
 
   test("clearing only a video caption saves an empty edit and keeps both files", async ({ page }) => {
@@ -312,3 +403,58 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     expect(await fixtureRequests(page, "delete-txt-2")).toEqual([]);
   });
 });
+
+for (const save of ["accepted", "refused"] as const) {
+  test(`Backspace at an autosaved Flow insert waits for the previous block to be saved (${save})`, async ({ page }) => {
+    const previous = {
+      messageId: "existing", channelId: E2E_CHANNEL.id, sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body: "Existing context",
+    };
+    const inserted = { ...previous, messageId: "written", sequence: 2, body: "保留正文" };
+    const merged = `${previous.body}\n${inserted.body}`;
+    const path = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`;
+    await openFlow(page, [previous]);
+    await fixtureRule(page, {
+      id: "autosave", pattern: path, method: "POST",
+      responder: { kind: "deferred", status: 201, json: { message: inserted } },
+    });
+    await fixtureRule(page, {
+      id: "merge", pattern: `${path}/existing**`, method: "PATCH",
+      responder: {
+        kind: "deferred", status: save === "accepted" ? 200 : 403,
+        json: save === "accepted"
+          ? { message: { ...previous, entityVersion: 2, body: merged } }
+          : { error: "Edit refused" },
+      },
+    });
+    await fixtureJson(page, "recall", `${path}/written**`, {
+      message: { ...inserted, body: "", entityVersion: 2, recalledAt: E2E_NOW },
+    }, { method: "DELETE" });
+
+    await page.getByTestId("document-tail-trigger").click();
+    const editor = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
+    await expect(editor).toBeFocused();
+    await page.keyboard.insertText(inserted.body);
+    await expect.poll(() => fixtureRequests(page, "autosave")).toHaveLength(1);
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Backspace");
+    await expect(editor).toHaveText(inserted.body);
+    expect(await fixtureRequests(page, "merge")).toEqual([]);
+    await releaseFixture(page, "autosave");
+    await expect(editor).toHaveAttribute("data-live-block-id", inserted.messageId);
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Backspace");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "merge"))[0]?.body).toBe(merged);
+    expect(await fixtureRequests(page, "recall")).toEqual([]);
+    await releaseFixture(page, "merge");
+    if (save === "accepted") {
+      await expect.poll(() => fixtureRequests(page, "recall")).toHaveLength(1);
+      expect((await fixtureRequests(page, "recall"))[0]).toContain("expectedEntityVersion=1");
+      await expect(page.locator(".app-message-timeline")).toContainText(previous.body);
+      await expect.poll(async () => (await page.locator(".app-message-timeline").textContent())?.split(inserted.body)).toHaveLength(2);
+    } else {
+      await expect(page.locator('[id="message:written"]')).toContainText(inserted.body);
+      expect(await fixtureRequests(page, "recall")).toEqual([]);
+    }
+  });
+}

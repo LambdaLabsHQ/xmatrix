@@ -43,6 +43,7 @@ import {
   timestampMs,
 } from "./workspace-shell-helpers-extra";
 
+import { decodeHistorySnapshot, type HistorySnapshot } from "./channel-history-input";
 import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import {
 } from "@/components/dashboard/human-profile-editor";
@@ -71,16 +72,13 @@ import { LiquidGlassCard } from "@/components/ui/material-surfaces";
 import { statusChipClass } from "@/components/ui/status-tone";
 
 import {
-  filterHistoryForChannel,
-} from "@/components/dashboard/channel-history";
-
-import {
   workspaceKey,
 } from "@/components/dashboard/agent-workspaces";
 
 import {
   CHANNEL_CATALOG_FETCH_TOTAL_TIMEOUT_MS,
   runWorkspaceFetchWithRetry,
+  runIdempotentMutationFetchWithRetry,
   workspaceAttemptSignal,
 } from "@/components/dashboard/workspace-refresh-policy";
 
@@ -514,6 +512,7 @@ export async function deleteWorkspace(token: string, workspace: SerializedWorksp
 }
 
 export type ChannelHistoryPage = {
+  readonly snapshot?: HistorySnapshot;
   /** The Hub answered a conditional read with a complete position window. */
   replacesWindow?: true;
   historyHeadSequence?: number;
@@ -545,6 +544,7 @@ type RawChannelHistoryResponse = {
 function parseChannelHistoryPayload(
   channelId: string,
   data: RawChannelHistoryResponse,
+  query: Parameters<typeof decodeHistorySnapshot>[2],
   openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null,
 ): ChannelHistoryPage {
   if (typeof data.hasMore !== "boolean") {
@@ -564,18 +564,20 @@ function parseChannelHistoryPayload(
         edits: rawPageEdits.edits as import("@xmatrix/protocol").PageMessageEdit[],
       }
     : undefined;
+  // Filtering a malformed response would certify the survivors as a complete
+  // window and turn any skipped text into an apparent server deletion.
+  if (!Array.isArray(data.messages) || data.messages.some(row => !isValidChannelMessage(row) || row.channelId !== channelId)) {
+    throw new Error("Channel history response has incomplete rows");
+  }
+  const messages = data.messages.map(normalizeChannelMessageAttachments);
+  const historyHeadSequence = typeof data.historyHeadSequence === "number"
+    && Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
+    ? data.historyHeadSequence : undefined;
+  const snapshot = decodeHistorySnapshot(channelId, {
+    messages, hasMore: data.hasMore, historyHeadSequence, contentAuthority: data.contentAuthority,
+  }, query);
   return {
-    messages: filterHistoryForChannel(
-      channelId,
-      (data.messages || [])
-        .filter(isValidChannelMessage)
-        .map(normalizeChannelMessageAttachments),
-    ),
-    hasMore: data.hasMore,
-    contentRevision,
-    ...(typeof data.historyHeadSequence === "number" &&
-      Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
-      ? { historyHeadSequence: data.historyHeadSequence } : {}),
+    messages, hasMore: data.hasMore, contentRevision, historyHeadSequence, snapshot,
     ...(principalAckedSequence !== undefined ? { principalAckedSequence } : {}),
     ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
     ...(openBundle ? { openBundle } : {}),
@@ -646,8 +648,10 @@ export async function fetchChannelHistory(
           openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
         }>(openRes, signal);
         if (payload.history && typeof payload.history.hasMore === "boolean") {
-          const page = parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
-          if (options.ifContentRevision !== undefined && options.afterSequence !== undefined && payload.unchanged === false) {
+          const replaced = options.ifContentRevision !== undefined && options.afterSequence !== undefined && payload.unchanged === false;
+          const page = parseChannelHistoryPayload(channelId, payload.history,
+            replaced ? { ...options, afterSequence: undefined } : options, payload.openBundle);
+          if (replaced) {
             page.replacesWindow = true;
           }
           return page;
@@ -687,7 +691,7 @@ export async function fetchChannelHistory(
       signal,
     });
     const data = await requireJson<RawChannelHistoryResponse>(res, signal);
-    return parseChannelHistoryPayload(channelId, data);
+    return parseChannelHistoryPayload(channelId, data, options);
   });
 }
 
@@ -734,7 +738,7 @@ export async function fetchChannelHistoryTailsBatch(input: {
     for (const entry of payload.tails) {
       const channelId = typeof entry.channelId === "string" ? entry.channelId.trim() : "";
       if (!channelId || typeof entry.hasMore !== "boolean") continue;
-      pages.set(channelId, parseChannelHistoryPayload(channelId, entry));
+      pages.set(channelId, parseChannelHistoryPayload(channelId, entry, {}));
     }
     const pageSummaries = payload.pageSummaries && typeof payload.pageSummaries === "object" && !Array.isArray(payload.pageSummaries)
       ? payload.pageSummaries
@@ -854,6 +858,8 @@ export async function updateChannelMessage(
   messageId: string,
   body: string,
   options?: {
+    commandId?: string;
+    current?: () => boolean;
     notifyAgents?: boolean;
     baseBody?: string;
     diffPreviousBody?: string;
@@ -861,19 +867,25 @@ export async function updateChannelMessage(
     recoveryOpIds?: readonly string[];
   },
 ): Promise<ChannelMessageEditReceipt> {
-  const res = await hubReadResponse({
-    hubPath: HUB_ROUTES.channel_message(channelId, messageId),
-    webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
-    token,
-    method: "PATCH",
-    body: {
-      body,
-      ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
-      ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
-      ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
-      ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
-      ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
-    },
+  const commandId = options?.commandId ?? crypto.randomUUID();
+  const res = await runIdempotentMutationFetchWithRetry(() => {
+    if (options?.current && !options.current()) throw new DOMException("Superseded edit", "AbortError");
+    return hubReadResponse({
+      headers: { "x-xmatrix-idempotency-key": commandId },
+      signal: workspaceAttemptSignal(),
+      hubPath: HUB_ROUTES.channel_message(channelId, messageId),
+      webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
+      token,
+      method: "PATCH",
+      body: {
+        body,
+        ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+        ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
+        ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
+        ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
+        ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
+      },
+    });
   });
 
   return requireMessageResponse(res) as Promise<ChannelMessageEditReceipt>;
@@ -883,21 +895,22 @@ export async function recallChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
-  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number },
+  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number; readonly current?: () => boolean },
 ): Promise<ChannelMessage> {
   const basePath = WEB_PROXY_ROUTES.channel_message(channelId, messageId);
   const url = options?.expectedEntityVersion !== undefined
     ? `${basePath}?expectedEntityVersion=${encodeURIComponent(String(options.expectedEntityVersion))}`
     : basePath;
-  const res = await xmatrixRawResponse(url, {
-    method: "DELETE",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options?.commandId ? { "x-xmatrix-idempotency-key": options.commandId } : {}),
-    },
-    cache: "no-store",
+  const commandId = options?.commandId ?? crypto.randomUUID();
+  const res = await runIdempotentMutationFetchWithRetry(() => {
+    if (options?.current && !options.current()) throw new DOMException("Superseded removal", "AbortError");
+    return xmatrixRawResponse(url, {
+      method: "DELETE",
+      signal: workspaceAttemptSignal(),
+      headers: { Authorization: `Bearer ${token}`, "x-xmatrix-idempotency-key": commandId },
+      cache: "no-store",
+    });
   });
-
   return requireMessageResponse(res);
 }
 

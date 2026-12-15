@@ -6,7 +6,6 @@ const {
   createChannelBlockStreamStore,
   resolveBlockStreamProjection,
   resolveBlockStreamView,
-  resolveLocalBlockCommitBody,
 } = require("./channel-block-stream-store.ts");
 const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { createChannelLive } = require("./channel-live.ts");
@@ -384,70 +383,6 @@ test("a reconnect with missing deltas stalls visible text until a full keyframe 
   assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-live"]);
 });
 
-test("channel-scoped localCommit overlay survives row unmount, rolls back by token, and clears when server catches up or supersedes", () => {
-  const { store } = createSyncStore();
-  store.focus("ch-1");
-
-  // Local CRDT flush / HTTP edit records a channel-level checkpoint (independent of MessageRow mount).
-  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-1", body: "语音新增内容", token: "tok-1" });
-  assert.equal(
-    resolveLocalBlockCommitBody(store.localCommit("m-1"), { body: "旧内容", entityVersion: 1 }),
-    "语音新增内容",
-  );
-
-  // Stale token rollback cannot clear a newer commit.
-  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-1", body: "最新内容", entityVersion: 2, token: "tok-2" });
-  store.clearLocalCommit("m-1", "tok-1");
-  assert.equal(store.localCommit("m-1")?.body, "最新内容");
-
-  // Matching server commit clears the overlay cleanly.
-  store.committed({
-    messageId: "m-1",
-    channelId: "ch-1",
-    body: "最新内容",
-    entityVersion: 2,
-    from: humanFrom,
-    sentAt: "2026-12-07T12:01:00.000Z",
-    sequence: 1,
-  });
-  assert.equal(store.localCommit("m-1"), undefined);
-
-  // Strictly newer server entityVersion supersedes an unconfirmed local checkpoint.
-  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-2", body: "旧乐观文案", entityVersion: 2 });
-  assert.equal(
-    resolveLocalBlockCommitBody(store.localCommit("m-2"), { body: "他人更新文案", entityVersion: 3 }),
-    undefined,
-  );
-  store.committed({
-    messageId: "m-2",
-    channelId: "ch-1",
-    body: "他人更新文案",
-    entityVersion: 3,
-    from: humanFrom,
-    sentAt: "2026-12-07T12:02:00.000Z",
-    sequence: 2,
-  });
-  assert.equal(store.localCommit("m-2"), undefined);
-
-  // Local commits recorded before WS focus (focusedChannelId === null) persist across matching focus
-  // and only apply to their own channel.
-  const { store: unfocusedStore } = createSyncStore();
-  unfocusedStore.recordLocalCommit({ channelId: "ch-2", blockId: "m-9", body: "注意 #general", token: "tok-9" });
-  assert.equal(unfocusedStore.localCommit("m-9")?.body, "注意 #general");
-  assert.equal(
-    resolveLocalBlockCommitBody(unfocusedStore.localCommit("m-9"), { channelId: "ch-other", body: "注意。" }),
-    undefined,
-  );
-  assert.equal(
-    resolveLocalBlockCommitBody(unfocusedStore.localCommit("m-9"), { channelId: "ch-2", body: "注意。" }),
-    "注意 #general",
-  );
-  unfocusedStore.focus("ch-2");
-  assert.equal(unfocusedStore.localCommit("m-9")?.body, "注意 #general");
-  unfocusedStore.focus("ch-other");
-  assert.equal(unfocusedStore.localCommit("m-9"), undefined);
-});
-
 test("resolveBlockStreamProjection and isStreaming track in-place streams and persisted handoffs unidirectionally", () => {
   const { store, drain } = createSyncStore();
   store.focus("ch-1");
@@ -459,6 +394,9 @@ test("resolveBlockStreamProjection and isStreaming track in-place streams and pe
   assert.equal(store.isStreaming("m-edit", 3), false);
   const streamingProj = resolveBlockStreamProjection(store.entry("m-edit"), { body: "Old v2", entityVersion: 2 });
   assert.equal(streamingProj.streaming, true);
+  assert.equal(resolveBlockStreamProjection(store.entry("m-edit"), {
+    body: "local", entityVersion: 2, localSave: "failed",
+  }).streaming, true);
   assert.equal(streamingProj.view?.text, "Live AI rewrite");
   assert.equal(streamingProj.persistedOverlayBody, undefined);
   assert.equal(streamingProj.authoritativeEntityVersion, 2);
@@ -469,6 +407,9 @@ test("resolveBlockStreamProjection and isStreaming track in-place streams and pe
   assert.equal(store.isStreaming("m-edit", 2), false);
   const persistedProj = resolveBlockStreamProjection(store.entry("m-edit"), { body: "Old v2", entityVersion: 2 });
   assert.equal(persistedProj.streaming, false);
+  for (const message of [{ body: "", entityVersion: 2, localSave: "saving" }, { body: "", entityVersion: 4 }]) {
+    assert.equal(resolveBlockStreamProjection(store.entry("m-edit"), message).view, undefined);
+  }
   assert.equal(persistedProj.persistedOverlayBody, "Final AI rewrite");
   assert.equal(persistedProj.authoritativeEntityVersion, 3);
 
@@ -552,7 +493,7 @@ test("redials and a partial replay preserve every writer, including queued text 
   assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing resumed");
 });
 
-test("pre-stream history at same entityVersion does not clear awaitingHistorySync during active live stream, and versionless localCommit supersedes on server 3-way merge without lowering confirmed floor", () => {
+test("pre-stream history at same entityVersion does not clear awaitingHistorySync during active live stream", () => {
   const { store, drain } = createSyncStore();
   store.focus("ch-1");
   // Active in-place stream on top of v2: (2, 1) -> (2, 2).
@@ -574,40 +515,4 @@ test("pre-stream history at same entityVersion does not clear awaitingHistorySyn
     text: "v3 drafting more",
     streaming: true,
   });
-
-  // Confirmed local commit at v5 must NOT have its version floor erased by a subsequent versionless recordLocalCommit.
-  store.recordLocalCommit({
-    channelId: "ch-1",
-    blockId: "m-local",
-    body: "confirmed v5",
-    entityVersion: 5,
-    token: "tok-5",
-  });
-  store.recordLocalCommit({
-    channelId: "ch-1",
-    blockId: "m-local",
-    body: "optimistic v6",
-    baseEntityVersion: 5,
-    token: "tok-6",
-  });
-  // Stale v4 history must NOT supersede the confirmed v5 floor.
-  store.reconcileHistory("ch-1", [{
-    messageId: "m-local",
-    channelId: "ch-1",
-    body: "stale v4",
-    entityVersion: 4,
-    from: agentFrom,
-    sentAt: "2026-12-07T12:00:00.000Z",
-  }]);
-  assert.equal(store.localCommit("m-local")?.body, "optimistic v6");
-  // Server 3-way merge produces v6 (> baseEntityVersion 5) with merged body -> MUST supersede optimistic overlay.
-  store.committed({
-    messageId: "m-local",
-    channelId: "ch-1",
-    body: "server 3-way merged v6",
-    entityVersion: 6,
-    from: agentFrom,
-    sentAt: "2026-12-07T12:00:00.000Z",
-  });
-  assert.equal(store.localCommit("m-local"), undefined);
 });

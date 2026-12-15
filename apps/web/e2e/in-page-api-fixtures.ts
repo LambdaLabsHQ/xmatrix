@@ -23,8 +23,8 @@ import { expect, type Page } from "@playwright/test";
  */
 
 export type FixtureResponder =
-  | { kind: "channelRead" }
-  | { kind: "static"; status?: number; json: unknown; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
+  | { kind: "channelRead"; attention?: unknown }
+  | { kind: "static"; status?: number; json: unknown; forChannelId?: string; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
    *
@@ -539,12 +539,20 @@ function installInterceptor({
           if (init?.body != null) body = String(init.body);
           else if (request) body = await request.clone().text().catch(() => null);
 
+          // A single POST /channels/open URL serves every Flow. Match the
+          // request before logging it as evidence of a particular prewarm.
+          if (rule.responder.kind === "static" && rule.responder.forChannelId !== undefined
+            && JSON.parse(body || "{}").channelId !== rule.responder.forChannelId) continue;
           store.log.push({ id: rule.id, method, url: url.href, body });
           persistLog();
 
           if (rule.responder.kind === "pagedHistory") return pagedHistory(rule, url);
           if (rule.responder.kind === "channelRead") {
-            return jsonResponse({ readSequence: JSON.parse(body ?? "{}").sequence }, 200);
+            const { sequence, responded } = JSON.parse(body ?? "{}");
+            // A passive read advances the cursor. Only an explicit response clears Needs you.
+            const key = `responded:${rule.id}:${url.pathname}`;
+            if (responded) store.state[key] = true;
+            return jsonResponse({ readSequence: sequence, attention: store.state[key] ? null : rule.responder.attention }, 200);
           }
           if (rule.responder.kind === "sequence") {
             const delayMs = rule.responder.delayMs as number | undefined;

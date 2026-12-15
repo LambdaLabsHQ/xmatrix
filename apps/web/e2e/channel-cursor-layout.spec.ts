@@ -62,13 +62,13 @@ for (const width of [390, 1360]) {
         const line = el.closest("p")!;
         const mark = line.querySelector(".ProseMirror-yjs-cursor")!.getBoundingClientRect();
         const box = el.getBoundingClientRect();
-        const bounds = el.closest(".app-message-timeline")!.getBoundingClientRect();
+        const bounds = el.closest("[data-message-row-content]")!.getBoundingClientRect();
         return {
           centerX: box.left + box.width / 2,
           centerY: box.top + box.height / 2,
           rise: (mark.top + mark.bottom - box.top - box.bottom) / 2,
           half: parseFloat(getComputedStyle(line).lineHeight) / 2,
-          inside: box.left >= bounds.left && box.right <= bounds.right + 1,
+          inside: box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5,
         };
       });
       expect(Math.abs(metrics.rise - metrics.half)).toBeLessThan(1);
@@ -96,6 +96,112 @@ for (const width of [390, 1360]) {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       expect(await capture.evaluate(finish => finish())).toBe(0);
       await capture.dispose();
+    });
+
+    test("crowded cursors stay inside inline comment boxes and main prose width", async ({ page }) => {
+      const space = workingAgentsSpace(2, "crowded-bounds", { focusedInstances: 2 });
+      const first = space.agents[0]!.instances[0]!;
+      const second = space.agents[1]!.instances[0]!;
+      const hostBody = "保留沿河的步道，在桥下集合，沿着河往东走，下一站是旧书店。";
+      const quote = "沿河的步道";
+      const quoteStart = hostBody.indexOf(quote);
+      const quoteEnd = quoteStart + quote.length;
+      const baseHistory = channelHistory(2, "crowd", (row) =>
+        row === 1 ? hostBody : "下一站确认路线。");
+      const commentTime = new Date(Date.parse(baseHistory[1]!.sentAt) + 500).toISOString();
+      const history = [
+        baseHistory[0]!,
+        {
+          ...baseHistory[0]!,
+          messageId: "crowd-comment-1",
+          sequence: 3,
+          parentMessageId: "crowd-1",
+          sentAt: commentTime,
+          body: `\`\`\`comment\ntarget: crowd-1\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n数，不能传旧快照。再用编译失败用例验证这些绕法确实写不出来。`,
+        },
+        { ...baseHistory[1]!, sequence: 4 },
+      ];
+      const send = await openWorkingAgentsSpace(page, space, history, "下一站确认路线。");
+      await conversationOpened(page);
+      await page.evaluate(() => document.fonts.ready);
+
+      const row = page.locator('[id="message:crowd-1"]');
+      const commentCard = row.locator('[data-comment-card-id="crowd-comment-1"]');
+      await expect(commentCard).toBeVisible();
+
+      const longStatusA = '/bin/bash -lc "python3 - <<\'PY\' from pathlib import Path; verify_snapshot_rules()"';
+      const longStatusB = "等待 88921dd / 9be9173 发布列车完成并校验线上回归";
+      const sendBoth = (blockId: string) => {
+        const now = Date.now();
+        send({
+          type: "working_presence",
+          channelId: E2E_CHANNEL.id,
+          record: {
+            actor: { kind: "agent", id: first.id, name: first.label },
+            blockId,
+            verb: "tool",
+            object: longStatusA,
+            since: now - 3_000,
+          },
+        });
+        send({
+          type: "working_presence",
+          channelId: E2E_CHANNEL.id,
+          record: {
+            actor: { kind: "agent", id: second.id, name: second.label },
+            blockId,
+            verb: "tool",
+            object: longStatusB,
+            since: now - 1_000,
+          },
+        });
+      };
+
+      // 1. Inside the inline comment card: both crowded pills must compress and stay inside the card.
+      sendBoth("crowd-comment-1");
+      const commentFlags = commentCard.locator("[data-working-cursor-flag]");
+      await expect(commentFlags).toHaveCount(2);
+      await expect.poll(async () => commentCard.evaluate((card) => {
+        const cardRect = card.getBoundingClientRect();
+        const flags = Array.from(card.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
+          .map((el) => el.getBoundingClientRect())
+          .sort((a, b) => a.left - b.left);
+        if (flags.length !== 2) return null;
+        return {
+          insideLeft: flags[0]!.left >= cardRect.left - 0.5,
+          insideRight: flags[1]!.right <= cardRect.right + 0.5,
+          separated: flags[1]!.left - flags[0]!.right >= 4,
+          cardWidth: cardRect.width,
+        };
+      })).toEqual(expect.objectContaining({ insideLeft: true, insideRight: true, separated: true }));
+
+      // 2. On main prose: both crowded pills must compress and stay inside the prose column width.
+      sendBoth("crowd-1");
+      const proseFlags = row.locator("[data-message-row-content] > .relative > [data-message-body] [data-working-cursor-flag], [data-message-row-content] [data-working-cursor-flag]");
+      await expect.poll(async () => row.evaluate((host) => {
+        const prose = host.querySelector<HTMLElement>("[data-message-row-content]");
+        const timeline = host.closest<HTMLElement>(".app-message-timeline");
+        if (!prose || !timeline) return null;
+        const flags = Array.from(prose.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
+          .filter((el) => !el.closest("[data-reduction-request-card]"))
+          .map((el) => el.getBoundingClientRect())
+          .sort((a, b) => a.left - b.left);
+        if (flags.length !== 2) return null;
+        const proseRect = prose.getBoundingClientRect();
+        const timelineRect = timeline.getBoundingClientRect();
+        return {
+          insideLeft: flags[0]!.left >= proseRect.left - 0.5,
+          insideRight: flags[1]!.right <= proseRect.right + 0.5,
+          separated: flags[1]!.left - flags[0]!.right >= 4,
+          proseNarrowerThanTimeline: proseRect.width < timelineRect.width - 16,
+        };
+      })).toEqual({
+        insideLeft: true,
+        insideRight: true,
+        separated: true,
+        proseNarrowerThanTimeline: true,
+      });
+      expect(await proseFlags.count()).toBeGreaterThanOrEqual(2);
     });
   });
 }

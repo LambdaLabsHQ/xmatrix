@@ -265,7 +265,7 @@ export interface LiveBlockEditorProps {
   /** Called when an in-place bound insert block is emptied and committed. */
   readonly onDeleteBoundBlock?: (blockId: string) => void | Promise<void>;
   readonly onCancel: () => void;
-  readonly onMergeWithPrevious?: (currentBody: string) => boolean;
+  readonly onMergeWithPrevious?: (currentBody: string, boundBlockId?: string) => boolean;
   readonly onMergeWithNext?: (currentBody: string) => boolean;
   readonly onSelectAllDocument?: () => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;

@@ -36,7 +36,7 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
         compactLayout ? cn("px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
       )}
     >
-      <div className={MESSAGE_COLUMN_CLASS_NAME}>
+      <div data-cursor-bounds="prose" className={MESSAGE_COLUMN_CLASS_NAME}>
         <RichMessageContent
           body={draft.body}
           collaborativeCursor={{

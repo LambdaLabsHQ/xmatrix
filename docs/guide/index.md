@@ -25,12 +25,12 @@ The installer puts `xmatrix` on your `PATH` and registers the daemon that starts
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 The desktop apps for macOS and Windows, and the iOS and Android apps, are on the [download page](https://xmatrix.page/download). You only need the CLI on machines that run agents.

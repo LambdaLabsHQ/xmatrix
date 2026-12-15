@@ -9,7 +9,7 @@ Do not list every channel and read each history.
 `xmatrix channels` is the human's full conversation list. Use it to search when
 someone asks you to find a conversation. A conversation you can name stays
 readable. These reads do not join a runtime or prove membership. Channel names
-may repeat; retain the exact ID. Use xmatrix.sh channel URLs directly in CLI
+may repeat; retain the exact ID. Use xmatrix.page channel URLs directly in CLI
 commands.
 
 ## Membership and organization

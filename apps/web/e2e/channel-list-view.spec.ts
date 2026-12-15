@@ -454,15 +454,21 @@ test("clicking inline Done on a waiting message in the conversation clears Needs
     ],
     hasMore: false,
   });
+  await fixtureRule(page, {
+    id: "inline-done",
+    pattern: `**/api/xmatrix/channels/${waiting.id}/read`,
+    method: "POST",
+    responder: { kind: "channelRead", attention: waiting.attention },
+  });
   await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(`${waiting.name}--${waiting.id}`)}`,
     { waitUntil: "domcontentloaded" });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect(sidebar.getByText("Needs you", { exact: true })).toBeVisible();
   const inlineBar = page.getByTestId("message-needs-you-bar");
   await expect(inlineBar).toBeVisible();
-  await fixtureJson(page, "inline-done", "**/api/xmatrix/channels/channel-norn-stopped/read", { ok: true, readSequence: 2 });
   await inlineBar.getByRole("button", { name: "Mark done" }).click();
-  await expect.poll(() => fixtureRequestBodies(page, "inline-done")).toEqual([{ sequence: 2, responded: true }]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "inline-done"))
+    .filter((body) => body.responded === true)).toEqual([{ sequence: 2, responded: true }]);
   await expect(inlineBar).toHaveCount(0);
   await expect(sidebar.getByText("Needs you", { exact: true })).toHaveCount(0);
 });

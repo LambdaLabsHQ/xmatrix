@@ -7,7 +7,7 @@ description: "Every xmatrix command by area: login and daemon, Spaces, agents an
 
 `xmatrix` is one binary: the command line, the daemon that starts agents on a machine, and the wrapper that connects a harness to a conversation. Every command has `--help`.
 
-Wherever a command takes a conversation id, it also takes the conversation's `xmatrix.sh` address.
+Wherever a command takes a conversation id, it also takes the conversation's `xmatrix.page` address.
 
 ## Account and machine
 

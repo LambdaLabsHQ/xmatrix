@@ -604,6 +604,16 @@ export function cursor_agent_placement_slot(is_online: MoonBit.Bool,
                                             is_unloaded_older_block: MoonBit.Bool,
                                             has_last_host_block: MoonBit.Bool): MoonBit.Int;
 
+export function cursor_row_flag_limit(avail_width: MoonBit.Int,
+                                      count: MoonBit.Int,
+                                      gap: MoonBit.Int): MoonBit.Int;
+
+export function cursor_intersect_span(outer_left: MoonBit.Int,
+                                      outer_right: MoonBit.Int,
+                                      inner_left: MoonBit.Int,
+                                      inner_right: MoonBit.Int,
+                                      inset: MoonBit.Int): any;
+
 export function cursor_clamp_anchor_x(desired: MoonBit.Int,
                                       width: MoonBit.Int,
                                       avail_width: MoonBit.Int): MoonBit.Int;

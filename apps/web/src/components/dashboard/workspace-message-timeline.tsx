@@ -1139,7 +1139,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       hostedThreads: inlineComments.threadById.values(),
       hostedMessageIds: inlineComments.hostedMessageIds,
       isFilteredOut: (m) => Boolean(
-        m.recalledAt
+        (m.recalledAt && m.localSave !== "failed")
         || continuedTurnFailures.has(m.id)
         || isTimelineItemSuppressedByLiveInsert(m, inlineInsertOwner.suppressedIds)
         || isHostedCommentItem(m, inlineComments.hostedMessageIds),
@@ -2195,6 +2195,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => { timelineJumpRef.current = null; };
   }, [isTailRow, scrollToMessage, timelineJumpRef]);
 
+  // Cached history can finish loading before this scroll root mounts. In that
+  // case the shell deferred the jump and no further history change will wake it.
+  useLayoutEffect(() => {
+    if (timelineScrollRoot && openingJumpTarget?.messageId) stableOnJumpCanLand();
+  }, [timelineScrollRoot, openingJumpTarget?.messageId, stableOnJumpCanLand]);
+
   const olderPrefetchThresholdPx = Math.max(
     2_400,
     Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
@@ -2977,6 +2983,28 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
 
+  // A bound insert is hidden from rendered rows but is still in the timeline.
+  // Resolve its actual predecessor, even if another message arrived meanwhile.
+  const mergeSavedInsert = useStableCallback((blockId: string, body: string): boolean => {
+    const source = timelineRef.current.find((item) => item.messageId === blockId);
+    if (!source?.own || source.recalledAt || source.attachments?.length || source.body !== body) return false;
+    const previous = findAdjacentCoEditableRow(timelineRef.current, blockId, "up", isRowStreaming);
+    if (!previous?.messageId || !channelId) return false;
+    const { merged, joinOffset } = computeMergedBlockBody(previous.body, body);
+    crdtSessionPool.evict(channelId, previous.messageId);
+    crdtSessionPool.evict(channelId, blockId);
+    // Keep the saved source on a refusal or a conflicting edit. The shell
+    // reports write failures and the original row reappears on release.
+    void Promise.resolve(stableOnEdit(previous, merged, { notifyAgents: true, baseBody: previous.body }))
+      .then((receipt) => {
+        if (receipt && receipt.blockId === previous.messageId && receipt.body === merged) {
+          stableOnRecall(source, { expectedEntityVersion: source.entityVersion });
+        }
+      }, () => {});
+    openLiveEditBlock(previous.messageId, { kind: "offset", offset: joinOffset }, merged, previous.body);
+    return true;
+  });
+
   const handleMergeBlockWithPrevious = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
     if (!message.messageId || (!message.own && !isCoEditableFlowRow(message, isRowStreaming))) return false;
     if (message.recalledAt) return false;
@@ -3265,7 +3293,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
             )}
           >
-            <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            <div data-cursor-bounds="prose" className={MESSAGE_COLUMN_CLASS_NAME}>
               {activeLiveInsert.showPlacementToggle && (
                 <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground" role="group" aria-label="Block placement">
                   <button
@@ -3329,7 +3357,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId || undefined)}
                 onCancel={closeLiveInsert}
-                onMergeWithPrevious={(currentBody): boolean => {
+                onMergeWithPrevious={(currentBody, boundBlockId): boolean => {
+                  if (boundBlockId) {
+                    if (!mergeSavedInsert(boundBlockId, currentBody)) return false;
+                    closeLiveInsert();
+                    return true;
+                  }
                   const target = isCoEditableRow && !isRowStreaming(message)
                     ? message
                     : findAdjacentCoEditableRow(rowsRef.current, message.messageId!, "up", isRowStreaming);
@@ -3397,6 +3430,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     handleLiveBlockFocusChange,
     handleMergeBlockWithNext,
     handleMergeBlockWithPrevious,
+    mergeSavedInsert,
     handleNavigateAdjacentBlock,
     handleQuickCommentBlock,
     handleStartLiveEditorComment,
@@ -4014,7 +4048,8 @@ export const MessageTimeline = memo(function MessageTimeline({
         openLiveEditBlock(last.messageId, caret);
         return true;
       },
-      mergeTailWithLastCoEditable: (tailBody: string) => {
+      mergeTailWithLastCoEditable: (tailBody: string, boundBlockId?: string) => {
+        if (boundBlockId) return mergeSavedInsert(boundBlockId, tailBody);
         const last = findLastCoEditableRow(rows, isRowStreaming);
         if (!last?.messageId) return false;
         if (!tailBody.trim()) {
@@ -4031,7 +4066,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => {
       timelineEditBridgeRef.current = null;
     };
-  }, [channel?.id, crdtSessionPool, isRowStreaming, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
+  }, [channel?.id, crdtSessionPool, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   // The inline card already sizes itself to its editor. A desktop refocus
@@ -4088,7 +4123,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
         )}
         {tailAgentCursors.length > 0 && (
-          <div className="relative h-0">
+          <div data-cursor-bounds="prose" className="relative h-0">
             {tailAgentCursors.map((placed) => (
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}
