@@ -328,7 +328,8 @@ export function appRouteInfo(location: string): AppRouteInfo {
     return { spaceKey: null, channelKey: null, legacyChannelId, conversationKey: null, view: fallbackView };
   }
 
-  const spaceKey = segments[1] || null;
+  const topLevelView = segments.length === 2 ? viewForRouteSegment(segments[1]) : null;
+  const spaceKey = topLevelView ? null : (segments[1] || null);
   const appChildSegment = segments[2] || null;
   const channelKey = appChildSegment === "channels" || appChildSegment === "c"
     ? segments[3] || null
@@ -338,6 +339,8 @@ export function appRouteInfo(location: string): AppRouteInfo {
   let view: AppView = fallbackView;
   if (channelKey || legacyChannelId) {
     view = "messages";
+  } else if (topLevelView) {
+    view = topLevelView;
   } else if (segmentView) {
     view = segmentView;
   } else if (segments.length === 2) {

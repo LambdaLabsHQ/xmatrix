@@ -1447,11 +1447,13 @@ export function AppsView({
       autoSyncPlayBucket={connector.id === "googleplay" && autoSyncPlayBucket}
       refreshConnections={async () => { await connectionsQuery.refetch(); }} />
   ) : connector?.id === "notion" && token && user?.id ? (
-    <ToolDetail title="Notion" status="Authorize Notion and choose pages, then create a new Space or merge into an existing one.">
+    <ToolDetail title="Notion">
       <NotionMigrationPanel
         token={token}
         userId={user.id}
         spaces={spaces}
+        returnView="apps"
+        returnSelection="notion"
         onOpenSpacePages={onOpenSpacePages}
       />
     </ToolDetail>

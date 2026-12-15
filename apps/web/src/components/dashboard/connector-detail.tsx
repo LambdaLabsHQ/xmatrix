@@ -261,12 +261,13 @@ export function ConnectorDetailPage({
           </ConnectorSection>
         ) : null}
         {connector.id === "notion" ? (
-          <ConnectorSection title="Import from Notion" testId="notion-connector-migration"
-            note="Authorize Notion independently of the current Space, select pages, then choose whether to create a new Space or merge into an existing one.">
+          <ConnectorSection title="Workspace migration" testId="notion-connector-migration">
             <NotionMigrationPanel
               token={token}
               userId={userId}
               spaces={spaces}
+              returnView="apps"
+              returnSelection="notion"
               onOpenSpacePages={onOpenSpacePages}
             />
           </ConnectorSection>

@@ -10,11 +10,12 @@ import {
   RefreshCw,
   Upload,
 } from "lucide-react";
-import type {
-  NotionDiscoveredItem,
-  NotionMigrationAccessMode,
-  NotionMigrationConflictPolicy,
-  SerializedSpace,
+import {
+  APP_VIEW_SELECTION_FIELDS,
+  type NotionDiscoveredItem,
+  type NotionMigrationAccessMode,
+  type NotionMigrationConflictPolicy,
+  type SerializedSpace,
 } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -34,6 +35,7 @@ import {
 } from "@/lib/notion-migration-client";
 import type { UnpackedNotionExport } from "@/lib/notion-zip-reader";
 import { userErrorMessage } from "@/lib/user-facing-error";
+import { appRouteInfo } from "./workspace-shell-navigation";
 import { spaceRoleFor } from "./workspace-shell-recovered";
 
 type DestinationChoice = "new_space" | "existing_space" | null;
@@ -87,16 +89,21 @@ export function NotionMigrationPanel({
   token,
   userId,
   spaces,
+  returnView = "team",
+  returnSelection = "new",
   onOpenSpacePages,
 }: {
   readonly token?: string;
   readonly userId: string;
   readonly spaces: readonly SerializedSpace[];
+  readonly returnView?: "team" | "apps";
+  readonly returnSelection?: string;
   readonly onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
+  // Top-level imports into an existing Space require owner or admin authority.
   const writableSpaces = spaces.filter((s) => {
     const role = spaceRoleFor(s, userId);
-    return role === "owner" || role === "admin" || role === "member";
+    return role === "owner" || role === "admin";
   });
 
   const [authorizing, setAuthorizing] = useState(false);
@@ -216,7 +223,19 @@ export function NotionMigrationPanel({
     setError(null);
     try {
       const desktop = getDesktopBridge();
-      const returnPath = `${window.location.pathname}${window.location.search}`;
+      const selectionField = APP_VIEW_SELECTION_FIELDS[returnView];
+      const currentRoute = appRouteInfo(`${window.location.pathname}${window.location.search}`);
+      const returnUrl = new URL(
+        currentRoute.spaceKey ? window.location.pathname : "/app",
+        window.location.origin,
+      );
+      if (!currentRoute.spaceKey) {
+        returnUrl.searchParams.set("view", returnView);
+      }
+      if (returnSelection) {
+        returnUrl.searchParams.set(selectionField, returnSelection);
+      }
+      const returnPath = `${returnUrl.pathname}${returnUrl.search}`;
       const { url } = await startNotionImportOAuth({
         token,
         returnOrigin: window.location.origin,
@@ -237,6 +256,9 @@ export function NotionMigrationPanel({
 
   async function handleZipFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setCancelledNotice(false);
     setEmptyAuthMessage(null);
     setError(null);
@@ -249,6 +271,7 @@ export function NotionMigrationPanel({
     resetSessionKey();
     try {
       const preview = await previewNotionExportFiles([...files]);
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       setSource({
         kind: "zip",
         unpacked: preview.unpacked,
@@ -259,10 +282,14 @@ export function NotionMigrationPanel({
       });
       setNewSpaceName(preview.workspaceName);
     } catch (err) {
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       setSource(null);
       setError(userErrorMessage(err, "That didn't work"));
     } finally {
-      setScanning(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setScanning(false);
+      }
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
@@ -473,7 +500,9 @@ export function NotionMigrationPanel({
                 <span className="text-xs text-muted-foreground">
                   {writableSpaces.length > 0
                     ? "Add pages into a Space without altering existing content."
-                    : "No existing Spaces yet."}
+                    : spaces.length > 0
+                      ? "Requires an existing Space where you are an owner or admin."
+                      : "No existing Spaces yet."}
                 </span>
               </button>
             </div>
