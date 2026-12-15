@@ -52,6 +52,7 @@ import {
   closeLiveChannelBlockSession,
   submitLiveChannelBlockExternalEdit,
   syncLiveChannelBlockEdit,
+  syncLiveChannelBlockMeta,
 } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
@@ -578,6 +579,7 @@ export async function channelMessageCommand(
           routed.error.message,
           routed.error.retryable === true,
           typeof routed.error.detail === "string" ? routed.error.detail : undefined,
+          routed.error.details,
         );
       }
       const nextBody = typeof routed.receipt.body === "string" ? routed.receipt.body : input.body;
@@ -899,6 +901,14 @@ export async function channelMessageCommand(
         });
       }
     }
+    if (family === "message-attachment" && typeof receipt.messageId === "string" && input.skipYjsSync !== true) {
+      await syncLiveChannelBlockMeta(env, {
+        channelId,
+        blockId: receipt.messageId,
+        ...(typeof receipt.entityVersion === "number" ? { entityVersion: receipt.entityVersion } : {}),
+        ...(Array.isArray(receipt.attachments) ? { hasAttachments: receipt.attachments.length > 0 } : {}),
+      });
+    }
     return receipt;
   });
 }
@@ -941,6 +951,7 @@ function syncEditedChannelBlockToYjs(
     authorLabel,
     ...(authorId ? { authorId } : {}),
     ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
+    ...(Array.isArray(edited.attachments) ? { hasAttachments: edited.attachments.length > 0 } : {}),
   });
 }
 

@@ -2018,11 +2018,17 @@ test("a long comment reply keeps its cursor at the fold until expanded", async (
     { ...thread, body: ["```comment", `target: ${host!.messageId}`, "quote: paragraph", "```", "What changed?"].join("\n") },
     { ...reply, parentMessageId: thread!.messageId, body: "A long explanation. ".repeat(220) },
     { ...last, parentMessageId: thread!.messageId, body: "Thanks for the details." },
-    // Keep the reader away from the pinned tail so expanding moves only the caret.
+    // Give the reader enough content below the thread to scroll away from its end.
     { ...more, body: "After the discussion. ".repeat(310) },
   ], "After the discussion.");
-  await page.locator(".app-message-timeline").hover();
-  await page.mouse.wheel(0, -3000);
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByTestId("virtuoso-item-list")).toBeVisible();
+  const scrollToStart = async () => {
+    await timeline.hover();
+    await page.mouse.wheel(0, -await timeline.evaluate((root) => root.scrollHeight));
+    await expect.poll(() => timeline.evaluate((root) => root.scrollTop)).toBe(0);
+  };
+  await scrollToStart();
   const card = page.getByTestId("inline-comment-thread");
   const expand = card.locator('[data-action="expand-comment-entry"]');
   await expect(expand).toBeInViewport();
@@ -2041,6 +2047,16 @@ test("a long comment reply keeps its cursor at the fold until expanded", async (
   await expect(below).toHaveCount(0);
 
   await expand.click();
+  await expect(card.locator('[data-action="collapse-comment-entry"]')).toBeVisible();
+  // Browser scroll anchoring can keep the reply end visible. Check the
+  // caret at the new end, then move the viewport away before checking the rail.
+  const expanded = card.locator('[data-comment-body-clamped="false"]').filter({ hasText: "A long explanation." });
+  await expect.poll(async () => {
+    const text = await expanded.boundingBox();
+    const cursor = await caret.boundingBox();
+    return !!text && !!cursor && Math.abs(text.y + text.height - cursor.y) <= cursor.height;
+  }).toBe(true);
+  await scrollToStart();
   await expect(caret).not.toBeInViewport();
   const jump = below.locator(`[data-offscreen-actor="agent:${agent.id}"]`);
   await expect(jump).toBeVisible();

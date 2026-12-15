@@ -444,6 +444,19 @@ export class ChannelBlockDoHost {
     await this.ctx.storage.delete(STORAGE_ALARM_RETRY_KEY);
   }
 
+  private async loadActiveOrPersistedSession(
+    channelId: string,
+    blockId: string,
+  ): Promise<ChannelBlockSession | null> {
+    const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+    if (!this.session?.loaded && activeSockets.length === 0 && !(await this.ctx.storage.get(STORAGE_STATE_KEY))) {
+      return null;
+    }
+    this.bind(channelId, blockId);
+    const session = await this.ready();
+    return session?.loaded ? session : null;
+  }
+
   private requireLoadedStreamSession(channelId: string, blockId: string): ChannelBlockSession | Response {
     if (!this.session?.loaded) {
       return Response.json(
@@ -542,7 +555,11 @@ export class ChannelBlockDoHost {
       return this.accept(request);
     }
 
-    if (request.method === "POST" && url.pathname === "/internal/channel-block/sync") {
+    if (
+      request.method === "POST"
+      && (url.pathname === "/internal/channel-block/sync" || url.pathname === "/internal/channel-block/sync-meta")
+    ) {
+      const isMetaOnly = url.pathname === "/internal/channel-block/sync-meta";
       const body = await request.json<{
         channelId?: string;
         blockId?: string;
@@ -551,30 +568,33 @@ export class ChannelBlockDoHost {
         authorLabel?: string;
         authorId?: string;
         notifyAgents?: boolean;
+        hasAttachments?: boolean;
       }>().catch(() => null);
       if (
-        !body?.channelId ||
-        !body?.blockId ||
-        typeof body.entityVersion !== "number" ||
-        typeof body.body !== "string"
+        !body?.channelId
+        || !body?.blockId
+        || (!isMetaOnly && (typeof body.entityVersion !== "number" || typeof body.body !== "string"))
       ) {
         return Response.json({ error: "Invalid channel block sync payload" }, { status: 400 });
       }
-      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
-      if (!this.session?.loaded && activeSockets.length === 0 && !(await this.ctx.storage.get(STORAGE_STATE_KEY))) {
+      const session = await this.loadActiveOrPersistedSession(body.channelId, body.blockId);
+      if (!session) {
         return Response.json({ applied: false, reason: "session_inactive" });
       }
-      this.bind(body.channelId, body.blockId);
-      const session = await this.ready();
-      if (!session?.loaded) {
-        return Response.json({ applied: false, reason: "session_inactive" });
+      if (isMetaOnly) {
+        const outcome = await session.applyExternalMetadata({
+          ...(typeof body.entityVersion === "number" ? { entityVersion: body.entityVersion } : {}),
+          ...(typeof body.hasAttachments === "boolean" ? { hasAttachments: body.hasAttachments } : {}),
+        });
+        return Response.json(outcome);
       }
       const outcome = await session.applyExternalEdit({
-        entityVersion: body.entityVersion,
-        body: body.body,
+        entityVersion: body.entityVersion!,
+        body: body.body!,
         authorLabel: body.authorLabel || "external",
         ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
         ...(typeof body.notifyAgents === "boolean" ? { notifyAgents: body.notifyAgents } : {}),
+        ...(typeof body.hasAttachments === "boolean" ? { hasAttachments: body.hasAttachments } : {}),
       });
       await this.settleIdleAlarmAfterMutation(session, true);
       return Response.json(outcome);
@@ -613,11 +633,18 @@ export class ChannelBlockDoHost {
           authorLabel: payload.authorLabel || "external",
           ...(typeof payload.authorId === "string" && payload.authorId ? { authorId: payload.authorId } : {}),
           ...(typeof command.notifyAgents === "boolean" ? { notifyAgents: command.notifyAgents } : {}),
-          commitExternal: async (convergedBody) => {
+          commitExternal: async (convergedBody, foldedRecoveryOpIds) => {
             const { baseBody: _ignoredBase, ...restCommand } = command;
+            const mergedRecoveryOpIds = [
+              ...(Array.isArray(restCommand.recoveryOpIds)
+                ? restCommand.recoveryOpIds.filter((s): s is string => typeof s === "string")
+                : []),
+              ...(foldedRecoveryOpIds ?? []),
+            ];
             const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
               ...restCommand,
               body: convergedBody,
+              ...(mergedRecoveryOpIds.length > 0 ? { recoveryOpIds: [...new Set(mergedRecoveryOpIds)] } : {}),
               skipYjsSync: true,
             });
             const editPostCommit = committedEditPostCommit(committed);
@@ -642,12 +669,24 @@ export class ChannelBlockDoHost {
           : "edit_failed";
         const message = error instanceof Error ? error.message : "Failed to submit external block edit";
         const retryable = Boolean(error && typeof error === "object" && "retryable" in error && (error as { retryable?: unknown }).retryable === true);
-        const detail = error && typeof error === "object" && "detail" in error
-          ? (error as { detail?: unknown }).detail
+        const detail = error && typeof error === "object" && "reason" in error && typeof (error as { reason?: unknown }).reason === "string"
+          ? (error as { reason: string }).reason
+          : error && typeof error === "object" && "detail" in error
+            ? (error as { detail?: unknown }).detail
+            : undefined;
+        const details = error && typeof error === "object" && "details" in error && (error as { details?: unknown }).details && typeof (error as { details?: unknown }).details === "object"
+          ? (error as { details: Record<string, unknown> }).details
           : undefined;
         return Response.json({
           handled: true,
-          error: { status, code, message, retryable, ...(detail !== undefined ? { detail } : {}) },
+          error: {
+            status,
+            code,
+            message,
+            retryable,
+            ...(detail !== undefined ? { detail } : {}),
+            ...(details !== undefined ? { details } : {}),
+          },
         }, { status: 200 });
       }
     }
@@ -766,7 +805,7 @@ export class ChannelBlockDoHost {
       const result = await loaded.closeAgentStream({
         ownerId: payload.ownerId,
         ...(typeof payload.finalBody === "string" ? { finalBody: payload.finalBody } : {}),
-        commitStream: async ({ isCreate, convergedBody, baseBody, placement }) => {
+        commitStream: async ({ isCreate, convergedBody, baseBody, placement, recoveryOpIds }) => {
           if (isCreate) {
             if (!payload.createCommand) {
               throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
@@ -866,6 +905,7 @@ export class ChannelBlockDoHost {
             ...restEdit,
             baseBody,
             body: convergedBody,
+            ...(recoveryOpIds?.length ? { recoveryOpIds } : {}),
             skipYjsSync: true,
           });
           const editPostCommit = committedEditPostCommit(committed);
@@ -873,10 +913,14 @@ export class ChannelBlockDoHost {
             const postCommitTask = dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit }).catch(() => undefined);
             scheduleBg(postCommitTask);
           }
+          const settledRecoveryOpIds = Array.isArray(committed.settledRecoveryOpIds)
+            ? committed.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
+            : undefined;
           return {
             entityVersion: typeof committed.entityVersion === "number" ? committed.entityVersion : undefined,
             ...(typeof committed.sequence === "number" ? { sequence: committed.sequence } : {}),
             body: typeof committed.body === "string" ? committed.body : convergedBody,
+            ...(settledRecoveryOpIds?.length ? { settledRecoveryOpIds } : {}),
           };
         },
       });
@@ -1077,8 +1121,11 @@ export class ChannelBlockDoHost {
       await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
       return;
     }
+    // Re-check live sockets & active Agent streams AFTER async flush before hibernating.
+    const currentClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
     if (
-      activeClients === 0
+      currentClients === 0
+      && !session.hasActiveAgentStream
       && (action === "flush_dirty_and_hibernate" || action === "flush_unnotified_and_hibernate")
     ) {
       session.hibernate();

@@ -15,6 +15,7 @@ const shellModules = loadWorkspaceShellModuleMap(__dirname, [
   "use-channel-catalog-paging.ts",
   "channel-viewer-state.ts",
   "../../lib/same-value.ts",
+  "../../lib/relay-v2/channel-content-revision.ts",
 ]);
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { withChannelReadState } = require("./channel-read-state.ts");
@@ -28,6 +29,9 @@ const ORDERING_FUNCTIONS = [
   "commitCatalogChannels",
   "mergeChannelViewerState",
   "mergeChannelMemberReadSequences",
+  "parseChannelContentRevision",
+  "mergeMonotonicChannelAuthority",
+  "mergeMonotonicSequence",
   "mergeChannelListHydratedFields",
   "timestampMs",
   "compareChannelAgentAvatarBirthOrder",

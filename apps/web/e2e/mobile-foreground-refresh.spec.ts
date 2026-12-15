@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, test, type Page } from "./fixtures";
 import fs from "node:fs";
 import { videoFixture } from "./recorded-video";
 import {
@@ -45,6 +45,14 @@ test("mobile resume catches up history while an OPEN socket stops delivering", a
 });
 
 test("a delayed resume page removes a missed deletion but keeps text sent after the uploads", async ({ page }) => {
+  await checkVideoResume(page, "versioned");
+});
+
+test("a resume page without a revision cannot erase text even when its head covers both live appends", async ({ page }) => {
+  await checkVideoResume(page, "missing-revision");
+});
+
+async function checkVideoResume(page: Page, coverage: "versioned" | "missing-revision") {
   const clip = videoFixture();
   await page.route("**/e2e-media/*.webm", route => route.fulfill({ contentType: "video/webm", body: clip }));
   const upload = {
@@ -70,8 +78,13 @@ test("a delayed resume page removes a missed deletion but keeps text sent after 
   await expect(timeline.locator("video")).toHaveCount(2);
   // The incremental read detects a missed change and requests a full window.
   const changed = { hasMore: false, historyHeadSequence: 2, contentAuthority: { protocolVersion: 1, contentRevision: 2 } };
+  // A head alone does not prove deletion. In the second case it even
+  // reaches the two messages delivered while this response is held.
+  const pageData = coverage === "versioned"
+    ? { ...changed, messages: [upload] }
+    : { hasMore: false, historyHeadSequence: 4, messages: [upload] };
   await fixtureRule(page, { id: "resume-page", pattern: history,
-    responder: { kind: "deferred", json: { ...changed, messages: [upload] } } });
+    responder: { kind: "deferred", json: pageData } });
   await fixtureJson(page, "resume-delta", /channel-general\/history.*afterSequence=/, { ...changed, messages: [] });
   await page.waitForTimeout(1_100);
   await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
@@ -85,13 +98,35 @@ test("a delayed resume page removes a missed deletion but keeps text sent after 
     socket.send({ type: "channel_message_received", message: message(sequence) });
     await expect(timeline).toContainText(message(sequence).body);
   }
-  await releaseFixture(page, "resume-page");
-  await expect(timeline).not.toContainText(message(2).body);
+  if (coverage === "missing-revision") {
+    const frames = await page.evaluateHandle((texts) => {
+      let missing = false;
+      let frame = 0;
+      const check = () => {
+        const text = document.querySelector(".app-message-timeline")?.textContent;
+        if (texts.some(value => !text?.includes(value))) missing = true;
+        frame = requestAnimationFrame(check);
+      };
+      check();
+      return () => { cancelAnimationFrame(frame); return missing; };
+    }, [2, 3, 4].map(seq => message(seq).body));
+    await releaseFixture(page, "resume-page");
+    // Wait for a subsequent live render as well as the deferred fetch.
+    socket.send({ type: "channel_message_received", message: message(5) });
+    await expect(timeline).toContainText(message(5).body);
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await frames.evaluate(stop => stop())).toBe(false);
+    await frames.dispose();
+    await expect(timeline).toContainText(message(2).body);
+  } else {
+    await releaseFixture(page, "resume-page");
+    await expect(timeline).not.toContainText(message(2).body);
+  }
   await expect(timeline.locator("video")).toHaveCount(2);
   await expect(timeline).toContainText(message(3).body);
   await expect(timeline).toContainText(message(4).body);
   await expect(timeline).toContainText(caption);
-});
+}
 
 test("mobile list refreshes on foreground without waiting for a socket reconnect", async ({ page }) => {
   await page.routeWebSocket("**/ws/humans*", socket => socket.onMessage(() => undefined));

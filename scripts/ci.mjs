@@ -518,6 +518,13 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "formal-hygiene-check",
   },
+  {
+    label: "Check unidirectional IFC-DSL zero-drift",
+    command: pnpm,
+    args: ["run", "check:ifc-dsl"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "ifc-dsl-check",
+  },
 ];
 
 const partitions = {

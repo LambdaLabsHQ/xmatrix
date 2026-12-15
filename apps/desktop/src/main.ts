@@ -93,7 +93,7 @@ import {
 import { readableUpdateErrorMessage } from "./update-errors";
 import { createAutoUpdaterInitializer, loadAutoUpdater } from "./auto-updater";
 import { installWhenIdle } from "./idle-update-install";
-import { DesktopLaunchClock, startupOrigins } from "./desktop-launch";
+import { DesktopLaunchClock, loadDesktopWindow, startupOrigins } from "./desktop-launch";
 import { desktopUpdateFeedUrl, desktopWebUrl, isDesktopWebOrigin } from "./release-channel";
 import { daemonFailureNeedsLogin, redactDaemonDetail } from "./daemon-failure";
 import { DEFAULT_SHELL_BACKGROUND_COLOR, desktopTitleBarOptions } from "./window-chrome";
@@ -369,8 +369,6 @@ function newWindowPosition(openedFrom: BrowserWindow | null) {
   return cascadeBounds(anchor, display.workArea, size);
 }
 
-/** Longest a new window stays hidden waiting for its first paint. */
-const WINDOW_SHOW_DEADLINE_MS = 1_500;
 const firstLaunch = new DesktopLaunchClock();
 
 function preconnectStartupOrigins(startUrl: string): void {
@@ -422,7 +420,6 @@ function createWindow(targetUrl?: string): BrowserWindow {
 
   // A failed load is not handled by the page, which never arrived: the window
   // shows what happened in the app's paper and tries again on its own.
-  window.loadURL(startUrl).catch(() => undefined);
   window.webContents.on("did-fail-load", (_event, errorCode, _description, validatedUrl, isMainFrame) => {
     if (!isVisibleLoadFailure(errorCode, isMainFrame, validatedUrl)) return;
     const failedUrl = validatedUrl || startUrl;
@@ -433,12 +430,6 @@ function createWindow(targetUrl?: string): BrowserWindow {
   window.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason !== "clean-exit" && !window.isDestroyed()) window.webContents.reload();
   });
-  // The page paints its own startup frame quickly; a slow server must not
-  // leave the app looking unlaunched.
-  const showAnyway = setTimeout(() => {
-    if (!window.isDestroyed() && !window.isVisible()) window.show();
-  }, WINDOW_SHOW_DEADLINE_MS);
-  window.once("show", () => clearTimeout(showAnyway));
 
   window.webContents.on("did-finish-load", () => {
     sendUpdateStatus();
@@ -448,14 +439,6 @@ function createWindow(targetUrl?: string): BrowserWindow {
     });
     flushPendingNotificationReplies();
     scheduleEvidenceShots(window);
-  });
-
-  window.once("ready-to-show", () => {
-    window.show();
-    if (pendingDeepLink) {
-      openDeepLink(pendingDeepLink);
-      pendingDeepLink = null;
-    }
   });
 
   window.on("focus", () => {
@@ -508,6 +491,13 @@ function createWindow(targetUrl?: string): BrowserWindow {
     refreshDockBadge();
   });
 
+  loadDesktopWindow(window, startUrl, openedFrom);
+  window.once("ready-to-show", () => {
+    if (pendingDeepLink) {
+      openDeepLink(pendingDeepLink);
+      pendingDeepLink = null;
+    }
+  });
   return window;
 }
 

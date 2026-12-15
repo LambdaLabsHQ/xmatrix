@@ -1149,6 +1149,59 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
     h3.destroy();
   }
 
+  // Case 3b: Continuous OS voice dictation issuing `deleteContentBackward` inside the active
+  // dictation span + `insertCompositionText` + follow-up `insertText` replacement must keep the
+  // bounded dictation span alive (no false-positive DOM rollback) while still protecting prefix.
+  const h3b = makeMockView("旧文：");
+  try {
+    const prefixLen = "旧文：".length;
+    emitInsertBeforeInput(h3b, "流市输入");
+    h3b.view.dispatch(h3b.view.state.tr.insertText("流市输入", 1 + prefixLen, 1 + prefixLen));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流市输入");
+
+    // Recognizer backspaces "市输入" inside the active dictation span without a keydown.
+    const docLenBeforeDel = h3b.view.state.doc.textContent.length;
+    h3b.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "deleteContentBackward",
+      data: null,
+      isComposing: false,
+      defaultPrevented: false,
+      getTargetRanges: () => [{
+        startContainer: h3b.textNode,
+        startOffset: prefixLen + 1,
+        endContainer: h3b.textNode,
+        endOffset: docLenBeforeDel,
+      }],
+    });
+    h3b.view.dispatch(h3b.view.state.tr.delete(1 + prefixLen + 1, 1 + docLenBeforeDel));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流");
+
+    // Recognizer streams composition hypothesis, then finalizes replacement from session start.
+    h3b.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertCompositionText",
+      data: "式输入",
+      isComposing: true,
+      defaultPrevented: false,
+      getTargetRanges: () => [],
+    });
+    h3b.view.dispatch(h3b.view.state.tr.insertText("式输入", 1 + prefixLen + 1, 1 + prefixLen + 1));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入");
+
+    emitInsertBeforeInput(h3b, "流式输入到一半", { isComposing: true });
+    h3b.view.dispatch(
+      h3b.view.state.tr.insertText("流式输入到一半", 1 + prefixLen, 1 + h3b.view.state.doc.textContent.length),
+    );
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入到一半");
+    assert.equal(h3b.tampers.length, 0, "in-span dictation delete + composition rewrite must never trigger tamper rollback");
+    assert.equal(h3b.rejected.length, 0);
+  } finally {
+    h3b.destroy();
+  }
+
   // Case 4: Explicit browser non-collapsed targetRange CANNOT be widened, and lingering
   // ProseMirror `view.composing = true` MUST NOT bypass out-of-range tamper checks!
   const h4 = makeMockView("还旧文还新");
@@ -2498,35 +2551,36 @@ test("TS IFC gate rejects conditional UI-state cutoff of unidirectional stream h
   );
 });
 
-test("TS structural boundary gate rejects L0 selection escape, unwired CRDT rejection, DO dormant bypass, unpersisted 0-client stream, and unguarded attachment recall", () => {
-  const analyzeVirtualBoundaries = (entries) => {
-    const files = new Map(entries);
-    const compilerOptions = {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      noEmit: true,
-      skipLibCheck: true,
-      noLib: true,
-    };
-    const host = {
-      getSourceFile: (fileName) => {
-        const src = files.get(fileName);
-        return src !== undefined ? ts.createSourceFile(fileName, src, ts.ScriptTarget.ES2022, true) : undefined;
-      },
-      writeFile: () => {},
-      getCurrentDirectory: () => "/",
-      getDirectories: () => [],
-      fileExists: (fileName) => files.has(fileName),
-      readFile: (fileName) => files.get(fileName),
-      getCanonicalFileName: (f) => f,
-      useCaseSensitiveFileNames: () => true,
-      getNewLine: () => "\n",
-      getDefaultLibFileName: () => "lib.d.ts",
-    };
-    const names = [...files.keys()];
-    const program = ts.createProgram(names, compilerOptions, host);
-    return analyzeUnidirectionalEditorHubBoundaries(program, names);
+const analyzeVirtualBoundaries = (entries) => {
+  const files = new Map(entries);
+  const compilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    noEmit: true,
+    skipLibCheck: true,
+    noLib: true,
   };
+  const host = {
+    getSourceFile: (fileName) => {
+      const src = files.get(fileName);
+      return src !== undefined ? ts.createSourceFile(fileName, src, ts.ScriptTarget.ES2022, true) : undefined;
+    },
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getDirectories: () => [],
+    fileExists: (fileName) => files.has(fileName),
+    readFile: (fileName) => files.get(fileName),
+    getCanonicalFileName: (f) => f,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    getDefaultLibFileName: () => "lib.d.ts",
+  };
+  const names = [...files.keys()];
+  const program = ts.createProgram(names, compilerOptions, host);
+  return analyzeUnidirectionalEditorHubBoundaries(program, names);
+};
+
+test("TS structural boundary gate rejects L0 selection escape, unwired CRDT rejection, DO dormant bypass, unpersisted 0-client stream, and unguarded attachment recall", () => {
 
   // Bad versions of all 5 boundaries MUST fail deterministically.
   const bad = analyzeVirtualBoundaries([
@@ -2830,4 +2884,212 @@ test("large-program demand-driven IFC worklist still catches cross-file string l
     byFile("clean-stream-hook.ts").some((v) => v.code === "STREAM_PROJECTION_GATED"),
     `expected STREAM_PROJECTION_GATED in clean-stream-hook.ts, got ${JSON.stringify(ifcViolations, null, 2)}`,
   );
+});
+
+test("IFC gate blocks (view as any).dispatch bypass, barrel re-export purity laundering, EphemeralRemoteEditDraft reverse flow, and unauthorized StreamStore writes", () => {
+  const files = new Map([
+    ["dashboard/channel-block-stream-store.ts", `
+      export function createChannelBlockStreamStore() {
+        return { entry() {}, receive() {}, committed() {}, reconcileHistory() {} };
+      }
+    `],
+    ["dashboard/use-workspace-shell-state.ts", `
+      import { createChannelBlockStreamStore } from "./channel-block-stream-store";
+      export const streamStore = createChannelBlockStreamStore();
+    `],
+    ["dashboard/rogue-writer.ts", `
+      import { streamStore } from "./use-workspace-shell-state";
+      export function tamper() {
+        streamStore.receive();
+      }
+    `],
+    ["dashboard/as-any-bypass.ts", `
+      export interface EphemeralRemoteEditDraft { body: string; readonly __ifcLevel?: "L0"; }
+      export interface EditorView { dispatch(tr: unknown): void; }
+      export function leakDraft(view: EditorView, draft: EphemeralRemoteEditDraft) {
+        (view as any).dispatch(draft.body);
+      }
+    `],
+    ["pure-impure.ts", `
+      export function badClock() { return Date.now(); }
+    `],
+    ["pure-barrel.ts", `
+      export { badClock } from "./pure-impure";
+    `],
+    ["pure-entry.ts", `
+      // @xmatrix-pure
+      import { badClock } from "./pure-barrel";
+      export function readTime() { return badClock(); }
+    `],
+  ]);
+  const { ifcViolations, purityViolations } = analyzeInMemoryTs(files, { checkPurity: true });
+  assert.ok(
+    ifcViolations.some((v) => v.code === "STREAM_STORE_PORT" && path.basename(v.file) === "rogue-writer.ts"),
+    `expected STREAM_STORE_PORT violation on rogue-writer.ts, got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "as-any-bypass.ts"),
+    `expected EXPLICIT_REVERSE_FLOW violation on (view as any).dispatch(draft.body), got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    purityViolations.some((v) => path.basename(v.file) === "pure-entry.ts" || path.basename(v.file) === "pure-impure.ts"),
+    `expected purity violation across barrel re-export, got ${JSON.stringify(purityViolations)}`,
+  );
+});
+
+test("Structural AST gates reject DO transient tombstone rollback, unguarded openBundle sidecars, and raw cross-tab catalog upserts", () => {
+  const bad = analyzeVirtualBoundaries([
+    [
+      "packages/hub/src/channel-block-session.ts",
+      `
+      declare function writeShardFragment(f: any, body: string, origin: string): void;
+      export class ChannelBlockSession {
+        hasAttachments = false;
+        committedBody = "old";
+        fragment: any;
+        clients = new Map();
+        shouldDeferIdleFlush() { return this.hasAttachments; }
+        async performFlush() {
+          if (this.hasAttachments) return null;
+          try {
+            throw new Error("503");
+          } catch {
+            writeShardFragment(this.fragment, this.committedBody, "external");
+          }
+          return null;
+        }
+        async closeAgentStream() { await this.persistSnapshot(); }
+        async persistSnapshot() {}
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
+      `
+      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any) {
+        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts",
+      `
+      declare function replaceChannel(c: any[], ch: any): any[];
+      export function onEvent(event: any, setChannels: any) {
+        if (event.type === "channel-upsert") {
+          setChannels((current: any[]) => replaceChannel(current, event.channel));
+        }
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/workspace-admin-views.tsx",
+      `
+      export function mergeChannelListHydratedFields(prior: any, incoming: any) {
+        return { ...incoming, historyHeadSequence: incoming.historyHeadSequence ?? prior.historyHeadSequence };
+      }
+      `,
+    ],
+  ]);
+
+  const badCodes = new Set(bad.map((v) => v.code));
+  for (const expected of [
+    "DO_SESSION_TRANSIENT_TOMBSTONE_ROLLBACK",
+    "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED",
+    "CROSSTAB_CATALOG_UPSERT_UNGUARDED",
+  ]) {
+    assert.ok(badCodes.has(expected), `expected gate to report ${expected}, got ${JSON.stringify(bad, null, 2)}`);
+  }
+  assert.equal(
+    bad.filter((v) => v.code === "CROSSTAB_CATALOG_UPSERT_UNGUARDED").length,
+    2,
+    "both raw channel-upsert and non-monotonic mergeChannelListHydratedFields must be flagged",
+  );
+
+  // Also reject placing a channel-scoped sidecar write BEFORE the revision gate:
+  const beforeGate = analyzeVirtualBoundaries([
+    [
+      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
+      `
+      declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean;
+      declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;
+      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any, rev?: number) {
+        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
+        if (!canApplyChannelOpenBundleSidecars(queryClient, userId, bundle.channelId, rev)) return;
+        if (rev !== undefined) recordChannelOpenBundleSidecarRevision(queryClient, userId, bundle.channelId, rev, 0);
+      }
+      `,
+    ],
+  ]);
+  assert.equal(beforeGate.some((v) => v.code === "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED"), true);
+
+  // Clean versions of all 3 boundaries MUST pass with 0 violations.
+  const good = analyzeVirtualBoundaries([
+    [
+      "packages/hub/src/channel-block-session.ts",
+      `
+      declare function writeShardFragment(f: any, body: string, origin: string): void;
+      declare function isPermanentFlushError(err: unknown, flag: boolean): boolean;
+      export class ChannelBlockSession {
+        hasAttachments = false;
+        committedBody = "old";
+        fragment: any;
+        clients = new Map();
+        shouldDeferIdleFlush() { return this.hasAttachments; }
+        async performFlush() {
+          if (this.hasAttachments) return null;
+          try {
+            throw new Error("403");
+          } catch (error) {
+            const isPermanentRejection = isPermanentFlushError(error, false);
+            if (isPermanentRejection) {
+              writeShardFragment(this.fragment, this.committedBody, "external");
+            }
+          }
+          return null;
+        }
+        async closeAgentStream() { await this.persistSnapshot(); }
+        async persistSnapshot() {}
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
+      `
+      declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean;
+      declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;
+      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any, rev?: number) {
+        if (!canApplyChannelOpenBundleSidecars(queryClient, userId, bundle.channelId, rev)) return;
+        if (rev !== undefined) recordChannelOpenBundleSidecarRevision(queryClient, userId, bundle.channelId, rev, 0);
+        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts",
+      `
+      declare function mergePeerBroadcastChannel(c: any[], ch: any): any[];
+      export function onEvent(event: any, setChannels: any) {
+        if (event.type === "channel-upsert") {
+          setChannels((current: any[]) => mergePeerBroadcastChannel(current, event.channel));
+        }
+      }
+      `,
+    ],
+    [
+      "apps/web/src/components/dashboard/workspace-admin-views.tsx",
+      `
+      declare function mergeMonotonicChannelAuthority(a: any, b: any): any;
+      declare function mergeMonotonicSequence(a: any, b: any): any;
+      export function mergeChannelListHydratedFields(prior: any, incoming: any) {
+        return {
+          ...incoming,
+          contentAuthority: mergeMonotonicChannelAuthority(prior.contentAuthority, incoming.contentAuthority),
+          historyHeadSequence: mergeMonotonicSequence(prior.historyHeadSequence, incoming.historyHeadSequence),
+        };
+      }
+      `,
+    ],
+  ]);
+  assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
 });

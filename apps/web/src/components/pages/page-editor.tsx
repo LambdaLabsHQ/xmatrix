@@ -30,7 +30,7 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
-import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import { planStaleSafeCompletionPatch } from "@/components/dashboard/tcb-editor-pure-reducers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
   activeTextblockSnapshot,
@@ -748,7 +748,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     if (!current || current.isDestroyed || !snap) return;
     const latest = activeTextblockSnapshot(current.state);
     if (!latest) return;
-    const patch = minimalTextPatch(latest.text, nextText);
+    const patch = planStaleSafeCompletionPatch(latest.text, snap.text, nextText);
+    if (!patch.allowed) return;
     const from = latest.blockStart + patch.start;
     const to = latest.blockStart + patch.oldEnd;
     const tr = current.state.tr.insertText(patch.insert, from, to);
@@ -1030,11 +1031,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       },
       onBareImeKeySettled: syncAfterIme,
       onSettled: (activeView, deferredMetas) => {
+        session.flushComposingUpdates();
         dispatchDeferredImeMetas(activeView, deferredMetas);
         syncAfterIme(activeView);
       },
     });
     imeGuardRef.current = imeGuard;
+    session.bindComposingGate(() => imeGuard.isComposing());
 
     const handleKeyDown = (_view: EditorView, event: KeyboardEvent) => {
       if (imeGuard.isBusy(_view)) return false;
@@ -1265,6 +1268,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         flushViewDomObserver(editor);
       }
       imeGuard.destroy();
+      session.bindComposingGate(null);
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       pendingEditableSyncRef.current = null;
       resized.disconnect();

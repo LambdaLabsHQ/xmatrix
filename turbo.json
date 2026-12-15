@@ -74,6 +74,7 @@
     "@xmatrix/core-mbt#moon:check": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/compile-ifc-dsl.mjs",
         "$TURBO_ROOT$/scripts/verify-moonbit.mjs",
         "$TURBO_ROOT$/scripts/formal-coverage.mjs",
         "$TURBO_ROOT$/scripts/check-formal-verification-hygiene.mjs",

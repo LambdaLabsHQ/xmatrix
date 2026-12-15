@@ -19,6 +19,7 @@ const {
   extractMemorySectionSlice,
   findMemoryProseBlockRange,
   formatMemorySectionForSave,
+  reconcileMemorySliceAgainstServerBody,
   resolveMemoryDiffFocusTexts,
   stripRedundantLeadingHeading,
 } = require("./memory-slice-model.ts");
@@ -334,4 +335,51 @@ test("resolveDiffCaretOffsetInMarkdown maps clicks inside formatted, elided, and
     { elidedBefore: true },
   );
   assert.equal(tableMd.slice(tableOffset, tableOffset + 3), "ped");
+});
+
+test("reconcileMemorySliceAgainstServerBody re-anchors offsets after concurrent edits before the slice and fails closed if slice was rewritten", () => {
+  const initialPage = [
+    "# Project",
+    "",
+    "## Alpha",
+    "",
+    "Initial alpha line.",
+    "",
+    "## Beta",
+    "",
+    "First beta paragraph.",
+    "",
+    "Second beta paragraph.",
+    "",
+  ].join("\n");
+  const slice = extractMemorySectionSlice(initialPage, "beta", { focusTexts: ["Second beta paragraph."] });
+  assert.ok(slice);
+  const { nextPageBody, nextSlice } = advanceMemorySliceAfterSave(
+    initialPage,
+    slice,
+    "Second beta paragraph updated.",
+  );
+
+  // Concurrent collaborator inserted extra lines in `## Alpha` before `## Beta`, shifting offsets forward.
+  const serverMerged = nextPageBody.replace(
+    "Initial alpha line.",
+    "Initial alpha line.\n\nConcurrent paragraph added by peer in Alpha.",
+  );
+  const reconciled = reconcileMemorySliceAgainstServerBody(serverMerged, nextPageBody, nextSlice);
+  assert.ok(reconciled, "slice untouched by concurrent edit outside section must re-anchor cleanly");
+  assert.equal(
+    serverMerged.slice(reconciled.sliceStart, reconciled.sliceEnd),
+    "Second beta paragraph updated.",
+  );
+  assert.ok(reconciled.sliceStart > nextSlice.sliceStart, "shifted offsets must track serverBody");
+
+  // Subsequent edit using the reconciled slice splices cleanly without corrupting Alpha or First beta paragraph.
+  const secondSave = advanceMemorySliceAfterSave(serverMerged, reconciled, "Second beta paragraph v2.");
+  assert.ok(secondSave.nextPageBody.includes("Concurrent paragraph added by peer in Alpha."));
+  assert.ok(secondSave.nextPageBody.includes("First beta paragraph."));
+  assert.ok(secondSave.nextPageBody.includes("Second beta paragraph v2."));
+
+  // If the server rewrote our slice itself, reconcile returns null so caller re-extracts instead of using stale offsets.
+  const rewritten = serverMerged.replace("Second beta paragraph updated.", "Completely rewritten by another writer.");
+  assert.equal(reconcileMemorySliceAgainstServerBody(rewritten, nextPageBody, nextSlice), null);
 });

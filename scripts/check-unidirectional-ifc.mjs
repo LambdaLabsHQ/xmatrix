@@ -41,7 +41,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { checkHistoryBookPorts, SIMPLE_TYPE_FLAGS } from "./check-history-book-ports.mjs";
+import { checkHistoryBookPorts, checkStreamStorePorts, SIMPLE_TYPE_FLAGS } from "./check-history-book-ports.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -81,7 +81,7 @@ const PURE_METHOD_ALLOWLIST = new Set([
 
 // --- IFC Capability & Downstream Type Seeds ---
 
-const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
+const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|EphemeralRemoteEditDraft|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
 const DOWNSTREAM_LEVEL_RE = /__ifcLevel["']?\s*:\s*["']L[01]["']/u;
 
 const WRITE_CAPABILITY_TYPE_RE = /\b(?:EditorView|WriteCapability|BodyWritePort|AuthorityWritePort)\b/u;
@@ -280,8 +280,14 @@ export function analyzePurity(program, targetFilePaths) {
     const sf = program.getSourceFile(cur);
     if (!sf || sf.isDeclarationFile) continue;
     for (const stmt of sf.statements) {
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const modSym = resolveSymbol(checker, stmt.moduleSpecifier);
+      const moduleSpec =
+        (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt))
+        && stmt.moduleSpecifier
+        && ts.isStringLiteral(stmt.moduleSpecifier)
+          ? stmt.moduleSpecifier
+          : null;
+      if (moduleSpec) {
+        const modSym = resolveSymbol(checker, moduleSpec);
         const modFile = modSym?.valueDeclaration?.getSourceFile?.()?.fileName;
         if (modFile && !modFile.endsWith(".d.ts") && !reachablePurityFiles.has(path.resolve(modFile))) {
           reachablePurityFiles.add(path.resolve(modFile));
@@ -845,8 +851,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     return result;
   }
 
-  function receiverTypeMatches(node, re) {
-    const t = getNodeType(node);
+  function typeMatchesRegex(t, re) {
     if (!t || (t.flags & SIMPLE_TYPE_FLAGS)) return false;
     let cache = receiverMatchCaches.get(re);
     if (!cache) {
@@ -873,6 +878,25 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     }
     cache.set(t, matched);
     return matched;
+  }
+
+  function receiverTypeMatches(node, re) {
+    let cur = node;
+    while (cur) {
+      if (typeMatchesRegex(getNodeType(cur), re)) return true;
+      if (
+        ts.isParenthesizedExpression(cur)
+        || ts.isAsExpression(cur)
+        || ts.isSatisfiesExpression(cur)
+        || ts.isNonNullExpression(cur)
+        || ts.isTypeAssertionExpression(cur)
+      ) {
+        cur = cur.expression;
+        continue;
+      }
+      break;
+    }
+    return false;
   }
 
   function lookupWriteCapSymbol(node) {
@@ -1836,7 +1860,10 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
   // and fail-closed non-convergence!)
   frozenExprTaintCache = new WeakMap();
-  const violations = checkHistoryBookPorts(program);
+  const violations = [
+    ...checkHistoryBookPorts(program),
+    ...checkStreamStorePorts(program),
+  ];
   const seenKey = new Set();
 
   if (changed) {
@@ -2470,6 +2497,41 @@ export function analyzeUnidirectionalEditorHubBoundaries(program, targetFilePath
               );
             }
           }
+          if (name === "performFlush") {
+            function walkFlushCatch(n, insideCatch, guardedByPermanent) {
+              if (ts.isCatchClause(n)) {
+                ts.forEachChild(n, (child) => walkFlushCatch(child, true, false));
+                return;
+              }
+              if (insideCatch && ts.isIfStatement(n)) {
+                const checksPermanent =
+                  astContainsIdentifier(n.expression, "isPermanentRejection")
+                  || astContainsCallTo(n.expression, "isPermanentFlushError");
+                walkFlushCatch(n.thenStatement, true, guardedByPermanent || checksPermanent);
+                if (n.elseStatement) {
+                  walkFlushCatch(n.elseStatement, true, guardedByPermanent);
+                }
+                return;
+              }
+              if (
+                insideCatch
+                && !guardedByPermanent
+                && ts.isCallExpression(n)
+                && ts.isIdentifier(n.expression)
+                && n.expression.text === "writeShardFragment"
+                && n.arguments.some((arg) => astContainsPropertyAccess(arg, "committedBody"))
+              ) {
+                add(
+                  "DO_SESSION_TRANSIENT_TOMBSTONE_ROLLBACK",
+                  sf,
+                  n,
+                  "ChannelBlockSession.performFlush must not roll back `this.fragment` to `this.committedBody` on transient persistence failures; gate rollback strictly on permanent rejection.",
+                );
+              }
+              ts.forEachChild(n, (child) => walkFlushCatch(child, insideCatch, guardedByPermanent));
+            }
+            walkFlushCatch(node.body, false, false);
+          }
           if (name === "closeAgentStream") {
             let hasZeroClientPersist = false;
             function walkClose(n, insideClientsPositiveIf) {
@@ -2508,6 +2570,117 @@ export function analyzeUnidirectionalEditorHubBoundaries(program, targetFilePath
         ts.forEachChild(node, visitSession);
       }
       visitSession(sf);
+    }
+
+    if (base === "channel-open-bundle-cache.ts") {
+      const CHANNEL_SIDECAR_KEYS = new Set([
+        "channel-evaluation-traces",
+        "channel-pending-cross-space-reads",
+        "connector-action-approvals",
+        "channel-outline",
+      ]);
+      const CHANNEL_SIDECAR_CALLS = new Set([
+        "seedConversationMemory",
+        "privateConnectorResultQueryKey",
+        "bundledLaunchesKey",
+      ]);
+      function visitBundleCache(node) {
+        if (ts.isFunctionDeclaration(node) && node.name?.text === "applyChannelOpenBundleToCaches" && node.body) {
+          let gateStatementIndex = -1;
+          let sawRecordWatermark = false;
+          const stmts = node.body.statements;
+          for (let i = 0; i < stmts.length; i += 1) {
+            const stmt = stmts[i];
+            if (
+              ts.isIfStatement(stmt)
+              && astContainsCallTo(stmt.expression, "canApplyChannelOpenBundleSidecars")
+              && stmt.thenStatement.getText(sf).includes("return")
+            ) {
+              gateStatementIndex = i;
+            }
+            if (astContainsCallTo(stmt, "recordChannelOpenBundleSidecarRevision")) {
+              sawRecordWatermark = true;
+            }
+          }
+          if (gateStatementIndex < 0 || !sawRecordWatermark) {
+            add(
+              "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED",
+              sf,
+              node,
+              "applyChannelOpenBundleToCaches must gate channel-scoped sidecar writes behind `canApplyChannelOpenBundleSidecars` and advance the watermark via `recordChannelOpenBundleSidecarRevision`.",
+            );
+          } else {
+            for (let i = 0; i < gateStatementIndex; i += 1) {
+              function scanBeforeGate(n) {
+                if (ts.isStringLiteral(n) && CHANNEL_SIDECAR_KEYS.has(n.text)) {
+                  add(
+                    "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED",
+                    sf,
+                    n,
+                    `Channel-scoped sidecar key "${n.text}" must be written strictly after the monotonic \`canApplyChannelOpenBundleSidecars\` gate.`,
+                  );
+                }
+                if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && CHANNEL_SIDECAR_CALLS.has(n.expression.text)) {
+                  add(
+                    "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED",
+                    sf,
+                    n,
+                    `Channel-scoped sidecar helper \`${n.expression.text}()\` must run strictly after the monotonic \`canApplyChannelOpenBundleSidecars\` gate.`,
+                  );
+                }
+                ts.forEachChild(n, scanBeforeGate);
+              }
+              scanBeforeGate(stmts[i]);
+            }
+          }
+        }
+        ts.forEachChild(node, visitBundleCache);
+      }
+      visitBundleCache(sf);
+    }
+
+    if (base === "use-workspace-shell-tail-cache.ts") {
+      function visitTailCache(node) {
+        if (
+          ts.isIfStatement(node)
+          && ts.isBinaryExpression(node.expression)
+          && astContainsPropertyAccess(node.expression.left, "type")
+          && ts.isStringLiteral(node.expression.right)
+          && node.expression.right.text === "channel-upsert"
+        ) {
+          const thenText = node.thenStatement;
+          if (astContainsCallTo(thenText, "replaceChannel") || !astContainsCallTo(thenText, "mergePeerBroadcastChannel")) {
+            add(
+              "CROSSTAB_CATALOG_UPSERT_UNGUARDED",
+              sf,
+              node.thenStatement,
+              "Cross-tab `channel-upsert` broadcast handler must merge through `mergePeerBroadcastChannel` instead of raw `replaceChannel`.",
+            );
+          }
+        }
+        ts.forEachChild(node, visitTailCache);
+      }
+      visitTailCache(sf);
+    }
+
+    if (base === "workspace-admin-views.tsx") {
+      function visitAdminViews(node) {
+        if (ts.isFunctionDeclaration(node) && node.name?.text === "mergeChannelListHydratedFields" && node.body) {
+          if (
+            !astContainsCallTo(node.body, "mergeMonotonicChannelAuthority")
+            || !astContainsCallTo(node.body, "mergeMonotonicSequence")
+          ) {
+            add(
+              "CROSSTAB_CATALOG_UPSERT_UNGUARDED",
+              sf,
+              node,
+              "mergeChannelListHydratedFields must merge `contentAuthority` via `mergeMonotonicChannelAuthority` and `historyHeadSequence` via `mergeMonotonicSequence`.",
+            );
+          }
+        }
+        ts.forEachChild(node, visitAdminViews);
+      }
+      visitAdminViews(sf);
     }
 
     if (base === "channel-document-adapter.ts") {

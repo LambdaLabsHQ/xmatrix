@@ -69,6 +69,14 @@ function deliverServerSyncStep1(socket) {
   return server;
 }
 
+function encodeNoticeFrame(notice) {
+  const encoding = require("lib0/encoding");
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 2);
+  encoding.writeVarString(encoder, JSON.stringify(notice));
+  return encoding.toUint8Array(encoder).buffer;
+}
+
 test("a renewed token is used for the next ticket and keeps the document", async () => {
   tickets.length = 0;
   sockets.length = 0;
@@ -296,14 +304,6 @@ test("startParked prewarms without ghost awareness, emits ticket canEdit, and pa
 });
 
 test("session-reset notice, 4009 close, and changed docEpoch stop reconnecting and prevent parking", async () => {
-  const encoding = require("lib0/encoding");
-  const encodeNoticeFrame = (notice) => {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 2);
-    encoding.writeVarString(encoder, JSON.stringify(notice));
-    return encoding.toUint8Array(encoder).buffer;
-  };
-
   // Case 1: explicit session-reset notice
   sockets.length = 0;
   const notices1 = [];
@@ -375,4 +375,77 @@ test("destroying a parked session lifts the parked guard before removing awarene
   assert.equal(live.isParked, false);
   assert.equal(live.awareness.getLocalState(), null);
   assert.ok(sent.length > beforeCloseSent, "closing must flush awareness removal even if session was parked");
+});
+
+test("reconnect gates SyncStep1 and buffers MESSAGE_SYNC behind docEpoch verification, and IME composing gate holds L0 updates until settled", async () => {
+  const Y = require("yjs");
+  const { encodePageSync } = require("./page-sync-codec.ts");
+  const syncProtocol = require("y-protocols/sync");
+  sockets.length = 0;
+  const notices = [];
+  const live = new PageLiveSession({
+    spaceId: "s",
+    pageId: "p-epoch-gate",
+    token: "t",
+    user: { name: "u", color: "#000" },
+  });
+  live.on((n) => notices.push(n));
+  try {
+    await settle();
+
+    const sent1 = [];
+    sockets[0].send = (data) => sent1.push(new Uint8Array(data));
+    sockets[0].open();
+    for (const fn of sockets[0].handlers.get("message") ?? []) {
+      fn({ data: encodeNoticeFrame({ type: "session", headRevision: 1, canEdit: true, docEpoch: "epoch-1" }) });
+    }
+    const server1 = deliverServerSyncStep1(sockets[0]);
+    // Mark synced via SyncStep2 from server.
+    for (const fn of sockets[0].handlers.get("message") ?? []) {
+      fn({ data: encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, server1)).buffer });
+    }
+    assert.equal(live.synced, true);
+
+    // IME composing gate must hold uncommitted L0 doc updates until flushComposingUpdates().
+    let composing = true;
+    live.bindComposingGate(() => composing);
+    const sentBeforeIme = sent1.length;
+    live.doc.getText("t").insert(0, "ni");
+    assert.equal(sent1.length, sentBeforeIme, "L0 composing update must not broadcast over WS");
+    composing = false;
+    live.flushComposingUpdates();
+    assert.ok(sent1.length > sentBeforeIme, "settled IME updates must flush as one merged update");
+
+    // Trigger reconnect (simulating OS wake) onto a second socket.
+    document.hidden = true;
+    fire("visibilitychange");
+    fire("pageshow", { persisted: true });
+    document.hidden = false;
+    fire("visibilitychange");
+    await settle();
+    assert.equal(sockets.length, 2);
+
+    const sent2 = [];
+    sockets[1].send = (data) => sent2.push(new Uint8Array(data));
+    sockets[1].open();
+    // On reconnect (hasSyncedOnce === true), SyncStep1 must NOT be sent before session docEpoch verification.
+    assert.equal(sent2.filter((buf) => buf[0] === 0).length, 0, "must not send SyncStep1 before docEpoch verification on reconnect");
+
+    // Deliver a foreign server sync frame BEFORE session notice: must be buffered, not merged into doc.
+    const foreignServer = new Y.Doc();
+    foreignServer.getText("t").insert(0, "FOREIGN_LINEAGE");
+    for (const fn of sockets[1].handlers.get("message") ?? []) {
+      fn({ data: encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(foreignServer))).buffer });
+    }
+    assert.equal(live.doc.getText("t").toString(), "ni", "foreign sync frame must be buffered until docEpoch matches");
+
+    // Hub announces a different docEpoch -> must emit session-reset and drop buffered foreign sync without mutating doc!
+    for (const fn of sockets[1].handlers.get("message") ?? []) {
+      fn({ data: encodeNoticeFrame({ type: "session", headRevision: 2, canEdit: true, docEpoch: "epoch-2" }) });
+    }
+    assert.equal(live.doc.getText("t").toString(), "ni", "mismatched docEpoch must never merge buffered foreign lineage");
+    assert.ok(notices.some((n) => n.type === "session-reset" && n.docEpoch === "epoch-2"));
+  } finally {
+    live.destroy();
+  }
 });

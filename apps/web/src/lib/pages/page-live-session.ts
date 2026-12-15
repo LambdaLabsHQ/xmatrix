@@ -1,3 +1,4 @@
+import { blockSessionCrdtReconnectAction } from "@xmatrix/core-mbt";
 import {
   DEFAULT_HUB_URL,
   PAGE_DOCUMENT_FRAGMENT,
@@ -64,6 +65,9 @@ export class PageLiveSession {
   private accessRevoked = false;
   private lineageReset = false;
   private docEpoch: string | null = null;
+  private isComposingGate: (() => boolean) | null = null;
+  private composingDeferredUpdates: Uint8Array[] = [];
+  private activeFrameReceiver: ((data: Uint8Array) => void) | null = null;
   private user: { id?: string; name: string; color: string };
   /** The page's document (docs/design/pages-live-document.md §4.1), which the editor binds. */
   readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
@@ -119,10 +123,11 @@ export class PageLiveSession {
     }
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this) return;
-      this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
-      // This person's own edit, for the page's "Saving… / Saved" line.
-      this.emit({ type: "local-edit" });
-      if (this.pageId === null && Date.now() >= this.retryAt) void this.make().catch(() => undefined);
+      if (this.isComposingGate?.()) {
+        this.composingDeferredUpdates.push(update);
+        return;
+      }
+      this.sendLocalDocUpdate(update);
     });
     this.awareness.on(
       "update",
@@ -138,16 +143,71 @@ export class PageLiveSession {
       onOpen: (socket) => {
         this.reached = true;
         this.connected = true;
-        socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-        if (!this.parked) {
-          socket.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])));
+        const startVerifiedSync = () => {
+          this.activeFrameReceiver = (data) => this.receiveVerified(data);
+          socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+          if (!this.parked) {
+            socket.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])));
+          }
+        };
+        if (!this.hasSyncedOnce) {
+          startVerifiedSync();
+        } else {
+          // Reconnecting with an existing local Y.Doc lineage: attach ONLY the epoch-handshake
+          // receiver until Hub's `session` notice passes Z3 `blockSessionCrdtReconnectAction`.
+          // Neither SyncStep1 nor inbound MESSAGE_SYNC can execute before epoch verification.
+          const bufferedSyncFrames: Uint8Array[] = [];
+          this.activeFrameReceiver = (data) => {
+            const decoder = decoding.createDecoder(data);
+            const type = decoding.readVarUint(decoder);
+            if (type === MESSAGE_SYNC) {
+              bufferedSyncFrames.push(data);
+              return;
+            }
+            if (type === MESSAGE_AWARENESS) {
+              awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
+              return;
+            }
+            if (type === MESSAGE_NOTICE) {
+              const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
+              if (notice.type === "session-reset") {
+                this.triggerLineageReset(notice.reason, notice.docEpoch);
+                return;
+              }
+              if (notice.type === "session") {
+                const serverEpoch = typeof notice.docEpoch === "string" && notice.docEpoch.length > 0
+                  ? notice.docEpoch
+                  : null;
+                const action = blockSessionCrdtReconnectAction(
+                  true,
+                  serverEpoch !== null,
+                  serverEpoch !== null && this.docEpoch !== null && serverEpoch === this.docEpoch,
+                );
+                if (action === "reset_epoch") {
+                  this.triggerLineageReset("crdt_lineage_mismatch", serverEpoch ?? undefined);
+                  return;
+                }
+                this.docEpoch = serverEpoch;
+                this.canEdit = notice.canEdit;
+                this.headRevision = notice.headRevision;
+                this.emit(notice);
+                startVerifiedSync();
+                for (const frame of bufferedSyncFrames.splice(0)) {
+                  this.receiveVerified(frame);
+                }
+                return;
+              }
+              this.applyNonSessionNotice(notice);
+            }
+          };
         }
         this.emit({ type: "status", connected: true });
       },
       onMessage: (_socket, event) => {
-        if (event.data instanceof ArrayBuffer) this.receive(new Uint8Array(event.data));
+        if (event.data instanceof ArrayBuffer) this.activeFrameReceiver?.(new Uint8Array(event.data));
       },
       onDown: () => {
+        this.activeFrameReceiver = null;
         this.connected = false;
         this.synced = false;
         awarenessProtocol.removeAwarenessStates(
@@ -320,7 +380,41 @@ export class PageLiveSession {
     return socket;
   }
 
-  private receive(data: Uint8Array): void {
+  /** Buffers L0 mid-IME Y.Doc updates until composition settles, preventing uncommitted pinyin from hitting Hub or creating pages. */
+  bindComposingGate(isComposing: (() => boolean) | null): void {
+    this.isComposingGate = isComposing;
+    if (!isComposing) this.flushComposingUpdates();
+  }
+
+  flushComposingUpdates(): void {
+    if (this.composingDeferredUpdates.length === 0) return;
+    if (this.isComposingGate?.()) return;
+    const merged = this.composingDeferredUpdates.length === 1
+      ? this.composingDeferredUpdates[0]!
+      : Y.mergeUpdates(this.composingDeferredUpdates);
+    this.composingDeferredUpdates = [];
+    this.sendLocalDocUpdate(merged);
+  }
+
+  private sendLocalDocUpdate(update: Uint8Array): void {
+    this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
+    // This person's own edit, for the page's "Saving… / Saved" line.
+    this.emit({ type: "local-edit" });
+    if (this.pageId === null && Date.now() >= this.retryAt) void this.make().catch(() => undefined);
+  }
+
+  private applyNonSessionNotice(notice: PageSessionNotice): void {
+    if (notice.type === "committed") {
+      this.headRevision = notice.headRevision;
+    }
+    if (notice.type === "access") {
+      if (typeof notice.canEdit === "boolean") this.canEdit = notice.canEdit;
+      if (notice.canRead === false) this.accessRevoked = true;
+    }
+    this.emit(notice);
+  }
+
+  private receiveVerified(data: Uint8Array): void {
     const decoder = decoding.createDecoder(data);
     const type = decoding.readVarUint(decoder);
     if (type === MESSAGE_SYNC) {
@@ -356,14 +450,7 @@ export class PageLiveSession {
         this.canEdit = notice.canEdit;
         this.headRevision = notice.headRevision;
       }
-      if (notice.type === "committed") {
-        this.headRevision = notice.headRevision;
-      }
-      if (notice.type === "access") {
-        if (typeof notice.canEdit === "boolean") this.canEdit = notice.canEdit;
-        if (notice.canRead === false) this.accessRevoked = true;
-      }
-      this.emit(notice);
+      this.applyNonSessionNotice(notice);
     }
   }
 

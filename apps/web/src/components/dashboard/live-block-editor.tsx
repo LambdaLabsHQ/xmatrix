@@ -394,7 +394,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const syncedExternalBodyRef = useRef<string>(props.initialBody);
   const collabCursorRegistry = useMemo(() => new LiveBlockCollaborativeCursorRegistry(), []);
   const focusEditorAtRef = useRef<(caret?: LiveBlockCaretTarget, bodyOverride?: string, baselineBody?: string) => void>(() => {});
-  const syncExternalBodyRef = useRef<(nextBody: string) => void>(() => {});
+  const syncExternalBodyRef = useRef<(nextBody: string) => boolean>(() => false);
   const lastAppliedFocusSeedRef = useRef<number>(props.focusRequest?.seed ?? 0);
   const {
     decorationsFor: commentDecorations,
@@ -1271,8 +1271,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   useEffect(() => {
     if (!props.persistent || props.mode !== "edit") return;
     if (syncedExternalBodyRef.current === props.initialBody) return;
-    syncedExternalBodyRef.current = props.initialBody;
-    syncExternalBodyRef.current(props.initialBody);
+    if (syncExternalBodyRef.current(props.initialBody)) {
+      syncedExternalBodyRef.current = props.initialBody;
+    }
   }, [props.initialBody, props.persistent, props.mode, syncedExternalBodyRef, syncExternalBodyRef]);
 
   useEffect(() => {

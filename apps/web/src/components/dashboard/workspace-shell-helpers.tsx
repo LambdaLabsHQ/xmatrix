@@ -742,6 +742,7 @@ export type MessageRowProps = {
     message: TimelineItem,
     body: string,
     options?: {
+      readonly afterMerge?: Promise<boolean>;
       notifyAgents?: boolean;
       baseBody?: string;
       diffPreviousBody?: string;
@@ -753,6 +754,7 @@ export type MessageRowProps = {
   onRecall: (
     message: TimelineItem,
     options?: {
+      readonly afterMerge?: Promise<boolean>;
       readonly crdtFlushed?: boolean;
       readonly settled?: Promise<void>;
       readonly commandId?: string;

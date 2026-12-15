@@ -425,6 +425,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   type EditMessageOptions = {
+    readonly afterMerge?: Promise<boolean>;
     notifyAgents?: boolean;
     baseBody?: string;
     diffPreviousBody?: string;
@@ -440,6 +441,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   ) => editMessage(message, body, options));
 
   type RecallMessageOptions = {
+    readonly afterMerge?: Promise<boolean>;
     readonly crdtFlushed?: boolean;
     readonly settled?: Promise<void>;
     readonly commandId?: string;
@@ -453,7 +455,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const handleTimelineUnsentAction = useStableCallback((message: TimelineItem, action: UnsentMessageAction) => {
     if (message.localSave && message.channelId && message.messageId) {
       const change = s.historyBook.localChange(message.channelId, message.messageId);
-      if (change?.status !== "failed") return;
+      if (change?.status !== "failed" || (change.failure === "merge" && action !== "discard")) return;
       if (action === "discard") {
         s.historyBook.discardChange(change);
       } else if (change.recalledAt) {
@@ -3949,8 +3951,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    */
   async function changeMessageInSelectedChannel<T extends ChannelMessage>(
     message: TimelineItem,
-    change: (accessToken: string, channelId: string, messageId: string, publish: (intent: FlowChange) => () => boolean) => Promise<T>,
-    options?: { readonly rethrow?: boolean },
+    change: (accessToken: string, channelId: string, messageId: string, publish: (intent: FlowChange) => Promise<() => boolean>) => Promise<T>,
+    options?: { readonly rethrow?: boolean; readonly afterMerge?: Promise<boolean> },
   ): Promise<T | undefined> {
     const targetChannelId = message.channelId || s.selectedChannel?.id;
     if (!s.token || !targetChannelId || !message.messageId || message.isEvent) {
@@ -3962,8 +3964,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     let saving: ReturnType<typeof s.historyBook.beginChange> | undefined;
     try {
-      const updatedMessage = await change(s.token, targetChannelId, message.messageId, intent => {
-        saving = s.historyBook.beginChange(intent);
+      const updatedMessage = await change(s.token, targetChannelId, message.messageId, async intent => {
+        saving = s.historyBook.beginChange({ ...intent, waitsForMerge: Boolean(options?.afterMerge) });
+        if (options?.afterMerge && !await options.afterMerge) {
+          saving.fail("merge");
+          throw new Error("Merge not confirmed");
+        }
         return saving.current;
       });
       if (saving && !saving.current()) return undefined;
@@ -4015,6 +4021,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               (ref) => {
                 if (/^[1-9][0-9]*$/u.test(ref)) {
                   const idx = Number(ref);
+                  // When editing a freshly bound block before its WS echo hydrates `attachments`,
+                  // preserve already-canonical 1-based slots instead of stripping valid media refs.
+                  if (allAttachments.length === 0) return idx;
                   return idx >= 1 && idx <= allAttachments.length ? idx : undefined;
                 }
                 const at = allAttachments.findIndex((item) => item.id === ref);
@@ -4028,7 +4037,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           && prior.diffPreviousBody === options?.diffPreviousBody && prior.recoveryOpIds === options?.recoveryOpIds;
         const commandId = (repeat && prior.commandId) || crypto.randomUUID();
         const current = !attachmentsOnly && !previousHeld?.recalledAt && !previousHeld?.deletedAt
-          ? publish({
+          ? await publish({
               channelId, messageId, commandId, body: normalized.body, baseBody: baseBody ?? message.body,
               notifyAgents: options?.notifyAgents,
               diffPreviousBody: options?.diffPreviousBody, recoveryOpIds: options?.recoveryOpIds,
@@ -4109,7 +4118,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         seedMedia(resolvedUpdated.attachments);
         return resolvedUpdated;
       },
-      { rethrow: true },
+      { rethrow: true, afterMerge: options?.afterMerge },
     );
     if (!committed) return undefined;
     return {
@@ -4128,7 +4137,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const recalledAt = new Date().toISOString();
         const commandId = options?.commandId ?? crypto.randomUUID();
         const expectedEntityVersion = options?.expectedEntityVersion ?? previousHeld?.entityVersion;
-        const current = publish({
+        const current = await publish({
           channelId, messageId, body: "", baseBody: previousHeld?.body ?? message.body, recalledAt,
           commandId, expectedEntityVersion,
         });
@@ -4151,6 +4160,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
         return recallChannelMessage(accessToken, channelId, messageId, { commandId, expectedEntityVersion, current });
       },
+      { afterMerge: options?.afterMerge },
     );
   }
 

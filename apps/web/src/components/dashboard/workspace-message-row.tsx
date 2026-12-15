@@ -717,6 +717,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates,
   renderConnectorGroup,
   liveEditActive = false,
+  liveEditFocused = false,
   liveEditCaret,
   liveEditInitialBody,
   liveEditBaselineBody,
@@ -802,6 +803,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
+  liveEditFocused?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditBaselineBody?: string;
@@ -1662,7 +1664,7 @@ export const MessageRow = memo(function MessageRow({
   // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    (isAlwaysLiveSurface || liveEditActive)
+    (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -2309,7 +2311,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
+              initialBody={liveEditInitialBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2562,8 +2564,18 @@ export const MessageRow = memo(function MessageRow({
           </button>
         )}
         {message.localSave === "failed" && !contextOnly && (
-          <div role="alert" data-flow-save="failed" className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive">
+          <div
+            role="alert"
+            data-flow-save="failed"
+            className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive"
+            onMouseDown={(event) => {
+              // Blurring an adjacent editor can move this button between
+              // mouse-down and click. Keep native keyboard activation intact.
+              if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
+            }}
+          >
             <span>{message.localFailure === "denied" ? "Not saved. Check access to this message."
+              : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
               : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
               : message.localFailure === "invalid" ? "Not saved. Review your changes."
               : message.conflictingBody !== undefined ? "Another edit needs review."
@@ -2574,7 +2586,7 @@ export const MessageRow = memo(function MessageRow({
                 <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
               </details>
             )}
-            {message.localFailure !== "files" && message.localFailure !== "invalid" && message.localFailure !== "denied" && (
+            {(message.localFailure === "temporary" || message.localFailure === "conflict") && (
               <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "retry")}>
                 {message.conflictingBody !== undefined && !recalled ? "Save my version" : "Retry"}
               </button>
