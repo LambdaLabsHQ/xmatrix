@@ -7,9 +7,9 @@ import {
   type MemoryWindowActivity,
 } from "./memory-activity-model";
 
-/** Shared paper for an independent Memory window. Nested slices use the parent sheet. */
+/** Chromeless left-accent sheet for Flow Memory blocks. Avoids boxed cards, outlines, and glass chrome. */
 export const MEMORY_SHEET_CLASS =
-  "rounded-[10px] bg-background text-foreground outline -outline-offset-1 outline-foreground/10 px-3.5 md:px-4";
+  "relative bg-transparent text-foreground pl-3 pr-1 before:content-[''] before:absolute before:left-0 before:top-[2px] before:bottom-[2px] before:w-[2px] before:rounded-full before:bg-foreground/15";
 
 export function MemoryActivityBadge({
   activity,

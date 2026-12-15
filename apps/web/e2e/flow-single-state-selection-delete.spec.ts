@@ -442,7 +442,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
   });
 });
 
-for (const save of ["accepted", "refused"] as const) {
+for (const save of ["accepted", "stale receipt", "refused"] as const) {
   test(`Backspace at an autosaved Flow insert waits for the previous block to be saved (${save})`, async ({ page }) => {
     const previous = {
       messageId: "existing", channelId: E2E_CHANNEL.id, sequence: 1, entityVersion: 1,
@@ -459,10 +459,10 @@ for (const save of ["accepted", "refused"] as const) {
     await fixtureRule(page, {
       id: "merge", pattern: `${path}/existing**`, method: "PATCH",
       responder: {
-        kind: "deferred", status: save === "accepted" ? 200 : 403,
-        json: save === "accepted"
-          ? { message: { ...previous, entityVersion: 2, body: merged } }
-          : { error: "Edit refused" },
+        kind: "deferred", status: save === "refused" ? 403 : 200,
+        json: save === "refused"
+          ? { error: "Edit refused" }
+          : { message: save === "accepted" ? { ...previous, entityVersion: 2, body: merged } : previous },
       },
     });
     await fixtureJson(page, "recall", `${path}/written**`, {
