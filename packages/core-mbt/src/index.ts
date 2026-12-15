@@ -4429,6 +4429,14 @@ export const ifcLiveAnchorRebaseMode = (i: {
     )
   ] ?? "insert_at_mapped_caret";
 
+export const ifcNativeDeleteStart = (i: {
+  readonly before: number;
+  readonly after: number;
+  readonly start: number;
+  readonly end: number;
+  readonly backward: boolean;
+}): number => mbt.ifc_native_delete_start(int(i.before), int(i.after), int(i.start), int(i.end), i.backward);
+
 const LIVE_TOKEN_PIN_VERDICTS = [
   "allow_pinned_replace",
   "reject_deleted_item",

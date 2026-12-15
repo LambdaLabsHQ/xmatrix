@@ -1038,6 +1038,35 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
     });
   };
 
+  // A native deletion can remove only the named range, regardless of
+  // how long the observer was deferred. A later selection cannot widen it.
+  const deletion = makeMockView("前缀甲乙");
+  try {
+    const { dom, textNode, view } = deletion;
+    const press = (defaultPrevented = false) => dom.emit("beforeinput", {
+      type: "beforeinput", isTrusted: true, inputType: "deleteContentBackward",
+      isComposing: false, defaultPrevented,
+      getTargetRanges: () => [{
+        startContainer: textNode, startOffset: 3, endContainer: textNode, endOffset: 4,
+      }],
+    });
+    press(true);
+    view.dispatch(view.state.tr.delete(4, 5));
+    assert.equal(view.state.doc.textContent, "前缀甲乙");
+    press();
+    view.dispatch(view.state.tr.delete(3, 5));
+    assert.equal(view.state.doc.textContent, "前缀甲乙");
+    assert.ok(deletion.rejected.includes("NATIVE_DELETE_TARGET_MISMATCH"));
+    press();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    view.dispatch(view.state.tr.delete(4, 5));
+    assert.equal(view.state.doc.textContent, "前缀甲");
+    view.dispatch(view.state.tr.delete(3, 4));
+    assert.equal(view.state.doc.textContent, "前缀甲");
+  } finally {
+    deletion.destroy();
+  }
+
   // Case 1: iOS Dictation fires `beforeinput(inputType: "insertText")` with `getTargetRanges()`
   // spanning the replaced hypothesis while `view.state.selection` is collapsed at the end.
   const h1 = makeMockView("还");
@@ -1423,7 +1452,7 @@ function createFakeDom(getDocText, getSelectionOffsets) {
 }
 
 function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFlat, options = {}) {
-  const { EditorState, TextSelection } = webRequire("prosemirror-state");
+  const { EditorState, Plugin, TextSelection } = webRequire("prosemirror-state");
   const { ySyncPluginKey } = webRequire("y-prosemirror");
   const bridge = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
   const schema = createSimplePmSchema();
@@ -1434,8 +1463,17 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     schema,
     doc,
     selection: TextSelection.create(doc, pmFrom, pmTo),
-    plugins: options.withGuard ? [bridge.createTcbInputGuardPlugin()] : [],
+    plugins: options.refuse ? [new Plugin({ filterTransaction: () => false })]
+      : options.withGuard ? [bridge.createTcbInputGuardPlugin()] : [],
   });
+  function dispatch(tr) {
+    const receipt = state.applyTransaction(tr);
+    state = receipt.state;
+    for (const applied of receipt.transactions) {
+      if (applied.docChanged) ctrl.markTransactionApplied(applied);
+    }
+    fakeDom.textContent = state.doc.textContent;
+  }
   let applyCount = 0;
   const imeEffects = [];
   const { fakeDom, listeners } = createFakeDom(
@@ -1455,9 +1493,7 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
         state.tr.insertText(text, pFrom, pTo),
         { txToken },
       );
-      state = state.apply(tr);
-      ctrl.markTransactionApplied(tr);
-      fakeDom.textContent = state.doc.textContent;
+      dispatch(tr);
     },
     applyHistoryIntent: () => {},
     reconcileDomFromAuthoritative(t) {
@@ -1473,18 +1509,14 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     getState: () => state,
     getApplyCount: () => applyCount,
     applyTr(tr) {
-      state = state.apply(tr);
-      ctrl.markTransactionApplied(tr);
-      fakeDom.textContent = state.doc.textContent;
+      dispatch(tr);
     },
     applyRemote(mutate) {
       const tr = mutate(state.tr).setMeta(ySyncPluginKey, {
         isChangeOrigin: true,
         isUndoRedoOperation: false,
       });
-      state = state.apply(tr);
-      ctrl.markTransactionApplied(tr);
-      fakeDom.textContent = state.doc.textContent;
+      dispatch(tr);
     },
     fireBeforeInput(inputType, data, isComposing = false) {
       listeners.get("beforeinput")({
@@ -1507,6 +1539,23 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     imeEffects,
   };
 }
+
+test("a filtered recovery insert has no token receipt and reconciles to the accepted document", () => {
+  const h = createPmEnvelopeHarness("abc", 3, 3, { refuse: true });
+  h.fireBeforeInput("insertText", "改");
+  const { txToken } = h.ctrl.getPendingInputIdentity();
+  h.fakeDom.textContent = "abc改";
+  const result = h.ctrl.verifyDomBatchOrRecover(h.fakeDom.textContent);
+  assert.deepEqual(result, { accepted: false, tampered: false, resultingText: "abc" });
+  assert.equal(h.ctrl.isTransactionApplied(txToken), false);
+  assert.equal(h.fakeDom.textContent, "abc");
+  h.fireCompositionStart();
+  h.fireBeforeInput("insertCompositionText", "中", true);
+  h.fireCompositionEnd("中");
+  assert.equal(h.imeEffects.length, 0);
+  assert.equal(h.getState().doc.textContent, "abc");
+  h.ctrl.destroy();
+});
 
 test("Multi-paragraph ProseMirror recovery maps flat text offset inside paragraph 2 without splitting into a new paragraph (Codex #68)", () => {
   const { EditorState } = webRequire("prosemirror-state");
@@ -1971,6 +2020,9 @@ async function buildGuardedEditorBundle() {
     stdin: {
       contents: `
         import { EditorState, Plugin, TextSelection } from "prosemirror-state";
+        import { applyDocumentTransaction, sealKeymapCommands } from "./apps/web/src/components/document/document-transaction.ts";
+        import { baseKeymap } from "prosemirror-commands";
+        import { keymap } from "prosemirror-keymap";
         import { Schema } from "prosemirror-model";
         import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
         import {
@@ -1982,10 +2034,12 @@ async function buildGuardedEditorBundle() {
         const schema = new Schema({
           nodes: {
             doc: { content: "paragraph+" },
-            paragraph: { content: "text*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
-            text: {},
+            atom: { group: "inline", inline: true, atom: true, toDOM: () => ["img"] },
+            paragraph: { content: "inline*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
+            text: { group: "inline" },
           },
         });
+        window.__receipts = 0;
         window.__rejected = [];
         window.__tampers = [];
         window.__historyIntents = [];
@@ -1999,7 +2053,9 @@ async function buildGuardedEditorBundle() {
               onRejectedTransaction: (r) => window.__rejected.push(r),
               onTamperRejected: (d) => window.__tampers.push(d),
             }),
+            keymap(sealKeymapCommands(baseKeymap)),
             new Plugin({
+              filterTransaction: tr => !window.__refuseEdit || !tr.docChanged,
               props: {
                 decorations(st) {
                   if (!window.__commentWidgetSlot) return null;
@@ -2019,10 +2075,11 @@ async function buildGuardedEditorBundle() {
         const view = new EditorView(host, {
           state,
           dispatchTransaction(tr) {
-            const nextState = view.state.apply(tr);
-            view.updateState(nextState);
-            if (tr.docChanged) {
-              envelope?.markTransactionApplied(tr);
+            const receipt = applyDocumentTransaction(view, tr);
+            if (!receipt?.docChanged) return;
+            window.__receipts++;
+            for (const applied of receipt.transactions) {
+              if (applied.docChanged) envelope?.markTransactionApplied(applied);
             }
           },
         });
@@ -2031,9 +2088,9 @@ async function buildGuardedEditorBundle() {
         window.__imeEffects = [];
         envelope = attachTcbDomInputEnvelope(view.dom, {
           readAuthoritativeText: () => view.state.doc.textContent,
-          applyTrustedInsert: (from, to, text) => {
+          applyTrustedInsert: (from, to, text, txToken) => {
             if (!text) return;
-            view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, from + 1, to + 1)));
+            view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, from + 1, to + 1), { txToken }));
           },
           applyHistoryIntent: (dir) => {
             window.__historyIntents.push(dir);
@@ -2046,6 +2103,7 @@ async function buildGuardedEditorBundle() {
           onTamperRejected: (d) => window.__tampers.push(d),
           onImeEffect: (e) => window.__imeEffects.push(e),
         });
+        window.__insertAtom = () => view.dispatch(sealKernelTransaction(view.state.tr.replaceSelectionWith(schema.node("atom"))));
         window.__pmView = view;
         window.__tcbEnvelope = envelope;
         window.__mountCommentTextarea = () => {
@@ -2078,6 +2136,65 @@ async function buildGuardedEditorBundle() {
     },
   });
   return built.outputFiles[0].text;
+}
+
+for (const [engine, device] of [["chromium", "Pixel 7"], ["webkit", "iPhone 13"]]) {
+  test(`Mobile input contract on ${engine} (${device}): target, receipt, deferred flush and Enter`, async (t) => {
+    const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+    if (!fs.existsSync(pw[engine].executablePath()) && !process.env.XMATRIX_REQUIRE_MOBILE_BROWSERS) {
+      return t.skip(`${engine} is not installed in the lightweight test runner`);
+    }
+    const browser = await pw[engine].launch();
+    try {
+      const page = await browser.newPage(pw.devices[device]);
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.setContent('<div id="pm-host"></div><textarea id="other"></textarea>');
+      await page.addScriptTag({ content: await buildGuardedEditorBundle() });
+      const read = () => page.evaluate(() => {
+        const view = window.__pmView;
+        return [view.state.doc.textContent, view.dom.textContent, view.state.doc.childCount, window.__receipts];
+      });
+      // Force the same observer delay used for WebKit table composition.
+      // A real input without keydown must reach state before the next event.
+      await page.evaluate(() => {
+        const v = window.__pmView;
+        v.dom.addEventListener("beforeinput", () => v.domObserver.flushSoon(), { once: true });
+      });
+      await page.keyboard.insertText("中文");
+      assert.deepEqual(await read(), ["prefix中文", "prefix中文", 1, 1]);
+      await page.keyboard.press("Backspace");
+      assert.deepEqual(await read(), ["prefix中", "prefix中", 1, 2]);
+      await page.keyboard.press("Enter");
+      assert.deepEqual(await read(), ["prefix中", "prefix中", 2, 3]);
+      await page.keyboard.insertText("后");
+      await page.waitForTimeout(270);
+      assert.deepEqual(await read(), ["prefix中后", "prefix中后", 2, 4]);
+
+      // A later PM filter may refuse an edit even after native validation.
+      await page.evaluate(() => { window.__refuseEdit = true; });
+      await page.keyboard.insertText("拒");
+      await page.waitForTimeout(40);
+      assert.deepEqual(await read(), ["prefix中后", "prefix中后", 2, 4]);
+      assert.equal(await page.evaluate(() => {
+        window.__refuseEdit = false;
+        const id = window.__tcbEnvelope.getPendingInputIdentity();
+        return Boolean(id && window.__tcbEnvelope.isTransactionApplied(id.txToken));
+      }), false);
+
+      // A canceled beforeinput must not create a receipt on teardown.
+      await page.evaluate(() => {
+        window.__pmView.dom.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+      });
+      await page.keyboard.insertText("停");
+      await page.locator("#other").focus();
+      await page.waitForTimeout(250);
+      assert.deepEqual(await read(), ["prefix中后", "prefix中后", 2, 4]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  });
 }
 
 test("Android Process/229 Backspace keeps the DOM, document and focus together through rapid edits", async (t) => {
@@ -2131,6 +2248,22 @@ test("Android Process/229 Backspace keeps the DOM, document and focus together t
     await check("prefix@helper:2@");
 
     await page.clock.runFor(300);
+
+    await page.evaluate(() => window.__insertAtom());
+    assert.equal(await page.locator(".ProseMirror img:not(.ProseMirror-separator)").count(), 1);
+    await backspace();
+    assert.equal(await page.locator(".ProseMirror img:not(.ProseMirror-separator)").count(), 0);
+    await check("prefix@helper:2@");
+
+    // A keyboard can submit a dedicated paragraph command on Process/229.
+    await client.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["InsertParagraph"],
+    });
+    await page.clock.runFor(300);
+    assert.equal(await page.evaluate(() => window.__pmView.state.doc.childCount), 2);
+    await backspace();
+    assert.equal(await page.evaluate(() => window.__pmView.state.doc.childCount), 1);
+    await check("prefix@helper:2@");
 
     // A canceled edit must not be retried at a different caret position.
     await page.evaluate(() => {

@@ -47,13 +47,18 @@ const playwrightLinuxDepsDir = path.join(
   "xmatrix",
   "playwright-linux-deps",
 );
+// One functional shard owns the engine matrix. Lightweight node tests
+// can still run without either browser installed.
+const mobileInputMatrix = !process.env.XMATRIX_PLAYWRIGHT_SHARD
+  || process.env.XMATRIX_PLAYWRIGHT_SHARD.startsWith("1/");
+const playwrightEngines = mobileInputMatrix ? ["chromium", "webkit"] : ["chromium"];
 const playwrightInstallArgs = [
   "--filter",
   "@xmatrix/web",
   "exec",
   "playwright",
   "install",
-  "chromium",
+  ...playwrightEngines,
 ];
 const playwrightRuntimeEnv = linuxCi
   ? {
@@ -538,7 +543,7 @@ const partitions = {
   ],
   "web-browser": [
     {
-      label: "Install Playwright Chromium",
+      label: `Install Playwright ${playwrightEngines.join(" and ")}`,
       command: pnpm,
       args: playwrightInstallArgs,
     },
@@ -547,11 +552,17 @@ const partitions = {
           {
             label: "Prepare Playwright Linux dependencies",
             command: process.execPath,
-            args: ["scripts/playwright-linux-deps.mjs", playwrightLinuxDepsDir],
+            args: ["scripts/playwright-linux-deps.mjs", playwrightLinuxDepsDir, ...playwrightEngines],
           },
         ]
       : []),
     webBuildStep,
+    ...(mobileInputMatrix ? [{
+      label: "Verify mobile editing on Chromium and WebKit",
+      command: process.execPath,
+      args: ["--test", "--test-name-pattern=Mobile input contract|Android Process/229", "scripts/unidirectional-ifc-redteam.test.mjs"],
+      env: { ...playwrightRuntimeEnv, XMATRIX_REQUIRE_MOBILE_BROWSERS: "1" },
+    }] : []),
     ...browserTestStages(),
   ],
   // Exact-SHA gate: build the Hub's workspace dependencies once, then typecheck,

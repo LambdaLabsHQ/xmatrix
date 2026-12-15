@@ -183,6 +183,44 @@ pub fn ifc_live_anchor_rebase_mode(
   }
 }
 
+///|
+/// A native deletion may consume only the named target, or, without
+/// a range, a contiguous run ending/starting exactly at the caret.
+/// Lengths count UTF-16 units. The browser chooses the grapheme or word.
+/// A zero width change can be a block join or deletion of an inline atom.
+#export_name("ifc_native_delete_start")
+pub fn ifc_native_delete_start(
+  before : Int,
+  after : Int,
+  start : Int,
+  target_end : Int,
+  backward : Bool,
+) -> Int where {
+  proof_ensure: res => res == -1 || (0 <= res && res <= after && after <= before),
+  proof_ensure: res => res < 0 || (0 <= start && start <= target_end && target_end <= before),
+  proof_ensure: res => res < 0 || start == target_end || (res == start && target_end - start == before - after),
+  proof_ensure: res => res < 0 || start != target_end || !backward || start - res == before - after,
+  proof_ensure: res => res < 0 || start != target_end || backward || res == start,
+  proof_ensure: res => !(0 <= start && start < target_end && target_end <= before && 0 <= after && before - after == target_end - start) || res == start,
+  proof_ensure: res => !(start == target_end && 0 <= start && start <= before && 0 <= after && after <= before && backward && before - after <= start) || res >= 0,
+  proof_ensure: res => !(start == target_end && 0 <= start && start <= after && after <= before && !backward) || res == start,
+} {
+  if after < 0 || after > before || start < 0 || target_end < start || target_end > before {
+    -1
+  } else {
+    let removed = before - after
+    if start < target_end {
+      if target_end - start == removed { start } else { -1 }
+    } else if backward {
+      if removed <= start { start - removed } else { -1 }
+    } else if start <= after {
+      start
+    } else {
+      -1
+    }
+  }
+}
+
 // --- U3: 4-Part LiveTokenPin Completion Gate ---
 
 ///|

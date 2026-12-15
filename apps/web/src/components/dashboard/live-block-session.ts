@@ -514,7 +514,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     reportConfirmedDraft(activeView);
     scheduleAutoCommit(activeView);
   };
+  let tcbDomEnvelope: DomEnvelopeController | null = null;
   const imeGuard = createDocumentImeGuard({
+    getCandidatePhase: () => tcbDomEnvelope?.getImeState().core.phase,
     getView: () => viewRef.current,
     onEnterComposition: () => {
       if (propsRef.current.completion?.enabled) {
@@ -545,15 +547,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     },
   });
   imeGuardRef.current = imeGuard;
-  let tcbDomEnvelope: DomEnvelopeController | null = null;
-  const isImeBusy = (targetView: EditorView = view): boolean => {
-    const tcbPhase = tcbDomEnvelope?.getImeState().core.phase;
-    return (
-      imeGuard.isBusy(targetView)
-      || tcbPhase === "composing"
-      || tcbPhase === "uncertain_candidate"
-    );
-  };
+  const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);
   const isAnyCompletionOpen = () => Boolean(
     (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
     || mentionOpenRef.current,

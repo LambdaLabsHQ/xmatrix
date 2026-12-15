@@ -1,3 +1,4 @@
+import { sealDocumentCommand, sealKeymapCommands } from "./document-transaction";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { baseKeymap, chainCommands, exitCode, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
@@ -227,7 +228,7 @@ export const pasteLink = new Plugin({
       const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
       const { empty, from, to } = view.state.selection;
       if (empty || !/^https?:\/\/\S+$/u.test(text) || view.state.selection.$from.parent.type.spec.code) return false;
-      view.dispatch(view.state.tr.addMark(from, to, marks.link.create({ href: text })));
+      view.dispatch(sealDocumentCommand(view.state.tr.addMark(from, to, marks.link.create({ href: text }))));
       return true;
     },
   },
@@ -242,9 +243,9 @@ export const taskShortcut = new Plugin({
     if (item?.type !== nodes.list_item || item.attrs.checked !== null) return null;
     const match = /^\[( |x)\] $/u.exec($from.parent.textContent);
     if (!match || $from.parentOffset !== match[0].length) return null;
-    return state.tr
+    return sealDocumentCommand(state.tr
       .delete($from.start(), $from.pos)
-      .setNodeMarkup($from.before($from.depth - 1), undefined, { ...item.attrs, checked: match[1] === "x" });
+      .setNodeMarkup($from.before($from.depth - 1), undefined, { ...item.attrs, checked: match[1] === "x" }));
   },
 });
 
@@ -402,9 +403,9 @@ export class ListItemView implements NodeView {
         const pos = this.getPos();
         if (pos === undefined || !this.view.editable || !taskPressMatches(box, this.view.state.doc)) return;
         this.view.dispatch(
-          this.view.state.tr
+          sealDocumentCommand(this.view.state.tr
             .setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked })
-            .setMeta("liveBlockTaskToggle", true),
+            .setMeta("liveBlockTaskToggle", true)),
         );
       });
       this.box = box;
@@ -704,7 +705,7 @@ export function buildSharedMarkdownPlugins(options: {
     referenceChips(options.references),
     ...(options.postMarkdownPlugins ?? []),
     ...(options.preBaseKeymapPlugins ?? []),
-    keymap(baseKeymap),
+    keymap(sealKeymapCommands(baseKeymap)),
     dropCursor(),
     gapCursor(),
   ];

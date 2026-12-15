@@ -38,6 +38,7 @@ import {
   type ActiveTextblockSnapshot,
 } from "@/components/document/document-textblock-completion";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { applyDocumentTransaction } from "@/components/document/document-transaction";
 import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
   createDocumentImeGuard,
@@ -1083,7 +1084,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       mountedEditorDom = dom;
     }, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
-        fragment: session.fragment, awareness: session.awareness, session, handleKeyDown,
+        fragment: session.fragment, awareness: session.awareness, session, handleKeyDown, isImeBusy: imeGuard.isBusy,
         onChanges: (changes) => sessionChanges.current?.(changes),
         placeholder: () => placeholderText.current,
         onBlockChange: (blockId) => blockChange.current?.(blockId),
@@ -1115,11 +1116,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
         // contenteditable and abort active CJK IME composition; defer until compositionend.
         if (imeGuard.deferTransaction(tr, this, PAGE_DEFERRABLE_IME_KEYS)) return;
-        this.updateState(this.state.apply(tr));
-        if (tr.docChanged || tr.selectionSet) {
+        const applied = applyDocumentTransaction(this, tr);
+        if (!applied) return;
+        if (applied.docChanged || applied.selectionSet) {
           localCursorSyncRef.current?.();
         }
-        if (tr.docChanged) {
+        if (applied.docChanged) {
           readBlocks(this);
           const nextDoc = this.state.doc;
           startTransition(() => setDrawn({ view: this, doc: nextDoc }));
@@ -1151,11 +1153,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         // Metadata-only transactions do not move the selection menu. Reposition on document/selection
         // changes only when a caret-anchored surface (selection bar or trigger menu) is active;
         // moving inside the same table keeps the table toolbar anchored without re-rendering.
-        const needsReposition = !next.empty || Boolean(next.trigger) || (next.inTable && tr.docChanged);
-        if ((needsReposition && (tr.docChanged || tr.selectionSet || tr.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
+        const needsReposition = !next.empty || Boolean(next.trigger) || (next.inTable && applied.docChanged);
+        if ((needsReposition && (applied.docChanged || applied.selectionSet || applied.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
           showToolbar(next);
         }
-        if (tr.docChanged || tr.getMeta(discussionsKey) !== undefined || tr.getMeta(suggestionsKey) !== undefined) {
+        if (applied.docChanged || applied.transactions.some((accepted) =>
+          accepted.getMeta(discussionsKey) !== undefined || accepted.getMeta(suggestionsKey) !== undefined)) {
           measure();
         }
       },
