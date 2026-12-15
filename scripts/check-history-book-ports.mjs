@@ -54,10 +54,79 @@ const issuers = new Map([
 ]);
 const projections = new Set(["requireSnapshot", "snapshotFields", "editFields", "headFields"]);
 
+export const SIMPLE_TYPE_FLAGS =
+  ts.TypeFlags.StringLike
+  | ts.TypeFlags.NumberLike
+  | ts.TypeFlags.BooleanLike
+  | ts.TypeFlags.Undefined
+  | ts.TypeFlags.Null
+  | ts.TypeFlags.Void
+  | ts.TypeFlags.Never
+  | ts.TypeFlags.Any
+  | ts.TypeFlags.Unknown
+  | ts.TypeFlags.ESSymbolLike
+  | ts.TypeFlags.BigIntLike;
+
+function isTrivialNonBookExpr(node) {
+  return (
+    ts.isStringLiteral(node)
+    || ts.isNumericLiteral(node)
+    || ts.isNoSubstitutionTemplateLiteral(node)
+    || ts.isTemplateExpression(node)
+    || ts.isArrayLiteralExpression(node)
+    || node.kind === ts.SyntaxKind.TrueKeyword
+    || node.kind === ts.SyntaxKind.FalseKeyword
+    || node.kind === ts.SyntaxKind.NullKeyword
+  );
+}
+
+function collectOwnerReachableFiles(program, owner, candidateFiles) {
+  if (
+    candidateFiles.length <= 20
+    || typeof program.getResolvedModuleFromModuleSpecifier !== "function"
+    || (owner.moduleAugmentations?.length ?? 0) > 0
+    || owner.text.includes("declare global")
+  ) {
+    return new Set(candidateFiles.map(sf => sf.fileName));
+  }
+  const importers = new Map();
+  const unresolved = new Set();
+  for (const sf of candidateFiles) {
+    for (const imp of sf.imports ?? []) {
+      const resolved = program.getResolvedModuleFromModuleSpecifier(imp, sf)?.resolvedModule?.resolvedFileName;
+      if (!resolved) {
+        if (typeof imp.text === "string" && (imp.text.startsWith(".") || imp.text.startsWith("@/"))) {
+          unresolved.add(sf.fileName);
+        }
+        continue;
+      }
+      let set = importers.get(resolved);
+      if (!set) {
+        set = new Set();
+        importers.set(resolved, set);
+      }
+      set.add(sf.fileName);
+    }
+  }
+  const reachable = new Set([owner.fileName, ...unresolved]);
+  const queue = [owner.fileName, ...unresolved];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    for (const imp of importers.get(cur) ?? []) {
+      if (!reachable.has(imp)) {
+        reachable.add(imp);
+        queue.push(imp);
+      }
+    }
+  }
+  return reachable;
+}
+
 function checkClosedOwnerPorts(program, spec) {
   const owner = program.getSourceFiles().find(sf => sf.fileName.replaceAll("\\", "/").endsWith(spec.ownerSuffix));
   if (!owner) return [];
   const checker = program.getTypeChecker();
+  const compilerOptions = program.getCompilerOptions();
   const errors = [];
   function reject(sf, node, message) {
     errors.push({
@@ -81,9 +150,25 @@ function checkClosedOwnerPorts(program, spec) {
     for (const decl of member.declarations ?? []) origins.add(decl);
   }
   const isPort = symbol => symbol?.declarations?.some(decl => origins.has(decl));
-  for (const sf of program.getSourceFiles()) {
-    if (sf.isDeclarationFile || sf.fileName.includes("/node_modules/")) continue;
-    const consumer = path.relative(path.dirname(owner.fileName), sf.fileName).replaceAll("\\", "/");
+  const typeHasPortCache = new WeakMap();
+  const typeHasAnyPort = (type) => {
+    if (!type || (type.flags & SIMPLE_TYPE_FLAGS)) return false;
+    if (typeHasPortCache.has(type)) return typeHasPortCache.get(type);
+    const has = type.getProperties().some(isPort);
+    typeHasPortCache.set(type, has);
+    return has;
+  };
+
+  const userFiles = program.getSourceFiles().filter(
+    sf => !sf.isDeclarationFile && !sf.fileName.includes("/node_modules/"),
+  );
+  const reachablePortFiles = collectOwnerReachableFiles(program, owner, userFiles);
+  const ownerDir = path.dirname(owner.fileName);
+
+  for (const sf of userFiles) {
+    const consumer = path.relative(ownerDir, sf.fileName).replaceAll("\\", "/");
+    const checkPorts = reachablePortFiles.has(sf.fileName);
+
     function checkImport(node) {
       if (!spec.checkHistoryReceipts) return;
       const isImport = ts.isImportDeclaration(node);
@@ -92,14 +177,19 @@ function checkClosedOwnerPorts(program, spec) {
       const specifier = isImport || ts.isExportDeclaration(node) ? node.moduleSpecifier
         : ts.isExternalModuleReference(node) ? node.expression : node.arguments[0];
       if (!specifier || !ts.isStringLiteralLike(specifier)) return;
-      const source = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
-      // CommonJS and some dynamic imports have no symbol at the string literal.
-      const file = source?.fileName ?? ts.resolveModuleName(
-        specifier.text, sf.fileName, program.getCompilerOptions(), ts.sys,
-      ).resolvedModule?.resolvedFileName ?? (specifier.text.startsWith(".")
-        ? path.resolve(path.dirname(sf.fileName), specifier.text + ".ts") : undefined);
+      let file = typeof program.getResolvedModuleFromModuleSpecifier === "function"
+        ? program.getResolvedModuleFromModuleSpecifier(specifier, sf)?.resolvedModule?.resolvedFileName
+        : undefined;
+      if (!file) {
+        const source = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+        // CommonJS and some dynamic imports have no symbol at the string literal.
+        file = source?.fileName ?? ts.resolveModuleName(
+          specifier.text, sf.fileName, compilerOptions, ts.sys,
+        ).resolvedModule?.resolvedFileName ?? (specifier.text.startsWith(".")
+          ? path.resolve(path.dirname(sf.fileName), specifier.text + ".ts") : undefined);
+      }
       if (!file) return;
-      const target = path.relative(path.dirname(owner.fileName), file).replaceAll("\\", "/");
+      const target = path.relative(ownerDir, file).replaceAll("\\", "/");
       if (target !== inputModule && target !== cacheModule) return;
       const bindings = isImport && node.importClause?.namedBindings;
       if (!bindings || !ts.isNamedImports(bindings) || node.importClause.name) {
@@ -115,6 +205,32 @@ function checkClosedOwnerPorts(program, spec) {
         }
       }
     }
+    if (!checkPorts) {
+      if (!spec.checkHistoryReceipts) continue;
+      // File cannot receive closed write ports; only enforce receipt-module import boundaries.
+      for (const stmt of sf.statements) {
+        if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) {
+          checkImport(stmt);
+        } else if (ts.isImportEqualsDeclaration(stmt) && ts.isExternalModuleReference(stmt.moduleReference)) {
+          checkImport(stmt.moduleReference);
+        }
+      }
+      if (sf.text.includes("import(") || sf.text.includes("require(")) {
+        function inspectDynamicImports(node) {
+          if (ts.isTypeNode(node)) return;
+          if (
+            ts.isExternalModuleReference(node)
+            || (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+              || (ts.isIdentifier(node.expression) && node.expression.text === "require")))
+          ) {
+            checkImport(node);
+          }
+          ts.forEachChild(node, inspectDynamicImports);
+        }
+        inspectDynamicImports(sf);
+      }
+      continue;
+    }
     if (sf === owner) continue;
     function inspect(node) {
       if (ts.isTypeNode(node)) return;
@@ -123,12 +239,19 @@ function checkClosedOwnerPorts(program, spec) {
           || (ts.isIdentifier(node.expression) && node.expression.text === "require")))) checkImport(node);
       let receiver, key;
       if (ts.isPropertyAccessExpression(node)) {
-        receiver = node.expression;
-        key = node.name.text;
+        if (spec.writers.has(node.name.text)) {
+          receiver = node.expression;
+          key = node.name.text;
+        }
       } else if (ts.isElementAccessExpression(node)) {
         receiver = node.expression;
-        const index = checker.getTypeAtLocation(node.argumentExpression);
-        if (index.isStringLiteral()) key = index.value;
+        const arg = node.argumentExpression;
+        if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+          key = arg.text;
+        } else if (!ts.isNumericLiteral(arg)) {
+          const index = checker.getTypeAtLocation(arg);
+          if (index.isStringLiteral()) key = index.value;
+        }
       } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
         receiver = node.parent;
         const name = node.propertyName ?? node.name;
@@ -136,11 +259,11 @@ function checkClosedOwnerPorts(program, spec) {
       } else if (ts.isSpreadAssignment(node)) {
         receiver = node.expression;
       }
-      if (receiver && (key === undefined || spec.writers.has(key))) {
+      if (receiver && !isTrivialNonBookExpr(receiver) && (key === undefined || spec.writers.has(key))) {
         const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
         if (key === undefined) {
-          if (type.getProperties().some(isPort)) reject(sf, node, "Cannot spread or dynamically select " + spec.label + " write ports");
-        } else if (isPort(type.getProperty(key)) && !spec.writers.get(key).includes(consumer)) {
+          if (typeHasAnyPort(type)) reject(sf, node, "Cannot spread or dynamically select " + spec.label + " write ports");
+        } else if (!(type.flags & SIMPLE_TYPE_FLAGS) && typeHasPortCache.get(type) !== false && isPort(type.getProperty(key)) && !spec.writers.get(key).includes(consumer)) {
           reject(sf, node, spec.label + "." + key + " is restricted to " + spec.writers.get(key).join(", "));
         }
       }

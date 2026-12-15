@@ -31,8 +31,18 @@ const CACHE_SCHEMA_VERSION = 1;
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
 const ESLINTCACHE_FILENAME = ".eslintcache";
-const CACHE_FILENAMES = [META_FILENAME, TSBUILDINFO_FILENAME, ESLINTCACHE_FILENAME];
+const IFC_PASS_FILENAME = "ifc-pass.json";
+const CACHE_FILENAMES = [META_FILENAME, TSBUILDINFO_FILENAME, ESLINTCACHE_FILENAME, IFC_PASS_FILENAME];
 const ESLINT_TARGET = "src/**/*.{ts,tsx}";
+const HUB_BOUNDARY_FILES = [
+  "packages/hub/src/channel-block-do-host.ts",
+  "packages/hub/src/channel-block-session.ts",
+  "packages/hub/src/channel-document-adapter.ts",
+];
+const IFC_DEP_DECL_DIRS = [
+  "packages/protocol/dist",
+  "packages/core-mbt/dist",
+];
 
 /** @testonly */
 export function resolveWebCheckCacheDir(env = process.env, home = os.homedir()) {
@@ -68,6 +78,19 @@ function listCustomRuleFiles(webDir) {
     .sort();
 }
 
+function hashFileEntries(hash, repoRoot, filePaths) {
+  for (const filePath of filePaths) {
+    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
+    hash.update(`file:${rel}\0`);
+    if (existsSync(filePath)) {
+      hash.update(readFileSync(filePath));
+    } else {
+      hash.update("<missing>");
+    }
+    hash.update("\0");
+  }
+}
+
 /** @testonly */
 export function computeWebCheckConfigFingerprint({
   repoRoot = DEFAULT_REPO_ROOT,
@@ -83,16 +106,7 @@ export function computeWebCheckConfigFingerprint({
     path.join(webDir, "package.json"),
     ...listCustomRuleFiles(webDir),
   ];
-  for (const filePath of inputs) {
-    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
-    hash.update(`file:${rel}\0`);
-    if (existsSync(filePath)) {
-      hash.update(readFileSync(filePath));
-    } else {
-      hash.update("<missing>");
-    }
-    hash.update("\0");
-  }
+  hashFileEntries(hash, repoRoot, inputs);
   return hash.digest("hex");
 }
 
@@ -116,6 +130,101 @@ function clearCacheArtifacts(cacheDir) {
   }
 }
 
+function walkMatchingFiles(dir, predicate, out) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".next" || entry.name === "generated") {
+      continue;
+    }
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkMatchingFiles(fullPath, predicate, out);
+    } else if (entry.isFile() && predicate(entry.name)) {
+      out.push(fullPath);
+    }
+  }
+}
+
+function walkDeclarationFiles(dir, out) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkDeclarationFiles(fullPath, out);
+    } else if (entry.isFile() && entry.name.endsWith(".d.ts")) {
+      out.push(fullPath);
+    }
+  }
+}
+
+/** @testonly */
+export function computeIfcInputFingerprint({
+  repoRoot = DEFAULT_REPO_ROOT,
+  webDir = DEFAULT_WEB_DIR,
+} = {}) {
+  const hash = createHash("sha256");
+  hash.update(`ifc-schema:${CACHE_SCHEMA_VERSION}\n`);
+  const inputs = [
+    path.join(repoRoot, "tsconfig.base.json"),
+    path.join(repoRoot, "pnpm-lock.yaml"),
+    path.join(webDir, "tsconfig.json"),
+    path.join(repoRoot, "scripts", "check-unidirectional-ifc.mjs"),
+    path.join(repoRoot, "scripts", "check-history-book-ports.mjs"),
+    ...HUB_BOUNDARY_FILES.map((rel) => path.join(repoRoot, rel)),
+  ];
+  const declFiles = [];
+  for (const relDir of IFC_DEP_DECL_DIRS) {
+    walkDeclarationFiles(path.join(repoRoot, relDir), declFiles);
+  }
+  const webSourceFiles = [];
+  walkMatchingFiles(
+    path.join(webDir, "src"),
+    (name) => /\.(?:ts|tsx)$/u.test(name) && !name.endsWith(".d.ts") && !/\.test\./u.test(name),
+    webSourceFiles,
+  );
+  declFiles.sort();
+  webSourceFiles.sort();
+  hashFileEntries(hash, repoRoot, [...inputs, ...declFiles, ...webSourceFiles]);
+  return hash.digest("hex");
+}
+
+/** @testonly */
+export function readIfcPassCache(cacheState, inputFingerprint) {
+  if (!cacheState?.enabled || !cacheState.reused || !cacheState.ifcPassPath || !existsSync(cacheState.ifcPassPath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(cacheState.ifcPassPath, "utf8"));
+    if (
+      parsed?.schemaVersion === CACHE_SCHEMA_VERSION
+      && parsed?.webDir === cacheState.webDir
+      && parsed?.inputFingerprint === inputFingerprint
+      && typeof parsed?.summary === "string"
+    ) {
+      return parsed;
+    }
+  } catch {
+    // fail closed on corrupt cache
+  }
+  return null;
+}
+
+/** @testonly */
+export function writeIfcPassCache(cacheState, inputFingerprint, summary) {
+  if (!cacheState?.enabled || !cacheState.ifcPassPath) return false;
+  mkdirSync(cacheState.cacheDir, { recursive: true });
+  writeFileSync(
+    cacheState.ifcPassPath,
+    `${JSON.stringify({
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      webDir: cacheState.webDir,
+      inputFingerprint,
+      summary: summary.trim(),
+    }, null, 2)}\n`,
+  );
+  return true;
+}
+
 /** @testonly */
 export function prepareWebCheckCache({
   cacheDir,
@@ -132,6 +241,7 @@ export function prepareWebCheckCache({
   const metaPath = path.join(cacheDir, META_FILENAME);
   const tsBuildInfoPath = path.join(cacheDir, TSBUILDINFO_FILENAME);
   const eslintCachePath = path.join(cacheDir, ESLINTCACHE_FILENAME);
+  const ifcPassPath = path.join(cacheDir, IFC_PASS_FILENAME);
 
   let reused = false;
   let reason = "cold";
@@ -149,7 +259,7 @@ export function prepareWebCheckCache({
         && meta?.configFingerprint === configFingerprint
         && meta?.webDir === normalizedWebDir
       ) {
-        reused = existsSync(tsBuildInfoPath) || existsSync(eslintCachePath);
+        reused = existsSync(tsBuildInfoPath) || existsSync(eslintCachePath) || existsSync(ifcPassPath);
         reason = reused ? "warm" : "empty";
       } else {
         clearCacheArtifacts(cacheDir);
@@ -169,6 +279,7 @@ export function prepareWebCheckCache({
     metaPath,
     tsBuildInfoPath,
     eslintCachePath,
+    ifcPassPath,
     configFingerprint,
     webDir: normalizedWebDir,
   };
@@ -274,8 +385,27 @@ async function main(argv = process.argv.slice(2)) {
   const invocations = buildCheckToolInvocations({ webDir: DEFAULT_WEB_DIR, cacheState });
 
   const startedAt = Date.now();
-  const results = await Promise.all(Object.entries(invocations).map(([name, command]) =>
-    execTool(name, command, DEFAULT_WEB_DIR)));
+  const ifcInputFingerprint = cacheState.enabled
+    ? computeIfcInputFingerprint({ repoRoot: DEFAULT_REPO_ROOT, webDir: DEFAULT_WEB_DIR })
+    : null;
+  const cachedIfcPass = mode === "read-write" && ifcInputFingerprint
+    ? readIfcPassCache(cacheState, ifcInputFingerprint)
+    : null;
+
+  const results = await Promise.all(Object.entries(invocations).map(([name, command]) => {
+    if (name === "ifc" && cachedIfcPass) {
+      return Promise.resolve({
+        name,
+        code: 0,
+        signal: null,
+        elapsedMs: 0,
+        stdout: `${cachedIfcPass.summary} (cached)\n`,
+        stderr: "",
+        cached: true,
+      });
+    }
+    return execTool(name, command, DEFAULT_WEB_DIR);
+  }));
 
   for (const result of results) {
     if (result.stdout) process.stdout.write(result.stdout);
@@ -283,13 +413,18 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-  const timings = results.map(result => `${result.name}=${(result.elapsedMs / 1000).toFixed(1)}s`).join(" ");
+  const timings = results.map(result => `${result.name}=${result.cached ? "cached" : `${(result.elapsedMs / 1000).toFixed(1)}s`}`).join(" ");
   console.log(
     `[web-check] ${timings} wall=${totalSec}s (cache=${cacheState.enabled ? cacheState.reason : "off"})`,
   );
 
   const failed = results.some(result => result.code !== 0);
   if (!failed && cacheState.enabled) {
+    const ifcResult = results.find(result => result.name === "ifc");
+    if (ifcResult && !ifcResult.cached && ifcInputFingerprint) {
+      const summaryLine = ifcResult.stdout.trim().split("\n").pop() || "OK: Unidirectional IFC + Purity gate passed.";
+      writeIfcPassCache(cacheState, ifcInputFingerprint, summaryLine);
+    }
     writeWebCheckCacheMeta(cacheState);
   }
   process.exit(failed ? 1 : 0);
