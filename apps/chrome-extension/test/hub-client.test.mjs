@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  createPkcePair,
   freshAccessToken,
   hubUrl,
   listSpaces,
-  pollDeviceSignIn,
+  redeemAppSignInCode,
+  tryExtensionCookieSignIn,
   withSession,
 } from "../src/hub-client.js";
 
@@ -14,7 +16,13 @@ function fakeHub(routes) {
   const calls = [];
   const fetch = async (url, init) => {
     const { pathname, search } = new URL(url);
-    calls.push({ path: pathname + search, method: init.method, headers: init.headers, body: init.body && JSON.parse(init.body) });
+    calls.push({
+      path: pathname + search,
+      method: init.method,
+      headers: init.headers,
+      credentials: init.credentials,
+      body: init.body && JSON.parse(init.body),
+    });
     const answer = await routes[`${init.method} ${pathname}`]?.(calls.at(-1));
     if (!answer) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
     return new Response(JSON.stringify(answer.json ?? {}), { status: answer.status ?? 200 });
@@ -84,21 +92,42 @@ test("a renewal that fails for another reason keeps the session", async () => {
   assert.equal(store.peek(), session);
 });
 
-test("device sign-in reports waiting, then the session, and ends on a declined request", async () => {
+test("extension cookie sign-in sends credentials and PKCE code redemption exchanges for a session", async () => {
+  const pair = await createPkcePair();
+  assert.match(pair.codeChallenge, /^[A-Za-z0-9_-]{43}$/u);
+  assert.match(pair.state, /^[A-Za-z0-9_-]{16,128}$/u);
+  assert.ok(pair.codeVerifier.length >= 43);
+
   const answers = [
-    { status: "pending", interval: 7 },
-    { status: "approved", token: "t", refreshToken: "r", user: { id: "u1", email: "d@example.test" } },
-    { status: "expired", error: "Declined in the browser." },
+    { signedIn: false, loginUrl: "https://xmatrix.sh/login" },
+    { signedIn: true, token: "t", refreshToken: "r", user: { id: "u1", email: "d@example.test" } },
   ];
-  const { deps } = fakeHub({ "POST /api/auth/cli/device/token": () => ({ json: answers.shift() }) });
-  assert.deepEqual(await pollDeviceSignIn(deps, "dc"), { pending: true, intervalMs: 7000 });
-  const approved = await pollDeviceSignIn(deps, "dc");
-  // The account is kept as the Hub names it: the panel's app opens with it.
-  assert.deepEqual(approved.session, {
+  const { calls, deps } = fakeHub({
+    "POST /api/auth/extension/session": () => ({ json: answers.shift() }),
+    "POST /api/auth/app/token": () => ({
+      json: { token: "t2", refreshToken: "r2", user: { id: "u1", name: "Daniel", email: "d@example.test" } },
+    }),
+  });
+
+  const unsigned = await tryExtensionCookieSignIn(deps);
+  assert.deepEqual(unsigned, { signedIn: false, loginUrl: "https://xmatrix.sh/login" });
+  assert.equal(calls[0].credentials, "include");
+  assert.deepEqual(calls[0].body, { silent: true });
+
+  const signed = await tryExtensionCookieSignIn(deps);
+  assert.equal(signed.signedIn, true);
+  assert.deepEqual(signed.session, {
     token: "t", refreshToken: "r", hubUrl: "https://hub.test",
     user: { id: "u1", name: "d@example.test", email: "d@example.test", avatarUrl: undefined },
   });
-  await assert.rejects(pollDeviceSignIn(deps, "dc"), /Declined in the browser/u);
+
+  const redeemed = await redeemAppSignInCode(deps, { code: "c0de", codeVerifier: pair.codeVerifier });
+  assert.equal(calls[2].credentials, "omit");
+  assert.deepEqual(calls[2].body, { code: "c0de", codeVerifier: pair.codeVerifier });
+  assert.deepEqual(redeemed, {
+    token: "t2", refreshToken: "r2", hubUrl: "https://hub.test",
+    user: { id: "u1", name: "Daniel", email: "d@example.test", avatarUrl: undefined },
+  });
 });
 
 function jwt(expSeconds) {

@@ -925,8 +925,15 @@ function Surface() {
     setStartingSignIn(true);
     setSignInPending((current) => (current ? { ...current, error: undefined } : null));
     try {
-      const started = await ask<{ userCode?: string }>("signIn");
-      setSignInPending({ userCode: started?.userCode });
+      const started = await ask<{ signedIn?: boolean; pending?: boolean }>("signIn");
+      if (started?.signedIn) {
+        setSignInPending(null);
+        setProblem(null);
+        setProblemCode(null);
+        setRound((current) => current + 1);
+      } else {
+        setSignInPending({});
+      }
     } catch (error) {
       setSignInPending({ error: error instanceof Error ? error.message : "Couldn't start sign-in. Try again." });
     } finally {
@@ -943,7 +950,7 @@ function Surface() {
     if (!signInPending && problemCode !== "signed_out") return;
     let active = true;
     const poll = async () => {
-      const state = await ask<{ signedIn?: boolean; signIn?: { userCode?: string; error?: string } | null }>("state").catch(() => null);
+      const state = await ask<{ signedIn?: boolean; signIn?: { error?: string } | null }>("state").catch(() => null);
       if (!active || !state) return;
       if (state.signedIn) {
         setSignInPending(null);
@@ -951,7 +958,9 @@ function Surface() {
         setProblemCode(null);
         setRound((current) => current + 1);
       } else if (state.signIn) {
-        setSignInPending({ userCode: state.signIn.userCode, error: state.signIn.error });
+        setSignInPending({ error: state.signIn.error });
+      } else {
+        setSignInPending(null);
       }
     };
     const timer = window.setInterval(() => { void poll(); }, 1500);
@@ -1070,15 +1079,10 @@ function Surface() {
           >
             {signInPending && !signInPending.error ? (
               <div className="space-y-2.5">
-                <p className="text-[14px] font-semibold text-foreground">Approve sign-in in the new tab</p>
+                <p className="text-[14px] font-semibold text-foreground">Finish signing in</p>
                 <p className="text-[12.5px] leading-[1.45] text-muted-foreground">
-                  Confirm the code in xMatrix, then this box will unlock automatically.
+                  Sign in in the xMatrix window — this box unlocks automatically.
                 </p>
-                {signInPending.userCode ? (
-                  <p className="rounded-[10px] bg-foreground/[0.045] px-3 py-2 text-center font-mono text-[18px] font-semibold tracking-[0.14em] text-foreground">
-                    {signInPending.userCode}
-                  </p>
-                ) : null}
                 <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
@@ -1093,7 +1097,7 @@ function Surface() {
               <div className="space-y-2.5">
                 <p className="text-[14px] font-semibold text-foreground">Sign in to xMatrix</p>
                 <p className="text-[12.5px] leading-[1.45] text-muted-foreground">
-                  Sign in once in a new tab to keep asking about this page.
+                  Sign in to keep asking about this page.
                 </p>
                 {signInPending?.error ? (
                   <ErrorSlip density="compact" message={signInPending.error} />
