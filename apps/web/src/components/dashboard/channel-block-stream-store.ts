@@ -75,6 +75,7 @@ export interface LocalBlockCommitEntry {
   readonly blockId: string;
   readonly body: string;
   readonly entityVersion?: number;
+  readonly baseEntityVersion?: number;
   readonly token?: string;
 }
 
@@ -90,10 +91,11 @@ export function resolveLocalBlockCommitBody(
   if (!localCommit || message.recalledAt) return undefined;
   if (localCommit.channelId && message.channelId && localCommit.channelId !== message.channelId) return undefined;
   if (message.body.trim() === localCommit.body.trim()) return undefined;
+  const supersedeFloor = localCommit.entityVersion ?? localCommit.baseEntityVersion;
   if (
-    localCommit.entityVersion !== undefined
+    supersedeFloor !== undefined
     && message.entityVersion !== undefined
-    && message.entityVersion > localCommit.entityVersion
+    && message.entityVersion > supersedeFloor
   ) {
     return undefined;
   }
@@ -265,10 +267,11 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   function reconcileLocalCommit(message: ChannelMessage, incomingEntity: number): boolean {
     const localCommit = localCommits.get(message.messageId);
     if (!localCommit || localCommit.channelId !== message.channelId) return false;
+    const supersedeFloor = localCommit.entityVersion ?? localCommit.baseEntityVersion;
     const superseded =
       Boolean(message.recalledAt || message.deletedAt)
       || message.body.trim() === localCommit.body.trim()
-      || (localCommit.entityVersion !== undefined && incomingEntity > localCommit.entityVersion);
+      || (supersedeFloor !== undefined && incomingEntity > supersedeFloor);
     if (!superseded) return false;
     localCommits.delete(message.messageId);
     return true;
@@ -305,7 +308,11 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     if (persistedGate === "ignore_stale") {
       // Even a lagging history row takes over placement. Its body may still
       // trail the current checkpoint or preview, including unversioned v1.
-      const caughtUp = explicitEntity !== undefined && local && explicitEntity >= local.entityVersion;
+      // Never clear `awaitingHistorySync` while an active live stream (`liveRev > 0`)
+      // is ahead of pre-stream history at the same `entityVersion`.
+      const caughtUp = explicitEntity !== undefined
+        && local !== undefined
+        && (explicitEntity > local.entityVersion || (explicitEntity === local.entityVersion && local.liveRev === 0));
       if (local && (local.wasUnpersistedNew || (local.awaitingHistorySync && caughtUp))) {
         entries.set(message.messageId, {
           ...local,
@@ -489,15 +496,26 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       ) {
         return;
       }
+      // Never let a versionless optimistic flush erase a confirmed higher version floor.
+      const inheritedFloor = prev
+        ? (prev.entityVersion ?? prev.baseEntityVersion)
+        : undefined;
+      const mergedBaseVersion = input.baseEntityVersion !== undefined && inheritedFloor !== undefined
+        ? Math.max(input.baseEntityVersion, inheritedFloor)
+        : (input.baseEntityVersion ?? inheritedFloor);
+      const effective: LocalBlockCommitEntry = input.entityVersion === undefined && mergedBaseVersion !== undefined
+        ? { ...input, baseEntityVersion: mergedBaseVersion }
+        : input;
       if (
         prev
-        && prev.body === input.body
-        && prev.entityVersion === input.entityVersion
-        && prev.token === input.token
+        && prev.body === effective.body
+        && prev.entityVersion === effective.entityVersion
+        && prev.baseEntityVersion === effective.baseEntityVersion
+        && prev.token === effective.token
       ) {
         return;
       }
-      localCommits.set(input.blockId, input);
+      localCommits.set(effective.blockId, effective);
       for (const notify of listeners) notify();
     },
     clearLocalCommit(blockId: string, token?: string): void {

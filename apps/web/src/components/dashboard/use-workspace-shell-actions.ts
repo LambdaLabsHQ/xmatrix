@@ -3963,7 +3963,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const committed = await changeMessageInSelectedChannel<ChannelMessageEditReceipt>(
       message,
       async (accessToken, channelId, messageId) => {
-        const existingAttachments = message.attachments ?? [];
+        const previousHeld = findHeldChannelMessage(channelId, messageId);
+        const existingAttachments = message.attachments?.length
+          ? message.attachments
+          : (previousHeld?.attachments ?? []);
         const newAttachments = options?.attachments ?? [];
         const allAttachments = [...existingAttachments, ...newAttachments];
         const normalized = newAttachments.length > 0 || body.includes("](attachment:")
@@ -3972,6 +3975,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               (ref) => {
                 if (/^[1-9][0-9]*$/u.test(ref)) {
                   const idx = Number(ref);
+                  // When editing a freshly bound block before its WS echo hydrates `attachments`,
+                  // preserve already-canonical 1-based slots instead of stripping valid media refs.
+                  if (allAttachments.length === 0) return idx;
                   return idx >= 1 && idx <= allAttachments.length ? idx : undefined;
                 }
                 const at = allAttachments.findIndex((item) => item.id === ref);
@@ -3983,8 +3989,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // before the network round-trips start so closing the editor never flashes
         // the old body or missing `image.png` alt text while commits are in flight;
         // roll back cleanly if any request fails.
-        const heldMessages = s.historyBook.get(channelId)?.messages;
-        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
         const attachmentsOnly = options?.attachmentsOnly === true;
         const optimisticUpdateNeeded = Boolean(
           previousHeld
@@ -4096,12 +4100,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     };
   }
 
+  function findHeldChannelMessage(channelId: string, messageId: string) {
+    return s.historyBook.get(channelId)?.messages.find((entry) => entry.messageId === messageId);
+  }
+
   async function recallMessage(message: TimelineItem, options?: RecallMessageOptions) {
     await changeMessageInSelectedChannel(
       message,
       async (accessToken, channelId, messageId) => {
-        const heldMessages = s.historyBook.get(channelId)?.messages;
-        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
+        const previousHeld = findHeldChannelMessage(channelId, messageId);
         const optimisticRecalledAt = new Date().toISOString();
         const rollback = previousHeld && !previousHeld.recalledAt
           ? s.historyBook.optimistic(channelId, previousHeld, { body: "", recalledAt: optimisticRecalledAt })

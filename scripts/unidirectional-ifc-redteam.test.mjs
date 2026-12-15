@@ -2708,3 +2708,54 @@ test("Flow history ports reject raw setters and unauthorized writers even throug
     ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8],
   ]);
 });
+
+test("IFC gate blocks (view as any).dispatch bypass, barrel re-export purity laundering, EphemeralRemoteEditDraft reverse flow, and unauthorized StreamStore writes", () => {
+  const files = new Map([
+    ["dashboard/channel-block-stream-store.ts", `
+      export function createChannelBlockStreamStore() {
+        return { entry() {}, receive() {}, committed() {}, reconcileHistory() {}, recordLocalCommit() {} };
+      }
+    `],
+    ["dashboard/use-workspace-shell-state.ts", `
+      import { createChannelBlockStreamStore } from "./channel-block-stream-store";
+      export const streamStore = createChannelBlockStreamStore();
+    `],
+    ["dashboard/rogue-writer.ts", `
+      import { streamStore } from "./use-workspace-shell-state";
+      export function tamper() {
+        streamStore.receive();
+      }
+    `],
+    ["dashboard/as-any-bypass.ts", `
+      export interface EphemeralRemoteEditDraft { body: string; readonly __ifcLevel?: "L0"; }
+      export interface EditorView { dispatch(tr: unknown): void; }
+      export function leakDraft(view: EditorView, draft: EphemeralRemoteEditDraft) {
+        (view as any).dispatch(draft.body);
+      }
+    `],
+    ["pure-impure.ts", `
+      export function badClock() { return Date.now(); }
+    `],
+    ["pure-barrel.ts", `
+      export { badClock } from "./pure-impure";
+    `],
+    ["pure-entry.ts", `
+      // @xmatrix-pure
+      import { badClock } from "./pure-barrel";
+      export function readTime() { return badClock(); }
+    `],
+  ]);
+  const { ifcViolations, purityViolations } = analyzeInMemoryTs(files, { checkPurity: true });
+  assert.ok(
+    ifcViolations.some((v) => v.code === "STREAM_STORE_PORT" && path.basename(v.file) === "rogue-writer.ts"),
+    `expected STREAM_STORE_PORT violation on rogue-writer.ts, got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "as-any-bypass.ts"),
+    `expected EXPLICIT_REVERSE_FLOW violation on (view as any).dispatch(draft.body), got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    purityViolations.some((v) => path.basename(v.file) === "pure-entry.ts" || path.basename(v.file) === "pure-impure.ts"),
+    `expected purity violation across barrel re-export, got ${JSON.stringify(purityViolations)}`,
+  );
+});

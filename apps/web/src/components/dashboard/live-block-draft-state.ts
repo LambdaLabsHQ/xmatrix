@@ -24,6 +24,14 @@ function draftExpiry(draft: LiveBlockDraftRecord): number {
 }
 
 /**
+ * L0 ephemeral remote-typing preview record. Branded as downstream L0 so static
+ * unidirectional IFC rejects passing it into any editor write port or baseline.
+ */
+export type EphemeralRemoteEditDraft = LiveBlockDraftRecord & {
+  readonly __ifcLevel?: "L0";
+};
+
+/**
  * Returns the freshest active remote `"edit"` draft targeting `blockId` (excluding the
  * local viewer so local ProseMirror state always owns the user's own typing).
  */
@@ -31,7 +39,7 @@ export function remoteEditDraftForBlock(
   records: readonly LiveBlockDraftRecord[],
   blockId: string | undefined,
   excludeUserId?: string | null,
-): LiveBlockDraftRecord | undefined {
+): EphemeralRemoteEditDraft | undefined {
   if (!blockId) return undefined;
   let winner: LiveBlockDraftRecord | undefined;
   for (const draft of records) {

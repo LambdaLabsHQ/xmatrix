@@ -41,7 +41,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { checkHistoryBookPorts } from "./check-history-book-ports.mjs";
+import { checkHistoryBookPorts, checkStreamStorePorts } from "./check-history-book-ports.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -81,7 +81,7 @@ const PURE_METHOD_ALLOWLIST = new Set([
 
 // --- IFC Capability & Downstream Type Seeds ---
 
-const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
+const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|EphemeralRemoteEditDraft|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
 const DOWNSTREAM_LEVEL_RE = /__ifcLevel["']?\s*:\s*["']L[01]["']/u;
 
 const WRITE_CAPABILITY_TYPE_RE = /\b(?:EditorView|WriteCapability|BodyWritePort|AuthorityWritePort)\b/u;
@@ -280,8 +280,14 @@ export function analyzePurity(program, targetFilePaths) {
     const sf = program.getSourceFile(cur);
     if (!sf || sf.isDeclarationFile) continue;
     for (const stmt of sf.statements) {
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const modSym = resolveSymbol(checker, stmt.moduleSpecifier);
+      const moduleSpec =
+        (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt))
+        && stmt.moduleSpecifier
+        && ts.isStringLiteral(stmt.moduleSpecifier)
+          ? stmt.moduleSpecifier
+          : null;
+      if (moduleSpec) {
+        const modSym = resolveSymbol(checker, moduleSpec);
         const modFile = modSym?.valueDeclaration?.getSourceFile?.()?.fileName;
         if (modFile && !modFile.endsWith(".d.ts") && !reachablePurityFiles.has(path.resolve(modFile))) {
           reachablePurityFiles.add(path.resolve(modFile));
@@ -640,15 +646,31 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   }
 
   function receiverTypeMatches(node, re) {
-    try {
-      const t = checker.getTypeAtLocation(node);
-      if (!t) return false;
-      const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.() ?? "";
-      if (symName && re.test(symName)) return true;
-      return re.test(checker.typeToString(t));
-    } catch {
-      return false;
+    let cur = node;
+    while (cur) {
+      try {
+        const t = checker.getTypeAtLocation(cur);
+        if (t) {
+          const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.() ?? "";
+          if (symName && re.test(symName)) return true;
+          if (re.test(checker.typeToString(t))) return true;
+        }
+      } catch {
+        // continue unwrapping casts
+      }
+      if (
+        ts.isParenthesizedExpression(cur)
+        || ts.isAsExpression(cur)
+        || ts.isSatisfiesExpression(cur)
+        || ts.isNonNullExpression(cur)
+        || ts.isTypeAssertionExpression(cur)
+      ) {
+        cur = cur.expression;
+        continue;
+      }
+      break;
     }
+    return false;
   }
 
   function isCallableWriteCap(node, seen = new Set()) {
@@ -1337,7 +1359,10 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   // Final pass: flag ANY explicit OR implicit flow (including early-return `pc`,
   // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
   // and fail-closed non-convergence!)
-  const violations = checkHistoryBookPorts(program);
+  const violations = [
+    ...checkHistoryBookPorts(program),
+    ...checkStreamStorePorts(program),
+  ];
   const seenKey = new Set();
 
   if (changed) {

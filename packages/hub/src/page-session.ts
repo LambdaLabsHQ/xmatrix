@@ -1148,6 +1148,14 @@ export class PageSession {
       return;
     }
     this.connectionLineage.set(connection.id, options.resumed === true ? "verified" : "pending");
+    // Send session metadata (including `docEpoch`) BEFORE SyncStep1 so reconnecting
+    // clients can verify CRDT lineage before exchanging any Yjs updates (parity with ChannelBlockSession).
+    this.ports.send(connection.id, encodeNotice({
+      type: "session",
+      headRevision: this.base?.revision ?? null,
+      canEdit: connection.canEdit,
+      ...(this.currentDocEpoch ? { docEpoch: this.currentDocEpoch } : {}),
+    }));
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(encoder, this.doc);
@@ -1161,12 +1169,6 @@ export class PageSession {
       encoding.writeVarUint8Array(aware, awarenessProtocol.encodeAwarenessUpdate(this.awareness, states));
       this.ports.send(connection.id, encoding.toUint8Array(aware));
     }
-    this.ports.send(connection.id, encodeNotice({
-      type: "session",
-      headRevision: this.base?.revision ?? null,
-      canEdit: connection.canEdit,
-      ...(this.currentDocEpoch ? { docEpoch: this.currentDocEpoch } : {}),
-    }));
   }
 
   disconnect(connectionId: string): void {

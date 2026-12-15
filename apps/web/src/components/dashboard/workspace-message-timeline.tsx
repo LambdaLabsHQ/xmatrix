@@ -335,6 +335,7 @@ interface TimelineVirtualRowProps {
   readonly isWriteTarget: boolean;
   readonly isJumpHighlighted: boolean;
   readonly isLiveEditingRow: boolean;
+  readonly isFocusedLiveRow: boolean;
   readonly isInsertingAtBlock: boolean;
   readonly isFlowSelectedRow: boolean;
   readonly turnContinued: boolean;
@@ -3091,6 +3092,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       isWriteTarget,
       isJumpHighlighted,
       isLiveEditingRow,
+      isFocusedLiveRow,
       isInsertingAtBlock,
       isFlowSelectedRow,
       turnContinued,
@@ -3236,6 +3238,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           prReviewStates={prReviewStatesForRow}
           renderConnectorGroup={renderConnectorGroup}
           liveEditActive={isLiveEditingRow}
+          liveEditFocused={isFocusedLiveRow}
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}
           liveEditInitialBody={isLiveEditingRow ? activeLiveEdit?.initialBodyOverride : undefined}
           liveEditBaselineBody={isLiveEditingRow ? activeLiveEdit?.initialBaselineBody : undefined}
@@ -3461,6 +3464,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
     const isJumpHighlighted = isRowJumpHighlighted(message);
     const isLiveEditingRow = Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId);
+    const isFocusedLiveRow = Boolean(message.messageId && focusedLiveBlockId === message.messageId);
     const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
     const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
     const turnContinued = continuedTurnFailures.has(message.id);
@@ -3492,6 +3496,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       isWriteTarget,
       isJumpHighlighted,
       isLiveEditingRow,
+      isFocusedLiveRow,
       isInsertingAtBlock,
       isFlowSelectedRow,
       turnContinued,
@@ -3518,6 +3523,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     arrivedAt,
     continuedTurnFailures,
     flowAllSelected,
+    focusedLiveBlockId,
     inlineComments.threadById,
     inlineComments.threadsByTarget,
     inlineMemoryEmbedsByMessage,

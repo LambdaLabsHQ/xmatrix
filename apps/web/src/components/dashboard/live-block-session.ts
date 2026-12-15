@@ -1010,6 +1010,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           void finalizeCrdtFlush(body, meta);
           return true;
         }
+        // Single-writer invariant: while CRDT is attached, never fall through to a racing
+        // HTTP PATCH if FLUSH could not be sent right now (e.g. awaiting epoch handshake).
+        // Edits stay safely in Y.Doc until the socket finishes syncing or transitions to fallback.
+        return false;
       } else {
         const prevBaseline = baselineMarkdown;
         const prevDirty = hasUserDocChange;
@@ -1048,6 +1052,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           }
         })();
       }
+    }
+    // Single-writer invariant: if CRDT is attached (not in explicit fallback) and temporarily
+    // reconnecting (`synced === false`), never fall through to a dual-writer HTTP PATCH.
+    if (crdtAttached && !crdtFallback && canAttachViaCrdt) {
+      return false;
     }
 
     const prevBaseline = baselineMarkdown;
