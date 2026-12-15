@@ -2562,7 +2562,16 @@ export const MessageRow = memo(function MessageRow({
           </button>
         )}
         {message.localSave === "failed" && !contextOnly && (
-          <div role="alert" data-flow-save="failed" className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive">
+          <div
+            role="alert"
+            data-flow-save="failed"
+            className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive"
+            onMouseDown={(event) => {
+              // Blurring an adjacent editor can move this button between
+              // mouse-down and click. Keep native keyboard activation intact.
+              if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
+            }}
+          >
             <span>{message.localFailure === "denied" ? "Not saved. Check access to this message."
               : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
               : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
