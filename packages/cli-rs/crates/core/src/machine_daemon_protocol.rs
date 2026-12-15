@@ -685,6 +685,8 @@ pub enum HarnessAction {
     Release,
     /// Run the preset's official sign-in and answer with its URL and code.
     LoginStart,
+    /// Connect the harness account rather than its third-party provider.
+    LoginStartAccount,
     /// Hand the running sign-in the owner's code, if any, and wait for it.
     LoginFinish,
     LoginCancel,
@@ -705,6 +707,7 @@ pub enum HarnessAction {
 impl HarnessAction {
     xmatrix_action_names::harness_action_names!(
         LoginStart => "login_start",
+        LoginStartAccount => "login_start_account",
         LoginFinish => "login_finish",
         LoginCancel => "login_cancel",
         Logout => "logout",

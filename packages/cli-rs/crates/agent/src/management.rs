@@ -168,6 +168,9 @@ pub struct LoginStatus {
     pub args: Vec<String>,
     #[serde(default)]
     pub signed_in_regex: Option<String>,
+    /// A stored integration in OpenCode's structured auth list.
+    #[serde(default)]
+    pub stored_integration: Option<String>,
     #[serde(default)]
     pub account_regex: Option<String>,
 }
@@ -214,6 +217,9 @@ pub struct HarnessManagement {
     /// Absent means no official sign-in the daemon can drive remotely.
     #[serde(default)]
     pub login: Option<HarnessLogin>,
+    /// First-party account where the original recipe connects a third party.
+    #[serde(default)]
+    pub account_login: Option<HarnessLogin>,
     /// How xMatrix may learn this harness's quota, when not through an
     /// official interface: `sign_in_grant` reads its local sign-in only under
     /// the owner's per-machine grant.

@@ -775,6 +775,7 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
     if matches!(
         action,
         HarnessAction::LoginStart
+            | HarnessAction::LoginStartAccount
             | HarnessAction::LoginFinish
             | HarnessAction::LoginCancel
             | HarnessAction::Logout
