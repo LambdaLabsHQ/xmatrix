@@ -19,6 +19,7 @@ import {
   PostgresSpaceControlRepository,
   normalizeDocumentRecoveryOpIds,
   readBatchChannelHistoryTails,
+  readChannelDocumentWindows,
   readChannelEditedMessagesSince,
   SpaceControlError,
   type AuthorityDatabase,
@@ -42,7 +43,7 @@ import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
-  type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
+  type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 import {
@@ -919,6 +920,7 @@ export async function postgresMessageExists(
 }
 
 type PostgresMessageHistoryInput = {
+  messageId?: string;
   channelId: string;
   before?: string;
   beforeSequence?: number;
@@ -1052,6 +1054,7 @@ export async function postgresMessageHistory(
     async ({ repository, requestId, channelId: scopedChannelId, actor, route }) => {
       const initial = await repository.history({
         requestId, spaceId: route.spaceId, channelId: scopedChannelId, principal: actor, resolvedPlacement: route.placement,
+        messageId: input.messageId,
         before: input.before,
         beforeSequence: input.beforeSequence,
         afterSequence: input.afterSequence,
@@ -1084,6 +1087,7 @@ export async function postgresMessageHistory(
         channelId: scopedChannelId,
         principal: actor,
         resolvedPlacement: route.placement,
+        messageId: input.messageId,
         before: input.before,
         beforeSequence: input.beforeSequence,
         order: "position",
@@ -1385,6 +1389,20 @@ export function projectMessageOutlineCandidates(
     }
   }
   return entries;
+}
+
+export async function postgresDocumentWindows(
+  env: Env,
+  input: { channelId: string; principal: AuthorityPrincipal; messageIds: readonly string[] },
+  dependencies: PostgresMessageDependencies = {},
+) {
+  const { value } = await runChannelReadWithCachedRoute(env, input, "document-window", dependencies,
+    ({ authorityDatabase, requestId, channelId, actor, route }) => readChannelDocumentWindows(authorityDatabase, {
+      requestId, spaceId: route.spaceId, channelId, principal: actor,
+      resolvedPlacement: route.placement, messageIds: input.messageIds,
+    }));
+  return new Map([...value].map(([id, rows]) =>
+    [id, rows.map(row => postgresProductMessage(row) as unknown as ChannelMessage)]));
 }
 
 export async function postgresMessageOutline(

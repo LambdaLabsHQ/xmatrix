@@ -6,6 +6,7 @@ import { Loader2, PlusCircle } from "lucide-react";
 import type { SerializedSpace } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { DeletedSpacesList, SpaceDangerZone } from "./space-deletion-panel";
 import { spaceRoleFor } from "./workspace-shell-recovered";
 
@@ -58,13 +59,17 @@ export function TeamNewSpace({
   userId,
   creatingSpace,
   error,
+  onClearError,
+  onOpenBilling,
   onCreateSpace,
   onRestoreSpace,
 }: {
   token?: string;
   userId: string;
   creatingSpace: boolean;
-  error: string | null;
+  error: { text: string; code?: string } | null;
+  onClearError?: () => void;
+  onOpenBilling?: () => void;
   onCreateSpace: (name: string) => Promise<SerializedSpace | undefined>;
   onRestoreSpace: (spaceId: string) => Promise<void>;
 }) {
@@ -87,7 +92,10 @@ export function TeamNewSpace({
       >
         <input
           value={createName}
-          onChange={(event) => setCreateName(event.target.value)}
+          onChange={(event) => {
+            setCreateName(event.target.value);
+            if (error) onClearError?.();
+          }}
           disabled={creatingSpace}
           placeholder="New workspace name"
           aria-label="New workspace name"
@@ -102,7 +110,18 @@ export function TeamNewSpace({
           Create
         </button>
       </form>
-      {error && <p className="text-sm font-medium text-destructive">{error}</p>}
+      {error && (
+        <ErrorSlip
+          testId="space-create-error"
+          message={error.text}
+          onDismiss={onClearError}
+          actions={error.code === "free_space_limit" && onOpenBilling ? (
+            <button type="button" onClick={onOpenBilling} className={errorSlipActionClass("primary")}>
+              Upgrade to Pro
+            </button>
+          ) : undefined}
+        />
+      )}
       <DeletedSpacesList token={token} userId={userId} onRestoreSpace={onRestoreSpace} />
     </div>
   );

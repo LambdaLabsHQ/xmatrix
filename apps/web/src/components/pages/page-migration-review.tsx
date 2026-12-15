@@ -11,10 +11,9 @@ import { SkeletonBar } from "@/components/dashboard/content-skeleton";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { GlassSelect } from "@/components/ui/glass-select";
-import { noticeClass } from "@/components/ui/status-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
-import { ErrorNotice } from "@/components/ui/error-notice";
+import { ErrorNotice, ErrorSlip } from "@/components/ui/error-notice";
 
 const migrationKey = (spaceId: string) => ["xmatrix", "page-migration", spaceId];
 
@@ -115,7 +114,7 @@ export function PageMigrationReview({ spaceId, token, onApplying, onDone }: {
           ones it was written from. A page written from a closed conversation is readable only by its readers.
         </p>
       </div>
-      {error && <p className={noticeClass("alert", "rounded-md px-3 py-2 text-sm")}>{error}</p>}
+      {error && <ErrorSlip message={error} />}
       <ul className="divide-y rounded-md border">
         {rows.map(({ page, depth }) => {
           // A dropped page's children stay; they move up to the nearest kept page.

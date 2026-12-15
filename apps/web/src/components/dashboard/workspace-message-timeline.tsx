@@ -23,6 +23,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type VirtuosoHandle } from "react-virtuoso";
 import {
   channelPresenceInstances,
@@ -371,6 +372,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   olderLoading,
   olderLoadFailed = false,
   error,
+  onDismissError,
   timelineScrollRef,
   timelineJumpRef,
   onJumpCanLand,
@@ -446,6 +448,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   olderLoading: boolean;
   olderLoadFailed?: boolean;
   error: string | null;
+  onDismissError?: () => void;
   timelineScrollRef: React.RefObject<HTMLDivElement | null>;
   timelineJumpRef: React.RefObject<TimelineJumpHandle | null>;
   onJumpCanLand?: () => void;
@@ -1354,15 +1357,18 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
+  // A brand-new Flow can consist entirely of the author's local outbox.
+  // No history needs admitting, and scrolling an initial row to the end
+  // would hide the already visible draft media during Virtuoso's first pass.
+  const openingLocalOutbox = channelCreating && timeline.length > 0
+    && timeline.every((item) => item.own && item.sendStatus && !item.messageId);
   // Moving an already focused editable from the temporary opening footer
   // into Virtuoso cancels Chromium's native IME range, even with moveBefore.
   // Inline selections always open at the tail. Mount its final host directly.
   const skipTailOpening =
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail || editorAboveReplies
-    // A new Flow may only contain the author's local outbox. There is no
-    // history to admit until creation returns, so show that pending text now.
-    || (channelCreating && timeline.every((item) => item.own && item.sendStatus && !item.messageId))
+    || openingLocalOutbox
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
   const stableRowKeyById = useMemo(() => {
     const state = stableFoldKeyRef.current;
@@ -2682,21 +2688,16 @@ export const MessageTimeline = memo(function MessageTimeline({
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className={cn(!leadingSuppressedTail && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && (
-        <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 flex items-center justify-between gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">
-          <span>{error}</span>
-          {olderLoadFailed && hasOlderMessages && (
-            <button
-              type="button"
-              onClick={() => {
-                timelineUserGestureRef.current = true;
-                stableOnNearTop();
-              }}
-              className="shrink-0 rounded px-2 py-0.5 text-xs font-medium underline-offset-2 hover:underline"
-            >
-              Retry
-            </button>
-          )}
-        </div>
+        <ErrorSlip
+          className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 md:mx-[var(--app-doc-inset,1.25rem)]"
+          message={error}
+          onRetry={olderLoadFailed && hasOlderMessages ? () => {
+            timelineUserGestureRef.current = true;
+            stableOnNearTop();
+          } : undefined}
+          retryLabel="Retry"
+          onDismiss={onDismissError}
+        />
       )}
       {threadRootMessage && threadRootChannel && (
         <div className="mb-2 border-b border-border/70 pb-3">
@@ -2731,7 +2732,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         />
       )}
     </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, capTailSpacerActive, storedCapTailSpacerPx]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, onDismissError, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, capTailSpacerActive, storedCapTailSpacerPx]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -4466,7 +4467,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={listRows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
+                    initialTopMostItemIndex={openingLocalOutbox ? 0 : { index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
+                    initialItemCount={openingLocalOutbox ? listRows.length : 0}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}

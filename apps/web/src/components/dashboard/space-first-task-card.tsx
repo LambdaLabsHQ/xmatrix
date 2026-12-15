@@ -2,6 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { useState } from "react";
 import { ArrowUp, Check, FolderPlus, Loader2, Sparkles } from "lucide-react";
 import { suggestedSpaceFolderName } from "./space-first-task";
@@ -112,9 +113,7 @@ export function SpaceFirstTaskCard({
       </p>
 
       {error && (
-        <p className="mt-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          {error}
-        </p>
+        <ErrorSlip className="mt-4" message={error} />
       )}
     </SetupCardShell>
   );

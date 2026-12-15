@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Sparkles } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import type { HandoffActionResult, HandoffSuccessorOption } from "./handoff-candidates";
@@ -141,13 +142,11 @@ export const HandoffTargetPicker = memo(function HandoffTargetPicker({
       </div>
 
       {error && (
-        <p
-          role="alert"
-          data-testid="handoff-error"
-          className="rounded-[7px] bg-destructive/10 px-2 py-1.5 text-[11px] leading-4 text-destructive"
-        >
-          {error}
-        </p>
+        <ErrorSlip
+          density="compact"
+          testId="handoff-error"
+          message={error}
+        />
       )}
     </div>
   );

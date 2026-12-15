@@ -794,6 +794,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [spacesError, setSpacesError] = useState<string | null>(null);
 
+  const [spaceCreateError, setSpaceCreateError] = useState<{ text: string; code?: string } | null>(null);
+
   const [mobileChannelDetailsOpen, setMobileChannelDetailsOpen] = useState(false);
 
   const [desktopContext, setDesktopContext] = useState<DesktopContext | null>(null);
@@ -2260,6 +2262,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   ]);
 
   const currentSpaceId = resolvedSpaceId;
+  useEffect(() => {
+    setSpaceCreateError(null);
+  }, [view]);
+  useEffect(() => {
+    setSpacesError(null);
+  }, [currentSpaceId]);
   const { channelPinState, toggleChannelPinned } = useChannelPins({
     token,
     userId: user?.id,
@@ -2611,6 +2619,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setAgentsError,
     spacesError,
     setSpacesError,
+    spaceCreateError,
+    setSpaceCreateError,
     mobileChannelDetailsOpen,
     setMobileChannelDetailsOpen,
     desktopContext,

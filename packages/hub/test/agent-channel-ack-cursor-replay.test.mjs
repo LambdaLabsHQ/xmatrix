@@ -363,6 +363,8 @@ test("join_channel catches up live-block #1 edited in the launch-to-join gap eve
   const readEditedCalls = [];
   const history = new AgentChannelHistory({
     read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 3 }),
+    readDocumentWindows: async () => new Map([[editedBlock1.messageId, [editedBlock1,
+      { ...CORPUS[1], parentMessageId: editedBlock1.messageId, body: "Prior passage" }]]]),
     readEditedSince: async (query) => {
       readEditedCalls.push(query);
       return [{ message: editedBlock1, notifyAgentsMaxVersion: 2 }];
@@ -387,6 +389,8 @@ test("join_channel catches up live-block #1 edited in the launch-to-join gap eve
   const updated = batch.filter((frame) => frame.type === "channel_message_updated");
   const received = batch.filter((frame) => frame.type === "channel_message_received");
   assert.deepEqual(updated.map((f) => [f.message.messageId, f.message.body]), [["m1-live-block", "OpenNext 是什么？"]]);
+  assert.match(received[0].prompt, /Prior passage/);
+  assert.match(received[0].prompt, /under:m1-live-block/);
   assert.deepEqual(
     received.map((f) => [f.message.messageId, f.ackRequired, f.interruptRequested, f.steerAllowed]),
     [["m1-live-block", true, true, true]],

@@ -127,13 +127,17 @@ test("expanded desktop workspace switcher is one glass panel floating over the l
   await expect(page.getByRole("textbox", { name: "Workspace name" })).toHaveValue("Lambda Labs");
 });
 
-/** Team, opened from the switcher while you are in "Lambda Labs" and also belong to another workspace. */
-async function openTeam(page: Page) {
+async function openTwoSpaces(page: Page) {
   const otherSpace = { ...E2E_SPACE, id: "space-team", name: "Lambda Labs" };
   await openWorkspaceWithStubs(page, {
     spaces: [otherSpace, E2E_SPACE],
     channels: [{ ...E2E_CHANNEL, spaceId: otherSpace.id }],
   });
+}
+
+/** Team, opened from the switcher while you are in "Lambda Labs" and also belong to another workspace. */
+async function openTeam(page: Page) {
+  await openTwoSpaces(page);
   await page.locator(".app-space-switcher-trigger").click();
   await page.getByRole("button", { name: "Manage", exact: true }).click();
 }
@@ -179,7 +183,7 @@ test("Team lists every workspace and tags the one you are in", async ({ page }) 
   await expect(view.getByRole("textbox", { name: "New workspace name" })).toBeVisible();
 });
 
-test("a workspace the plan refuses says why beside the name that was typed", async ({ page }) => {
+test("a workspace the plan refuses shows an actionable ErrorSlip beside the form and never leaks into the 52px sidebar header", async ({ page }) => {
   await openTeam(page);
   const message = "Upgrade an existing Space to Pro or delete one to create another Free Space";
   await fixtureJson(page, "space-create-refused", /\/api\/xmatrix\/spaces$/u,
@@ -190,6 +194,71 @@ test("a workspace the plan refuses says why beside the name that was typed", asy
   const name = view.getByRole("textbox", { name: "New workspace name" });
   await name.fill("Third team");
   await view.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(view.getByText(`Couldn't create the Space. ${message}.`)).toBeVisible();
+
+  const slip = view.getByTestId("space-create-error");
+  await expect(slip).toBeVisible();
+  await expect(slip).toHaveAttribute("role", "alert");
+  await expect(slip).toContainText(`Couldn't create the Space. ${message}.`);
   await expect(name).toHaveValue("Third team");
+
+  // Flat 10px warm-paper slip: borderless, shadowless, no glass blur.
+  const slipStyle = await slip.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      borderTopWidth: cs.borderTopWidth,
+      boxShadow: cs.boxShadow,
+      backdropFilter: cs.backdropFilter,
+      radius: cs.borderTopLeftRadius,
+    };
+  });
+  expect(slipStyle.borderTopWidth).toBe("0px");
+  expect(slipStyle.boxShadow).toBe("none");
+  expect(slipStyle.backdropFilter).toBe("none");
+  expect(slipStyle.radius).toBe("10px");
+
+  // Offers an actionable upgrade path directly to Billing.
+  const upgradeBtn = slip.getByRole("button", { name: "Upgrade to Pro" });
+  await expect(upgradeBtn).toBeVisible();
+
+  // Navigating back to Workspace must never leak the creation error into the sidebar header.
+  await page.getByRole("button", { name: "Workspace", exact: true }).click();
+  await expect(page.locator(".app-sidebar-space-header")).toBeVisible();
+  await expect(page.locator(".app-sidebar-space-header")).not.toContainText("Couldn't create the Space");
+  await expect(page.getByTestId("sidebar-space-error")).toHaveCount(0);
+
+  // Returning to Team -> New workspace also starts clean (no stale error from earlier).
+  await page.getByRole("button", { name: "Team", exact: true }).click();
+  await page.locator(".app-tool-list .app-list-create", { hasText: "New workspace" }).click();
+  await expect(page.getByTestId("space-create-error")).toHaveCount(0);
+});
+
+test("a Space rename error renders below the 52px sidebar header as a full-width dismissible ErrorSlip", async ({ page }) => {
+  await openTwoSpaces(page);
+  await fixtureJson(page, "space-rename-failed", /\/api\/xmatrix\/spaces\/space-team$/u,
+    { error: "Only workspace owners can rename this Space", code: "rename_denied", retryable: false },
+    { status: 403, method: "PATCH" });
+
+  await page.locator(".app-space-switcher-trigger").click();
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "Workspace name" });
+  await input.fill("Renamed Labs");
+  await input.press("Enter");
+
+  const header = page.locator(".app-sidebar-space-header");
+  const errorWrap = page.getByTestId("sidebar-space-error");
+  const slip = errorWrap.locator("[data-error-slip]");
+  await expect(slip).toBeVisible();
+  await expect(slip).toHaveAttribute("role", "alert");
+  await expect(slip).toContainText("Couldn't rename the Space. Only workspace owners can rename this Space.");
+  await expect(header).not.toContainText("Couldn't rename the Space");
+
+  const [headerBox, slipBox] = await Promise.all([header.boundingBox(), slip.boundingBox()]);
+  expect(headerBox).not.toBeNull();
+  expect(slipBox).not.toBeNull();
+  expect(headerBox!.height).toBeLessThanOrEqual(56);
+  expect(slipBox!.y).toBeGreaterThanOrEqual(headerBox!.y + headerBox!.height - 1);
+  expect(slipBox!.width).toBeGreaterThanOrEqual(headerBox!.width - 32);
+
+  await slip.getByRole("button", { name: "Dismiss error" }).click();
+  await expect(errorWrap).toHaveCount(0);
 });

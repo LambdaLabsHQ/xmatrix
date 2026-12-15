@@ -30,6 +30,14 @@ new Agent messages still need matching edit coverage. This adds no disk
 data or wire changes. To roll back, revert the Web change and publish a
 verified Web beta.
 
+## Unreleased — keep the first picture visible in a new Flow
+
+Web keeps pending pictures on screen while a new Flow opens. On request
+cards, the live cursor label now clears the bottom edge of the card.
+Existing Flows retain their history checks and scroll anchors. This change
+requires no migration or protocol update. To roll back, revert the Web
+change and publish a verified Web beta.
+
 ## Unreleased — zero-RTT cold-start Flow bundle and Memory snapshot hydration
 
 Web now persists each Flow's non-sensitive opening bundle (Memory links,
@@ -43,15 +51,17 @@ zero stale frames whenever the catalog `contentRevision` or head advances
 offline. Core-MBT and Web. To roll back, revert this change and ship a
 verified Web beta.
 
-## Unreleased — keep replies in place when a live question changes
+## Unreleased — keep live document revisions in place
 
-The CLI points an Agent back to its own answer when a writer revises the
-same question. It suggests a specific block only when the Run has one
-matching placement. The hint grants no write access. A rapid `edit:self`
-can now follow a streamed first answer before its receipt arrives without
-opening a second block. The queued edit retains the first block's ID if
-delivery falls back to HTTP. Existing Runs pick up the change on restart.
-Recovery is a verified CLI beta reverting this change.
+When someone revises a passage, the Hub shows the Agent selected nearby
+passages in current document order, including their authors and parents. Live
+delivery, reconnect and launch use the same Channel read permissions. Several
+passages can share a location. The Agent chooses which text needs changing.
+
+The CLI uses the Hub prompt directly. A queued `edit:self` or `patch:self`
+keeps its original target through a delayed receipt, a turn boundary or HTTP
+fallback. Restart existing Runs with the updated CLI to use the new behavior.
+Hub and CLI. To roll back, revert this change and publish a verified beta.
 
 ## Unreleased — single-session batched Memory reads for Flow open bundles
 
