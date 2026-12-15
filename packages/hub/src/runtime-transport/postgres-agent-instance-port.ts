@@ -200,6 +200,7 @@ const QUESTIONNAIRE_WITHDRAWN_KIND = "xmatrix.questionnaire.withdrawn";
 
 /** Channel history for an Agent Instance socket: join, leave, catch-up replay and paged reads. */
 export interface AgentChannelHistoryPort {
+  readonly readDocumentWindows?: AgentInstanceSocketBackend["readDocumentWindows"];
   join(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"join_channel">): Promise<AuthorityOutput>;
   leave(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"leave_channel">): Promise<AuthorityOutput>;
   replay(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"replay_channel_history">): Promise<AuthorityOutput>;
@@ -466,7 +467,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   /** Active unrecovered stall notice per Instance so consecutive stalled turns edit one notice in place. */
   private readonly activeStallNotices = new Map<string, ActiveStalledTurnNotice>();
 
+  readonly readDocumentWindows?: AgentInstanceSocketBackend["readDocumentWindows"];
+
   constructor(private readonly dependencies: PostgresAgentInstancePortDependencies) {
+    this.readDocumentWindows = dependencies.history.readDocumentWindows;
     requireMethods(dependencies.history, ["join", "leave", "replay", "history"], "AgentChannelHistoryPort");
     requireMethods(dependencies.signals, ["publish"], "AgentInstanceRuntimeSignalsPort");
   }

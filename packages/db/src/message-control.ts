@@ -1479,6 +1479,7 @@ export interface MessageOutlineCandidate {
 }
 
 export interface MessageHistoryInput {
+  messageId?: string;
   requestId: string;
   spaceId: string;
   channelId: string;
@@ -4653,7 +4654,7 @@ export class PostgresMessageRepository {
     }
     const selectedBounds = [
       input.before, input.beforeSequence, input.afterSequence,
-      input.beforePosition, input.afterPosition,
+      input.beforePosition, input.afterPosition, input.messageId,
     ].filter((value) => value !== undefined).length;
     if (!Number.isSafeInteger(limit) || limit < 1 || selectedBounds > 1) {
       throw new MessageAuthorityError("invalid_request", 400, "History bounds are invalid");
@@ -4841,6 +4842,10 @@ export class PostgresMessageRepository {
       pageOrderSql = `timeline_sequence ${direction}`;
       shownOrderSql = `shown.timeline_sequence ${direction}`;
       outerOrderSql = `page.timeline_sequence ${direction}`;
+    }
+    if (input.messageId !== undefined) {
+      extraPredicates.push(`AND message_id = ${pushParam(bounded(input.messageId, "messageId"))}::text`);
+      queryName += "_by_id";
     }
     if (input.authorKind !== undefined) {
       extraPredicates.push(`AND author_kind = ${pushParam(input.authorKind)}::text`);

@@ -101,13 +101,17 @@ impl InboundChannelMessage {
         if self.parent_message_id.is_some() {
             // `under` on a child appends to its parent's entire group.
             Some(ReplyAnchor::After(id))
-        } else if self.after_message_id.is_some()
-            || self.entity_version.is_some_and(|version| version > 1)
-        {
-            Some(ReplyAnchor::Under(id))
         } else {
-            None
+            Some(ReplyAnchor::Under(id))
         }
+    }
+
+    // Several independent fresh tail messages may share a turn. Revisions of
+    // one passage must stay together even across the initial v1 -> v2 boundary.
+    fn new_tail(&self) -> bool {
+        self.parent_message_id.is_none()
+            && self.after_message_id.is_none()
+            && self.entity_version.unwrap_or(1) <= 1
     }
 
     /// This message as `agent` reads it in a turn prompt. The first message
@@ -164,14 +168,21 @@ impl InboundChannelMessage {
             })
             .collect();
         let evicted = agent_instance_connection::take_context_evicted_count(&self.channel_id);
-        // Index contextual edits and recalls before suggesting an answer target.
         let context = runtime_channel_history_bootstrap::render_channel_context_block_with_evictions(
             &self.channel_id,
             &context,
             xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
             evicted,
         );
-        self.append_placement_hint(&mut text);
+        if self.hub_prompt.is_none()
+            && let Some(anchor) = self.reply_anchor()
+        {
+            let (placement, source) = anchor.marker();
+            text.push_str(&format!(
+                "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place. For new material here use ⟦doc {placement}:{source}⟧.",
+                self.channel_id
+            ));
+        }
         let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
             Some(receipts) => format!("{receipts}\n\n{text}"),
             None => text,
@@ -182,58 +193,6 @@ impl InboundChannelMessage {
         }
     }
 
-    fn append_placement_hint(&self, text: &mut String) {
-        let Some(anchor) = self.reply_anchor() else { return };
-        let (placement, source) = anchor.marker();
-        let Some(version) = self.entity_version.filter(|&v| v > 1) else {
-            text.push_str(&format!(
-                "\n\n[xMatrix document placement] For a new answer to block {source}, use `⟦doc {placement}:{source}⟧`. Edit the passage itself only if requested."
-            ));
-            return;
-        };
-        let downstream = crate::runtime_marked_reply::downstream_channel_blocks(
-            &self.channel_id,
-            source,
-            12,
-        );
-        if !downstream.is_empty() {
-            text.push_str("\n\n[xMatrix downstream blocks]");
-            for item in &downstream {
-                match item.sequence {
-                    Some(seq) => text.push_str(&format!(
-                        "\n- #{seq} [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                    None => text.push_str(&format!(
-                        "\n- [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                }
-            }
-        }
-        text.push_str(&format!(
-            "\n\n[xMatrix document placement] Block {source} was revised (v{version}). Keep one answer to the evolving question. Leave the author's text intact unless asked to edit it."
-        ));
-        if let Some(id) = crate::runtime_marked_reply::unique_answer_to(&self.channel_id, source) {
-            text.push_str(&format!(
-                " Your earlier block here is {id}. If it answers this question, incorporate changes there with `⟦doc patch:{id}⟧` or `⟦doc edit:{id}⟧`. Stay silent if it already covers the revision."
-            ));
-        } else {
-            text.push_str(
-                " Continue any answer in progress. If already answered, update your answer by id (or `edit:self` for that answer in this turn). Check history if uncertain."
-            );
-            if downstream.is_empty() {
-                text.push_str(&format!(
-                    " Only for a first answer, use `⟦doc {placement}:{source}⟧`."
-                ));
-            }
-        }
-        if !downstream.is_empty() {
-            text.push_str(&format!(
-                " Leave unaffected blocks alone. Patch only stale passages. Fold fully superseded blocks with a fenced ```` ```superseded\\nby: {source}\\nreason: <one-line reason>\\n``` ```` header above the original. Use `append` only for independent new material."
-            ));
-        }
-    }
 }
 
 /// One turn prompt for a delivered batch whose images stay as links.
@@ -455,11 +414,12 @@ fn starts_new_delivery(
     candidate: &InboundChannelMessage,
     passthrough_agent: Option<&protocol::SerializedAgent>,
 ) -> bool {
-    messages
-        .first()
-        .is_some_and(|first| first.reply_anchor() != candidate.reply_anchor())
-        || passthrough_agent
-            .is_some_and(|agent| is_instance_slash_passthrough_message(candidate, agent))
+    if passthrough_agent.is_some_and(|agent| is_instance_slash_passthrough_message(candidate, agent)) {
+        return true;
+    }
+    messages.iter().any(|prior| {
+        prior.message_id != candidate.message_id && !(prior.new_tail() && candidate.new_tail())
+    })
 }
 
 /// Drains queued events into the batch and returns true at a delivery boundary.

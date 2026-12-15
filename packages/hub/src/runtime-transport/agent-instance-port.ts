@@ -1,4 +1,4 @@
-import { renderAgentTurnMessage } from "../agent-turn-message";
+import { isDocumentEdit, loadDocumentWindows, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
 import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-effort";
 import { plainDeliveryRecord } from "./delivery-record";
 import {
@@ -242,6 +242,7 @@ export interface AgentInstanceLiveOutputHandler {
 }
 
 export interface AgentInstanceSocketBackend {
+  readDocumentWindows?: ReadDocumentWindows;
   /**
    * Park one control request until its Instance answers. Optional because only
    * the production signal composition owns the process-memory waiter registry.
@@ -476,6 +477,30 @@ export class AgentInstanceRuntimeTransport {
   deliverChannelMessage(
     input: AgentChannelLiveDeliveryInput,
     options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
+  ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
+    const read = this.backend.readDocumentWindows;
+    if (read && isDocumentEdit(input) &&
+        (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
+      const recipients = new Set<string>();
+      for (const [, session] of this.sockets.entries()) {
+        if (session.run.channelId === input.channelId &&
+            (input.wakeAllLiveAgents || !input.wakeSubscriberInstanceIds ||
+              input.wakeSubscriberInstanceIds.includes(session.run.instanceId))) {
+          recipients.add(session.principal.agentId);
+        }
+      }
+      return Promise.all([...recipients].map(async agentId => {
+        const windows = await loadDocumentWindows(read, input.channelId, agentId, [input.messageId]);
+        return [agentId, windows.get(input.messageId)] as const;
+      })).then(entries => this.fanOutChannelMessage(input, options, new Map(entries)));
+    }
+    return this.fanOutChannelMessage(input, options);
+  }
+
+  private fanOutChannelMessage(
+    input: AgentChannelLiveDeliveryInput,
+    options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
+    documents?: ReadonlyMap<string, readonly ChannelMessage[] | undefined>,
   ): AgentChannelLiveDeliveryResult {
     const message = channelMessage({
       ...input,
@@ -571,7 +596,7 @@ export class AgentInstanceRuntimeTransport {
               message,
               prompt: renderAgentTurnMessage(
                 message,
-                openQuestionsForSender?.length ? { ...recipient, openQuestionsForSender } : recipient,
+                { ...recipient, openQuestionsForSender, document: documents?.get(recipient.agentId) },
                 new Date().toISOString(),
               ),
               ackRequired: true,
@@ -639,7 +664,7 @@ export class AgentInstanceRuntimeTransport {
         message,
         prompt: renderAgentTurnMessage(
           message,
-          openQuestionsForSender?.length ? { ...recipient, openQuestionsForSender } : recipient,
+          { ...recipient, openQuestionsForSender, document: documents?.get(recipient.agentId) },
           new Date().toISOString(),
         ),
         ackRequired: true,

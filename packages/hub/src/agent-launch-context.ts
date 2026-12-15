@@ -1,6 +1,6 @@
 import { channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
-import { browserPageLine, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
+import { browserPageLine, isDocumentEdit, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
 /**
  * What a newly launched Agent reads before its first turn: the conversation it
@@ -234,7 +234,10 @@ export function renderLaunchContext(input: {
   }
   if (safeFromSequence !== undefined) result.snapshotFromSequence = safeFromSequence;
   if (Object.keys(editedVersions).length > 0) result.editedVersions = editedVersions;
-  const startedFor = input.startedForId ? all.find((message) => message.messageId === input.startedForId) : undefined;
+  const startedFor = input.startedForId
+    ? all.find(message => message.messageId === input.startedForId) ??
+      input.reader?.document?.find(message => message.channelId === input.channelId && message.messageId === input.startedForId)
+    : undefined;
   if (startedFor) {
     result.startedFor = startedFor;
     result.startedForPrompt = renderAgentTurnMessage(startedFor, input.reader ?? {}, input.readAt ?? startedFor.sentAt);
@@ -373,6 +376,7 @@ export async function readLaunchContext(input: {
   startedForId?: string;
   reader?: AgentTurnReader;
   readAt: string;
+  documentWindow?: (id: string) => Promise<readonly ChannelMessage[] | undefined>;
   history: (page: { beforeSequence?: number; limit: number }) => Promise<{
     messages: ChannelMessage[];
     hasMore: boolean;
@@ -411,9 +415,12 @@ export async function readLaunchContext(input: {
     if (estimated > LAUNCH_HISTORY_MAX_CHARS) break;
     beforeSequence = oldest;
   }
+  const source = messages.find(message => message.messageId === input.startedForId);
+  const document = input.startedForId && ((!complete && !source) || (source && isDocumentEdit(source)))
+    ? await input.documentWindow?.(input.startedForId).catch(() => undefined) : undefined;
   const render = (about?: { summary?: string; summarySource?: ChannelSummarySource } | null) => {
     const { cut, ...context } = renderLaunchContext({ channelId: input.channelId, messages, complete,
-      startedForId: input.startedForId, reader: input.reader, readAt: input.readAt, about });
+      startedForId: input.startedForId, reader: { ...input.reader, document }, readAt: input.readAt, about });
     return { cut, context };
   };
   const rendered = render();
