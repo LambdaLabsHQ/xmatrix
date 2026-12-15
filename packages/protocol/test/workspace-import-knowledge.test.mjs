@@ -107,6 +107,11 @@ test("outer folder links stay relative and evernote hashes do not collide", () =
   assert.doesNotMatch(home.rawBody, /Vault\/Vault/u);
   const back = parsed.pages.find((page) => page.exportPath === "Vault/研发/计划.md");
   assert.match(back.rawBody, /\[Home\]\(\.\.\/Home\.md\)/u);
+  const titled = parseObsidianExport([{ path: "Vault/Home.md", text: "---\ntitle: 首页\n---\n# Home\n\n正文" }]);
+  const homePage = titled.pages.find((page) => page.exportPath === "Vault/Home.md");
+  assert.equal(homePage.title, "首页");
+  assert.match(homePage.rawBody, /^## Home\n\n正文/u);
+  assert.doesNotMatch(homePage.rawBody, /^# Home/u);
 
   const pngA = Uint8Array.from([1, 2, 3]);
   const pngB = Uint8Array.from([4, 5, 6]);
