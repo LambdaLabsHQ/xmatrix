@@ -11,6 +11,10 @@ declare const admission: Parameters<HistoryBook["hydrate"]>[0];
 book.applyPage(page, "merge");
 book.applySocketUpdate(edit);
 book.hydrate(admission);
+// @ts-expect-error a message id alone cannot withdraw a row
+book.invalidate("a", "message");
+// @ts-expect-error a regular socket edit cannot certify a deletion
+book.invalidate("a", edit);
 // @ts-expect-error a row array carries no proof of coverage
 book.applyPage(book.messages("a"), "rebuild");
 // @ts-expect-error object spread cannot transfer the private receipt

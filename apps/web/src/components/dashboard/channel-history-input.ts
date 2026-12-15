@@ -1,5 +1,7 @@
 import type { ChannelMessage, HumanServerMessage } from "@xmatrix/protocol";
 import { parseChannelContentRevision } from "../../lib/relay-v2/channel-content-revision";
+import { earliestPositionCursor, samePositionCursor } from "./channel-history";
+import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 
 type PageFields = Readonly<{
   channelId: string;
@@ -11,7 +13,8 @@ type PageFields = Readonly<{
 type EditFields = Readonly<{ channelId: string; message: ChannelMessage; contentRevision?: number }>;
 
 type HeadFields = Readonly<{ channelId: string; historyHeadSequence: number; contentRevision: number }>;
-type Inputs = { page: PageFields; edit: EditFields; head: HeadFields };
+type RemovalFields = Readonly<{ channelId: string; messageId: string; contentRevision?: number }>;
+type Inputs = { page: PageFields; edit: EditFields; head: HeadFields; removal: RemovalFields };
 
 // The transport decoders own construction. A private slot survives neither
 // object spread nor JSON serialization. Check the slot again at runtime for
@@ -38,12 +41,15 @@ class Received<K extends keyof Inputs> {
 
 export type HistorySnapshot = Received<"page">;
 export type HistoryEdit = Received<"edit">;
+export type HistoryRemoval = Received<"removal">;
+export const removalFields = (input: HistoryRemoval): RemovalFields => Received.read(input, "removal");
 export type HistoryHead = Received<"head">;
 export const headFields = (input: HistoryHead): HeadFields => Received.read(input, "head");
 export const snapshotFields = (input: HistorySnapshot): PageFields => Received.read(input, "page");
 export const editFields = (input: HistoryEdit): EditFields => Received.read(input, "edit");
 
 type HistoryQuery = {
+  extendSnapshot?: HistorySnapshot;
   before?: string;
   beforeSequence?: number;
   afterSequence?: number;
@@ -52,22 +58,39 @@ type HistoryQuery = {
   senderKind?: string;
 };
 
-/** Only an unfiltered position tail or an explicit conditional replacement covers a window. */
+/** A position page can only extend the exact, unfiltered tail that requested it. */
 export function decodeHistorySnapshot(
   channelId: string,
   wire: { messages: ChannelMessage[]; hasMore: boolean; contentAuthority?: unknown; historyHeadSequence?: number; unchanged?: boolean },
   query: HistoryQuery,
 ): HistorySnapshot | undefined {
   if (wire.unchanged === true || query.before !== undefined || query.beforeSequence !== undefined || query.afterSequence !== undefined
-    || query.beforePosition !== undefined || query.beforeMessageId !== undefined || query.senderKind !== undefined) return undefined;
+    || query.senderKind !== undefined) return undefined;
+  const tail = query.extendSnapshot && snapshotFields(query.extendSnapshot);
+  if (!tail && (query.beforePosition !== undefined || query.beforeMessageId !== undefined)) return undefined;
   if (!channelId || typeof wire.hasMore !== "boolean" || wire.messages.some(row => row.channelId !== channelId)) {
     throw new TypeError("History snapshot has no matching channel coverage");
   }
-  const messages = wire.messages.map(row => Object.freeze(row));
+  const contentRevision = parseChannelContentRevision(wire.contentAuthority);
+  if (tail) {
+    const cursor = earliestPositionCursor(tail.messages);
+    const ids = new Set(tail.messages.map(row => row.messageId));
+    if (!tail.hasMore || channelId !== tail.channelId || !cursor?.beforeMessageId
+      || !samePositionCursor(cursor, { beforePosition: query.beforePosition ?? "", beforeMessageId: query.beforeMessageId })
+      || contentRevision === undefined || contentRevision !== tail.contentRevision
+      || wire.historyHeadSequence === undefined || wire.historyHeadSequence !== tail.historyHeadSequence
+      || (wire.hasMore && !wire.messages.length)) return undefined;
+    for (const row of wire.messages) {
+      if (ids.has(row.messageId) || !isMessageBeforePositionCursor(row, cursor)) return undefined;
+      ids.add(row.messageId);
+    }
+  }
+  const rows = tail ? [...wire.messages, ...tail.messages] : wire.messages;
+  const messages = rows.map(row => Object.freeze(row));
   Object.freeze(messages);
   return new Received(ingress, "page", {
     channelId, messages, hasMore: wire.hasMore,
-    contentRevision: parseChannelContentRevision(wire.contentAuthority),
+    contentRevision,
     historyHeadSequence: wire.historyHeadSequence,
   });
 }
@@ -82,8 +105,17 @@ export function decodeHistoryHead(frame: Extract<HumanServerMessage, { type: "ch
   return new Received(ingress, "head", { channelId: frame.channelId, historyHeadSequence: head, contentRevision });
 }
 
+export function decodeHistoryRemoval(frame: Extract<HumanServerMessage, { type: "channel_message_updated" }>): HistoryRemoval {
+  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId
+    || !frame.message.deletedAt || !frame.message.messageId) throw new TypeError("Invalid history removal");
+  return new Received(ingress, "removal", {
+    channelId: frame.channelId, messageId: frame.message.messageId,
+    contentRevision: parseChannelContentRevision(frame.contentAuthority),
+  });
+}
+
 export function decodeHistoryEdit(frame: Extract<HumanServerMessage, { type: "channel_message_updated" }>): HistoryEdit {
-  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId) {
+  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId || frame.message.deletedAt) {
     throw new TypeError("Invalid history edit");
   }
   return new Received(ingress, "edit", {

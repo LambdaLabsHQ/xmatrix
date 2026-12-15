@@ -289,3 +289,38 @@ test("a delta read racing a newer deletion cannot bring back the deleted message
     restore();
   }
 });
+
+test("an older page racing a newer tail leaves the whole short document on screen until a consistent read", async () => {
+  const restore = installWindowStubs();
+  let harness;
+  try {
+    let prefixRevision = 1;
+    const initialMessages = [1, 2, 3].map(n => row("ch-1", n));
+    const queries = [];
+    harness = makeReadHarness({
+      initialRevision: 1, initialMessages,
+      fetchChannelHistoryQuery: async (_token, cid, opts) => {
+        if (opts.afterSequence !== undefined) return { messages: [], hasMore: false, contentRevision: 1 };
+        queries.push(opts.beforeMessageId);
+        return opts.beforePosition
+          ? { messages: [row(cid, 1, "new prefix")], hasMore: false, contentRevision: prefixRevision, historyHeadSequence: 3 }
+          : { messages: [row(cid, 3, "new tail")], hasMore: true, contentRevision: 2, historyHeadSequence: 3 };
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    harness.triggerRefresh("ch-1");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(queries, [undefined, "ch-1-3"]);
+    assert.deepEqual(harness.historyBook.messages("ch-1"), initialMessages);
+    assert.equal(harness.historyBook.get("ch-1").contentRevision, 1);
+    assert.equal(harness.loadingEvents.at(-1), false);
+    prefixRevision = 2;
+    harness.triggerRefresh("ch-1");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(harness.historyBook.messages("ch-1").map(row => row.body), ["new prefix", "new tail"]);
+    assert.equal(harness.historyBook.get("ch-1").contentRevision, 2);
+  } finally {
+    harness?.cleanup?.();
+    restore();
+  }
+});

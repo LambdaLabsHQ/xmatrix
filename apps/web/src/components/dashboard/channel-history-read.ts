@@ -8,10 +8,11 @@ import {
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
-  resolveIncrementalCatchUpWatermark,
+  earliestPositionCursor, resolveIncrementalCatchUpWatermark,
 } from "./channel-history";
-import { requireSnapshot, type HistorySnapshot } from "./channel-history-input";
-import type { HistoryBook } from "./channel-history-book";
+import { isMessageBeforePositionCursor } from "./older-history-prefetch";
+import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
+import { historyRevisionFloor, type HistoryBook, type HistoryWindow } from "./channel-history-book";
 import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
 import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
@@ -25,6 +26,18 @@ import { userErrorMessage } from "../../lib/user-facing-error";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
 const MAX_INCREMENTAL_CATCH_UP_PAGES = 5;
+
+// A short, fully opened document may span several position pages when
+// tool calls fold together. A newer tail is not proof the prefix was removed.
+export function needsHistoryPrefix(held: HistoryWindow | undefined, snapshot: HistorySnapshot): boolean {
+  const tail = snapshotFields(snapshot);
+  const floor = historyRevisionFloor(held);
+  if (!held || held.hasOlderMessages || !tail.hasMore || tail.historyHeadSequence === undefined
+    || tail.contentRevision === undefined || floor === undefined || tail.contentRevision < floor
+    || tail.contentRevision === held.contentRevision || held.messages.length > MAX_INCREMENTAL_CATCH_UP_PAGES * OLDER_HISTORY_LIMIT) return false;
+  const cursor = earliestPositionCursor(tail.messages);
+  return held.messages.some(row => isMessageBeforePositionCursor(row, cursor));
+}
 
 export interface ChannelHistoryReadContext {
   adoptIncrementalHistory: (channelId: string, messages: ChannelMessage[], markTailRead?: ((channelId: string) => void) | undefined) => void;
@@ -314,10 +327,30 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
+        // A rejected response cannot certify a contiguous tail or release the disk barrier.
+        const floor = historyRevisionFloor(historyBook.get(channelId));
+        if (floor !== undefined && (onlinePage.contentRevision === undefined || onlinePage.contentRevision < floor)) return false;
         if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
           adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
         }
-        applyChannelHistory(requireSnapshot(onlinePage), rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
+        let snapshot = requireSnapshot(onlinePage);
+        // Check the displayed window *after* the fetch. Prepending may have
+        // reached the start while the network tail was still in flight.
+        if (needsHistoryPrefix(historyBook.get(channelId), snapshot)) {
+          for (let i = 0; i < MAX_INCREMENTAL_CATCH_UP_PAGES && snapshotFields(snapshot).hasMore; i++) {
+            const cursor = earliestPositionCursor(snapshotFields(snapshot).messages);
+            if (!cursor?.beforeMessageId) return false;
+            const older = await fetchChannelHistoryQuery(accessToken, channelId, {
+              limit: OLDER_HISTORY_LIMIT, ...cursor, extendSnapshot: snapshot, signal: read,
+            });
+            if (!readStillCurrent(read) || !older.snapshot) return false;
+            // A socket edit or removal may have advanced the floor during pagination.
+            const currentFloor = historyRevisionFloor(historyBook.get(channelId));
+            if (currentFloor !== undefined && (onlinePage.contentRevision ?? -1) < currentFloor) return false;
+            snapshot = older.snapshot;
+          }
+        }
+        applyChannelHistory(snapshot, rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
         productTailCacheGapRef.current.delete(channelId);
         // This window is now network-authoritative; the hydration stamp
         // barrier only guards windows still made of disk bytes.
@@ -341,7 +374,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // a skeleton that never ends; the periodic read keeps retrying.
         const failure = bridged || held().length > 0 ? null : historyFailure;
         setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
-        setLoadingHistory(!bridged && !failure);
+        setLoadingHistory(!bridged && !failure && held().length === 0);
       } finally {
         if (!read.aborted) {
           historyRefreshInFlightRef.current = false;

@@ -1,6 +1,6 @@
 "use client";
 import { announceCatalogChange } from "./channel-catalog-refresh";
-import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
+import { requireSnapshot, snapshotFields, type HistoryRemoval, type HistorySnapshot } from "./channel-history-input";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
 import { createChannelReadCounts } from "./channel-read-counts";
@@ -20,7 +20,7 @@ import {
   prefetchVerifiedOpeningPageEdits,
 } from "./departed-flow-edits";
 import { expandPageEditsScope } from "./timeline-view-model";
-import { startChannelHistoryRead } from "./channel-history-read";
+import { needsHistoryPrefix, startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
 import { createRealtimeCollection } from "./realtime-collection";
@@ -483,6 +483,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string,
     options: Parameters<typeof fetchChannelHistory>[2],
   ) => {
+    // The usual older-page cache belongs to the displayed revision. This
+    // continuation is bound to a pending tail, never cache it as a standalone page.
+    if (options.extendSnapshot) return fetchChannelHistory(accessToken, channelId, options);
     const channelSnapshot = realtimeChannels.get(channelId);
     const required = mergeChannelHighWater(channelId, channelSnapshot);
     const knownHead = channelCatalogHeadSequence(required);
@@ -998,7 +1001,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const invalidateStaleChannelHistory = useCallback((
     channelId: string,
-    options?: { readonly removeMessageId?: string },
+    removal?: HistoryRemoval,
   ): void => {
     if (!historyBook.has(channelId) || (selectedChannelIdRef.current !== channelId && !historyBook.hasLocalChanges(channelId))) {
       clearChannelHistory(channelId);
@@ -1018,7 +1021,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         [channelId],
       ),
     });
-    historyBook.invalidate(channelId, options?.removeMessageId);
+    historyBook.invalidate(channelId, removal);
     if (selectedChannelIdRef.current === channelId) void openChannelRevalidation.request(channelId);
     // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
     // cache hook below (same stable closure pattern as `clearChannelHistory`).
@@ -1599,6 +1602,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const applyFocusHistory = useCallback<ApplyFocusHistory>((channelId, page, heldRevision) => {
     const snapshot = requireSnapshot(page);
     const { contentRevision } = snapshotFields(snapshot);
+    if (needsHistoryPrefix(historyBook.get(channelId), snapshot)) {
+      void openChannelRevalidation.request(channelId);
+      return;
+    }
     if (heldRevision !== undefined && contentRevision !== undefined && contentRevision > heldRevision) {
       void queryClient.invalidateQueries({
         queryKey: xmatrixQueryKeys.domain({ userId: authenticatedUserId || "anonymous" }, "message-history", [channelId]),
@@ -1609,7 +1616,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     productTailCacheGapRef.current.delete(channelId);
     productTailCacheHydratedStampsRef.current.delete(channelId);
-  }, [applyChannelHistory, authenticatedUserId, productTailCacheGapRef, productTailCacheHydratedStampsRef,
+  }, [applyChannelHistory, authenticatedUserId, historyBook, openChannelRevalidation, productTailCacheGapRef, productTailCacheHydratedStampsRef,
     queryClient]);
 
   const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
