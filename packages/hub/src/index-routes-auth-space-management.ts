@@ -4,7 +4,7 @@ import { deliveryProven, GITHUB_SIGNATURE } from "./connectors/delivery-proof";
 import type { Env } from "./types";
 import { deploymentPinnedSpace, finishScheduledSpaceDeletion } from "./space-deletion-effects";
 import { checkAppConnection } from "./app-connection-check";
-import { appCommand, CONNECTED_APPS_NEED_MEMBER, connectionUseRefused, findAppConnection, listAppConnections, listAppExecutions, recordGitHubInstallationLinks, upsertAppConnection } from "./apps";
+import { appCommand, CONNECTED_APPS_NEED_MEMBER, connectionUseRefused, DEFAULT_RECENT_APP_EXECUTIONS, findAppConnection, listAppConnections, MAX_RECENT_APP_EXECUTIONS, recentAppExecutions, recordGitHubInstallationLinks, upsertAppConnection } from "./apps";
 import { changeMembership, createSpaceInvite, deleteSpace, getChannel, listSpaceDeletions, restoreSpace } from "./spaces";
 import { SpaceControlError } from "@xmatrix/db";
 import { buildGitHubAppInstallUrl, describeGitHubInstallation, githubConnectionInstallationIds, resolveAppConnectorCompletionOptions, type AppConnectorConnectionView } from "./app-connectors";
@@ -152,8 +152,20 @@ export function registerIndexRoutesAuthSpaceManagement(app: Hono<{ Bindings: Env
   }));
   app.get("/api/spaces/:spaceId/app-executions", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
-    return c.json({ executions: await listAppExecutions(c.env, { spaceId: c.req.param("spaceId"),
-      actorUserId: authUser.id }) });
+    const rawLimit = c.req.query("limit");
+    let limit = DEFAULT_RECENT_APP_EXECUTIONS;
+    if (rawLimit !== undefined && rawLimit !== "") {
+      if (!/^\d+$/u.test(rawLimit)) {
+        return c.json({ error: "limit must be a positive integer" }, 400);
+      }
+      const parsed = Number.parseInt(rawLimit, 10);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        return c.json({ error: "limit must be a positive integer" }, 400);
+      }
+      limit = Math.min(parsed, MAX_RECENT_APP_EXECUTIONS);
+    }
+    return c.json({ executions: await recentAppExecutions(c.env, { spaceId: c.req.param("spaceId"),
+      actorUserId: authUser.id, limit }) });
   }));
   app.get("/api/apps/github/install", (c) => jsonErrors(c, async () => {
     const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
