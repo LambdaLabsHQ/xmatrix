@@ -30,6 +30,7 @@ import {
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { DreamFlowRulesButton, DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
+import { WorkspaceHistoryNav } from "./workspace-nav-controls";
 
 
 import {
@@ -1496,6 +1497,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   onToggleShare,
   onOpenSearch,
   showVoice = true,
+  showNavHistory = true,
   onRunSpaceDream,
   dreamTriggering = false,
   dreamRulesOpen = false,
@@ -1516,6 +1518,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   onOpenSearch: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
+  /** Mount desktop Back/Forward viewing-stack controls before the title (hidden when docked beside a page). */
+  showNavHistory?: boolean;
   /** Triggers a new Memory Dream pass when viewing the Space's reusable Memory Dream Flow. */
   onRunSpaceDream?: () => void;
   /** True while a Memory Dream trigger request is in flight. */
@@ -1554,58 +1558,63 @@ export const ChannelHeader = memo(function ChannelHeader({
       actionsClassName="app-channel-header-actions"
       left={
         <div className="min-w-0 flex-1">
-          <DocumentInlineTitle
-            resetKey={channel?.id ?? ""}
-            value={channelHeading}
-            displayValue={displayedHeading}
-            canRename={canRenameChannel}
-            renaming={renaming}
-            onRename={(nextName) => {
-              setOptimisticName(nextName);
-              onRename(nextName);
-            }}
-            inputAriaLabel="Channel name"
-            saveLabel="Save channel name"
-            renameTitle={channel ? `Rename #${channelHeading}` : "Rename channel"}
-            renameAriaLabel={channel ? `Rename #${channelHeading}` : "Rename channel"}
-            formClassName="flex max-w-full items-center gap-1"
-            inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
-            saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
-            titleClassName="truncate"
-            titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
-            renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
-            renameIconClassName="size-4"
-            editingLeading={
-              channel?.mode === "closed"
-                ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            }
-            leading={
-              channel ? (
-                <ChannelVisibilityGlyph
-                  channel={channel}
-                  canManageVisibility={canManageVisibility}
-                  updatingVisibility={updatingVisibility}
-                  onVisibilityChange={onVisibilityChange}
-                />
-              ) : (
-                <Hash className="size-5 shrink-0 text-muted-foreground" />
-              )
-            }
-            afterTitle={
-              channel && (showTitleCopyLink || onDelete) ? (
-                <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
-                  <ChannelTitleActions
-                    channel={channel}
-                    shareUrl={absoluteChannelUrl(channel, spaces)}
-                    showCopyLink={showTitleCopyLink}
-                    onDelete={onDelete}
-                  />
-                </div>
-              ) : null
-            }
-          />
+          <div className="flex min-w-0 items-center gap-1.5">
+            {showNavHistory && <WorkspaceHistoryNav />}
+            <div className="min-w-0 flex-1">
+              <DocumentInlineTitle
+                resetKey={channel?.id ?? ""}
+                value={channelHeading}
+                displayValue={displayedHeading}
+                canRename={canRenameChannel}
+                renaming={renaming}
+                onRename={(nextName) => {
+                  setOptimisticName(nextName);
+                  onRename(nextName);
+                }}
+                inputAriaLabel="Channel name"
+                saveLabel="Save channel name"
+                renameTitle={channel ? `Rename #${channelHeading}` : "Rename channel"}
+                renameAriaLabel={channel ? `Rename #${channelHeading}` : "Rename channel"}
+                formClassName="flex max-w-full items-center gap-1"
+                inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
+                saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
+                titleClassName="truncate"
+                titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
+                renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+                renameIconClassName="size-4"
+                editingLeading={
+                  channel?.mode === "closed"
+                    ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                }
+                leading={
+                  channel ? (
+                    <ChannelVisibilityGlyph
+                      channel={channel}
+                      canManageVisibility={canManageVisibility}
+                      updatingVisibility={updatingVisibility}
+                      onVisibilityChange={onVisibilityChange}
+                    />
+                  ) : (
+                    <Hash className="size-5 shrink-0 text-muted-foreground" />
+                  )
+                }
+                afterTitle={
+                  channel && (showTitleCopyLink || onDelete) ? (
+                    <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
+                      <ChannelTitleActions
+                        channel={channel}
+                        shareUrl={absoluteChannelUrl(channel, spaces)}
+                        showCopyLink={showTitleCopyLink}
+                        onDelete={onDelete}
+                      />
+                    </div>
+                  ) : null
+                }
+              />
+            </div>
+          </div>
           {channel?.topic && (
             // One line, always: the header has no fixed height, so a topic that
             // wrapped would bounce the timeline below it. Overflow truncates.

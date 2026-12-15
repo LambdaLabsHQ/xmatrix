@@ -15,6 +15,15 @@ import {
   LIST_ROW_TITLE_LINE_CLASS_NAME,
 } from "./row-frames";
 import { useViewSelection } from "./url-query-state";
+import { WorkspaceHistoryNav } from "./workspace-nav-controls";
+
+function ToolNavBand() {
+  return (
+    <div className="app-band-header hidden shrink-0 items-center px-4 md:flex">
+      <WorkspaceHistoryNav />
+    </div>
+  );
+}
 
 /*
  * Every rail destination reads the way conversations and pages do: the rail,
@@ -41,6 +50,7 @@ export function ToolSplit({ list, detail, open, label }: {
       </nav>
       <ListColumnResizeHandle className="md:flex" />
       <section className={cn("app-tool-detail flex min-h-0 min-w-0 flex-1 flex-col", !open && "max-md:hidden")}>
+        <ToolNavBand />
         {detail}
       </section>
     </div>
@@ -54,7 +64,10 @@ export function ToolSplit({ list, detail, open, label }: {
 export function ToolSheet({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="app-tool-split flex min-h-0 min-w-0 flex-1" data-open="true" aria-label={label} role="region">
-      <section className="app-tool-detail flex min-h-0 min-w-0 flex-1 flex-col">{children}</section>
+      <section className="app-tool-detail flex min-h-0 min-w-0 flex-1 flex-col">
+        <ToolNavBand />
+        {children}
+      </section>
     </div>
   );
 }
@@ -268,7 +281,7 @@ export function ToolPaperScroll({ wide, full, children }: {
   children: ReactNode;
 }) {
   return (
-    <div className="app-tool-detail-scroll app-below-band min-h-0 flex-1 overflow-y-auto">
+    <div className="app-tool-detail-scroll min-h-0 flex-1 overflow-y-auto">
       {/* On a phone the paper's text keeps to the plank's content line. */}
       <article className={cn(
         "px-[var(--mobile-content-inset,1rem)] pt-3 pb-[calc(env(safe-area-inset-bottom)+2.5rem)] md:pt-0",
@@ -288,6 +301,7 @@ export function ToolPaperScroll({ wide, full, children }: {
 export function ToolPaper({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section className="app-tool-paper app-tool-detail flex min-h-0 min-w-0 flex-1 flex-col" aria-label={label}>
+      <ToolNavBand />
       {children}
     </section>
   );
