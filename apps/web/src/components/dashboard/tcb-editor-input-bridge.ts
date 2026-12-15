@@ -558,10 +558,12 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       : { from: 1, to: 1, hasExplicitRange: false };
     const inputType = ie.inputType ?? "insertText";
     const fromKeydown = pendingTrusted?.event.type === "keydown";
-    if (
-      fromKeydown
-      || (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText")
-    ) {
+    const isDictationRewriteType =
+      inputType === "insertText"
+      || inputType === "insertReplacementText"
+      || inputType === "insertCompositionText"
+      || (inputType === "deleteContentBackward" && activeDictationSpan !== null);
+    if (fromKeydown || !isDictationRewriteType) {
       activeDictationSpan = null;
     }
     pendingTrusted = {
@@ -888,6 +890,30 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           dictationUpdates.set(tr, trusted.fromKeydown ? null : {
             start, end, text: tr.doc.textContent.slice(start, end),
           });
+        } else if (!trusted.fromKeydown && activeView && !activeView.isDestroyed
+          && (trusted.inputType === "insertCompositionText" || trusted.inputType === "deleteContentBackward")) {
+          const doc = activeView.state.doc;
+          const nextText = tr.doc.textContent;
+          const flatTo = flatTextOffsetOfProseMirrorPos(doc, trusted.selTo);
+          if (trusted.inputType === "insertCompositionText" && trusted.data !== null) {
+            const flatFrom = flatTextOffsetOfProseMirrorPos(doc, trusted.selFrom);
+            const start = activeDictationSpan && flatFrom >= activeDictationSpan.start && flatTo <= activeDictationSpan.end
+              ? activeDictationSpan.start
+              : flatFrom;
+            const end = Math.min(nextText.length, flatFrom + trusted.data.length);
+            dictationUpdates.set(tr, end >= start ? { start, end, text: nextText.slice(start, end) } : null);
+          } else if (trusted.inputType === "deleteContentBackward" && activeDictationSpan) {
+            const deleted = trusted.preEditText.length - nextText.length;
+            const nextEnd = activeDictationSpan.end - deleted;
+            const inSpan = deleted > 0 && flatTo <= activeDictationSpan.end && flatTo - deleted >= activeDictationSpan.start;
+            dictationUpdates.set(tr, inSpan ? {
+              start: activeDictationSpan.start,
+              end: nextEnd,
+              text: nextText.slice(activeDictationSpan.start, nextEnd),
+            } : null);
+          } else {
+            dictationUpdates.set(tr, null);
+          }
         } else if (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")) {
           dictationUpdates.set(tr, null);
         }

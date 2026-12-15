@@ -573,6 +573,64 @@ export function advanceMemorySliceAfterSave(
   };
 }
 
+function closestSubstringIndex(haystack: string, needle: string, preferredOffset: number): number {
+  if (!needle) return -1;
+  let best = -1;
+  let bestDist = Number.POSITIVE_INFINITY;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx < 0) break;
+    const dist = Math.abs(idx - preferredOffset);
+    if (dist < bestDist) {
+      best = idx;
+      bestDist = dist;
+    }
+    from = idx + 1;
+  }
+  return best;
+}
+
+/**
+ * Re-anchors `nextSlice` against an authoritative `serverBody` returned by `PUT /pages/:pageId`
+ * when a concurrent edit shifted character offsets outside this slice. Returns `null` if the
+ * edited slice itself was concurrently rewritten and must be re-extracted from scratch.
+ */
+export function reconcileMemorySliceAgainstServerBody(
+  serverBody: string,
+  expectedPageBody: string,
+  nextSlice: MemorySectionSlice,
+): MemorySectionSlice | null {
+  if (serverBody === expectedPageBody) return nextSlice;
+  const needle = nextSlice.editableMarkdown;
+  if (nextSlice.sectionId) {
+    const sec = pageSection(serverBody, nextSlice.sectionId);
+    if (!sec) return null;
+    const secText = serverBody.slice(sec.start, sec.end);
+    const preferredRel = Math.max(0, nextSlice.sliceStart - nextSlice.sectionStart);
+    const relIdx = closestSubstringIndex(secText, needle, preferredRel);
+    if (relIdx < 0) return null;
+    return {
+      ...nextSlice,
+      sectionStart: sec.start,
+      sectionEnd: sec.end,
+      sliceStart: sec.start + relIdx,
+      sliceEnd: sec.start + relIdx + needle.length,
+    };
+  }
+  const idx = closestSubstringIndex(serverBody, needle, nextSlice.sliceStart);
+  if (idx < 0) return null;
+  const firstHeading = serverBody.search(/^ {0,3}#{1,6}(?:[ \t]|$)/mu);
+  const preambleEnd = firstHeading >= 0 ? firstHeading : serverBody.length;
+  return {
+    ...nextSlice,
+    sectionStart: 0,
+    sectionEnd: Math.max(preambleEnd, idx + needle.length),
+    sliceStart: idx,
+    sliceEnd: idx + needle.length,
+  };
+}
+
 /**
  * Groups `PageEditGlimpse[]` by section `blockId` in page order so `PageEditCard` renders
  * one precise, focused live Memory slice per changed section instead of only the first section
