@@ -24,6 +24,8 @@ import { expect, type Page } from "@playwright/test";
 
 export type FixtureResponder =
   | { kind: "channelRead"; attention?: unknown }
+  /** A successful message edit acknowledges the submitted text, including subsequent edits. */
+  | { kind: "messageEdit"; message: Record<string, unknown> }
   | { kind: "static"; status?: number; json: unknown; forChannelId?: string; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
@@ -547,6 +549,14 @@ function installInterceptor({
           persistLog();
 
           if (rule.responder.kind === "pagedHistory") return pagedHistory(rule, url);
+          if (rule.responder.kind === "messageEdit") {
+            const patch = JSON.parse(body || "{}");
+            if (method !== "PATCH" || typeof patch.body !== "string") {
+              return jsonResponse({ error: "Expected a message body" }, 400);
+            }
+            const message = rule.responder.message as Record<string, unknown>;
+            return jsonResponse({ message: { ...message, body: patch.body, editedAt: new Date().toISOString() } }, 200);
+          }
           if (rule.responder.kind === "channelRead") {
             const { sequence, responded } = JSON.parse(body ?? "{}");
             // A passive read advances the cursor. Only an explicit response clears Needs you.
