@@ -6,8 +6,11 @@ Ctrl+N and ⌘N now show the new desktop window as it starts loading. The
 first window still waits up to 1.5 seconds for its first frame. A late
 frame no longer brings a window back to the front. Verify by opening a
 second window on a slow connection and switching back to the first.
-Desktop only. No migration is needed. To roll back, revert this change
-and publish a verified desktop beta.
+The Web workspace leaves the native shortcut available in Electron,
+including while writing a draft. The desktop New button still creates a
+Flow. Browsers that send the shortcut to the page keep their New flow
+action. No migration is needed. To roll back, revert the affected change
+and publish a verified Web or desktop beta.
 
 ## Unreleased — keep Flow edits and removals on save failure
 

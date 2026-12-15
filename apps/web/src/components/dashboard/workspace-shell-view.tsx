@@ -1740,11 +1740,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
       ? new URL(channelAppPath(selectedChannel, spaces), appAddressOrigin()).toString() : appAddressHref()),
   } : undefined, [companion, companionPage, startNewConversation, selectedChannel, composingConversation, spaces]);
+  // Electron's New Window accelerator needs the renderer to leave Ctrl/⌘+N
+  // unconsumed. The New flow tooltip and key handler must agree on this.
+  const newFlowShortcut = canCreateChannel && desktopBridge?.client !== "desktop";
   const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
     (targetView === "messages" || targetView === "pages") && canCreateChannel
-      ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
+      ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: newFlowShortcut }
       : null
-  ), [canCreateChannel, composingConversation, startNewConversation]);
+  ), [canCreateChannel, composingConversation, newFlowShortcut, startNewConversation]);
   // One object while what it offers is the same: the list column that shows it is memoized.
   const listCreate = useMemo<CreateAction | null>(() => createActionForView(view), [createActionForView, view]);
   const listTransitionCreate = useMemo<CreateAction | null>(
@@ -1752,33 +1755,26 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [createActionForView, mobileDockView],
   );
   const flowSidebarCreate = useMemo<CreateAction | null>(
-    () => (!isMobileViewport && !agentConfigDialog && canCreateChannel && (view === "messages" || view === "pages")
-      ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: true }
+    () => (!isMobileViewport && !agentConfigDialog && listCreate
+      ? { ...listCreate, active: view === "messages" && listCreate.active }
       : null),
-    [agentConfigDialog, canCreateChannel, composingConversation, isMobileViewport, startNewConversation, view],
+    [agentConfigDialog, isMobileViewport, listCreate, view],
   );
   const mobileCreate = !mobileTabRootVisible || agentConfigDialog ? null : listCreate;
   // The bar a dock tab's own screen shows, for the copies drawn while screens change.
   const tabRootBar = { spaces, currentSpaceId, onOpenSearch: openWorkspaceSearch, onSelectSpace: selectSpace,
     onBack: backToChannelList, onOpenMore: backToMore };
-  const desktopCreate = isMobileViewport || agentConfigDialog ? null : listCreate;
-  // Elsewhere Ctrl/⌘+N starts a new conversation (browsers that reserve it for a new window keep it).
-  const shortcutCreate = desktopCreate && !desktopCreate.disabled ? desktopCreate.onCreate
-    : canCreateChannel ? startNewConversation : null;
-  const shortcutCreateRef = useRef(shortcutCreate);
-  useEffect(() => { shortcutCreateRef.current = shortcutCreate; });
-  const shortcutEnabled = Boolean(shortcutCreate);
   useEffect(() => {
-    if (!shortcutEnabled) return;
+    if (!newFlowShortcut) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        shortcutCreateRef.current?.();
+        startNewConversation();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcutEnabled]);
+  }, [newFlowShortcut, startNewConversation]);
 
   useEffect(() => {
     if (!isIOSNativeShell || !desktopBridge?.setMobileTabState) return;
