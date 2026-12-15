@@ -575,6 +575,15 @@ export function buildSpaceDreamFlowPrompt(input: {
   ].join("\n");
 }
 
+/**
+ * Whether a registration error reflects an expected Space availability refusal
+ * (e.g. offline daemon, exhausted quota, outdated harness, or no eligible machine)
+ * rather than a Hub routing or infrastructure fault.
+ */
+export function isExpectedDreamRegistrationRefusal(error: unknown): error is RegistrationAccessError {
+  return error instanceof RegistrationAccessError && error.status < 500;
+}
+
 /** Maps a registration launch refusal during manual Memory Dream into an actionable HTTP error. */
 export function mapDreamRegistrationError(error: RegistrationAccessError): PageControlError {
   if (error.status < 500) {
