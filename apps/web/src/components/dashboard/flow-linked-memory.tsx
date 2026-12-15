@@ -20,7 +20,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import type { PlacedMemoryCursor } from "./channel-attention-projection";
 import { assignFlowLinkedMemoryEntries, type FlowLinkedMemoryCandidate } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
-import { MemoryActivityBadge } from "./memory-activity-badge";
+import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import {
   isLatestRevisionAuthoredInFlow,
   memoryActivityFromLinkSource,
@@ -362,7 +362,7 @@ export const FlowActiveMemoryCursorWindows = memo(function FlowActiveMemoryCurso
   return (
     <div
       data-testid="flow-live-memory-cursor-windows"
-      className={cn("mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2", className)}
+      className={cn("mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-1.5", className)}
     >
       {items.map((item) => (
         <TrailMemoryEntryCard
@@ -430,7 +430,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
       data-memory-live-cursor={item.activeCursors.length > 0 ? "true" : undefined}
       data-cursor-bounds="card"
       onClick={(event) => event.stopPropagation()}
-      className="group/ref flex w-full min-w-0 items-center justify-between gap-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
+      className={cn("group/ref flex w-full min-w-0 items-center justify-between gap-2 py-0.5", MEMORY_SHEET_CLASS)}
     >
       <button
         type="button"
@@ -483,7 +483,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
           onClick={() => onUnlink(item.pageId)}
           className={actionClass(
             { variant: "quiet", size: "icon-sm" },
-            "-mr-1.5 cursor-pointer text-muted-foreground opacity-70 transition-opacity hover:text-foreground hover:opacity-100",
+            "cursor-pointer text-muted-foreground opacity-70 transition-opacity hover:text-foreground hover:opacity-100",
           )}
         >
           <X className="size-3.5" aria-hidden="true" />
@@ -538,7 +538,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
   return (
     <div
       data-testid="flow-linked-memory"
-      className={cn("mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2", className)}
+      className={cn("mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-1.5", className)}
     >
       {trailItems.map((item) => (
         <TrailMemoryEntryCard
@@ -592,7 +592,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
                 data-page-id={entry.pageId}
                 data-memory-activity={entryActivity}
                 onClick={(event) => event.stopPropagation()}
-                className="group/ref flex w-full min-w-0 items-start justify-between gap-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
+                className={cn("group/ref flex w-full min-w-0 items-start justify-between gap-2 py-0.5", MEMORY_SHEET_CLASS)}
               >
                 <button
                   type="button"
@@ -624,7 +624,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
                   onClick={() => unlink.mutate(entry.pageId)}
                   className={actionClass(
                     { variant: "quiet", size: "icon-sm" },
-                    "-mr-1.5 cursor-pointer text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100",
+                    "cursor-pointer text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100",
                   )}
                 >
                   <X className="size-3.5" aria-hidden="true" />
