@@ -115,8 +115,8 @@ test("REUSABLE_CHANNEL_INSTANCES_SQL is valid Postgres SQL and never references 
   assert.ok(parsed.stmts?.length === 1, "expected one valid SELECT statement");
 });
 
-test("parseReusableInstanceRow extracts real production metadata, presentation, and requested_json fields", () => {
-  const row = parseReusableInstanceRow({
+function rawCandidateRow(overrides = {}) {
+  return {
     instance_id: "ch-1:3",
     run_id: "ch-1:3#1",
     channel_instance_id: 3,
@@ -145,7 +145,12 @@ test("parseReusableInstanceRow extracts real production metadata, presentation, 
     last_completed_ms: 4_500,
     is_live_eligible: false,
     is_resting_eligible: true,
-  });
+    ...overrides,
+  };
+}
+
+test("parseReusableInstanceRow extracts real production metadata, presentation, and requested_json fields", () => {
+  const row = parseReusableInstanceRow(rawCandidateRow());
   assert.ok(row);
   assert.equal(row.model, "claude-opus-4-6");
   assert.equal(row.effort, "high");
@@ -231,32 +236,17 @@ test("selectReusableChannelInstance skips resting candidates whose machine daemo
 });
 
 test("PostgresRegistrationLaunchRepository.findReusableInstance queries online daemons for resting candidates and skips offline ones", async () => {
-  const restingRow = {
+  const restingRow = rawCandidateRow({
     instance_id: "ch-dream:1",
     run_id: "ch-dream:1#1",
     channel_instance_id: 1,
-    instance_status: "offline",
-    rest_state: "sleeping",
-    updated_at_ms: 5_000,
-    owner_user_id: "u-1",
     machine_id: "machine:m-offline",
     harness: "codex",
     display_name: "codex",
-    workspace_canonical_cwd: "/work/managed",
     presentation_json: {},
     metadata_json: {},
     requested_json: {},
-    binding_space_id: "space-1",
-    grant_state: "active",
-    policy_state: "enabled",
-    owner_is_member: true,
-    caller_may_launch: true,
-    execution_fence_valid: true,
-    has_active_exec: false,
-    last_completed_ms: 4_500,
-    is_live_eligible: false,
-    is_resting_eligible: true,
-  };
+  });
   const spaceDb = {
     cacheMode: "disabled",
     transaction: async (_ctx, cb) => cb({
