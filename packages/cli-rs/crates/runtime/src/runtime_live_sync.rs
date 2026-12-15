@@ -265,7 +265,7 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update it in place with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧`) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update your active frontier block with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧` / `⟦doc append⟧` if newer turns follow) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
@@ -290,7 +290,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update the document in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or `#seq`) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update your active frontier block in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or write forward at the latest frontier if newer turns follow — do not back-patch above them) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None

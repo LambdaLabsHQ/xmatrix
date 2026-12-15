@@ -94,6 +94,10 @@ export function isDocumentEdit(message: Pick<ChannelMessage, "entityVersion" | "
   return !message.deletedAt && !message.recalledAt && (Boolean(message.editedAt) || (message.entityVersion ?? 1) > 1);
 }
 
+const MAX_WINDOW_BLOCK_CHARS = 4_000;
+const MAX_DOWNSTREAM_BLOCK_CHARS = 3_000;
+const MAX_DOWNSTREAM_TOTAL_CHARS = 24_000;
+
 // Context is advisory. A failed read must not lose the wake, or substitute another
 // principal's view. The renderer explicitly directs the reader to recheck history.
 export async function loadDocumentWindows(
@@ -105,12 +109,12 @@ export async function loadDocumentWindows(
   for (let i = 0; i < unique.length; i += 8) {
     try {
       for (const [id, blocks] of await read({ channelId, agentId, messageIds: unique.slice(i, i + 8) })) {
-        // A reconnect can cover many source edits. Retain only visible text
-        // snippets and placement metadata across database batches.
+        // Retain bounded full text per block so downstream structural review sees
+        // complete passages from the edited block to the end of the document.
         windows.set(id, blocks.filter(isVisibleDocumentChunk).map(block => ({
           messageId: block.messageId, channelId: block.channelId, sequence: block.sequence,
           position: block.position, parentMessageId: block.parentMessageId, from: block.from,
-          sentAt: block.sentAt, body: excerpt(block.body),
+          sentAt: block.sentAt, body: boundedBody(block.body, MAX_WINDOW_BLOCK_CHARS),
         })));
       }
     } catch {
@@ -125,16 +129,29 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
   if (message.recalledAt || message.deletedAt || message.from.kind === "system") return "";
   const edited = isDocumentEdit(message);
   if (!edited && !message.parentMessageId && !message.afterMessageId && !message.entityVersion) return "";
-  const window = (reader.document ?? []).filter(block =>
-    block.channelId === message.channelId && !block.messageId.startsWith("xmatrix-summon:") && isVisibleDocumentChunk(block));
+  const allBlocks = (reader.document ?? []).filter(block =>
+    block.channelId === message.channelId && isVisibleDocumentChunk(block));
+  const summonBlock = allBlocks.find(block => block.messageId === `xmatrix-summon:${message.messageId}`);
+  const window = allBlocks.filter(block => !block.messageId.startsWith("xmatrix-summon:"));
   const source = window.find(block => block.messageId === message.messageId);
   const anchor = (source ?? message).parentMessageId ? "after" : "under";
-  const place = `For new material here use \`⟦doc ${anchor}:${message.messageId}⟧\`. Use \`append\` only for independent new material.`;
-  if (!edited) return `\n\n[xMatrix document placement] ${place}`;
+  const anchorTarget = !(source ?? message).parentMessageId && summonBlock
+    ? summonBlock.messageId
+    : message.messageId;
+  const place = `For new material here use \`⟦doc ${anchor}:${anchorTarget}⟧\`. Use \`append\` only for independent new material.`;
+  if (!edited) {
+    return `\n\n[xMatrix document placement] ${place} Keep responses to new turns at this frontier (or \`append\` at the tail if newer messages already follow it); do not back-patch new progress into an older block above newer turns.`;
+  }
   const lines: string[] = [];
+  let downstreamCount = 0;
+  let downstreamTruncated = false;
   if (source) {
-    lines.push("[xMatrix document excerpts in position order, selected passages only]");
-    for (const block of window.sort(compareBlockOrder)) {
+    const ordered = [...window].sort(compareBlockOrder);
+    const sourceIndex = ordered.indexOf(source);
+    let remainingDownstreamChars = MAX_DOWNSTREAM_TOTAL_CHARS;
+    const itemLines: string[] = [];
+    for (let i = 0; i < ordered.length; i += 1) {
+      const block = ordered[i];
       const { from } = block;
       const sameAgent = reader.agentId && from.kind === "agent" &&
         (from.identityId === reader.agentId || from.identityId === `agent:${reader.agentId}`);
@@ -142,19 +159,57 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
         ? " [this Instance]" : " [same Agent]") : "";
       const parent = block.parentMessageId ? ` parent=${block.parentMessageId}` : "";
       const current = block === source && excerpt(block.body) === excerpt(message.body);
-      const preview = current ? "[edited block above]" : JSON.stringify(excerpt(block.body));
+      let preview: string;
+      if (current) {
+        preview = "[edited block above]";
+      } else if (i > sourceIndex) {
+        downstreamCount += 1;
+        const cleaned = redactDataUrls(block.body).trim();
+        if (remainingDownstreamChars > 200) {
+          const limit = Math.min(MAX_DOWNSTREAM_BLOCK_CHARS, remainingDownstreamChars);
+          if (cleaned.length > limit) {
+            preview = JSON.stringify(cleaned.slice(0, limit - 1) + "…");
+            remainingDownstreamChars = Math.max(0, remainingDownstreamChars - limit);
+            downstreamTruncated = true;
+          } else {
+            preview = JSON.stringify(cleaned);
+            remainingDownstreamChars -= cleaned.length;
+          }
+        } else {
+          preview = JSON.stringify(excerpt(block.body));
+          downstreamTruncated = true;
+        }
+      } else {
+        preview = JSON.stringify(excerpt(block.body));
+      }
       const sequence = block.sequence == null ? "" : `#${block.sequence} `;
-      lines.push(`- ${sequence}[id=${block.messageId}${parent}] ${excerpt(from.label)} [${from.kind}]${author} ${preview}`);
+      itemLines.push(`- ${sequence}[id=${block.messageId}${parent}] ${excerpt(from.label)} [${from.kind}]${author} ${preview}`);
     }
+    const header = downstreamCount > 0
+      ? (downstreamTruncated
+          ? "[xMatrix document from edited block in position order (downstream truncated)]"
+          : "[xMatrix document from edited block in position order (full downstream text)]")
+      : "[xMatrix document excerpts in position order, selected passages only]";
+    lines.push(header, ...itemLines);
   }
-  const check = source ? "Check current placement if uncertain." : "Read current placement before writing.";
+  const check = source && !downstreamTruncated
+    ? "Check current placement if uncertain."
+    : "Read current placement before writing.";
   const version = message.entityVersion ? ` v${message.entityVersion}` : "";
-  lines.push(`[xMatrix document placement] Block ${message.messageId} changed${version}. Continue in place. ` +
+  const review = downstreamCount > 0
+    ? "Review the downstream passages below this edit for structural, causal, and factual consistency."
+    : "Continue in place.";
+  lines.push(`[xMatrix document placement] Block ${message.messageId} changed${version}. ${review} ` +
     "Use `patch:<id>` or `edit:<id>` on affected passages only. Preserve the author's wording unless asked to revise it. " +
     "Skip content already covered, including writes awaiting receipts. " +
     "Keep unrelated blocks intact. Fold fully superseded blocks under a fenced superseded header with by and reason. " +
     `${place} ${check} \`xmatrix channel history ${message.channelId} --order position\`.`);
   return "\n\n" + lines.join("\n");
+}
+
+function boundedBody(body: string, maxChars: number): string {
+  const text = redactDataUrls(body);
+  return text.length > maxChars ? text.slice(0, maxChars - 1) + "…" : text;
 }
 
 function excerpt(body: string): string {
