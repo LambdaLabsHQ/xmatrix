@@ -97,6 +97,8 @@ export interface WebBuildMonitorOptions {
    * when the check returns. Otherwise the update waits for the background.
    */
   checkOnStart?: boolean;
+  /** Evaluated when the first check resolves. A veto defers to the hidden timer. */
+  canReloadOnStart?: () => boolean;
 }
 
 function handleSlot<H>(clear: (handle: H) => void) {
@@ -192,7 +194,7 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
   if (options.checkOnStart ?? true) {
     fetchLatest(() => {
       // Check at response time: the reader may already be working.
-      if (isOnline() && options.canReloadQuietly()) {
+      if (isOnline() && (options.canReloadOnStart?.() ?? true) && options.canReloadQuietly()) {
         options.onBeforeReload?.();
         if (tryReloadStaleBuild({ buildId, storage: options.storage, now: now(), reload: options.reload })) return;
       }

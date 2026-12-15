@@ -39,9 +39,11 @@ When reopening a conversation, the reading column keeps room for the details
 drawer through authentication and route resolution. Launch rows are inert
 until sign-in, and a cached row never authorizes message display.
 
-A late build check cannot reload a visible signed-in workspace. A newer build
-can still take over during sign-in or on a safe background refresh. An explicit
-reload keeps its network-first behavior, and compatibility refusals still block.
+A desktop build check defers updates until the window has rested in the
+background and it is safe to reload, even when the check beats sign-in.
+Other clients can adopt an update during sign-in. A late check cannot reload
+a visible signed-in workspace. Explicit reloads still go to the network first
+and compatibility refusals still block.
 
 App admission is keyed by Hub origin, component, version, protocol, and platform.
 The admission a device remembers across loads (`xmatrix.app-admitted`) omits the

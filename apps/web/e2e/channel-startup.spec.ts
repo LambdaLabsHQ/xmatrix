@@ -502,7 +502,7 @@ test("the open app says it is offline while it is, and stops saying so when the 
   await expect(status).toHaveCount(0);
 });
 
-test("a late startup build check cannot restart an interactive desktop", async ({ page }) => {
+async function serveCachedBuild(page: Page) {
   // A cached shell can be one deployment behind the Worker on a normal launch.
   await page.route("**/app", async route => {
     const response = await route.fetch();
@@ -510,6 +510,45 @@ test("a late startup build check cannot restart an interactive desktop", async (
       "<head>", '<head><meta name="xmatrix-build-id" content="previous-deploy">',
     ) });
   });
+}
+
+test("a desktop version check before sign-in keeps the original navigation", async ({ page }) => {
+  await serveCachedBuild(page);
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __xmatrixDisableMockAuth: true,
+      xmatrixDesktop: {
+        client: "desktop", platform: "darwin", version: "5.0.2",
+        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2" }),
+        setBadge: async () => undefined, setTitle: async () => undefined,
+        notify: async () => true, openExternal: async () => undefined,
+        checkCliInstalled: async () => ({ installed: false }),
+        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+      },
+    });
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureRule(page, { id: "held-native", pattern: "**/api/xmatrix/native-session**",
+    responder: { kind: "deferred", json: { session: {
+      token: "test-jwt", refreshToken: "test-refresh", user: SIGNED_IN_SESSION.user,
+      hubUrl: "https://hub.example.test", relayUrl: "wss://hub.example.test",
+    } } } });
+  await fixtureJson(page, "early-version", "**/api/web-build", { buildId: "next-deploy" });
+  let documents = 0;
+  page.on("request", request => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+  });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "early-version")).length).toBeGreaterThan(0);
+  await expect(page.locator(".xmatrix-app-shell[aria-busy=true]")).toBeVisible();
+  expect(documents).toBe(1);
+  await releaseFixture(page, "held-native");
+  await expect(page.locator(".app-sidebar .app-list-create")).toBeEnabled();
+  expect(documents).toBe(1);
+});
+
+test("a late startup build check cannot restart an interactive desktop", async ({ page }) => {
+  await serveCachedBuild(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await fixtureRule(page, { id: "late-version", pattern: "**/api/web-build",
     responder: { kind: "deferred", json: { buildId: "next-deploy" } } });

@@ -1537,16 +1537,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     [composerDraftAtom],
   );
 
-  // A cached shell can update while it is still inert. Once signed in, a
-  // late version response must not restart an already usable foreground app.
-  // The monitor keeps the update for its quiet background refresh.
+  // Electron can finish a version check before its window is even shown.
+  // Keep that navigation intact and adopt the update after resting hidden.
+  // Other clients can refresh an inert shell until sign-in completes.
   useEffect(() => startWebBuildMonitor({
+    canReloadOnStart: () => desktopBridge?.client !== "desktop" && !tokenRef.current,
     canReloadQuietly: () =>
-      (!tokenRef.current || document.hidden) &&
       outgoingMessagesRef.current.length === 0 &&
       !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
-  }), [composerDraftAtom]);
+  }), [composerDraftAtom, desktopBridge]);
 
   useEffect(() => {
     if (!loading && !user) {
