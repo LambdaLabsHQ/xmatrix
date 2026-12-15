@@ -1,7 +1,9 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const zlib = require("node:zlib");
+require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const { unpackNotionZipBuffers } = require("./notion-zip-reader.ts");
+const { previewWorkspaceImportFiles, unpackWorkspaceImportFiles } = require("./workspace-import-client.ts");
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -101,4 +103,86 @@ test("unpackNotionZipBuffers extracts UTF-8 Chinese paths, deflate entries, and 
   ]);
   const png = unpacked.binaryByPath.get("产品规划 11111111111111111111111111111111/架构图.png");
   assert.deepEqual(png, new Uint8Array([137, 80, 78, 71]));
+});
+
+function makeFakeFile(name, bytes, webkitRelativePath) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  return {
+    name,
+    webkitRelativePath,
+    arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+  };
+}
+
+test("unpackWorkspaceImportFiles unpacks .zip, .docx OOXML media, .sqlite binary passthrough, and folders", async () => {
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const docxBytes = buildZip([
+    { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>" },
+    { name: "word/_rels/document.xml.rels", data: "<Relationships/>" },
+    { name: "word/media/image1.png", data: pngBytes },
+  ]);
+  const sqliteHeader = Buffer.from("SQLite format 3\0mock-db");
+  const outerZip = buildZip([
+    { name: "__MACOSX/ignored.md", data: "skip me" },
+    { name: "folder/spec.docx", data: Buffer.from(docxBytes) },
+    { name: "folder/statev2.sqlite", data: sqliteHeader },
+    { name: "folder/readme.md", data: "# Readme\n\nHi" },
+  ]);
+
+  let docxCalled = false;
+  const unpacked = await unpackWorkspaceImportFiles(
+    [makeFakeFile("bundle.zip", outerZip)],
+    {
+      docxToMarkdown: ({ documentXml, mediaPrefix, mediaPaths }) => {
+        docxCalled = true;
+        assert.match(documentXml, /Hello/);
+        assert.equal(mediaPaths.has(`${mediaPrefix}/media/image1.png`), true);
+        return `# Spec\n\n![img](${mediaPrefix}/media/image1.png)\n`;
+      },
+    },
+  );
+
+  assert.equal(docxCalled, true);
+  const paths = unpacked.rawFiles.map((f) => f.path).sort();
+  assert.deepEqual(paths, [
+    "folder/readme.md",
+    "folder/spec.md",
+    "folder/spec__media/media/image1.png",
+    "folder/statev2.sqlite",
+  ]);
+  assert.deepEqual(unpacked.binaryByPath.get("folder/spec__media/media/image1.png"), new Uint8Array(pngBytes));
+  assert.deepEqual(unpacked.binaryByPath.get("folder/statev2.sqlite"), new Uint8Array(sqliteHeader));
+
+  const preview = await previewWorkspaceImportFiles(
+    "t3",
+    [makeFakeFile("statev2.sqlite", sqliteHeader, "userdata/statev2.sqlite")],
+    {
+      t3: (files, defaultWorkspaceName) => {
+        assert.equal(defaultWorkspaceName, "userdata");
+        assert.equal(files[0].path, "userdata/statev2.sqlite");
+        assert.deepEqual(files[0].bytes, new Uint8Array(sqliteHeader));
+        return {
+          sourceId: "t3",
+          workspaceName: "T3 Workspace",
+          pages: [{
+            sourceKey: "t3:thread-1",
+            notionId: null,
+            parentSourceKey: null,
+            exportPath: "thread-1.md",
+            title: "Thread 1",
+            rawBody: "Hello from T3",
+            sourceKind: "page",
+            aliasPaths: [],
+          }],
+          assetPaths: ["t3-assets/a.png"],
+          extractedBinaries: new Map([["t3-assets/a.png", new Uint8Array(pngBytes)]]),
+        };
+      },
+    },
+  );
+
+  assert.equal(preview.workspaceName, "T3 Workspace");
+  assert.equal(preview.pageCount, 1);
+  assert.equal(preview.assetCount, 1);
+  assert.deepEqual(preview.binaryByPath.get("t3-assets/a.png"), new Uint8Array(pngBytes));
 });
