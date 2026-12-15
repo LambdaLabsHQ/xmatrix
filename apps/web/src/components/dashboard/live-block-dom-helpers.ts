@@ -5,6 +5,10 @@
 
 import { EXCLUDED_PROSE_OFFSET_SELECTOR, readProseFragment } from "../document/document-prose-dom";
 
+export function isAppleContextMenuCtrlClick(event: { readonly ctrlKey: boolean }): boolean {
+  return event.ctrlKey && typeof navigator !== "undefined" && /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
+}
+
 export function isInlineEditBypassTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(

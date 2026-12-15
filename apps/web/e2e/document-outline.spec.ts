@@ -300,6 +300,8 @@ async function openChannelWithEmbeddedGuide(page: Page) {
 
 test("a mounted Memory heading does not displace the host's next Contents target", async ({ page }) => {
   const { memory } = await openChannelWithEmbeddedGuide(page);
+  await expect(memory.getByTestId("memory-live-window-body")).toHaveAttribute("data-memory-compact", "true");
+  await memory.getByTestId("memory-live-window-expand").click();
   await expect(memory.getByRole("heading", { name: "Nested detail" })).toBeVisible();
   const items = page.getByTestId("outline-heading-item");
   await expect(items).toHaveText(["Before", "After"]);
