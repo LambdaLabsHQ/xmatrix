@@ -338,7 +338,6 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       measureAgain();
     };
     if (holdSettle || !list) {
-      let cancelled = false;
       const holdSizes = new ResizeObserver(() => {
         viewport.style.height = `${scrollRoot.clientHeight}px`;
         measureAgain();
@@ -359,31 +358,19 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
           holdSizes.disconnect();
         };
       }
-      // Virtuoso is a later sibling in React's commit tree and may attach its
-      // item list right after this layout effect. Measure and wait for it
-      // instead of calling flushSync inside useLayoutEffect.
-      const waitObserver = new MutationObserver(() => checkListAttached());
-      const checkListAttached = () => {
-        if (cancelled) return;
-        if (scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST)) {
-          waitObserver.disconnect();
-          setListAttachTick((n) => n + 1);
-        }
-      };
-      waitObserver.observe(scrollRoot, { childList: true, subtree: true });
-      const fallbackFrame = requestAnimationFrame(checkListAttached);
-      const fallbackTimer = window.setTimeout(() => {
-        if (cancelled) return;
+      // Virtuoso mounts on a later animation frame. A busy or background
+      // tab can run timers first. Only start the settling deadline after the
+      // list has landed, otherwise a timeout can remove the only visible rows.
+      const waitObserver = new MutationObserver(() => {
+        if (!scrollRoot.querySelector(VIRTUAL_ITEM_LIST)) return;
         waitObserver.disconnect();
-        onSettled();
-      }, SETTLE_WITHIN_MS);
+        setListAttachTick((n) => n + 1);
+      });
+      waitObserver.observe(scrollRoot, { childList: true, subtree: true });
       return () => {
-        cancelled = true;
         measureNowRef.current = null;
         holdSizes.disconnect();
         waitObserver.disconnect();
-        cancelAnimationFrame(fallbackFrame);
-        window.clearTimeout(fallbackTimer);
       };
     }
 
