@@ -1,4 +1,4 @@
-import { MachineControlError, type AuthorityDatabase } from "@xmatrix/db";
+import { MachineControlError, retryBeforeCommit, type AuthorityDatabase } from "@xmatrix/db";
 import { sha256Hex, type AgentRuntimeState, type LiveAgentStatus } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import { machineDaemonCommand } from "./machines";
@@ -37,7 +37,7 @@ export function presenceRests(status: LiveAgentStatus | undefined, runtimeState:
  */
 export async function reconcileIdleSleeps(env: Env, database: AuthorityDatabase, channelId: string,
   issue: (input: Record<string, unknown>) => Promise<unknown> = (input) => machineDaemonCommand(env, input)): Promise<void> {
-  const due = await database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.due" },
+  const due = await database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.due", statement: "single_read" },
     tx => tx.query<QueryResultRow>({ name: "runtime_idle_sleep_due_v4", text: `SELECT
         run.run_id,run.owner_user_id,run.status,run.metadata_json,run.idle_sleep_at::text AS idle_sleep_at,
         instance.instance_id,
@@ -57,11 +57,11 @@ export async function reconcileIdleSleeps(env: Env, database: AuthorityDatabase,
       if (coWritingUntil) {
         // Co-writing a page live keeps the Run awake for CO_WRITING_AWAKE_HOURS; defer the sleep deadline
         // to that expiry instead of clearing it, so an idle Run still sleeps once the window closes.
-        await database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.deferred" },
+        await retryBeforeCommit(() => database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.deferred" },
           tx => tx.query({ name: "runtime_idle_sleep_defer_v1", text: `UPDATE data.runs
             SET idle_sleep_at=GREATEST(clock_timestamp()+interval '1 second', $3::timestamptz)
             WHERE run_id=$1 AND idle_sleep_at=$2::timestamptz`,
-          values: [run.run_id, run.idle_sleep_at, coWritingUntil], maxRows: 0 }));
+          values: [run.run_id, run.idle_sleep_at, coWritingUntil], maxRows: 0 })), { lockTimeout: true });
         continue;
       }
       const ownerUserId = String(run.owner_user_id);
@@ -82,8 +82,8 @@ export async function reconcileIdleSleeps(env: Env, database: AuthorityDatabase,
         if (!(error instanceof MachineControlError && error.code === "sleep_unavailable")) throw error;
       }
     }
-    await database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.accepted" },
+    await retryBeforeCommit(() => database.transaction({ requestId: `idle-sleep:${crypto.randomUUID()}`, operation: "runtime.idle-sleep.accepted" },
       tx => tx.query({ name: "runtime_idle_sleep_clear_v2", text: `UPDATE data.runs SET idle_sleep_at=NULL
-        WHERE run_id=$1 AND idle_sleep_at=$2::timestamptz`, values: [run.run_id, run.idle_sleep_at], maxRows: 0 }));
+        WHERE run_id=$1 AND idle_sleep_at=$2::timestamptz`, values: [run.run_id, run.idle_sleep_at], maxRows: 0 })), { lockTimeout: true });
   }
 }
