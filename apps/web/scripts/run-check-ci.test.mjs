@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  buildCheckToolInvocations,
+  computeWebCheckConfigFingerprint,
+  fingerprintWebCheckCache,
+  prepareWebCheckCache,
+  resolveWebCheckCacheDir,
+  resolveWebCheckCacheMode,
+  writeWebCheckCacheMeta,
+} from "./run-check-ci.mjs";
+
+const RUNNER_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "run-check-ci.mjs");
+
+function makeFixtureRepo(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-web-check-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const webDir = path.join(root, "apps", "web");
+  const rulesDir = path.join(webDir, "eslint-rules");
+  fs.mkdirSync(rulesDir, { recursive: true });
+  fs.writeFileSync(path.join(root, "tsconfig.base.json"), '{"compilerOptions":{"strict":true}}\n');
+  fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  fs.writeFileSync(path.join(webDir, "tsconfig.json"), '{"extends":"../../tsconfig.base.json"}\n');
+  fs.writeFileSync(path.join(webDir, "eslint.config.mjs"), "export default [];\n");
+  fs.writeFileSync(path.join(webDir, "package.json"), '{"name":"@xmatrix/web"}\n');
+  fs.writeFileSync(path.join(rulesDir, "no-page-id-display.mjs"), "export default { create() { return {}; } };\n");
+  fs.writeFileSync(path.join(rulesDir, "no-page-id-display.test.mjs"), "// test file ignored\n");
+  return { root, webDir, rulesDir, cacheDir: path.join(root, "cache") };
+}
+
+test("resolveWebCheckCacheDir expands home paths and rejects root-relative /.cache paths", () => {
+  assert.equal(resolveWebCheckCacheDir({}, "/home/tester"), null);
+  assert.equal(
+    resolveWebCheckCacheDir({ XMATRIX_WEB_CHECK_CACHE_DIR: "~/.cache/xmatrix/web-check" }, "/home/tester"),
+    path.join("/home/tester", ".cache/xmatrix/web-check"),
+  );
+  assert.throws(
+    () => resolveWebCheckCacheDir({ XMATRIX_WEB_CHECK_CACHE_DIR: "/.cache/xmatrix/web-check" }, "/home/tester"),
+    /Refusing root-relative XMATRIX_WEB_CHECK_CACHE_DIR/u,
+  );
+});
+
+test("resolveWebCheckCacheMode accepts read-write, write-only, and off and rejects unknown modes", () => {
+  assert.equal(resolveWebCheckCacheMode({}), "read-write");
+  assert.equal(resolveWebCheckCacheMode({ XMATRIX_WEB_CHECK_CACHE_MODE: "write-only" }), "write-only");
+  assert.equal(resolveWebCheckCacheMode({ XMATRIX_WEB_CHECK_CACHE_MODE: "off" }), "off");
+  assert.throws(
+    () => resolveWebCheckCacheMode({ XMATRIX_WEB_CHECK_CACHE_MODE: "read-only" }),
+    /Unsupported XMATRIX_WEB_CHECK_CACHE_MODE/u,
+  );
+});
+
+test("prepareWebCheckCache reuses matching warm artifacts and fails closed on config, rule, workspace, or write-only mismatch", (t) => {
+  const { root, webDir, rulesDir, cacheDir } = makeFixtureRepo(t);
+  const initial = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  assert.equal(initial.enabled, true);
+  assert.equal(initial.reused, false);
+  assert.equal(initial.reason, "missing-meta");
+
+  fs.writeFileSync(initial.tsBuildInfoPath, '{"program":{}}');
+  fs.writeFileSync(initial.eslintCachePath, '[{"a":"1"}]');
+  writeWebCheckCacheMeta(initial);
+
+  // Matching warm cache is reused intact.
+  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  assert.equal(warm.reused, true);
+  assert.equal(warm.reason, "warm");
+  assert.equal(fs.existsSync(warm.tsBuildInfoPath), true);
+  assert.equal(fs.existsSync(warm.eslintCachePath), true);
+
+  // Test-only file inside eslint-rules does not invalidate the config fingerprint.
+  const fpBeforeTestEdit = computeWebCheckConfigFingerprint({ repoRoot: root, webDir });
+  fs.writeFileSync(path.join(rulesDir, "no-page-id-display.test.mjs"), "// updated test\n");
+  assert.equal(computeWebCheckConfigFingerprint({ repoRoot: root, webDir }), fpBeforeTestEdit);
+
+  // Custom ESLint rule implementation change invalidates and clears stale artifacts fail-closed.
+  fs.writeFileSync(path.join(rulesDir, "no-page-id-display.mjs"), "export default { create() { return { Identifier() {} }; } };\n");
+  const afterRuleEdit = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  assert.equal(afterRuleEdit.reused, false);
+  assert.equal(afterRuleEdit.reason, "stale-meta");
+  assert.equal(fs.existsSync(afterRuleEdit.tsBuildInfoPath), false);
+  assert.equal(fs.existsSync(afterRuleEdit.eslintCachePath), false);
+
+  // Re-seed and verify workspace path change also fails closed.
+  fs.writeFileSync(afterRuleEdit.tsBuildInfoPath, '{"program":{}}');
+  fs.writeFileSync(afterRuleEdit.eslintCachePath, '[{"a":"1"}]');
+  writeWebCheckCacheMeta(afterRuleEdit);
+  const altWebDir = path.join(root, "apps", "web-copy");
+  fs.cpSync(webDir, altWebDir, { recursive: true });
+  const movedWorkspace = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir: altWebDir });
+  assert.equal(movedWorkspace.reused, false);
+  assert.equal(movedWorkspace.reason, "stale-meta");
+  assert.equal(fs.existsSync(movedWorkspace.tsBuildInfoPath), false);
+
+  // Re-seed and verify write-only discards pre-existing cache artifacts.
+  fs.writeFileSync(movedWorkspace.tsBuildInfoPath, '{"program":{}}');
+  writeWebCheckCacheMeta(movedWorkspace);
+  const writeOnly = prepareWebCheckCache({ cacheDir, mode: "write-only", repoRoot: root, webDir: altWebDir });
+  assert.equal(writeOnly.reused, false);
+  assert.equal(writeOnly.reason, "write-only");
+  assert.equal(fs.existsSync(writeOnly.tsBuildInfoPath), false);
+});
+
+test("buildCheckToolInvocations passes incremental/cache flags only when cache is enabled", (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const disabled = buildCheckToolInvocations({
+    webDir,
+    cacheState: prepareWebCheckCache({ cacheDir: null, repoRoot: root, webDir }),
+  });
+  assert.deepEqual(disabled.tsc.args.slice(1), ["--noEmit"]);
+  assert.deepEqual(disabled.eslint.args.slice(1), ["src/**/*.{ts,tsx}"]);
+
+  const enabledState = prepareWebCheckCache({ cacheDir, repoRoot: root, webDir });
+  const enabled = buildCheckToolInvocations({ webDir, cacheState: enabledState });
+  assert.deepEqual(enabled.tsc.args.slice(1), [
+    "--noEmit",
+    "--incremental",
+    "--tsBuildInfoFile",
+    path.join(cacheDir, "tsconfig.tsbuildinfo"),
+  ]);
+  assert.deepEqual(enabled.eslint.args.slice(1), [
+    "--cache",
+    "--cache-strategy",
+    "content",
+    "--cache-location",
+    path.join(cacheDir, ".eslintcache"),
+    "src/**/*.{ts,tsx}",
+  ]);
+});
+
+test("CLI --fingerprint and --check-dirty detect cache updates for GitHub Actions saves", (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  assert.equal(fingerprintWebCheckCache(cacheDir), "empty");
+
+  const ghOut = path.join(root, "github-output.txt");
+  execFileSync(process.execPath, [RUNNER_SCRIPT, "--fingerprint", "--dir", cacheDir, "--github-output"], {
+    env: { ...process.env, GITHUB_OUTPUT: ghOut },
+  });
+  assert.match(fs.readFileSync(ghOut, "utf8"), /^fingerprint=empty$/mu);
+
+  const state = prepareWebCheckCache({ cacheDir, repoRoot: root, webDir });
+  fs.writeFileSync(state.tsBuildInfoPath, '{"v":1}');
+  fs.writeFileSync(state.eslintCachePath, "[]");
+  writeWebCheckCacheMeta(state);
+  const fp1 = fingerprintWebCheckCache(cacheDir);
+  assert.notEqual(fp1, "empty");
+
+  const ghClean = path.join(root, "github-clean.txt");
+  execFileSync(process.execPath, [RUNNER_SCRIPT, "--check-dirty", "--dir", cacheDir, "--before", fp1, "--github-output"], {
+    env: { ...process.env, GITHUB_OUTPUT: ghClean },
+  });
+  assert.match(fs.readFileSync(ghClean, "utf8"), /^dirty=false$/mu);
+
+  fs.writeFileSync(state.tsBuildInfoPath, '{"v":2}');
+  const ghDirty = path.join(root, "github-dirty.txt");
+  execFileSync(process.execPath, [RUNNER_SCRIPT, "--check-dirty", "--dir", cacheDir, "--before", fp1, "--github-output"], {
+    env: { ...process.env, GITHUB_OUTPUT: ghDirty },
+  });
+  assert.match(fs.readFileSync(ghDirty, "utf8"), /^dirty=true$/mu);
+});

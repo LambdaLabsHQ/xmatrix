@@ -19,7 +19,7 @@
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "pretypecheck": "pnpm --filter @xmatrix/protocol build",
     "typecheck": "tsc --noEmit",
-    "check:ci": "tsc --noEmit && pnpm lint",
+    "check:ci": "node scripts/run-check-ci.mjs",
     "build:cloudflare": "pnpm build",
     "preview": "pnpm build:cloudflare && wrangler dev --local",
     "test:e2e:mock-app": "cross-env PLAYWRIGHT_REUSE_SERVER=0 playwright test --project=mock-app",

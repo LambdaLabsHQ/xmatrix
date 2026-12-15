@@ -1,0 +1,32 @@
+name: Save hosted Web check incremental cache
+description: >-
+  Saves `~/.cache/xmatrix/web-check` under the exact-SHA key shared by `ci.yml`
+  and `ci-cache-warm.yml`, skipping exact-SHA cache hits and unchanged PR runs
+  (such as Turbo cache hits) to avoid redundant uploads.
+inputs:
+  cache-hit:
+    description: Exact-key hit flag from web-check-cache-restore
+    required: false
+    default: ""
+  before-fingerprint:
+    description: Optional pre-run cache fingerprint from web-check-cache-restore
+    required: false
+    default: ""
+  matched-key:
+    description: Optional restored cache key from web-check-cache-restore
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Detect updated Web check cache
+      id: web-check-dirty
+      if: inputs.cache-hit != 'true'
+      shell: bash
+      run: node apps/web/scripts/run-check-ci.mjs --check-dirty --dir "$HOME/.cache/xmatrix/web-check" --before "${{ inputs.before-fingerprint }}" --github-output
+    - name: Save Web check incremental cache
+      if: inputs.cache-hit != 'true' && steps.web-check-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || inputs.before-fingerprint == '' || steps.web-check-dirty.outputs.dirty == 'true' || !startsWith(inputs.matched-key, format('web-check-cache-{0}-{1}-', runner.os, hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml'))))
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/web-check
+        key: web-check-cache-${{ runner.os }}-${{ hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml') }}-${{ github.sha }}

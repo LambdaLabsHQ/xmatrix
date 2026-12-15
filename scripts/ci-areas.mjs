@@ -60,7 +60,11 @@ const ciAggregatePaths = [".github/scripts/check-ci-partitions.sh"];
 const setupPnpmActionPaths = [".github/actions/setup-pnpm-node"];
 const androidJavaActionPaths = [".github/actions/setup-android-java"];
 const linuxCommonActionPaths = [".github/actions/clear-linux-proxy"];
-const webWorkflowPaths = [".github/workflows/server-release.yml"];
+const webWorkflowPaths = [
+  ".github/workflows/server-release.yml",
+  ".github/actions/web-check-cache-restore",
+  ".github/actions/web-check-cache-save",
+];
 const hubWorkflowPaths = [".github/workflows/server-release.yml"];
 const rustWorkflowPaths = [
   ".github/workflows/cli-build.yml",

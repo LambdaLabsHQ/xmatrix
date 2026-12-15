@@ -26,6 +26,14 @@ test("decision-model changes run the Node checks containing the evaluation tests
 test("web changes select unit, build, and browser partitions for CI", () => {
   assert.deepEqual(affectedPartitions(["apps/web/src/app.tsx"]), ["node-checks", "web", "web-browser", "duplicates"]);
   assert.deepEqual(affectedPartitions(["docs/guide/privacy.md"]), ["node-checks", "web", "web-browser", "duplicates"]);
+  assert.deepEqual(
+    affectedPartitions([".github/actions/web-check-cache-restore/action.yml"]),
+    ["node-checks", "web", "web-browser", "duplicates"],
+  );
+  assert.deepEqual(
+    affectedPartitions([".github/actions/web-check-cache-save/action.yml"]),
+    ["node-checks", "web", "web-browser", "duplicates"],
+  );
 });
 
 test("shared database and protocol source, manifests, and tests run every dependent Node partition", () => {
