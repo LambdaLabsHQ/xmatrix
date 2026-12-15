@@ -335,18 +335,25 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
         } else if (url === "/api/channels/resolve") json = { channels: [boundChannel] };
         else if (url === `/api/channels/${boundChannel.id}/history`) json = { messages: historyMessages, hasMore: false };
         else if (url === `/api/channels/${boundChannel.id}/messages` && req.method === "POST") {
-          const msg = {
-            ...body,
-            messageId: `m-${postedMessages.length + 1}`,
-            channelId: boundChannel.id,
-            sequence: historyMessages.length + postedMessages.length + 1,
-            entityVersion: 1,
-            from: { kind: "user", userId: ctx.user.id, label: ctx.user.name, email: ctx.user.email },
-            sentAt: now,
-          };
-          postedMessages.push(msg);
-          historyMessages.push(msg);
-          json = { message: msg };
+          const existing = body.clientMessageId
+            ? postedMessages.find((m) => m.clientMessageId === body.clientMessageId)
+            : null;
+          if (existing) {
+            json = { message: existing };
+          } else {
+            const msg = {
+              ...body,
+              messageId: `m-${postedMessages.length + 1}`,
+              channelId: boundChannel.id,
+              sequence: historyMessages.length + postedMessages.length + 1,
+              entityVersion: 1,
+              from: { kind: "user", userId: ctx.user.id, label: ctx.user.name, email: ctx.user.email },
+              sentAt: now,
+            };
+            postedMessages.push(msg);
+            historyMessages.push(msg);
+            json = { message: msg };
+          }
         } else if (url.startsWith(`/api/channels/${boundChannel.id}/messages/`) && req.method === "PATCH") {
           const messageId = url.split("/").pop();
           const existing = historyMessages.find((m) => m.messageId === messageId);
