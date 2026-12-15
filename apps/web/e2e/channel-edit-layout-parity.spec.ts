@@ -5,6 +5,7 @@ import {
   E2E_NOW,
   E2E_SPACE,
   E2E_USER_SENDER,
+  conversationOpened,
   fixtureJson,
   installWorkspaceStubs,
   routeHumanSocket,
@@ -72,9 +73,8 @@ async function openParityChannel(
 }
 
 function snapBlockLayout(page: Page, id: string, phase: "read" | "edit") {
-  return page.evaluate(({ id, phase }) => {
-    const scroller = document.querySelector(".app-message-timeline") as HTMLElement;
-    const rowEl = document.getElementById(`message:${id}`)!;
+  return page.locator(`.app-message-timeline [id="message:${id}"]`).evaluate((rowEl, phase) => {
+    const scroller = rowEl.closest<HTMLElement>(".app-message-timeline")!;
     const prose = phase === "read"
       ? rowEl.querySelector<HTMLElement>(".rich-message")
       : rowEl.querySelector<HTMLElement>('[data-live-block-editor="edit"]');
@@ -109,7 +109,7 @@ function snapBlockLayout(page: Page, id: string, phase: "read" | "edit") {
       imgs,
       attachedCursors: rowEl.querySelectorAll("[data-block-attached-cursors]").length,
     };
-  }, { id, phase });
+  }, phase);
 }
 
 test.describe("Channel read vs edit zero-shift layout parity", () => {
@@ -272,6 +272,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       stubSpacePageFixture(page, pageId, "设计规范", "# 设计规范\n"),
     );
     await expect(page.locator('[id="message:p-sentinel"]')).toBeVisible();
+    await conversationOpened(page);
     await expect.poll(socket.connections).toBeGreaterThan(0);
 
     // Attach a live Agent thinking cursor on `p-agent-cursor`.

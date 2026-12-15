@@ -23,7 +23,8 @@ test("scrolls slab material in the same native content coordinate system", async
   const viewport = slab.locator('.app-sidebar-pane-body.app-material-scroll-viewport');
   const material = viewport.locator(":scope > .app-material-scroll-content");
   await expect(material).toBeVisible();
-  await expect(slab.getByText("material-23", { exact: true })).toBeVisible();
+  // The virtual list mounts a window of rows and can restore its scroll position.
+  await expect(viewport.getByRole("button", { name: /^material-\d{2}$/u }).first()).toBeVisible();
   const showMore = slab.getByRole("button", { name: /^Show more/ });
   while (await showMore.count()) await showMore.click();
   await expect.poll(() => viewport.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);

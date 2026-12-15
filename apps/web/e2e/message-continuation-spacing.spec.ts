@@ -4,6 +4,7 @@ import {
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
   E2E_USER_SENDER,
+  conversationOpened,
   openGeneralChannelWithHistory,
 } from "./workspace-fixtures";
 
@@ -30,6 +31,7 @@ test("one-line messages from the same sender stay one line apart", async ({ page
 
   const row = page.locator(".app-message-row").filter({ hasText: "pages 里面提到" });
   await expect(row).toHaveAttribute("data-continuation", "true");
+  await conversationOpened(page);
   const body = row.locator(".rich-message");
   const [rowBox, bodyBox] = await Promise.all([row.boundingBox(), body.boundingBox()]);
   // A continuation is one line of the block: no rail for a hover header, no gutter time.
@@ -57,6 +59,7 @@ test("all blocks share one uniform 8px document pitch across senders and the tai
   })));
   await expect(page.locator(".app-message-row")).toHaveCount(senders.length);
 
+  await conversationOpened(page);
   // Blank between one row's text and the next row's text stays at the uniform 8px document paragraph rhythm.
   const gaps = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
