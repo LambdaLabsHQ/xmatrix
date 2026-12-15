@@ -492,3 +492,27 @@ test("redials and a partial replay preserve every writer, including queued text 
   drain();
   assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing resumed");
 });
+
+test("pre-stream history at same entityVersion does not clear awaitingHistorySync during active live stream", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  // Active in-place stream on top of v2: (2, 1) -> (2, 2).
+  store.receive(stateFrame("m-edit", 2, 1, "streaming", { body: "v3 drafting" }));
+  store.receive(stateFrame("m-edit", 2, 2, "streaming", { baseLiveRev: 1, append: " more" }));
+  drain();
+
+  // Lagging history reconciliation still delivers v2 (pre-stream snapshot).
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-edit",
+    channelId: "ch-1",
+    body: "v2 old",
+    entityVersion: 2,
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  }]);
+  assert.equal(store.entry("m-edit")?.awaitingHistorySync, true);
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-edit"), 2), {
+    text: "v3 drafting more",
+    streaming: true,
+  });
+});

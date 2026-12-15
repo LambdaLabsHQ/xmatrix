@@ -717,6 +717,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates,
   renderConnectorGroup,
   liveEditActive = false,
+  liveEditFocused = false,
   liveEditCaret,
   liveEditInitialBody,
   liveEditBaselineBody,
@@ -802,6 +803,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
+  liveEditFocused?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditBaselineBody?: string;
@@ -1662,7 +1664,7 @@ export const MessageRow = memo(function MessageRow({
   // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    (isAlwaysLiveSurface || liveEditActive)
+    (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -2309,7 +2311,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
+              initialBody={liveEditInitialBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}

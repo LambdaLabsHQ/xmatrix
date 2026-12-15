@@ -233,13 +233,14 @@ export function createOutbox({
       clearTimer(wakeTimer);
       wakeTimer = null;
     }
-    if (entries.length === 0) {
+    const sealed = entries.filter((entry) => !entry.draftMutable);
+    if (sealed.length === 0) {
       await alarms?.clear?.(OUTBOX_ALARM_NAME)?.catch?.(() => undefined);
       return;
     }
     const current = now();
     let earliest = Infinity;
-    for (const entry of entries) {
+    for (const entry of sealed) {
       if (inFlightIds.has(entry.clientMessageId)) continue;
       if (entry.notBeforeAt < earliest) earliest = entry.notBeforeAt;
     }
@@ -375,7 +376,7 @@ export function createOutbox({
         entries.push(merged);
       }
       await writeEntries(entries);
-      if (merged.tabId !== undefined && recentlyClosedTabs.has(merged.tabId)) {
+      if (!merged.draftMutable && merged.tabId !== undefined && recentlyClosedTabs.has(merged.tabId)) {
         flushNowEntry = merged;
       }
     });
@@ -399,29 +400,50 @@ export function createOutbox({
     });
   }
 
-  /** Immediately flushes all pending sends belonging to a tab (e.g. on tab close or cross-document navigation). */
+  async function flushEntriesFifo(targets) {
+    const byLane = new Map();
+    for (const entry of targets) {
+      const lane = entry.channelId ?? (entry.tabId !== undefined ? `tab:${entry.tabId}` : entry.clientMessageId);
+      let list = byLane.get(lane);
+      if (!list) {
+        list = [];
+        byLane.set(lane, list);
+      }
+      list.push(entry);
+    }
+    await Promise.all(
+      [...byLane.values()].map(async (laneEntries) => {
+        laneEntries.sort((a, b) => a.createdAt - b.createdAt);
+        for (const entry of laneEntries) {
+          await flushEntry(entry);
+        }
+      }),
+    );
+  }
+
+  /** Immediately flushes all sealed pending sends belonging to a tab (e.g. on tab close or cross-document navigation). */
   async function flushForTab(tabId, { source = null, tabRemoved = false } = {}) {
     if (!Number.isInteger(tabId)) return;
     const targets = await serial(async () => {
       pruneShortMaps();
       if (tabRemoved) recentlyClosedTabs.set(tabId, now());
       const entries = await readEntries();
-      return entries.filter((entry) => entry.tabId === tabId && (!source || entry.source === source));
+      return entries.filter((entry) => entry.tabId === tabId && !entry.draftMutable && (!source || entry.source === source));
     });
     if (targets.length === 0) return;
-    await Promise.all(targets.map((entry) => flushEntry(entry)));
+    await flushEntriesFifo(targets);
   }
 
-  /** Flushes all persisted entries whose `notBeforeAt` deadline has arrived. */
+  /** Flushes all sealed persisted entries whose `notBeforeAt` deadline has arrived. Never auto-sends unsealed `draftMutable` drafts. */
   async function flushDue() {
     const targets = await serial(async () => {
       const current = now();
       const entries = await readEntries();
       await syncSchedule(entries);
-      return entries.filter((entry) => entry.notBeforeAt <= current);
+      return entries.filter((entry) => !entry.draftMutable && entry.notBeforeAt <= current);
     });
     if (targets.length === 0) return;
-    await Promise.all(targets.map((entry) => flushEntry(entry)));
+    await flushEntriesFifo(targets);
   }
 
   /** Called on service worker startup/wakeup to resume persisted entries. */

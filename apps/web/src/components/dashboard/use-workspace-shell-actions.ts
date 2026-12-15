@@ -4015,6 +4015,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               (ref) => {
                 if (/^[1-9][0-9]*$/u.test(ref)) {
                   const idx = Number(ref);
+                  // When editing a freshly bound block before its WS echo hydrates `attachments`,
+                  // preserve already-canonical 1-based slots instead of stripping valid media refs.
+                  if (allAttachments.length === 0) return idx;
                   return idx >= 1 && idx <= allAttachments.length ? idx : undefined;
                 }
                 const at = allAttachments.findIndex((item) => item.id === ref);

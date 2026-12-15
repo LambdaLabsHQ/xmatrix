@@ -244,7 +244,11 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     if (persistedGate === "ignore_stale") {
       // Even a lagging history row takes over placement. Its body may still
       // trail the current checkpoint or preview, including unversioned v1.
-      const caughtUp = explicitEntity !== undefined && local && explicitEntity >= local.entityVersion;
+      // Never clear `awaitingHistorySync` while an active live stream (`liveRev > 0`)
+      // is ahead of pre-stream history at the same `entityVersion`.
+      const caughtUp = explicitEntity !== undefined
+        && local !== undefined
+        && (explicitEntity > local.entityVersion || (explicitEntity === local.entityVersion && local.liveRev === 0));
       if (local && (local.wasUnpersistedNew || (local.awaitingHistorySync && caughtUp))) {
         entries.set(message.messageId, {
           ...local,
