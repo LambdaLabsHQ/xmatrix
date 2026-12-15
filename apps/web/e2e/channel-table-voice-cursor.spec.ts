@@ -362,25 +362,11 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     const dictatedText = "甚至后期可以引入真人用户";
     await editEditor.evaluate((el, text) => {
       el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
-      const paragraphs = el.querySelectorAll("p");
-      const targetP = paragraphs[paragraphs.length - 1] ?? el;
-      targetP.textContent = text;
-      const sel = window.getSelection();
-      if (sel && targetP.firstChild) {
-        const range = document.createRange();
-        range.setStart(targetP.firstChild, text.length);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
       el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: text }));
-      el.dispatchEvent(new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertReplacementText",
-        data: text,
-        isComposing: false,
-      }));
     }, dictatedText);
+    // Let the browser insert the final text. Direct DOM writes followed by a
+    // synthetic input have no trusted input range and are rejected by the editor.
+    await page.keyboard.insertText(dictatedText);
 
     // 3. Immediately click the summon line below (unmounting #1's editor synchronously
     //    before pause auto-commit or ProseMirror's 20ms compositionend timer).
@@ -389,7 +375,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     // 4. Body row must immediately retain the voice-dictated text in Read mode AND flush to server Y.Doc.
     await expect(bodyRow).toContainText(dictatedText);
     await expect.poll(() => crdt.getFlushCount()).toBeGreaterThanOrEqual(1);
-    expect(crdt.getLastFlushedBody()).toContain(dictatedText);
+    expect(crdt.getLastFlushedBody()).toBe(`${initialBody}\n\n${dictatedText}`);
 
     // 5. Click back onto #1 and confirm the dictated text is still present in Edit mode.
     await bodyRow.getByText(dictatedText).click();
