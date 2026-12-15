@@ -17,6 +17,7 @@ export interface NavHistoryEntry {
   readonly path: string;
   readonly title: string;
   readonly kind: NavEntryKind;
+  readonly scrollTop?: number;
 }
 
 export interface NavHistoryState {
@@ -229,6 +230,54 @@ export function updateCurrentNavHistoryMeta(
   return { ...state, entries };
 }
 
+export function updateCurrentNavHistoryScrollTop(
+  state: NavHistoryState,
+  rawScrollTop: number,
+): NavHistoryState {
+  if (state.entries.length === 0 || state.index < 0 || state.index >= state.entries.length) {
+    return state;
+  }
+  const scrollTop = Number.isFinite(rawScrollTop) && rawScrollTop > 0 ? Math.round(rawScrollTop) : 0;
+  const current = state.entries[state.index]!;
+  if ((current.scrollTop ?? 0) === scrollTop) {
+    return state;
+  }
+  const entries = state.entries.slice();
+  entries[state.index] = { ...current, scrollTop };
+  return { ...state, entries };
+}
+
+export function navShortcutDirection(
+  event: {
+    readonly key: string;
+    readonly code?: string;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
+    readonly defaultPrevented?: boolean;
+    readonly isComposing?: boolean;
+  },
+  apple: boolean,
+): "back" | "forward" | null {
+  if (event.defaultPrevented || event.isComposing) return null;
+  if (apple) {
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.code === "BracketLeft" || event.key === "[") return "back";
+      if (event.code === "BracketRight" || event.key === "]") return "forward";
+    }
+    if (event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (!event.shiftKey && (event.code === "Minus" || event.key === "-")) return "back";
+      if (event.shiftKey && (event.code === "Minus" || event.key === "_" || event.key === "-")) return "forward";
+    }
+    return null;
+  }
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (event.key === "ArrowLeft") return "back";
+  if (event.key === "ArrowRight") return "forward";
+  return null;
+}
+
 export function syncNavHistoryOnPopState(
   state: NavHistoryState,
   entryId: number | null,
@@ -308,8 +357,20 @@ const EMPTY_STATE: NavHistoryState = { entries: [], index: -1, nextId: 1 };
 const SERVER_SNAPSHOT: NavHistorySnapshot = buildNavHistorySnapshot(EMPTY_STATE);
 const WINDOW_STORES = new WeakMap<Window, WorkspaceNavHistoryStore>();
 
+const SCROLL_RESTORE_MAX_FRAMES = 12;
+
 function windowFullPath(win: Window): string {
   return `${win.location.pathname}${win.location.search}${win.location.hash}`;
+}
+
+function findActiveDocumentScroller(win: Window): HTMLElement | null {
+  const candidates = win.document.querySelectorAll<HTMLElement>(
+    ".app-main .app-page-article, .app-main .app-tool-detail-scroll",
+  );
+  for (const node of candidates) {
+    if (node.offsetParent !== null && node.clientHeight > 0) return node;
+  }
+  return null;
 }
 
 /**
@@ -324,16 +385,37 @@ export class WorkspaceNavHistoryStore {
   private cachedSnapshot: NavHistorySnapshot = SERVER_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private win: Window | null = null;
+  private pendingScrollRestore: { readonly entryId: number; readonly scrollTop: number } | null = null;
+  private cancelScrollRestore: (() => void) | null = null;
 
   constructor(ownerKey = "") {
     this.ownerKey = ownerKey;
   }
 
+  private captureCurrentScrollTop(): void {
+    if (!this.win) return;
+    const scroller = findActiveDocumentScroller(this.win);
+    if (!scroller) return;
+    this.setState(updateCurrentNavHistoryScrollTop(this.state, scroller.scrollTop));
+  }
+
+  private stopScrollRestore(): void {
+    this.cancelScrollRestore?.();
+    this.cancelScrollRestore = null;
+  }
+
   private readonly handlePopState = () => {
     if (!this.win) return;
+    this.stopScrollRestore();
+    this.captureCurrentScrollTop();
     const entryId = readNavEntryIdFromState(this.win.history.state);
     const path = windowFullPath(this.win);
-    this.setState(syncNavHistoryOnPopState(this.state, entryId, path));
+    const next = syncNavHistoryOnPopState(this.state, entryId, path);
+    const target = next.index >= 0 ? next.entries[next.index] ?? null : null;
+    this.pendingScrollRestore = target && target.scrollTop && target.scrollTop > 0 && !path.includes("#")
+      ? { entryId: target.id, scrollTop: target.scrollTop }
+      : null;
+    this.setState(next);
   };
 
   private setState(next: NavHistoryState): void {
@@ -369,6 +451,8 @@ export class WorkspaceNavHistoryStore {
     }
     win.addEventListener("popstate", this.handlePopState);
     return () => {
+      this.stopScrollRestore();
+      this.pendingScrollRestore = null;
       win.removeEventListener("popstate", this.handlePopState);
       if (WINDOW_STORES.get(win) === this) {
         WINDOW_STORES.delete(win);
@@ -378,6 +462,9 @@ export class WorkspaceNavHistoryStore {
   }
 
   recordPush(path: string): number | null {
+    this.stopScrollRestore();
+    this.pendingScrollRestore = null;
+    this.captureCurrentScrollTop();
     const result = pushNavHistory(this.state, path);
     this.setState(result.state);
     return result.entry.id;
@@ -393,8 +480,61 @@ export class WorkspaceNavHistoryStore {
     this.setState(updateCurrentNavHistoryMeta(this.state, meta));
   }
 
+  consumePendingScrollRestore(): void {
+    if (!this.win || !this.pendingScrollRestore) return;
+    const current = this.state.index >= 0 ? this.state.entries[this.state.index] ?? null : null;
+    if (!current || current.id !== this.pendingScrollRestore.entryId) return;
+    const targetScrollTop = this.pendingScrollRestore.scrollTop;
+    this.pendingScrollRestore = null;
+    this.stopScrollRestore();
+
+    const win = this.win;
+    let frameId = 0;
+    let attempts = 0;
+    let cancelled = false;
+    const abort = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (frameId) win.cancelAnimationFrame(frameId);
+      win.removeEventListener("wheel", abort, true);
+      win.removeEventListener("pointerdown", abort, true);
+      win.removeEventListener("touchstart", abort, true);
+      win.removeEventListener("keydown", abort, true);
+      if (this.cancelScrollRestore === abort) this.cancelScrollRestore = null;
+    };
+    this.cancelScrollRestore = abort;
+    win.addEventListener("wheel", abort, { capture: true, passive: true });
+    win.addEventListener("pointerdown", abort, { capture: true, passive: true });
+    win.addEventListener("touchstart", abort, { capture: true, passive: true });
+    win.addEventListener("keydown", abort, { capture: true, passive: true });
+
+    const tick = () => {
+      if (cancelled) return;
+      attempts += 1;
+      const scroller = findActiveDocumentScroller(win);
+      if (scroller) {
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (maxScroll >= targetScrollTop) {
+          scroller.scrollTop = targetScrollTop;
+          abort();
+          return;
+        }
+        if (maxScroll > 0) {
+          scroller.scrollTop = maxScroll;
+        }
+      }
+      if (attempts >= SCROLL_RESTORE_MAX_FRAMES) {
+        abort();
+        return;
+      }
+      frameId = win.requestAnimationFrame(tick);
+    };
+    frameId = win.requestAnimationFrame(tick);
+  }
+
   goBack(): boolean {
     if (!this.win || this.state.index <= 0) return false;
+    this.captureCurrentScrollTop();
     this.win.history.back();
     return true;
   }
@@ -403,6 +543,7 @@ export class WorkspaceNavHistoryStore {
     if (!this.win || this.state.index < 0 || this.state.index >= this.state.entries.length - 1) {
       return false;
     }
+    this.captureCurrentScrollTop();
     this.win.history.forward();
     return true;
   }
@@ -413,6 +554,7 @@ export class WorkspaceNavHistoryStore {
     }
     const delta = targetIndex - this.state.index;
     if (delta === 0) return false;
+    this.captureCurrentScrollTop();
     this.win.history.go(delta);
     return true;
   }
