@@ -10,6 +10,12 @@ follows its `@` by Yjs relative position through everyone's edits. It is the cal
 their last 100 page calls, so the `@` keeps its status when they open the page again; other readers see the plain
 mention.
 
+Read and Edit resolve interactions against the entire original Markdown body.
+Read maps each literal `@` back to its UTF-16 source offset and displays the
+chip only when the complete expression matches the rendered text at that
+position. A Markdown text node ending early or decoding a character reference
+cannot create a new invocation or claim a receipt from another paragraph.
+
 An `@` on a page that calls a live Instance by name writes `@name:slot channel:<id>`: Instance names repeat across
 conversations, so the conversation is what says which one was called, to every reader and every Agent reading the
 page. The `@` menu names each Instance's conversation (`# name`) with its presence dot, says Busy for a busy one and

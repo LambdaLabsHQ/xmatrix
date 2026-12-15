@@ -659,7 +659,7 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "mention.v1"; text: string; target: Target; token?: string }
   | { presentationRef: "interrupt.v1"; text: string; interrupts: readonly CommandResultInterrupt[] };
 
-export interface MessageLaunchMatches {
+interface MessageLaunchMatches {
   /** Launch matched to an unbound summon starting at this exact offset in the source text. */
   readonly launchByStart: ReadonlyMap<number, SerializedAgentLaunch>;
   /** Rejection matched to an unbound summon starting at this exact offset in the source text. */
@@ -675,7 +675,7 @@ export interface MessageLaunchMatches {
  * other paragraphs, and prevents a single rejection from painting multiple
  * identical mentions as failed.
  */
-export function matchMessageLaunches(
+function matchMessageLaunches(
   sourceBody: string,
   launches: readonly SerializedAgentLaunch[],
   rejections: readonly SerializedAgentInvocationRejection[],
@@ -770,10 +770,6 @@ export interface InteractionRecords<Target> {
   continuations?: readonly SerializedAgentContinuation[];
   rejections?: readonly SerializedAgentInvocationRejection[];
   launches?: readonly SerializedAgentLaunch[];
-  /** Whole-message precomputed 1-to-1 launch/rejection matches across paragraphs. */
-  launchMatches?: MessageLaunchMatches;
-  /** Maps a run-relative start offset to the absolute `sourceBody` offset for `launchMatches`. */
-  sourceOffset?: (start: number) => number | undefined;
   /** The message's own stop command, when this run is that command's text. */
   stop?: { invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] };
   /** The message's own non-destructive turn interrupt command (`@target:interrupt`). */
@@ -900,10 +896,7 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     return out;
   };
   const rejections = records.rejections ?? [];
-  const launchMatches = records.launchMatches ?? matchMessageLaunches(text, records.launches ?? [], rejections, allowed);
-  const resolveSourceOffset = records.launchMatches && records.sourceOffset
-    ? records.sourceOffset
-    : (start: number) => start;
+  const launchMatches = matchMessageLaunches(text, records.launches ?? [], rejections, allowed);
   const claimedBoundIds = new Set<string>();
   segments = refine(segments, (run, offset) => {
     const boundDecls = parseBoundCollaboratorDeclarations(run);
@@ -956,9 +949,9 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   segments = refine(segments, (run, offset) =>
     spliceSpans(run, parseAutoLaunchMentions(run), (mention) => {
       if (!allowed(mention.start + offset)) return undefined;
-      const absStart = resolveSourceOffset(mention.start + offset);
-      const launch = absStart !== undefined ? launchMatches.launchByStart.get(absStart) : undefined;
-      const rejection = absStart !== undefined ? launchMatches.rejectionByStart.get(absStart) : undefined;
+      const absStart = mention.start + offset;
+      const launch = launchMatches.launchByStart.get(absStart);
+      const rejection = launchMatches.rejectionByStart.get(absStart);
       const reused = !launch && !rejection ? takeReusedFor(mention.text) : undefined;
       if (mention.error && !rejection) return undefined;
       return {
