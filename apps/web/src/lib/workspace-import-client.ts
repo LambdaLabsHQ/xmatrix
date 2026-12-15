@@ -44,8 +44,8 @@ export type WorkspaceSourceParserMap = Partial<
 export type DocxMarkdownConverter = (input: {
   readonly documentXml: string;
   readonly relsXml?: string;
-  readonly mediaPrefix: string;
-  readonly mediaPaths: ReadonlySet<string>;
+  readonly mediaPrefix?: string;
+  readonly mediaPaths?: readonly string[];
 }) => string;
 
 function defaultWorkspaceNameFromFiles(files: readonly File[], fallback: string): string {
@@ -79,19 +79,23 @@ async function unpackDocxBytes(
     const docEntry = byLower.get("word/document.xml");
     if (!docEntry) return null;
     const relsEntry = byLower.get("word/_rels/document.xml.rels");
-    const mediaPrefix = `${cleanPath.replace(/\.docx$/iu, "")}__media`;
+    const lastSlash = cleanPath.lastIndexOf("/");
+    const dirPrefix = lastSlash >= 0 ? cleanPath.slice(0, lastSlash) : "";
+    const fileBase = (lastSlash >= 0 ? cleanPath.slice(lastSlash + 1) : cleanPath).replace(/\.docx$/iu, "");
+    const relativeMediaPrefix = `${fileBase}__media`;
+    const storageMediaPrefix = dirPrefix ? `${dirPrefix}/${relativeMediaPrefix}` : relativeMediaPrefix;
     const mediaFiles = new Map<string, Uint8Array>();
     for (const entry of extracted) {
       if (entry.path.toLowerCase().startsWith("word/media/")) {
         const sub = entry.path.slice("word/".length);
-        mediaFiles.set(`${mediaPrefix}/${sub}`, entry.bytes);
+        mediaFiles.set(`${storageMediaPrefix}/${sub}`, entry.bytes);
       }
     }
     return {
       path: cleanPath,
       documentXml: utf8.decode(docEntry.bytes),
       relsXml: relsEntry ? utf8.decode(relsEntry.bytes) : undefined,
-      mediaPrefix,
+      mediaPrefix: relativeMediaPrefix,
       mediaFiles,
     };
   } catch {
@@ -156,16 +160,21 @@ export async function unpackWorkspaceImportFiles(
       const docx = await unpackDocxBytes(cleanPath, bytes, utf8);
       if (docx) {
         const mediaPaths = new Set<string>();
+        const lastSlash = cleanPath.lastIndexOf("/");
+        const dirPrefix = lastSlash >= 0 ? `${cleanPath.slice(0, lastSlash)}/` : "";
         for (const [mediaPath, mediaBytes] of docx.mediaFiles) {
           binaryByPath.set(mediaPath, mediaBytes);
-          mediaPaths.add(mediaPath);
+          const relMediaPath = dirPrefix && mediaPath.startsWith(dirPrefix)
+            ? mediaPath.slice(dirPrefix.length)
+            : mediaPath;
+          mediaPaths.add(relMediaPath);
           rawFiles.push({ path: mediaPath, bytes: mediaBytes });
         }
         const markdown = options.docxToMarkdown({
           documentXml: docx.documentXml,
           relsXml: docx.relsXml,
           mediaPrefix: docx.mediaPrefix,
-          mediaPaths,
+          mediaPaths: [...mediaPaths],
         });
         rawFiles.push({
           path: cleanPath.replace(/\.docx$/iu, ".md"),

@@ -15,6 +15,7 @@ export * from "./standby-collaborator.js";
 export * from "./page-co-writing.js";
 export * from "./notion-migration.js";
 export * from "./workspace-import-types.js";
+export * from "./workspace-import-knowledge.js";
 export * from "./notion-api-markdown.js";
 export * from "./public-share-url.js";
 export * from "./discussion-head.js";

@@ -147,6 +147,7 @@ export function WorkspaceImportPanel({
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const actionPanelRef = useRef<HTMLDivElement | null>(null);
   const hydratedSessionRef = useRef<string | null>(null);
 
   const activeDescriptor: WorkspaceImportSourceDescriptor =
@@ -424,9 +425,10 @@ export function WorkspaceImportPanel({
               onClick={() => {
                 setSelectedSourceId(item.id);
                 setError(null);
+                actionPanelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
               }}
               data-testid={`import-source-${item.id}`}
-              className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${
+              className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${
                 selected
                   ? "border-foreground bg-muted/40"
                   : "border-border/80 hover:border-foreground/40"
@@ -469,74 +471,69 @@ export function WorkspaceImportPanel({
         {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
       />
 
-      {/* Stage 1: Space-independent source selection */}
+      {/* Stage 1: Space-independent source selection — action bar stays visible above the fold on mobile */}
       {!source && !scanning ? (
         <div className="space-y-4" data-testid="notion-import-idle">
-          {mode === "all" ? (
-            <div className="space-y-4">
-              {renderSourceGroup("Knowledge & docs", knowledgeSources)}
-              {renderSourceGroup("Chat & agent workspaces", chatAndAgentSources)}
-            </div>
-          ) : null}
-
-          {activeDescriptor.id === "notion" ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={!token || authorizing}
-                  onClick={() => void handleStartNotionOAuth()}
-                  className={actionClass({ variant: "primary" })}
-                  data-testid="notion-import-connect-btn"
-                >
-                  {authorizing ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Layers className="size-4" />}
-                  {authorizing ? "Opening Notion…" : "Import from Notion"}
-                </button>
+          <div ref={actionPanelRef}>
+            {activeDescriptor.id === "notion" ? (
+              <div className={mode === "all" ? "space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3.5" : "space-y-3"}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={!token || authorizing}
+                    onClick={() => void handleStartNotionOAuth()}
+                    className={actionClass({ variant: "primary" })}
+                    data-testid="notion-import-connect-btn"
+                  >
+                    {authorizing ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Layers className="size-4" />}
+                    {authorizing ? "Opening Notion…" : "Import from Notion"}
+                  </button>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    disabled={!token || authorizing}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    data-testid="notion-import-zip-trigger"
+                  >
+                    <Upload className="size-3.5" />
+                    Or upload a Notion .zip export
+                  </button>
+                </div>
               </div>
-              <div>
-                <button
-                  type="button"
-                  disabled={!token || authorizing}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                  data-testid="notion-import-zip-trigger"
-                >
-                  <Upload className="size-3.5" />
-                  Or upload a Notion .zip export
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={!token}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={actionClass({ variant: "primary" })}
-                  data-testid="import-choose-files-btn"
-                >
-                  <Upload className="size-4" />
-                  Choose {activeDescriptor.label} export file
-                </button>
-                {activeDescriptor.supportsFolder ? (
+            ) : (
+              <div className="space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     disabled={!token}
-                    onClick={() => folderInputRef.current?.click()}
-                    className={actionClass({ variant: "secondary" })}
-                    data-testid="import-choose-folder-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    className={actionClass({ variant: "primary" })}
+                    data-testid="import-choose-files-btn"
                   >
-                    <FolderOpen className="size-4" />
-                    Choose folder
+                    <Upload className="size-4" />
+                    Choose {activeDescriptor.label} export file
                   </button>
+                  {activeDescriptor.supportsFolder ? (
+                    <button
+                      type="button"
+                      disabled={!token}
+                      onClick={() => folderInputRef.current?.click()}
+                      className={actionClass({ variant: "secondary" })}
+                      data-testid="import-choose-folder-btn"
+                    >
+                      <FolderOpen className="size-4" />
+                      Choose folder
+                    </button>
+                  ) : null}
+                </div>
+                {SOURCE_GUIDANCE[activeDescriptor.id] ? (
+                  <p className="text-xs text-muted-foreground">{SOURCE_GUIDANCE[activeDescriptor.id]}</p>
                 ) : null}
               </div>
-              {SOURCE_GUIDANCE[activeDescriptor.id] ? (
-                <p className="text-xs text-muted-foreground">{SOURCE_GUIDANCE[activeDescriptor.id]}</p>
-              ) : null}
-            </div>
-          )}
+            )}
+          </div>
 
           {cancelledNotice ? (
             <p className={noticeClass("settled", "text-xs")} data-testid="notion-import-cancelled-notice">
@@ -547,6 +544,13 @@ export function WorkspaceImportPanel({
             <p className={noticeClass("attention", "text-xs")} data-testid="notion-import-empty-notice">
               {emptyAuthMessage}
             </p>
+          ) : null}
+
+          {mode === "all" ? (
+            <div className="space-y-4">
+              {renderSourceGroup("Knowledge & docs", knowledgeSources)}
+              {renderSourceGroup("Chat & agent workspaces", chatAndAgentSources)}
+            </div>
           ) : null}
         </div>
       ) : null}

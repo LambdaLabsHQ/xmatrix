@@ -1705,9 +1705,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const nextSpaces = replaceSpace(s.spaces, space);
     s.spacesRef.current = nextSpaces;
     setSpaces((current) => replaceSpace(current, space));
-    const spacesKey = xmatrixQueryKeys.spaces({ userId: s.authenticatedUserId || "anonymous" });
+    const userId = s.authenticatedUserId || "anonymous";
+    const spacesKey = xmatrixQueryKeys.spaces({ userId });
     queryClient.setQueryData<SerializedSpace[]>(spacesKey, (current) => replaceSpace(current ?? [], space));
     void queryClient.invalidateQueries({ queryKey: spacesKey });
+    // Refresh the target Space's page tree, cached page bodies (for updates), and page links immediately.
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree", [space.id]),
+      refetchType: "all",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [space.id]),
+      refetchType: "all",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain({ userId }, "page-links", [space.id]),
+      refetchType: "all",
+    });
     s.setSelectedPageId(null);
     setPendingExplicitSpaceId(space.id);
     setWorkingSpaceId(space.id);

@@ -136,7 +136,8 @@ test("unpackWorkspaceImportFiles unpacks .zip, .docx OOXML media, .sqlite binary
       docxToMarkdown: ({ documentXml, mediaPrefix, mediaPaths }) => {
         docxCalled = true;
         assert.match(documentXml, /Hello/);
-        assert.equal(mediaPaths.has(`${mediaPrefix}/media/image1.png`), true);
+        assert.equal(mediaPrefix, "spec__media");
+        assert.equal(mediaPaths.includes("spec__media/media/image1.png"), true);
         return `# Spec\n\n![img](${mediaPrefix}/media/image1.png)\n`;
       },
     },

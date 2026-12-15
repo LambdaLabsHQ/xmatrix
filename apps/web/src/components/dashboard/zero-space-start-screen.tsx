@@ -34,10 +34,10 @@ export function ZeroSpaceStartScreen({
 
   return (
     <div
-      className="app-tool-paper app-tool-detail app-below-band flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-6 py-12"
+      className="app-tool-paper app-tool-detail app-below-band flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-5 md:px-6"
       data-testid="zero-space-start"
     >
-      <div className="w-full max-w-2xl space-y-6">
+      <div className="w-full max-w-2xl space-y-6 pt-4 pb-24 md:py-12">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             Choose how to start

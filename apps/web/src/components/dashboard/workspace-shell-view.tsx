@@ -3274,7 +3274,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
   );
 
-  const showZeroSpaceStart = spacesLoaded && spaces.length === 0 && !spacesError && !selectedChannel && !composingConversation;
+  // `spacesLoaded` already proves the initial Spaces read succeeded. Keep the
+  // start screen mounted on creation errors (`spacesError`) so the user can edit
+  // their workspace name, retry, or switch to Import without losing the form.
+  const showZeroSpaceStart = spacesLoaded && spaces.length === 0 && !selectedChannel && !composingConversation;
   const mobileChannelListPane = (
     /* The outer slab clips the fixed edge lighting. The texture lives
        on the full-height content wrapper inside the scroll viewport,
