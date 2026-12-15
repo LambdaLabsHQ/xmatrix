@@ -24,7 +24,7 @@ import { expect, type Page } from "@playwright/test";
 
 export type FixtureResponder =
   | { kind: "channelRead"; attention?: unknown }
-  | { kind: "static"; status?: number; json: unknown; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
+  | { kind: "static"; status?: number; json: unknown; forChannelId?: string; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
    *
@@ -539,6 +539,10 @@ function installInterceptor({
           if (init?.body != null) body = String(init.body);
           else if (request) body = await request.clone().text().catch(() => null);
 
+          // A single POST /channels/open URL serves every Flow. Match the
+          // request before logging it as evidence of a particular prewarm.
+          if (rule.responder.kind === "static" && rule.responder.forChannelId !== undefined
+            && JSON.parse(body || "{}").channelId !== rule.responder.forChannelId) continue;
           store.log.push({ id: rule.id, method, url: url.href, body });
           persistLog();
 

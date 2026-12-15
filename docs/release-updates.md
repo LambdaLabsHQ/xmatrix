@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — keep Flow edits and removals on save failure
+
+Web Flow keeps unsaved text and removals visible with retry and discard controls. Undoing to the opening words survives an earlier save, and an old tab’s failure cannot erase a newer pending edit. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
+
 ## Unreleased — canonicalize remaining xmatrix.page login, docs, and mobile advisory defaults
 
 The Chrome extension login fallback now opens `https://xmatrix.page/login` (and `https://beta.xmatrix.page/login` for beta) even when talking to a legacy `.sh` Hub origin without an explicit `loginUrl`. Protocol compatibility policy now sets non-blocking `recommendedVersions` for `ios` and `android` to `5.1.5` so older mobile shells see the direct-`.page` store upgrade advisory without being blocked. Remaining user-facing install scripts, web app links, CLI help strings, and agent skill references in READMEs, localized guides, Web attachment download fallback, and `.env.example` now use `xmatrix.page` while preserving dual-domain allowlists and the `xmatrix-hub.xmatrix.sh` backend hostname. Recovery is a CI-validated beta reverting this PR.
@@ -7,6 +11,10 @@ The Chrome extension login fallback now opens `https://xmatrix.page/login` (and 
 ## Unreleased — enforce unidirectional IFC & boundary gates across Flow document, CRDT rejections, and Hub DO
 
 Web `ChannelBlockYjsPool` and `useChannelBlockYjsPool` now forward all late CRDT flush rejection notices and clear stale optimistic `localCommit` overlays in `ChannelBlockStreamStore`. The static unidirectional IFC gate (`scripts/check-unidirectional-ifc.mjs`) now also scans `apps/web/src/components/document` and enforces five AST structural boundaries across Web and Hub: Flow DOM selection containment, `useChannelBlockYjsPool` rejection wiring, Hub `ChannelBlockDoHost` routing every `ensureLoaded` through `loadPersistedAndReconcile`, Hub `ChannelBlockSession` persisting 0-client stream closes and guarding empty tombstones on `hasAttachments`, and `planChannelDocumentPatch` guarding every chunk `recall` on `hasAttachments`. Web and CI gate only; no schema or wire change. Verify with `pnpm check:unidirectional-ifc`, `scripts/unidirectional-ifc-redteam.test.mjs`, and `channel-block-yjs-client.test.cjs`. To roll back, revert this change and deploy a verified Web beta.
+
+## Unreleased — keep Flow history and its revision together
+
+Web accepts complete windows only from the HTTP and socket history decoders. A partial page, a copied cache result or a late response cannot certify a new revision. An incremental read that races an edit or deletion now fetches a fresh window. Web CI checks the write interfaces and who can issue their inputs. Verify with the history book and history read tests plus the Web typecheck and IFC gate. No protocol or storage format changes. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — protect Flow text across selection delete, multi-video uploads, and DO hibernation
 

@@ -335,6 +335,7 @@ interface TimelineVirtualRowProps {
   readonly isWriteTarget: boolean;
   readonly isJumpHighlighted: boolean;
   readonly isLiveEditingRow: boolean;
+  readonly isFocusedLiveRow: boolean;
   readonly isInsertingAtBlock: boolean;
   readonly isFlowSelectedRow: boolean;
   readonly turnContinued: boolean;
@@ -1138,7 +1139,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       hostedThreads: inlineComments.threadById.values(),
       hostedMessageIds: inlineComments.hostedMessageIds,
       isFilteredOut: (m) => Boolean(
-        m.recalledAt
+        (m.recalledAt && m.localSave !== "failed")
         || continuedTurnFailures.has(m.id)
         || isTimelineItemSuppressedByLiveInsert(m, inlineInsertOwner.suppressedIds)
         || isHostedCommentItem(m, inlineComments.hostedMessageIds),
@@ -3119,6 +3120,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       isWriteTarget,
       isJumpHighlighted,
       isLiveEditingRow,
+      isFocusedLiveRow,
       isInsertingAtBlock,
       isFlowSelectedRow,
       turnContinued,
@@ -3264,6 +3266,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           prReviewStates={prReviewStatesForRow}
           renderConnectorGroup={renderConnectorGroup}
           liveEditActive={isLiveEditingRow}
+          liveEditFocused={isFocusedLiveRow}
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}
           liveEditInitialBody={isLiveEditingRow ? activeLiveEdit?.initialBodyOverride : undefined}
           liveEditBaselineBody={isLiveEditingRow ? activeLiveEdit?.initialBaselineBody : undefined}
@@ -3290,7 +3293,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
             )}
           >
-            <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            <div data-cursor-bounds="prose" className={MESSAGE_COLUMN_CLASS_NAME}>
               {activeLiveInsert.showPlacementToggle && (
                 <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground" role="group" aria-label="Block placement">
                   <button
@@ -3495,6 +3498,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
     const isJumpHighlighted = isRowJumpHighlighted(message);
     const isLiveEditingRow = Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId);
+    const isFocusedLiveRow = Boolean(message.messageId && focusedLiveBlockId === message.messageId);
     const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
     const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
     const turnContinued = continuedTurnFailures.has(message.id);
@@ -3526,6 +3530,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       isWriteTarget,
       isJumpHighlighted,
       isLiveEditingRow,
+      isFocusedLiveRow,
       isInsertingAtBlock,
       isFlowSelectedRow,
       turnContinued,
@@ -3552,6 +3557,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     arrivedAt,
     continuedTurnFailures,
     flowAllSelected,
+    focusedLiveBlockId,
     inlineComments.threadById,
     inlineComments.threadsByTarget,
     inlineMemoryEmbedsByMessage,
@@ -4117,7 +4123,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
         )}
         {tailAgentCursors.length > 0 && (
-          <div className="relative h-0">
+          <div data-cursor-bounds="prose" className="relative h-0">
             {tailAgentCursors.map((placed) => (
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}

@@ -191,9 +191,8 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import {
   resolveBlockStreamProjection,
-  resolveLocalBlockCommitBody,
 } from "./channel-block-stream-store";
-import { ChannelBlockStreamContext, useBlockLocalCommit, useBlockStreamEntry } from "./use-channel-live";
+import { ChannelBlockStreamContext, FlowSyncContext, useBlockStreamEntry } from "./use-channel-live";
 import {
 type BlockCursorAssignment, type InlineRowCursorDescriptor
 } from "./channel-attention-projection";
@@ -718,6 +717,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates,
   renderConnectorGroup,
   liveEditActive = false,
+  liveEditFocused = false,
   liveEditCaret,
   liveEditInitialBody,
   liveEditBaselineBody,
@@ -803,6 +803,7 @@ export const MessageRow = memo(function MessageRow({
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
+  liveEditFocused?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditBaselineBody?: string;
@@ -852,6 +853,7 @@ export const MessageRow = memo(function MessageRow({
   const [rebornSenderArmed, setRebornSenderArmed] = useState(false);
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
   const blockStreamStore = useContext(ChannelBlockStreamContext);
+  const flowSync = useContext(FlowSyncContext);
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -895,15 +897,12 @@ export const MessageRow = memo(function MessageRow({
   // Always subscribed unconditionally: local click/edit UI state MUST NEVER sever or
   // blank the unidirectional stream projection (`DO -> ChannelBlockStreamStore -> Row`).
   const blockStreamEntry = useBlockStreamEntry(message.messageId);
-  const blockLocalCommit = useBlockLocalCommit(message.messageId);
   const blockStreamProjection = resolveBlockStreamProjection(blockStreamEntry, message);
   const blockStreamView = blockStreamProjection.view;
   const persistedStreamOverlayBody = blockStreamProjection.persistedOverlayBody;
-  const optimisticCrdtBody = resolveLocalBlockCommitBody(blockLocalCommit, message);
   const rawMessageBody = blockStreamView?.text
     ?? persistedStreamOverlayBody
-    ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
-    ?? optimisticCrdtBody
+    ?? (!message.localSave && !liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
     ?? message.body;
   const unifiedStream = useSmoothStreamState(
     rawMessageBody,
@@ -912,7 +911,7 @@ export const MessageRow = memo(function MessageRow({
   const isActivelyStreaming = writing || blockStreamProjection.streaming || unifiedStream.advancing;
   const messageBody = unifiedStream.text ?? rawMessageBody;
   const committedDisplayBody = normalizeMessageBodyForDisplay(
-    persistedStreamOverlayBody ?? optimisticCrdtBody ?? message.body,
+    persistedStreamOverlayBody ?? message.body,
     message.senderKind,
   );
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
@@ -1204,7 +1203,7 @@ export const MessageRow = memo(function MessageRow({
     // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
     // refuses active streams unconditionally and preserves persisted DO overlays
     // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
-    const editSeedBody = persistedStreamOverlayBody === undefined && remoteEditDraft
+    const editSeedBody = !message.localSave && persistedStreamOverlayBody === undefined && remoteEditDraft
       ? normalizeMessageBodyForDisplay(remoteEditDraft.draft.body, message.senderKind)
       : committedDisplayBody;
     const seedPlan = channelEditSeedPlan({
@@ -1212,7 +1211,7 @@ export const MessageRow = memo(function MessageRow({
       isStreamActive: blockStreamProjection.streaming,
       isSmoothDraining: unifiedStream.advancing,
       hasPersistedOverlay: persistedStreamOverlayBody !== undefined,
-      hasRemoteDraft: Boolean(remoteEditDraft),
+      hasRemoteDraft: !message.localSave && Boolean(remoteEditDraft),
       seedDiffersFromHistory: editSeedBody !== message.body,
     });
     if (seedPlan === "block_entry_streaming") return null;
@@ -1665,7 +1664,7 @@ export const MessageRow = memo(function MessageRow({
   // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    (isAlwaysLiveSurface || liveEditActive)
+    (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -1742,22 +1741,9 @@ export const MessageRow = memo(function MessageRow({
     }, event.currentTarget.ownerDocument);
   };
 
-  // Keep one optimistic commit and rollback path for both inline commands
-  // and editor saves. The action reports failures in the Channel itself.
-  const submitHttpEdit = (body: string, options: Parameters<typeof onEdit>[2]) => {
-    const channelId = channel?.id ?? message.channelId;
-    const blockId = message.messageId;
-    const token = body.trim() && channelId && blockId
-      ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
-      : undefined;
-    if (token && channelId && blockId) {
-      blockStreamStore?.recordLocalCommit({ channelId, blockId, body, token });
-    }
-    return onEdit(message, body, options)?.catch((error) => {
-      if (token && blockId) blockStreamStore?.clearLocalCommit(blockId, token);
-      throw error;
-    });
-  };
+  // HTTP edits enter the same in-memory document as inline controls.
+  // The row owns neither a second copy nor a rollback on failure.
+  const submitHttpEdit = (body: string, options: Parameters<typeof onEdit>[2]) => onEdit(message, body, options);
 
   // Cached React chunks and the resting serializer both return an edit against
   // the exact source they drew. Validate it again at the Channel write boundary.
@@ -1978,7 +1964,7 @@ export const MessageRow = memo(function MessageRow({
         requestEditRef.current();
       },
       onRemoveDeclaration: (declarationText: string) => {
-        const current = optimisticCrdtBody ?? displayBody;
+        const current = displayBody;
         const nextBody = removeDeclarationFromMarkdown(current, declarationText);
         if (nextBody === current) return;
         const trimmed = nextBody.trim();
@@ -2002,7 +1988,6 @@ export const MessageRow = memo(function MessageRow({
     message,
     onEdit,
     onRecall,
-    optimisticCrdtBody,
     recalled,
   ]);
   const blockFoldStoreRef = useRef<DocumentBlockFoldStore | null>(null);
@@ -2312,7 +2297,7 @@ export const MessageRow = memo(function MessageRow({
           />
         )}
         {recalled ? (
-          <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
+          !message.localSave && <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
           <div
             className="relative"
@@ -2326,7 +2311,7 @@ export const MessageRow = memo(function MessageRow({
               persistent={isAlwaysLiveSurface}
               autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? committedDisplayBody)}
+              initialBody={liveEditInitialBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2361,7 +2346,7 @@ export const MessageRow = memo(function MessageRow({
               }}
               existingAttachments={buildLiveBlockExistingAttachments(message.attachments, mediaStore)}
               renderExistingAttachment={renderInlineAttachment}
-              crdtSession={liveEditCrdtConfig
+              crdtSession={liveEditCrdtConfig && (!message.localSave || message.localSave === "flushing")
                 ? {
                     ...liveEditCrdtConfig,
                     ...(typeof blockStreamProjection.authoritativeEntityVersion === "number"
@@ -2392,16 +2377,12 @@ export const MessageRow = memo(function MessageRow({
                 const shouldCloseEditor =
                   !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
-                  if (trimmed && targetChannelId && message.messageId) {
-                    blockStreamStore?.recordLocalCommit({
-                      channelId: targetChannelId,
-                      blockId: message.messageId,
-                      body: trimmed,
-                    });
+                  if (targetChannelId && message.messageId && (trimmed || clearsCaption)) {
+                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? message.body);
                   }
                 } else if (
                   (trimmed || hasEditAttachments || clearsCaption) && (
-                    trimmed !== (optimisticCrdtBody ?? committedDisplayBody)
+                    trimmed !== committedDisplayBody
                     || meta.notifyAgents === true
                     || hasEditAttachments
                     || hasRecoveryOpIds
@@ -2581,6 +2562,29 @@ export const MessageRow = memo(function MessageRow({
             ) : <MessageSquare aria-hidden="true" className="size-3.5 shrink-0" />}
             <span className="truncate">{threadChip.label}</span>
           </button>
+        )}
+        {message.localSave === "failed" && !contextOnly && (
+          <div role="alert" data-flow-save="failed" className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive">
+            <span>{message.localFailure === "denied" ? "Not saved. Check access to this message."
+              : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
+              : message.localFailure === "invalid" ? "Not saved. Review your changes."
+              : message.conflictingBody !== undefined ? "Another edit needs review."
+              : recalled ? "Removal not confirmed" : "Edit not saved"}</span>
+            {message.conflictingBody !== undefined && (
+              <details className="w-full text-foreground">
+                <summary>Compare with saved text</summary>
+                <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
+              </details>
+            )}
+            {message.localFailure !== "files" && message.localFailure !== "invalid" && message.localFailure !== "denied" && (
+              <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "retry")}>
+                {message.conflictingBody !== undefined && !recalled ? "Save my version" : "Retry"}
+              </button>
+            )}
+            <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "discard")}>
+              {recalled ? "Undo removal" : "Discard edit"}
+            </button>
+          </div>
         )}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />

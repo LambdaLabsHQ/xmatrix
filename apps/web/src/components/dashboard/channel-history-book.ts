@@ -1,15 +1,22 @@
 import { historyResolveHasOlder, historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
+import { admittedHistoryEntry, type ProductTailCacheAdmission } from "../../lib/relay-v2/product-tail-cache";
+import { editFields, headFields, snapshotFields, type HistoryEdit, type HistoryHead, type HistorySnapshot } from "./channel-history-input";
+import { isValidChannelMessage } from "./channel-message-shape";
+import { createFlowEditMemory, projectFlowChange, rebaseFlowBody, type FlowFailure, type FlowChange, type LocalFlowChange } from "./flow-edit-memory";
+import type { StorageLike } from "./composer-draft-algebra";
 import { sameValue } from "../../lib/same-value";
-import { newestSequence, warmedHistoryWindow } from "./channel-history-warmup";
+import { channelCatalogHeadSequence, newestSequence, warmedHistoryWindow, type ChannelCatalogVersion } from "./channel-history-warmup";
 import {
   compactChannelHistoryWindow,
+  compareHistoryOrder,
   earlierPositionCursor,
   earliestPositionCursor,
   editedHistoryMessage,
   filterHistoryForChannel,
   laterPositionCursor,
   mergeChannelHistory,
+  resolveAppliedChannelHasOlder,
   samePositionCursor,
   sortChannelHistory,
   type HistoryPositionCursor,
@@ -38,7 +45,7 @@ type HistoryWindowWriteOptions = {
   /**
    * Server content revision associated with this window write:
    * - `number`: advances the server revision.
-   * - `null`: authoritative server page omitted revision info; clears any previously held revision.
+   * - `null`: explicit invalidation or initial unversioned window.
    * - omitted / `undefined`: preserves the held revision.
    */
   readonly contentRevision?: number | null;
@@ -48,7 +55,7 @@ type HistoryWindowWriteOptions = {
   readonly olderBoundaryUnverified?: boolean;
 };
 
-export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
+export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number; accountId?: string | null; storage?: StorageLike | null };
 
 const NO_MESSAGES: ChannelMessage[] = [];
 Object.freeze(NO_MESSAGES);
@@ -71,9 +78,66 @@ function sealWindow(window: HistoryWindow): HistoryWindow {
 export function createHistoryBook(limits: HistoryBookLimits, now: () => number = Date.now) {
   let windows = new Map<string, HistoryWindow>();
   let pinned: string | null = null;
-  const optimisticRows = new WeakSet<ChannelMessage>();
+  const edits = createFlowEditMemory(limits.accountId, limits.storage);
+  const documents = new WeakMap<HistoryWindow, HistoryWindow>();
   const listeners = new Set<(channelId: string | null) => void>();
   const notify = (channelId: string | null) => { for (const listener of listeners) listener(channelId); };
+
+  // For a legacy reply missing its head, separate the catalog watermark
+  // needed to open the view from coverage of rows that can be removed.
+  const readKey = Symbol();
+  class ReadBase {
+    readonly #channelId: string;
+    readonly #head: number;
+    readonly #catalogHead: number;
+    readonly #revision: number | undefined;
+    constructor(key: typeof readKey, channelId: string, catalog?: ChannelCatalogVersion) {
+      if (key !== readKey) throw new TypeError("Invalid history read base");
+      this.#channelId = channelId;
+      const held = windows.get(channelId);
+      this.#head = newestSequence(held?.messages ?? []);
+      this.#catalogHead = channelCatalogHeadSequence(catalog);
+      this.#revision = held?.contentRevision;
+      Object.freeze(this);
+    }
+    // A delta only completes the base that was current when we asked.
+    // Comparing the answer with the original revision alone misses a live
+    // deletion that landed while this request was in flight.
+    acceptsDelta(page: { readonly contentRevision?: number }) {
+      return this.#revision === windows.get(this.#channelId)?.contentRevision
+        && (this.#revision === undefined || page.contentRevision === this.#revision);
+    }
+    static coverage(base: ReadBase, channelId: string) {
+      if (base.#channelId !== channelId) throw new TypeError("History read belongs to another channel");
+      return { head: base.#head, catalog: base.#catalogHead };
+    }
+  }
+
+  // History can seed a block. Once edited, its current words come only
+  // from the author's intent, even if the history window has been evicted.
+  // Cache by window so useSyncExternalStore sees a stable, immutable value.
+  function document(channelId: string | null | undefined): HistoryWindow | undefined {
+    const held = channelId ? windows.get(channelId) : undefined;
+    if (!held || !edits.hasChanges(channelId ?? undefined)) return held;
+    const cached = documents.get(held);
+    if (cached) return cached;
+    let changed = false;
+    const messages = held.messages.map(row => {
+      const edit = edits.get(row.channelId, row.messageId);
+      if (!edit) return row;
+      changed = true;
+      return projectFlowChange(row, edit);
+    });
+    const current = changed ? sealWindow({ ...held, messages }) : held;
+    documents.set(held, current);
+    return current;
+  }
+
+  function changed(channelId: string) {
+    const held = windows.get(channelId);
+    if (held) documents.delete(held);
+    notify(channelId);
+  }
 
   /** Older windows past the limits leave; the pinned one stays whole. */
   const compact = () => {
@@ -114,10 +178,11 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     messages: readonly ChannelMessage[],
     hasOlderMessages?: boolean,
     options?: HistoryWindowWriteOptions,
-    replace = false,
+    replaceThrough?: number,
     cachedAt = now(),
   ): HistoryWindow {
     const held = windows.get(channelId);
+    const replace = replaceThrough !== undefined;
     // A hard deletion leaves no row to compare. A snapshot from before
     // the applied revision cannot replace the window or its cursors.
     if (held?.contentRevision !== undefined
@@ -128,8 +193,17 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     // Every full replacement (focus, resume, reconnect or prewarm) races
     // live delivery. Reconcile once, against the window at commit time.
     const rows = sortChannelHistory(held && replace
-      ? warmedHistoryWindow(page, held.messages, options?.historyHeadSequence ?? newestSequence(page))
+      ? warmedHistoryWindow(page, held.messages, replaceThrough)
       : page);
+    // A truncated position page says nothing about an edited block above
+    // its boundary. Losing the row here would also remove its retry surface.
+    if (held && replace && hasOlderMessages && edits.hasChanges(channelId)) {
+      const included = new Set(rows.map(row => row.messageId));
+      for (const row of held.messages) {
+        if (!included.has(row.messageId) && edits.get(channelId, row.messageId)) rows.push(row);
+      }
+      if (included.size !== rows.length) rows.sort(compareHistoryOrder);
+    }
     const older = hasOlderMessages ?? held?.hasOlderMessages ?? false;
     const cursorOpt = options?.olderPositionCursor;
     const resolvedCursor = replace
@@ -179,6 +253,11 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       ...(nextHistoryHeadSequence !== undefined ? { historyHeadSequence: nextHistoryHeadSequence } : {}),
       ...(nextOlderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
     };
+    if (edits.hasChanges(channelId)) {
+      for (const row of rows) {
+        if (row.recalledAt || row.deletedAt) edits.forget(channelId, row.messageId);
+      }
+    }
     windows.set(channelId, sealWindow(window));
     compact();
     notify(channelId);
@@ -201,33 +280,75 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     get: (channelId: string | null | undefined): HistoryWindow | undefined => channelId ? windows.get(channelId) : undefined,
     messages: (channelId: string | null | undefined): ChannelMessage[] =>
       (channelId ? windows.get(channelId)?.messages : undefined) ?? NO_MESSAGES,
-    /** Pending local changes must never become a recovery snapshot in another tab or on disk. */
+    document,
+    localChange: edits.get,
+    async recoverChanges() {
+      for (const channelId of await edits.recover()) {
+        for (const row of windows.get(channelId)?.messages ?? []) {
+          if (row.deletedAt || row.recalledAt) edits.forget(channelId, row.messageId);
+        }
+        changed(channelId);
+      }
+    },
+    hasLocalChanges: edits.hasChanges,
+    /** Only the common checkpoint may be shared with other tabs. */
     snapshot(channelId: string): HistoryWindow | undefined {
-      const held = windows.get(channelId);
-      return held?.messages.some(row => optimisticRows.has(row)) ? undefined : held;
+      return windows.get(channelId);
     },
     has: (channelId: string) => windows.has(channelId),
     channelIds: () => [...windows.keys()],
-    replacePage(
-      channelId: string, messages: readonly ChannelMessage[], hasMore: boolean,
-      options: HistoryWindowWriteOptions,
-    ): HistoryWindow {
-      return commit(channelId, messages, hasMore, options, true);
-    },
-    confirmHead(channelId: string, historyHeadSequence: number): void {
+    baseAtRead: (channelId: string, catalog?: ChannelCatalogVersion) => new ReadBase(readKey, channelId, catalog),
+    /** Only the decoder's complete, channel-bound page can change window membership. */
+    applyPage(input: HistorySnapshot, mode: "merge" | "rebuild", base?: ReadBase): HistoryWindow {
+      const { channelId, messages, hasMore, contentRevision, historyHeadSequence } = snapshotFields(input);
       const held = windows.get(channelId);
-      if (held) commit(channelId, held.messages, held.hasOlderMessages, { historyHeadSequence }, false, held.cachedAt);
-    },
-    mergePage(
-      channelId: string, rows: readonly ChannelMessage[], hasMore: boolean,
-      options: HistoryWindowWriteOptions,
-    ): HistoryWindow {
-      const held = windows.get(channelId);
-      if (held && typeof options.contentRevision === "number"
-        && (held.contentRevision === undefined || options.contentRevision > held.contentRevision)) {
-        return commit(channelId, rows, hasMore, options, true);
+      const coverage = base === undefined ? undefined : ReadBase.coverage(base, channelId);
+      // Once a server revision is known, missing authority cannot erase it
+      // and thereby let a still older response replace this window.
+      if (held?.contentRevision !== undefined && contentRevision === undefined) return held;
+      const olderPositionCursor = earliestPositionCursor(messages);
+      const replaceThrough = historyHeadSequence ?? Math.max(
+        newestSequence(messages), mode === "rebuild" ? coverage?.head ?? 0 : 0,
+      );
+      const options = {
+        olderPositionCursor, contentRevision: contentRevision ?? null,
+        historyHeadSequence: historyHeadSequence ?? (coverage && Math.max(replaceThrough, coverage.catalog)),
+      };
+      if (mode === "rebuild" || (held && contentRevision !== undefined
+        && (held.contentRevision === undefined || contentRevision > held.contentRevision))) {
+        return commit(channelId, messages, hasMore, options, replaceThrough);
       }
-      return mergeRows(channelId, rows, hasMore, options);
+      const older = resolveAppliedChannelHasOlder({
+        heldMessages: held?.messages ?? [],
+        heldHasOlder: held?.hasOlderMessages,
+        heldOlderCursor: held?.olderPositionCursor,
+        heldContentRevision: held?.olderBoundaryUnverified ? undefined : held?.contentRevision,
+        incomingMessages: messages, incomingHasOlder: hasMore, incomingOlderCursor: olderPositionCursor,
+        incomingContentRevision: contentRevision,
+      });
+      return mergeRows(channelId, messages, older, options);
+    },
+    /** Background work may initialize an empty window or extend proven coverage.
+     * Only the foreground source can advance an existing revision. */
+    warmPage(input: HistorySnapshot): boolean {
+      const { channelId, messages, hasMore, contentRevision, historyHeadSequence } = snapshotFields(input);
+      const held = windows.get(channelId);
+      const options = { olderPositionCursor: earliestPositionCursor(messages), contentRevision, historyHeadSequence };
+      if (!held) {
+        commit(channelId, messages, hasMore, options);
+        return windows.has(channelId);
+      }
+      if (held.contentRevision === undefined || held.contentRevision !== contentRevision
+        || (held.historyHeadSequence ?? 0) > (historyHeadSequence ?? newestSequence(messages))) return false;
+      const known = new Set(held.messages.map(row => row.messageId));
+      const missing = messages.filter(row => !known.has(row.messageId));
+      if (missing.length) mergeRows(channelId, missing, held.hasOlderMessages && hasMore, options);
+      return true;
+    },
+    confirmHead(input: HistoryHead): void {
+      const { channelId, historyHeadSequence, contentRevision } = headFields(input);
+      const held = windows.get(channelId);
+      if (held?.contentRevision === contentRevision) commit(channelId, held.messages, held.hasOlderMessages, { historyHeadSequence }, undefined, held.cachedAt);
     },
     /** No partial page, seek, send echo or optimistic write proves the revision of the entire window. */
     merge(
@@ -245,13 +366,16 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       });
     },
     /** A catalog-admitted disk tail may seed an empty book exactly once. */
-    hydrate(
-      channelId: string, messages: readonly ChannelMessage[], hasMore: boolean, cachedAt: number,
-      options: HistoryWindowWriteOptions,
-    ): boolean {
-      if (windows.has(channelId)) return false;
-      commit(channelId, messages, hasMore, options, false, cachedAt);
-      return windows.has(channelId);
+    hydrate(admission: Extract<ProductTailCacheAdmission, { decision: "open" }>): boolean {
+      const entry = admittedHistoryEntry(admission);
+      if (windows.has(entry.channelId)) return false;
+      const messages: readonly unknown[] = entry.messages;
+      if (!messages.every(isValidChannelMessage) || messages.some(row => row.channelId !== entry.channelId)) return false;
+      commit(entry.channelId, messages, entry.hasOlderMessages, {
+        olderPositionCursor: entry.olderPositionCursor,
+        contentRevision: entry.appliedContentRevision, historyHeadSequence: entry.tailSequence,
+      }, undefined, entry.cachedAt);
+      return windows.has(entry.channelId);
     },
     /** A peer is a preview source, never proof of a revision, deletion or edit. */
     mergePeer(channelId: string, incoming: readonly ChannelMessage[], hasMore?: boolean): HistoryWindow | undefined {
@@ -262,7 +386,8 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       return appends.length ? mergeRows(channelId, appends, held?.hasOlderMessages ?? hasMore) : held;
     },
     /** One socket edit can prove exactly one revision, including an edit outside this window. */
-    applySocketUpdate(channelId: string, row: ChannelMessage, revision?: number): HistoryWindow | undefined {
+    applySocketUpdate(input: HistoryEdit): HistoryWindow | undefined {
+      const { channelId, message: row, contentRevision: revision } = editFields(input);
       const held = windows.get(channelId);
       if (!held || row.channelId !== channelId) return held;
       if (revision !== undefined && held.contentRevision !== undefined && revision < held.contentRevision) return held;
@@ -279,22 +404,65 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     invalidate(channelId: string, removeMessageId?: string): void {
       const held = windows.get(channelId);
       if (!held) return;
+      if (removeMessageId) edits.forget(channelId, removeMessageId);
       const remaining = removeMessageId ? held.messages.filter(row => row.messageId !== removeMessageId) : held.messages;
       commit(channelId, remaining.length || !held.hasOlderMessages ? remaining : held.messages,
         held.hasOlderMessages, { contentRevision: null });
     },
-    /** A failed command may undo only its own still-visible optimistic row. */
-    optimistic(channelId: string, previous: ChannelMessage, patch: Partial<Pick<ChannelMessage, "body" | "attachments" | "recalledAt">>) {
+    recordFlush(channelId: string, messageId: string, body: string, baseBody: string) {
+      edits.publish({ channelId, messageId, body, baseBody, crdt: true });
+      changed(channelId);
+    },
+    // Pooled sessions can deliver a rejection after a blur, switch or
+    // remount. A rejected payload is never itself an input to the document.
+    settleFlush(channelId: string, messageId: string, body?: string, version?: number, failure?: FlowFailure) {
+      const change = edits.get(channelId, messageId);
+      if (version === undefined) {
+        if (change?.crdt && (body === undefined || change.body === body)
+          && edits.fail(change, failure)) changed(channelId);
+        return;
+      }
+      // This is a versioned collaborative input, including commits from
+      // other writers. It updates one block, never the window's revision.
       const held = windows.get(channelId);
-      if (!held?.messages.includes(previous) || previous.recalledAt || previous.deletedAt) return;
-      const optimistic = { ...previous, ...patch };
-      optimisticRows.add(optimistic);
-      commit(channelId, held.messages.map(row => row === previous ? optimistic : row));
-      return () => {
-        const current = windows.get(channelId);
-        if (!current?.messages.includes(optimistic)) return;
-        commit(channelId, current.messages.map(row => row === optimistic ? previous : row));
+      const row = held?.messages.find(item => item.messageId === messageId);
+      if (!row || !held || body === undefined || row.recalledAt || row.deletedAt
+        || version < (row.entityVersion ?? 0) || (version === row.entityVersion && body !== row.body)) return;
+      const covered = change?.crdt && rebaseFlowBody(change, body).body === body;
+      if (covered) edits.forget(channelId, messageId);
+      const result = mergeRows(channelId, [{ ...row, body, entityVersion: version }]);
+      if (covered && result === held) changed(channelId);
+    },
+    /** Publish before starting I/O. Only this operation may report its result. */
+    beginChange(input: FlowChange) {
+      const { channelId, messageId } = input;
+      const change = edits.publish(input);
+      changed(channelId);
+      const current = () => edits.get(channelId, messageId) === change;
+      function fail(failure?: FlowFailure) {
+        if (edits.fail(change, failure)) changed(channelId);
+      }
+      return {
+        current, fail,
+        // The adapter has applied this receipt to history. Release only
+        // when the same text is present, including a deliberate empty edit.
+        acknowledge() {
+          if (!current()) return;
+          const saved = windows.get(channelId)?.messages.find(row => row.messageId === messageId);
+          if (!saved) return fail();
+          if (change.recalledAt ? !saved.recalledAt : rebaseFlowBody(change, saved.body).body !== saved.body) {
+            return fail("conflict");
+          }
+          edits.forget(channelId, messageId);
+          changed(channelId);
+        },
       };
+    },
+    discardChange(change: LocalFlowChange) {
+      const { channelId, messageId } = change;
+      if (edits.get(channelId, messageId) !== change || change.status !== "failed") return;
+      edits.forget(channelId, messageId);
+      changed(channelId);
     },
     delete(channelId?: string): void {
       if (channelId === undefined) {

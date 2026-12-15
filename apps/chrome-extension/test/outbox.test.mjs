@@ -432,3 +432,63 @@ test("draftMutable entries update body while typing, seal immutable on commit, a
   await outbox.flushForTab(40, { tabRemoved: true });
   assert.deepEqual(delivered, [{ id: "cm-draft-1", body: "> Quote\n\n— [Doc](https://example.test)\n\n最终提交" }]);
 });
+
+test("unsealed draftMutable entries never auto-flush on idle timer or tab close, and committed entries flush strictly FIFO per channel", async () => {
+  const delivered = [];
+  const inFlightResolvers = [];
+  const { outbox, clock } = makeTestOutbox({
+    fallbackDelayMs: 20_000,
+    deliver: async (entry) => {
+      if (entry.clientMessageId === "cm-fifo-1") {
+        await new Promise((resolve) => inFlightResolvers.push(resolve));
+      }
+      delivered.push({ id: entry.clientMessageId, body: entry.body });
+      return {};
+    },
+  });
+
+  // Unsealed L0 draft must NEVER auto-send after 20s idle or tab close.
+  await outbox.register({
+    clientMessageId: "cm-unsealed-1",
+    userId: "u1",
+    tabId: 50,
+    source: "inline",
+    channelId: "ch-50",
+    spaceId: "sp-1",
+    body: "half-typed secret draft",
+    draftMutable: true,
+  });
+  await clock.advance(60_000);
+  await outbox.flushForTab(50, { tabRemoved: true });
+  assert.deepEqual(delivered, [], "unsealed draftMutable entry must never auto-deliver");
+
+  // Two committed entries in the same channel must flush strictly FIFO (cm-fifo-1 completes before cm-fifo-2 starts).
+  await outbox.register({
+    clientMessageId: "cm-fifo-1",
+    userId: "u1",
+    tabId: 51,
+    source: "inline",
+    channelId: "ch-51",
+    spaceId: "sp-1",
+    body: "first",
+  });
+  await outbox.register({
+    clientMessageId: "cm-fifo-2",
+    userId: "u1",
+    tabId: 51,
+    source: "inline",
+    channelId: "ch-51",
+    spaceId: "sp-1",
+    body: "second",
+  });
+  const flushPromise = outbox.flushForTab(51, { tabRemoved: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(delivered, [], "cm-fifo-2 must wait for cm-fifo-1 to finish");
+  assert.equal(inFlightResolvers.length, 1);
+  inFlightResolvers[0]();
+  await flushPromise;
+  assert.deepEqual(delivered, [
+    { id: "cm-fifo-1", body: "first" },
+    { id: "cm-fifo-2", body: "second" },
+  ]);
+});

@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
+const { snapshot, rebuild } = require("./history-input-fixtures.cjs");
 const { createHistoryBook } = require("./channel-history-book.ts");
 const { startChannelHistoryRead } = require("./channel-history-read.ts");
 const { createTailContiguity } = require("./tail-contiguity.ts");
@@ -51,7 +52,7 @@ function installWindowStubs() {
 function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")] }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
-    historyBook.replacePage("ch-1", initialMessages, false, { contentRevision: initialRevision });
+    rebuild(historyBook, "ch-1", initialMessages, false, { contentRevision: initialRevision });
   }
   const loadingEvents = [];
   const replacedCalls = [];
@@ -59,12 +60,9 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialR
   const tailContiguity = createTailContiguity(() => false);
   const cleanup = startChannelHistoryRead({
     adoptIncrementalHistory: (cid, messages) => historyBook.merge(cid, messages, false),
-    applyChannelHistory: (cid, messages, hasOlder) => historyBook.merge(cid, messages, hasOlder),
-    replaceChannelHistoryWindow: (cid, messages, hasOlder, olderPositionCursor, contentRevision, historyHeadSequence) => {
-      replacedCalls.push({ cid, messages, hasOlder });
-      historyBook.replacePage(cid, messages, hasOlder, {
-        olderPositionCursor, contentRevision, historyHeadSequence,
-      });
+    applyChannelHistory: (input, mode, base) => {
+      if (mode === "rebuild") replacedCalls.push(input);
+      historyBook.applyPage(input, mode, base);
     },
     subscribeAuthoritativeRefresh: (listener) => {
       refreshListeners.add(listener);
@@ -74,7 +72,10 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialR
     beginHistoryTailRead: () => () => {},
     enteredChannelIdRef: { current: catalogHead ? "previous" : "ch-1" },
     getCatalogChannel: () => ({ historyHeadSequence: catalogHead }),
-    fetchChannelHistoryQuery,
+    fetchChannelHistoryQuery: async (token, cid, options) => {
+      const page = await fetchChannelHistoryQuery(token, cid, options);
+      return { ...page, snapshot: snapshot(cid, page.messages, page.hasMore, page, page.replacesWindow ? {} : options) };
+    },
     historyBook,
     historyChannelIdRef: { current: "ch-1" },
     historyPreloadKey: (_token, cid) => cid,
@@ -139,7 +140,7 @@ test("authoritative refresh rebuilds the open window in place without emptying h
     assert.equal(harness.historyBook.messages("ch-1")[0].body, "v1");
 
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(harness.replacedCalls.length, 1, "rebuilds atomically via replaceChannelHistoryWindow");
+    assert.equal(harness.replacedCalls.length, 1, "rebuilds atomically through the snapshot port");
     assert.equal(harness.historyBook.messages("ch-1")[0].body, "edited-v2");
     assert.ok(!harness.loadingEvents.includes(true), "never toggles loading skeleton on in-place rebuild");
     assert.ok(calls >= 2);
@@ -179,7 +180,7 @@ test("explicit window eviction enters loading state immediately instead of expos
   }
 });
 
-test("incremental catch-up that detects contentRevision drift rebuilds atomically via replaceChannelHistoryWindow so hard-deleted rows vanish", async () => {
+test("incremental catch-up that detects contentRevision drift rebuilds atomically through the snapshot port so hard-deleted rows vanish", async () => {
   const restore = installWindowStubs();
   try {
     const harness = makeReadHarness({
@@ -254,6 +255,37 @@ for (const preload of [false, true]) test(`disk verification consumes one author
     assert.deepEqual(harness.historyBook.messages("ch-1").map(m => m.messageId), ["ch-1-2"]);
   } finally {
     harness.cleanup?.();
+    restore();
+  }
+});
+
+test("a delta read racing a newer deletion cannot bring back the deleted message even for one frame", async () => {
+  const restore = installWindowStubs();
+  const requests = [];
+  const { promise: delta, resolve: release } = Promise.withResolvers();
+  const harness = makeReadHarness({
+    initialRevision: 1,
+    fetchChannelHistoryQuery: async (_token, cid, options) => {
+      requests.push(options.afterSequence);
+      if (options.afterSequence !== undefined) return delta;
+      return { messages: [row(cid, 1)], hasMore: false, contentRevision: 2, historyHeadSequence: 2 };
+    },
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [1]);
+    const book = harness.historyBook;
+    rebuild(book, "ch-1", [row("ch-1", 1)], false, { contentRevision: 2, historyHeadSequence: 2 });
+    const paints = [];
+    book.subscribe(id => paints.push(book.messages(id).map(m => m.sequence)));
+    release({ messages: [row("ch-1", 2, "withdrawn")], hasMore: false, contentRevision: 1 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [1, undefined]);
+    assert.deepEqual(paints, []);
+    assert.equal(book.get("ch-1").contentRevision, 2);
+    assert.deepEqual(book.messages("ch-1").map(m => m.sequence), [1]);
+  } finally {
+    harness.cleanup();
     restore();
   }
 });

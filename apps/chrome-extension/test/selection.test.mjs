@@ -170,13 +170,14 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
       sandbox.scrollY += deltaY;
       dispatch(documentListeners, "scroll", { target: sandbox.document });
     },
-    clickOutside({ keepSelection = false } = {}) {
-      dispatch(documentListeners, "mousedown", { target: {} });
+    clickOutside({ keepSelection = false, interactive = false } = {}) {
+      const target = interactive ? { closest: () => ({}) } : { closest: () => null };
+      dispatch(documentListeners, "mousedown", { target });
       if (!keepSelection) {
         selection = { text: "", rect: null, isCollapsed: true };
         dispatch(documentListeners, "selectionchange", {});
       }
-      dispatch(windowListeners, "mouseup", { target: {} });
+      dispatch(windowListeners, "mouseup", { target });
     },
     resizeViewport(nextWidth, nextHeight) {
       sandbox.innerWidth = nextWidth;
@@ -190,8 +191,16 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
   };
 }
 
+function mountOpenPanelSelection() {
+  return mountSelectionScript({
+    width: 1280,
+    height: 800,
+    prepareState: { panelOpen: true, hasThread: false },
+  });
+}
+
 test("opens below the selection with downward completion and keeps the input top pinned as the list expands", async () => {
-  const harness = mountSelectionScript({ width: 1280, height: 800 });
+  const harness = mountOpenPanelSelection();
   await harness.select("selected sentence", { top: 120, bottom: 144, left: 200, width: 180, height: 24 });
   harness.ready();
 
@@ -284,30 +293,60 @@ test("context-menu Ask about this page opens below near the top-right corner", (
   assert.equal(parseFloat(harness.frame().style.left) + 520 - 32, 1272, "visible capsule hugs right edge with 8px margin");
 });
 
-test("inline thread stays open on page scroll and page clicks, and minimizes to right-edge dock on Escape or ×", async () => {
+test("inline thread rides with document scroll, soft-docks off-screen or on settled blank click, and stays open on interactive controls or active editing", async () => {
   const harness = mountSelectionScript({ width: 1280, height: 800 });
-  await harness.select("selected sentence", { top: 120, bottom: 144, left: 200, width: 180, height: 24 });
+  await harness.select("selected sentence", { top: 200, bottom: 224, left: 200, width: 180, height: 24 });
   harness.ready();
   harness.reportSize({ width: 528, height: 100, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
 
-  // Enter expands in place into thread mode.
+  // Engaged thread with active editing rides 1:1 with document scroll and stays open on interactive controls / editing clicks.
   harness.sendFromFrame({ type: "mode", mode: "thread" });
   harness.reportSize({ width: 528, height: 360, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
   assert.equal(harness.frame().style.visibility, "visible");
+  const topBeforeScroll = parseFloat(harness.frame().style.top);
 
-  // D1: Scrolling or clicking the page does NOT close an active inline thread.
-  harness.scroll();
+  // Scrolling 60px moves the card upward 1:1 with its paragraph while staying open inside the viewport.
+  harness.scroll(60);
+  assert.equal(parseFloat(harness.frame().style.top), topBeforeScroll - 60, "card follows document scroll 1:1");
+  assert.equal(harness.frame().style.visibility, "visible");
+  assert.notEqual(harness.lastPosted().xmatrixAsk, "dock");
+
+  // Clicking an interactive control (button/tab/summary) on the webpage keeps the engaged card open.
+  harness.clickOutside({ interactive: true });
+  assert.equal(harness.frame().style.visibility, "visible");
+  assert.notEqual(harness.lastPosted().xmatrixAsk, "dock");
+
+  // Clicking blank space while actively editing keeps the engaged card open.
+  harness.sendFromFrame({ type: "activity", active: true });
   harness.clickOutside();
   assert.equal(harness.frame().style.visibility, "visible");
   assert.notEqual(harness.lastPosted().xmatrixAsk, "dock");
 
-  // Pressing Escape minimizes the active thread to the right-edge dock tab.
-  harness.pressEscape();
+  // Once settled (activity: false), clicking blank webpage space soft-docks cleanly to the right edge.
+  harness.sendFromFrame({ type: "activity", active: false });
+  harness.clickOutside();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
+  assert.equal(harness.lastPosted().soft, true);
   harness.reportSize({ width: 72, height: 80, topInset: 16, bottomInset: 20, leftInset: 24, rightInset: 0 });
   assert.equal(harness.frame().style.right, "0px");
   assert.equal(harness.frame().style.left, "auto");
   assert.equal(harness.frame().style.visibility, "visible");
+
+  // Re-open and verify scrolling the card completely out of the viewport soft-docks to the right edge.
+  await harness.select("second paragraph", { top: 180, bottom: 204, left: 200, width: 180, height: 24 });
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
+  harness.reportSize({ width: 528, height: 240, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  harness.scroll(500);
+  assert.equal(harness.lastPosted().xmatrixAsk, "dock");
+  assert.equal(harness.lastPosted().soft, true);
+
+  // Re-open and verify explicit Escape hard-docks (soft is NOT set).
+  await harness.select("third paragraph", { top: 180, bottom: 204, left: 200, width: 180, height: 24 });
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
+  harness.reportSize({ width: 528, height: 240, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  harness.pressEscape();
+  assert.equal(harness.lastPosted().xmatrixAsk, "dock");
+  assert.equal("soft" in harness.lastPosted(), false);
 
   // Clicking outside or scrolling never dismisses the right-edge dock tab.
   harness.clickOutside();
@@ -412,13 +451,14 @@ test("selecting text on a page that already has a conversation opens the live th
   harness.clickOutside();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 
-  // On an SPA route change to a page without a thread, askPrepare reconciles hasThread back to false -> ask mode.
+  // On an SPA route change to a page without a thread while the side panel is closed,
+  // selection still opens straight into the live document (`thread`) with hasThread: false.
   pageHasThread = false;
   await harness.select("brand new page passage", { top: 180, bottom: 204, left: 160, width: 200, height: 24 });
-  const preparedAsk = harness.lastPosted();
-  assert.equal(preparedAsk.xmatrixAsk, "prepared");
-  assert.equal(preparedAsk.mode, "ask");
-  assert.equal(preparedAsk.hasThread, false);
+  const preparedNewThread = harness.lastPosted();
+  assert.equal(preparedNewThread.xmatrixAsk, "prepared");
+  assert.equal(preparedNewThread.mode, "thread");
+  assert.equal(preparedNewThread.hasThread, false);
 });
 
 async function mountThreadedSelection({ ready = true } = {}) {
@@ -461,18 +501,22 @@ test("re-selecting while an inline thread is open stages the new quote in place 
   assert.ok(!postedDuringKey.some((msg) => msg.xmatrixAsk === "dock"));
   assert.equal(postedDuringKey.at(-1)?.xmatrixAsk, "stage-quote");
 
-  // Once the card reports `engaged`, clicking outside or scrolling never dismisses it.
-  harness.sendFromFrame({ type: "engaged" });
+  // While actively editing or clicking interactive controls, outside clicks and in-viewport scroll keep it open.
+  harness.sendFromFrame({ type: "activity", active: true });
   const beforeOutside = harness.posted().length;
   harness.clickOutside();
-  harness.scroll(120);
+  harness.scroll(80);
   const postedAfterOutside = harness.posted().slice(beforeOutside);
-  assert.ok(!postedAfterOutside.some((msg) => msg.xmatrixAsk === "dock"), "engaged thread stays pinned on outside click and scroll");
+  assert.ok(!postedAfterOutside.some((msg) => msg.xmatrixAsk === "dock"), "actively editing thread stays open on outside click and in-viewport scroll");
   assert.ok(postedAfterOutside.some((msg) => msg.xmatrixAsk === "host-selection-cleared"), "clearing host selection notifies the card");
 
-  // Closing via × (`mode: "dock"`) docks cleanly.
+  // Once settled, clicking blank space soft-docks; explicit × (`mode: "dock"`) hard-docks.
+  harness.sendFromFrame({ type: "activity", active: false });
+  harness.clickOutside({ interactive: true });
+  assert.notEqual(harness.lastPosted().xmatrixAsk, "dock", "clicking interactive control keeps engaged card open");
   harness.sendFromFrame({ type: "mode", mode: "dock" });
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
+  assert.equal("soft" in harness.lastPosted(), false);
 });
 
 test("drag-start prewarms a docked thread and SPA page-updated forwards new URL/title to the open card", async () => {
@@ -492,7 +536,7 @@ test("drag-start prewarms a docked thread and SPA page-updated forwards new URL/
 });
 
 test("re-selecting text while ask capsule is open preserves draft, while clicking away or Esc resets it", async () => {
-  const harness = mountSelectionScript({ width: 1280, height: 800 });
+  const harness = mountOpenPanelSelection();
   await harness.select("first selection", { top: 140, bottom: 164, left: 160, width: 160, height: 24 });
   harness.ready();
   assert.equal(harness.lastPosted().mode, "ask");

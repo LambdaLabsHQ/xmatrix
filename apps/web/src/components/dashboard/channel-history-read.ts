@@ -8,12 +8,11 @@ import {
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
-  earliestPositionCursor,
   resolveIncrementalCatchUpWatermark,
-  type HistoryPositionCursor,
 } from "./channel-history";
+import { requireSnapshot, type HistorySnapshot } from "./channel-history-input";
 import type { HistoryBook } from "./channel-history-book";
-import { type ChannelCatalogVersion, channelCatalogHeadSequence, isCachedHistoryStaleForChannel, newestSequence } from "./channel-history-warmup";
+import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
 import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
@@ -29,22 +28,7 @@ const MAX_INCREMENTAL_CATCH_UP_PAGES = 5;
 
 export interface ChannelHistoryReadContext {
   adoptIncrementalHistory: (channelId: string, messages: ChannelMessage[], markTailRead?: ((channelId: string) => void) | undefined) => void;
-  applyChannelHistory: (
-    channelId: string,
-    messages: ChannelMessage[],
-    nextHasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-    contentRevision?: number | null,
-    historyHeadSequence?: number,
-  ) => void;
-  replaceChannelHistoryWindow?: (
-    channelId: string,
-    messages: ChannelMessage[],
-    nextHasOlderMessages: boolean,
-    olderPositionCursor: HistoryPositionCursor | undefined,
-    contentRevision: number | null,
-    historyHeadSequence?: number,
-  ) => void;
+  applyChannelHistory: (input: HistorySnapshot, mode: "merge" | "rebuild", base?: ReturnType<HistoryBook["baseAtRead"]>) => void;
   subscribeAuthoritativeRefresh?: (listener: (channelId: string) => Promise<void> | void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
@@ -85,7 +69,7 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead, getCatalogChannel,
+    adoptIncrementalHistory, applyChannelHistory, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead, getCatalogChannel,
     beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
@@ -148,11 +132,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     const enteringChannel = enteredChannelIdRef.current !== channelId;
     enteredChannelIdRef.current = channelId;
     historyChannelIdRef.current = channelId;
+    const cachedStale = enteringChannel && isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
+    const preserveEdits = cachedStale && historyBook.hasLocalChanges(channelId);
     if (enteringChannel) {
       queueChannelTimelineScroll(channelId);
-      const cachedStale = isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
       if (cachedStale) {
-        historyBook.delete(channelId);
+        if (!preserveEdits) historyBook.delete(channelId);
         purgeStaleChannelPageEdits(queryClient, userId, channelId);
       }
       if (!cachedHistory?.messages.length || cachedStale) {
@@ -245,7 +230,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // of querying past an unretrieved mid-document insert.
         const sparseTail = isSparseTail();
         const heldWindow = historyBook.get(channelId);
-        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
+        const base = historyBook.baseAtRead(channelId, getCatalogChannel?.(channelId));
         const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
         const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
         // The address may have started a complete authorized open while IDB
@@ -292,9 +277,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
               heldRowsChanged = true;
               break;
             }
-            if (heldRevision !== undefined && newerPage.contentRevision !== undefined &&
-                newerPage.contentRevision !== heldRevision) {
+            if (!base.acceptsDelta(newerPage)) {
               heldRowsChanged = true;
+              break;
             }
             if (newerPage.messages.length > 0) {
               caughtUpRows.push(...newerPage.messages);
@@ -329,33 +314,10 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        // A legacy response may omit its head. Use the window captured
-        // before either read, so a deleted tail is not mistaken for a live
-        // append and appends during a conditional read still survive.
-        const resolvedHeadSequence = onlinePage.historyHeadSequence ?? Math.max(
-          newestSequence(onlinePage.messages),
-          catalogHeadAtFetchStart,
-          rebuildAuthoritativeWindow && heldWindow ? newestSequence(heldWindow.messages) : 0,
-        );
-        if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
-          replaceChannelHistoryWindow(
-            channelId,
-            onlinePage.messages,
-            onlinePage.hasMore,
-            earliestPositionCursor(onlinePage.messages),
-            onlinePage.contentRevision ?? null,
-            resolvedHeadSequence,
-          );
-        } else {
-          applyChannelHistory(
-            channelId,
-            caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
-            onlinePage.hasMore,
-            earliestPositionCursor(onlinePage.messages),
-            onlinePage.contentRevision ?? null,
-            resolvedHeadSequence,
-          );
+        if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
+          adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
         }
+        applyChannelHistory(requireSnapshot(onlinePage), rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
         productTailCacheGapRef.current.delete(channelId);
         // This window is now network-authoritative; the hydration stamp
         // barrier only guards windows still made of disk bytes.
@@ -406,7 +368,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // Read the Hub now rather than waiting out the socket's grace period.
       preloadChannelHistory(channelId);
     }
-    void readLatestHistory();
+    void readLatestHistory(false, preserveEdits);
     const stopWindowWatch = historyBook.subscribe((changed: string | null) => {
       if ((changed !== channelId && changed !== null) || historyBook.has(channelId)) return;
       // If the active window was intentionally evicted (e.g. channel permission
