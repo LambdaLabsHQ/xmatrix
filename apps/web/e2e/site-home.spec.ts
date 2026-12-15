@@ -40,6 +40,8 @@ for (const device of devices) {
 
 for (const width of [393, 1440]) {
   test(`the homepage shows the product running at ${width}px`, async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error)));
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1 })).toContainText("xMatrix");
@@ -80,8 +82,9 @@ for (const width of [393, 1440]) {
       await expect.poll(() => mark.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     }
 
-    // The page never scrolls sideways.
+    // The page never scrolls sideways and mounts with zero uncaught errors.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(pageErrors).toEqual([]);
   });
 }
 
