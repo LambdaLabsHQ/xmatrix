@@ -344,30 +344,40 @@ function browserTestStages() {
 // Reachability reads the built package exports, so the build is a
 // prerequisite of the static group too. `stageId` runs it once when one
 // process requests both partitions.
+// `nodeBuildStage` builds `@xmatrix/protocol`, `@xmatrix/core-mbt`,
+// `@xmatrix/billing`, and `@xmatrix/billing-official` once before the parallel
+// lanes start so `protocol:test`, `chrome-extension:test`, `billing:test`, and
+// `check:reachability` share one built `dist` without concurrent write races.
+// `@xmatrix/db:build` is NOT in this serial barrier: only `@xmatrix/db#test:unit`
+// reads `packages/db/dist`, and `turbo.json` already declares `dependsOn:
+// ["^build", "build"]` on `@xmatrix/db#test:unit` so `@xmatrix/db:build` runs
+// in parallel with protocol/Chrome/MoonBit/script test lanes.
 const nodeBuildStage = {
   stageId: "node-build",
-  label: "Build protocol, billing, and db for executable evidence",
+  label: "Build protocol and billing for executable evidence",
   command: pnpm,
   args: [
     "exec",
     "turbo",
     "run",
     "build",
-    "--filter=@xmatrix/db",
+    "--filter=@xmatrix/protocol",
     "--filter=@xmatrix/billing-official",
     "--output-logs=new-only",
     ...turboCacheArgs(),
   ],
 };
 const nodeSetupStages = [
+  nodeBuildStage,
+];
+const nodeTestLanes = [
   {
     label: "Check Oxlint (--deny-warnings)",
     command: pnpm,
     args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--deny-warnings", "."],
+    parallelGroup: nodeTestParallelGroup,
+    parallelLane: "oxlint",
   },
-  nodeBuildStage,
-];
-const nodeTestLanes = [
   {
     // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
     // <0.2s while re-verifying automatically on any core-mbt or prover change.
@@ -387,8 +397,8 @@ const nodeTestLanes = [
     parallelLane: "protocol-test",
   },
   {
-    // `nodeBuildStage` already built `@xmatrix/billing` (`@xmatrix/db^...`), so
-    // invoke its tests directly without rebuilding `dist` on top of `@xmatrix/db`.
+    // `nodeBuildStage` already built `@xmatrix/billing` (`@xmatrix/billing-official^...`), so
+    // invoke its tests directly without rebuilding `dist`.
     label: "Test the default billing policy",
     command: pnpm,
     args: ["--filter", "@xmatrix/billing", "exec", "node", "--test", "test/**/*.test.mjs"],

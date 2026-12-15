@@ -1663,6 +1663,25 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   return violations;
 }
 
+const IN_MEMORY_COMPILER_OPTIONS = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  noEmit: true,
+  skipLibCheck: true,
+  types: [],
+};
+let cachedInMemoryBaseHost = null;
+const cachedInMemoryLibSourceFiles = new Map();
+
+function getInMemoryBaseHost() {
+  if (!cachedInMemoryBaseHost) {
+    cachedInMemoryBaseHost = ts.createCompilerHost(IN_MEMORY_COMPILER_OPTIONS);
+  }
+  return cachedInMemoryBaseHost;
+}
+
 /**
  * Helper for tests & CI: compile an in-memory set of TypeScript files (`Map<filename, source>`)
  * and run both `analyzePurity` and `analyzeUnidirectionalIfc`.
@@ -1674,15 +1693,8 @@ export function analyzeInMemoryTs(filesMap, options = {}) {
     byAbs.set(path.resolve("/virtual", k), v);
   }
 
-  const compilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-  };
-  const baseHost = ts.createCompilerHost(compilerOptions);
+  const compilerOptions = IN_MEMORY_COMPILER_OPTIONS;
+  const baseHost = getInMemoryBaseHost();
   const host = {
     ...baseHost,
     getCurrentDirectory: () => "/virtual",
@@ -1691,7 +1703,13 @@ export function analyzeInMemoryTs(filesMap, options = {}) {
     getSourceFile: (f, lang) => {
       const abs = path.resolve(f);
       if (byAbs.has(abs)) return ts.createSourceFile(abs, byAbs.get(abs), lang, true);
-      return baseHost.getSourceFile(f, lang);
+      const cacheKey = `${abs}\0${typeof lang === "object" ? lang.languageVersion : lang}`;
+      if (cachedInMemoryLibSourceFiles.has(cacheKey)) {
+        return cachedInMemoryLibSourceFiles.get(cacheKey);
+      }
+      const sf = baseHost.getSourceFile(f, lang);
+      if (sf) cachedInMemoryLibSourceFiles.set(cacheKey, sf);
+      return sf;
     },
     resolveModuleNames: (moduleNames, containingFile) =>
       moduleNames.map((name) => {
