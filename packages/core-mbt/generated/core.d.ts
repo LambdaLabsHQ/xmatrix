@@ -1303,6 +1303,16 @@ export function quota_retry_evaluate_readiness(quota_open: MoonBit.Bool,
 export function quota_retry_decide_choice(state: MoonBit.Int,
                                           action: MoonBit.Int): any;
 
+export function cold_start_list_paint_policy(live_loaded: MoonBit.Bool,
+                                             live_count: MoonBit.Int,
+                                             has_held_rows: MoonBit.Bool,
+                                             held_count: MoonBit.Int,
+                                             cached_count: MoonBit.Int,
+                                             loading_or_auth_pending: MoonBit.Bool,
+                                             skeleton_delay_elapsed: MoonBit.Bool,
+                                             virtual_scroll_root_ready: MoonBit.Bool,
+                                             direct_row_limit: MoonBit.Int): any;
+
 export function channel_block_reveal_policy(already_revealed: MoonBit.Bool,
                                             layout_deps_ready: MoonBit.Bool,
                                             dep_failed_or_timed_out: MoonBit.Bool,

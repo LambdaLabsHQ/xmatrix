@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   channelBlockRevealPolicy,
+  coldStartListPaintPolicy,
   timelineTopSpacerAnchorStep,
 } = require("@xmatrix/core-mbt");
 const {
@@ -225,4 +226,44 @@ test("pointerdown edit intent prevents cross-document touch hijack and resolves 
   const clean = consumePointerDownEditIntent("flow:sample", 142, 319);
   assert.equal(clean.status, "matched");
   assert.deepEqual(clean.anchor, { offset: lowerM, anchorViewportTop: 312 });
+});
+
+test("coldStartListPaintPolicy eliminates Frame-0 skeleton flash and blank virtual-list frames", () => {
+  const coldBase = {
+    liveLoaded: false,
+    liveCount: 0,
+    hasHeldRows: false,
+    heldCount: 0,
+    cachedCount: 0,
+    loadingOrAuthPending: true,
+    skeletonDelayElapsed: false,
+    virtualScrollRootReady: false,
+    directRowLimit: 40,
+  };
+
+  // Frame 0 before skeleton delay: never flashes skeleton while local/IDB cache loads
+  const wait = coldStartListPaintPolicy(coldBase);
+  assert.equal(wait.source, "loading_wait");
+  assert.equal(wait.showSkeleton, false);
+  assert.equal(wait.renderMode, "none");
+
+  // Large cached list before scrollRoot attaches: renders DirectFirstScreen (never blank!)
+  const firstScreen = coldStartListPaintPolicy({ ...coldBase, cachedCount: 85, skeletonDelayElapsed: true });
+  assert.equal(firstScreen.source, "cached");
+  assert.equal(firstScreen.renderMode, "direct_first_screen");
+  assert.equal(firstScreen.showSkeleton, false);
+
+  // Live catalog takeover is monotonic
+  const live = coldStartListPaintPolicy({
+    ...coldBase,
+    liveLoaded: true,
+    liveCount: 85,
+    cachedCount: 85,
+    loadingOrAuthPending: false,
+    skeletonDelayElapsed: true,
+    virtualScrollRootReady: true,
+  });
+  assert.equal(live.source, "live");
+  assert.equal(live.renderMode, "virtual_list");
+  assert.equal(live.confirmed, true);
 });

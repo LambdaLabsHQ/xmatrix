@@ -128,6 +128,8 @@ pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn channel_frame_dependency_step(Int32, Bool, Int64, Int64) -> Int32
 
+pub fn cold_start_list_paint_policy(Bool, Int32, Bool, Int32, Int32, Bool, Bool, Bool, Int32) -> ColdStartListPaintDecision
+
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
 pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool) -> Int32
@@ -728,6 +730,13 @@ pub(all) struct ChannelDocChunkPatchSlice {
 pub(all) struct ClampedObservedTime {
   valid : Bool
   observed_ms : Int64
+}
+
+pub(all) struct ColdStartListPaintDecision {
+  source : Int32
+  render_mode : Int32
+  show_skeleton : Bool
+  confirmed : Bool
 }
 
 pub(all) struct CommentAnchorSpanChoice {

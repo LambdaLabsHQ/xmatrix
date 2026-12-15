@@ -47,6 +47,16 @@ export function writeScopedStorage(key: string | null, value: string): void {
   tryWriteScopedStorage(key, value);
 }
 
+export function removeScopedStorage(key: string | null): void {
+  if (!key || typeof window === "undefined") return;
+  try {
+    const storage = window.localStorage;
+    storage.removeItem(key);
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
 export function userSpaceLocalState<T>(name: string, decode: (value: unknown) => T | undefined) {
   const key = ({ userId, spaceId }: UserSpaceLocalScope) => userId && spaceId
     ? `xmatrix:user-space:${JSON.stringify([name, userId, spaceId])}` : null;

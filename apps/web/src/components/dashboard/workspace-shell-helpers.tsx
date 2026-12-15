@@ -186,6 +186,7 @@ export type {
 export type ChannelPinState = {
   pinnedChannelIds: string[];
   orderedChannelIds: string[];
+  ready?: boolean;
 };
 
 export type ChannelPinLookup = {

@@ -28,6 +28,7 @@ import {
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
 } from "./channel-open-bundle-cache";
+import { clearCachedPinRecordsForUser } from "./channel-pins-client";
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -377,9 +378,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
    */
   const preloadChannelHistory = useCallback((channelId: string) => {
     if (!token || !authenticatedUserId) return;
-    if (historyBook.has(channelId)) {
+    const heldWindow = historyBook.get(channelId);
+    const catalogVersion = mergeChannelHighWater(channelId, undefined);
+    const knownHead = channelCatalogHeadSequence(catalogVersion);
+    const windowUpToDate = Boolean(
+      heldWindow
+      && heldWindow.messages.length > 0
+      && !isCachedHistoryStaleForChannel(heldWindow, catalogVersion)
+      && !(heldWindow.hasOlderMessages && heldWindow.messages.length <= 2 && knownHead >= 4),
+    );
+    if (windowUpToDate) {
       void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: historyBook.messages(channelId),
+        userId: authenticatedUserId, token, channelId, messages: heldWindow!.messages,
       });
       return;
     }
@@ -1525,9 +1535,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // A reader resting on a Channel row is about to open it: read it now.
   useEffect(() => {
     let dwell: ReturnType<typeof setTimeout> | undefined;
-    const rowChannelId = (target: EventTarget | null) => target instanceof Element
-      ? target.closest("[data-channel-row-id]")?.getAttribute("data-channel-row-id") || ""
-      : "";
+    const rowChannelId = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return "";
+      const row = target.closest("[data-channel-row-id], [data-mobile-channel-row-id]");
+      return row?.getAttribute("data-channel-row-id") || row?.getAttribute("data-mobile-channel-row-id") || "";
+    };
     const onPointerOver = (event: PointerEvent) => {
       clearTimeout(dwell);
       const channelId = rowChannelId(event.target);
@@ -2400,6 +2412,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       clearSharedHumanSocketUser(authenticatedUserId);
     }
     setCachedCatalogChannels([]);
+    clearCachedPinRecordsForUser(authenticatedUserId);
     await productTailCacheStoreRef.current?.clearAll();
     await clearProductMessageAttachmentMediaCache();
     releaseMessageAttachmentMediaStores();

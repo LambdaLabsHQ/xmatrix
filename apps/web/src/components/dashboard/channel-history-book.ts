@@ -92,6 +92,9 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
           ...compacted,
           cachedAt: window.cachedAt,
           ...(keptCursor ? { olderPositionCursor: keptCursor } : {}),
+          ...(window.contentRevision !== undefined ? { contentRevision: window.contentRevision } : {}),
+          ...(window.historyHeadSequence !== undefined ? { historyHeadSequence: window.historyHeadSequence } : {}),
+          ...(window.olderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
         }] as const;
       });
     windows = new Map(kept);

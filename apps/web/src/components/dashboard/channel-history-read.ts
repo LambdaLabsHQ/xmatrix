@@ -215,13 +215,16 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // the discarded prefix, even when its content revision is current.
         return !current?.messages.length || (current.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
       };
+      const isStaleAgainstCatalog = (): boolean => (
+        isCachedHistoryStaleForChannel(historyBook.get(channelId), getCatalogChannel?.(channelId))
+      );
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
         hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
-        hasPaintedWindow: !isSparseTail() && held().length > 0,
+        hasPaintedWindow: !isSparseTail() && !isStaleAgainstCatalog() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
       if (readPlan === "skip_already_fresh") return true;

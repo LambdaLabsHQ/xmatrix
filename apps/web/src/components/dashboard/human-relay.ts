@@ -105,6 +105,7 @@ export interface HumanRelayContext {
     hasMore: boolean,
     olderPositionCursor?: HistoryPositionCursor,
     contentRevision?: number | null,
+    historyHeadSequence?: number,
   ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
@@ -127,7 +128,14 @@ export interface HumanRelayContext {
   lastHumanFocusRequestRef: React.RefObject<{ socket: SocketTransport; channelId: string | null; sentAt: number; } | null>;
   lastHumanHistoryResponseRef: React.RefObject<{ channelId: string; receivedAt: number; } | null>;
   markNativeMessageNotified: (messageId: string | null | undefined) => void;
-  mergeAndRememberChannelHistory: (channelId: string, incoming: ChannelMessage[], nextHasOlderMessages?: boolean | undefined, summarize?: boolean) => ChannelMessage[];
+  mergeAndRememberChannelHistory: (
+    channelId: string,
+    incoming: ChannelMessage[],
+    nextHasOlderMessages?: boolean | undefined,
+    summarize?: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
+  ) => ChannelMessage[];
   nativeNotifiedMessageIdsRef: React.RefObject<Set<string>>;
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
   noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
@@ -858,7 +866,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }
             if (onlineMessages.length > 0) {
-              applyChannelHistory(message.channelId, onlineMessages, false, undefined, socketContentRevision);
+              applyChannelHistory(
+                message.channelId,
+                onlineMessages,
+                false,
+                undefined,
+                socketContentRevision,
+                message.historyHeadSequence,
+              );
               channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
               const activeToken = tokenRef.current;
               if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
@@ -866,6 +881,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                   userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
                   timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
                 });
+              }
+            } else if (socketContentRevision !== undefined || typeof message.historyHeadSequence === "number") {
+              const heldWindow = historyBook.get(message.channelId);
+              if (heldWindow) {
+                historyBook.set(
+                  message.channelId,
+                  heldWindow.messages,
+                  heldWindow.hasOlderMessages,
+                  heldWindow.cachedAt,
+                  {
+                    ...(socketContentRevision !== undefined ? { contentRevision: socketContentRevision } : {}),
+                    ...(typeof message.historyHeadSequence === "number" ? { historyHeadSequence: message.historyHeadSequence } : {}),
+                  },
+                );
               }
             }
             productTailCacheGapRef.current.delete(message.channelId);
@@ -1153,6 +1182,19 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
             return true;
           };
+          const stampAdvancedHistoryRevision = () => {
+            if (nextContentRevision === undefined) return;
+            const heldWindow = historyBook.get(message.channelId);
+            if (!heldWindow) return;
+            historyBook.set(
+              message.channelId,
+              heldWindow.messages,
+              heldWindow.hasOlderMessages,
+              heldWindow.cachedAt,
+              { contentRevision: nextContentRevision },
+            );
+            scheduleProductTailCachePersist?.(message.channelId);
+          };
           if (message.message.deletedAt || message.message.recalledAt) {
             composerDraftAtom.updateChannel(
               channelKey(message.channelId),
@@ -1164,9 +1206,16 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               const recalled = message.message;
               const advanced = advanceContentRevisionIfContiguous();
               if (historyBook.messages(message.channelId).some((held) => held.messageId === recalled.messageId)) {
-                mergeAndRememberChannelHistory(message.channelId, [recalled]);
-              } else if (advanced && historyBook.has(message.channelId)) {
-                scheduleProductTailCachePersist?.(message.channelId);
+                mergeAndRememberChannelHistory(
+                  message.channelId,
+                  [recalled],
+                  undefined,
+                  true,
+                  undefined,
+                  advanced ? nextContentRevision : undefined,
+                );
+              } else if (advanced) {
+                stampAdvancedHistoryRevision();
               }
             } else if (invalidateStaleChannelHistory) {
               invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
@@ -1183,11 +1232,18 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const currentChannelMessages = historyBook.messages(message.channelId);
           const edited = editedHistoryMessage(currentChannelMessages, message.message);
           if (edited) {
-            mergeAndRememberChannelHistory(message.channelId, [edited]);
+            mergeAndRememberChannelHistory(
+              message.channelId,
+              [edited],
+              undefined,
+              true,
+              undefined,
+              advanced ? nextContentRevision : undefined,
+            );
             channelLive.blockStream.committed(edited);
           } else {
-            if (advanced && historyBook.has(message.channelId)) {
-              scheduleProductTailCachePersist?.(message.channelId);
+            if (advanced) {
+              stampAdvancedHistoryRevision();
             }
             const held = currentChannelMessages.find((item) => item.messageId === message.message.messageId);
             if (held) {
