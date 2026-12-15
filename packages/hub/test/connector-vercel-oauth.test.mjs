@@ -198,6 +198,7 @@ test("the callback writes credentials only after verified state, provider scope 
     "./connectors/telegram-native": { telegramNativeApp: () => undefined },
     "./connectors/wecom-suite": { wecomNativeSuite: () => undefined },
     "./connectors/dingtalk-native": { dingtalkNativeCompany: () => undefined },
+    "./notion-migration-oauth": { verifyNotionImportOAuthState: async () => undefined, notionImportReturnUrl: () => "https://xmatrix.test/app" },
     "./app-connection-check": { checkAppConnection: async () => { effects.push("check"); return { ok: checkPasses }; } },
     "./app-connectors": { getAppConnectorProvider: () => client.manifest },
     "./connectors/credentials": { INGRESS_KEY_FIELD: "ingressKey", mintConnectorSecret: () => "fixture-ingress", connectorCredentialRepository: () => ({

@@ -19,6 +19,7 @@ import {
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "./query/api-client";
 import { unpackNotionZipFiles, type UnpackedNotionExport } from "./notion-zip-reader";
+import { readScopedStorage, writeScopedStorage } from "./user-space-local-state";
 
 const EXPORT_BATCH_MAX_PAGES = 50;
 const EXPORT_BATCH_MAX_BYTES = 1_500_000;
@@ -51,24 +52,29 @@ export interface PendingNotionImportSession {
   readonly savedAt: number;
 }
 
-const NOTION_IMPORT_SESSION_STORAGE_KEY = "xmatrix:notion-import-session";
 const NOTION_IMPORT_SESSION_MAX_AGE_MS = 2 * 60 * 60_000;
 
-export function savePendingNotionImportSession(session: Omit<PendingNotionImportSession, "savedAt">): void {
-  try {
-    window.sessionStorage.setItem(
-      NOTION_IMPORT_SESSION_STORAGE_KEY,
-      JSON.stringify({ ...session, savedAt: Date.now() }),
-    );
-  } catch {
-    // Blocked storage degrades gracefully; the user can authorize again.
-  }
+function notionImportSessionKey(userId: string | null | undefined): string | null {
+  return userId ? `xmatrix:user:${JSON.stringify(["notion-import-session", userId])}` : null;
 }
 
-export function readPendingNotionImportSession(): PendingNotionImportSession | null {
+export function savePendingNotionImportSession(
+  userId: string | null | undefined,
+  session: Omit<PendingNotionImportSession, "savedAt">,
+): void {
+  writeScopedStorage(
+    notionImportSessionKey(userId),
+    JSON.stringify({ ...session, savedAt: Date.now() }),
+  );
+}
+
+export function readPendingNotionImportSession(
+  userId: string | null | undefined,
+): PendingNotionImportSession | null {
+  const key = notionImportSessionKey(userId);
+  const raw = readScopedStorage(key);
+  if (!raw) return null;
   try {
-    const raw = window.sessionStorage.getItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingNotionImportSession>;
     if (
       typeof parsed.importSession !== "string"
@@ -76,7 +82,7 @@ export function readPendingNotionImportSession(): PendingNotionImportSession | n
       || typeof parsed.savedAt !== "number"
       || Date.now() - parsed.savedAt > NOTION_IMPORT_SESSION_MAX_AGE_MS
     ) {
-      window.sessionStorage.removeItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
+      writeScopedStorage(key, "");
       return null;
     }
     return {
@@ -86,16 +92,13 @@ export function readPendingNotionImportSession(): PendingNotionImportSession | n
       savedAt: parsed.savedAt,
     };
   } catch {
+    writeScopedStorage(key, "");
     return null;
   }
 }
 
-export function clearPendingNotionImportSession(): void {
-  try {
-    window.sessionStorage.removeItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore blocked storage.
-  }
+export function clearPendingNotionImportSession(userId: string | null | undefined): void {
+  writeScopedStorage(notionImportSessionKey(userId), "");
 }
 
 export function startNotionImportOAuth(input: {

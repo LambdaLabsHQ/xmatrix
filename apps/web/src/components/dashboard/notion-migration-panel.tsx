@@ -131,7 +131,7 @@ export function NotionMigrationPanel({
   function resetToIdle() {
     abortRef.current?.abort();
     abortRef.current = null;
-    clearPendingNotionImportSession();
+    clearPendingNotionImportSession(userId);
     hydratedSessionRef.current = null;
     setScanning(false);
     setRunning(false);
@@ -148,11 +148,11 @@ export function NotionMigrationPanel({
   }
 
   // On mount (or after returning from Notion OAuth), automatically load a read-only preview
-  // from the sealed session stored in sessionStorage — without creating any Space.
+  // from the user-scoped sealed session — without creating any Space.
   useEffect(() => {
-    if (!token) return;
+    if (!token || !userId) return;
     consumeReadyQueryParam();
-    const pending = readPendingNotionImportSession();
+    const pending = readPendingNotionImportSession(userId);
     if (!pending || hydratedSessionRef.current === pending.importSession) return;
     hydratedSessionRef.current = pending.importSession;
 
@@ -176,7 +176,7 @@ export function NotionMigrationPanel({
       if (controller.signal.aborted) return;
       const wsName = result.workspaceName || pending.workspaceName || "Notion Workspace";
       if (result.items.length === 0) {
-        clearPendingNotionImportSession();
+        clearPendingNotionImportSession(userId);
         setSource(null);
         setEmptyAuthMessage("No Notion pages were selected during authorization. Click Import from Notion to select pages.");
         return;
@@ -195,7 +195,7 @@ export function NotionMigrationPanel({
       resetSessionKey();
     }).catch((err: unknown) => {
       if (controller.signal.aborted) return;
-      clearPendingNotionImportSession();
+      clearPendingNotionImportSession(userId);
       hydratedSessionRef.current = null;
       setError(userErrorMessage(err, "That didn't work"));
     }).finally(() => {
@@ -206,7 +206,7 @@ export function NotionMigrationPanel({
     return () => {
       controller.abort();
     };
-  }, [token]);
+  }, [token, userId]);
 
   async function handleStartNotionOAuth() {
     if (!token || authorizing || scanning || running) return;
@@ -245,7 +245,7 @@ export function NotionMigrationPanel({
     setTargetSpaceId("");
     setScanning(true);
     setScanLabel("Reading Notion export archive…");
-    clearPendingNotionImportSession();
+    clearPendingNotionImportSession(userId);
     resetSessionKey();
     try {
       const preview = await previewNotionExportFiles([...files]);
@@ -318,7 +318,7 @@ export function NotionMigrationPanel({
           signal: controller.signal,
         });
       if (finalProgress.failed.length === 0) {
-        clearPendingNotionImportSession();
+        clearPendingNotionImportSession(userId);
       }
     } catch (err) {
       setError(userErrorMessage(err, "That didn't work"));

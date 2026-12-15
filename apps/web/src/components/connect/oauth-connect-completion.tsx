@@ -21,7 +21,7 @@ type CallbackParams = Partial<Record<(typeof CALLBACK_KEYS)[number], string>>;
  * by someone else cannot bind this person's account to another user or Space.
  */
 export function OAuthConnectCompletion() {
-  const { session, loading } = useAuth();
+  const { session, user, loading } = useAuth();
   const params = useRef<CallbackParams | null>(null);
   const started = useRef(false);
   const [flow, setFlow] = useState<string>("");
@@ -53,8 +53,9 @@ export function OAuthConnectCompletion() {
 
   useEffect(() => {
     if (!session || started.current || !params.current) return;
-    started.current = true;
     const current = params.current;
+    if (current.flow === "notion-import" && !user?.id) return;
+    started.current = true;
     const navigateTo = (redirect: string) => {
       const target = new URL(redirect, window.location.origin);
       if (target.protocol !== "https:" && target.origin !== window.location.origin) {
@@ -64,6 +65,7 @@ export function OAuthConnectCompletion() {
     };
 
     if (current.flow === "notion-import") {
+      const ownerId = user?.id;
       completeNotionImportOAuth({
         token: session.access_token,
         state: current.state ?? "",
@@ -72,7 +74,7 @@ export function OAuthConnectCompletion() {
         signal: AbortSignal.timeout(60_000),
       }).then((result) => {
         if (!result.cancelled) {
-          savePendingNotionImportSession({
+          savePendingNotionImportSession(ownerId, {
             importSession: result.importSession,
             workspaceId: result.workspaceId,
             workspaceName: result.workspaceName,
@@ -92,7 +94,7 @@ export function OAuthConnectCompletion() {
       // Do not replay a possibly consumed code, or display provider/private error payloads.
       setError("This app could not be connected. Return to Apps and start a fresh connect from the Space you want.");
     });
-  }, [session]);
+  }, [session, user]);
 
   const isNotionImport = flow === "notion-import";
 
