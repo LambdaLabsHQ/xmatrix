@@ -16,9 +16,21 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { dedicatedMachine } from "./ci-machine.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const rootDir = path.resolve(path.dirname(scriptPath), "..");
+
+const playwrightCli = path.join(rootDir, "apps/web/node_modules/@playwright/test/cli.js");
+
+// WebKit checks libGLESv2 and libx264 via ldconfig -p. Extracting packages
+// under the job cache only makes them visible to LD_LIBRARY_PATH. Use the
+// pinned installer on disposable GitHub VMs, never mutate a shared runner.
+export function installHostedWebKitDeps(engines, env = process.env, execute = run) {
+  if (!dedicatedMachine(env) || !engines.includes("webkit")) return false;
+  execute(process.execPath, [playwrightCli, "install-deps", ...engines]);
+  return true;
+}
 
 export function parseMissingPackages(output) {
   const lines = output.split(/\r?\n/);
@@ -129,15 +141,7 @@ exec "$real_apt_get" "\${filtered[@]}"
     return spawnSync(
       process.execPath,
       [
-        path.join(
-          rootDir,
-          "apps",
-          "web",
-          "node_modules",
-          "@playwright",
-          "test",
-          "cli.js",
-        ),
+        playwrightCli,
         "install",
         "--with-deps",
         "--dry-run",
@@ -206,8 +210,10 @@ export async function downloadPlaywrightPackages(dir, packages, spawn = spawnSyn
 
 async function install(cacheDir, engines) {
   if (process.platform !== "linux") {
-    throw new Error("Playwright user-space dependencies are only supported on Linux.");
+    throw new Error("Playwright Linux dependency setup requires Linux.");
   }
+
+  if (installHostedWebKitDeps(engines)) return;
 
   // Playwright includes several optional font packages in its Ubuntu tool
   // list. Minimal runner images can omit the corresponding apt repository;
