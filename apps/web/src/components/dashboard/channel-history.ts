@@ -26,8 +26,17 @@ type ChannelHistoryLike = SequencedHistoryEntry & {
   messageId: string;
   channelId?: string;
   sentAt: string;
+  movedAt?: string;
+  movedBy?: unknown;
   commandResult?: CommandResult;
 };
+
+// The Hub publishes a move (including a revert) as a complete placement.
+// Omitted fields clear the previous parent, sibling anchor or fractional rank.
+function placementOf(message: ChannelHistoryLike) {
+  const { position, parentMessageId, afterMessageId, movedAt, movedBy } = message;
+  return { position, parentMessageId, afterMessageId, movedAt, movedBy };
+}
 
 export function formatMessageDateTime(
   value: string,
@@ -327,8 +336,14 @@ export function editedHistoryMessage<
   edit: T,
 ): T | undefined {
   const held = messages.find((message) => message.messageId === edit.messageId);
-  if (!held || !edit.editedAt || held.recalledAt) return undefined;
-  const editTimestampMs = Date.parse(edit.editedAt);
+  if (!held || held.recalledAt) return undefined;
+  // Moving an unedited block only sets movedAt. Text updates after a move
+  // carry its existing movedAt, so compare like timestamps for older clients.
+  const move = edit.movedAt && (edit.movedAt !== held.movedAt || edit.editedAt === held.editedAt);
+  const timestamp = move ? edit.movedAt : edit.editedAt;
+  const heldTimestamp = move ? held.movedAt : held.editedAt;
+  if (!timestamp) return undefined;
+  const editTimestampMs = Date.parse(timestamp);
   if (!Number.isFinite(editTimestampMs)) return undefined;
   const heldVersion =
     typeof held.entityVersion === "number" && Number.isSafeInteger(held.entityVersion) && held.entityVersion >= 1
@@ -345,7 +360,7 @@ export function editedHistoryMessage<
       !historyCanApplyEdit({
         heldRecalled: Boolean(held.recalledAt),
         editTimestampMs,
-        heldEditTimestampMs: held.editedAt ? Date.parse(held.editedAt) : undefined,
+        heldEditTimestampMs: heldTimestamp ? Date.parse(heldTimestamp) : undefined,
       })
     ) {
       return undefined;
@@ -353,7 +368,7 @@ export function editedHistoryMessage<
   } else if (!historyCanApplyEdit({
     heldRecalled: Boolean(held.recalledAt),
     editTimestampMs,
-    heldEditTimestampMs: held.editedAt ? Date.parse(held.editedAt) : undefined,
+    heldEditTimestampMs: heldTimestamp ? Date.parse(heldTimestamp) : undefined,
   })) {
     return undefined;
   }
@@ -370,17 +385,14 @@ export function editedHistoryMessage<
       : typeof held.body === "string" && typeof edit.body === "string" && held.body !== edit.body
         ? held.body
         : held.previousBody;
-  // An in-place edit never changes original creation timestamp or document placement.
+  // An in-place text update keeps the original placement. Only a move can
+  // replace the whole placement, including previously populated fields.
   return {
     ...held,
     ...edit,
     sentAt: held.sentAt,
     ...(previousBody !== undefined ? { previousBody } : {}),
-    ...(held.position !== undefined && edit.position === undefined ? { position: held.position } : {}),
-    ...(held.parentMessageId !== undefined && edit.parentMessageId === undefined
-      ? { parentMessageId: held.parentMessageId } : {}),
-    ...(held.afterMessageId !== undefined && edit.afterMessageId === undefined
-      ? { afterMessageId: held.afterMessageId } : {}),
+    ...(move ? placementOf(edit) : placementOf(held)),
   };
 }
 
@@ -409,9 +421,6 @@ const HUB_JUDGMENTS = [
   "questionnaireState",
   "commandResult",
   "attachments",
-  "position",
-  "parentMessageId",
-  "afterMessageId",
 ] as const;
 
 function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): T {
@@ -444,6 +453,14 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
       if (heldRecord[key] !== undefined) newerContent[key] = heldRecord[key];
     }
     incoming = { ...incoming, ...newerContent };
+  }
+  if (incomingIsOlderEdit || (held.movedAt && !incoming.movedAt)) {
+    incoming = { ...incoming, ...placementOf(held) };
+  } else if (!incoming.movedAt) {
+    // A send echo may omit the original insertion coordinates.
+    for (const key of ["position", "parentMessageId", "afterMessageId"] as const) {
+      if (held[key] !== undefined && incoming[key] === undefined) incoming = { ...incoming, [key]: held[key] };
+    }
   }
   if (held.commandResult && incoming.commandResult) incoming = {
     ...incoming, commandResult: mergeCommandResults(held.commandResult, incoming.commandResult),

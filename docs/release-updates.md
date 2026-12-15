@@ -1,11 +1,18 @@
 # Release Updates
 
-## Unreleased — answers stay below follow-up questions
+## Unreleased — live answers follow their questions
 
 In an existing Flow, a reply now appears below the question while you
 continue typing. The editor stays in place through streaming and saving,
-including during Chinese input. Web only. To roll back, revert this change
-and publish a verified Web beta.
+including during Chinese input. A moved answer takes its new position
+without a refresh, even if its text has never changed. Long replies leave
+the question in view. A new Flow shows its pending question while creation
+is in progress. Jump to end keeps an empty draft open.
+
+New Agent Runs are prompted to reconsider placement after edits and concurrent
+writes, revise existing answers, and move their own blocks when needed.
+The Hub supplies these instructions to compatible daemons at launch.
+To roll back, revert this change and publish a verified Hub and Web beta.
 
 ## Unreleased — isolate standalone CLI tests
 

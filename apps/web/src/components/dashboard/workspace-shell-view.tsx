@@ -3631,6 +3631,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         }
         desktopDocumentFlow={unifiedDocumentTail}
         draftChannelMode={isDraftSurface}
+        channelCreating={!isDraftSurface && selectedChannelCreating}
         timelineEditBridgeRef={timelineEditBridgeRef}
         suppressedClientMessageIds={suppressedTailClientIds}
         tailSlot={mainTailSlot}

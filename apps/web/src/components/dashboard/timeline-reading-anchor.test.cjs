@@ -87,7 +87,7 @@ function timeline({ userAgent = DESKTOP } = {}) {
     }),
   };
   let querySelectorAllCount = 0;
-  const row = { id: "message:reader", lastElementChild: content, children: [], hasAttribute: () => false };
+  const row = { id: "message:reader", getBoundingClientRect: content.getBoundingClientRect, lastElementChild: content, children: [], hasAttribute: () => false };
   let mounted = true;
   const { root, listeners } = listenedRoot({
     scrollTop: 0,

@@ -23,6 +23,7 @@ import { expect, type Page } from "@playwright/test";
  */
 
 export type FixtureResponder =
+  | { kind: "channelRead" }
   | { kind: "static"; status?: number; json: unknown; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
@@ -542,6 +543,9 @@ function installInterceptor({
           persistLog();
 
           if (rule.responder.kind === "pagedHistory") return pagedHistory(rule, url);
+          if (rule.responder.kind === "channelRead") {
+            return jsonResponse({ readSequence: JSON.parse(body ?? "{}").sequence }, 200);
+          }
           if (rule.responder.kind === "sequence") {
             const delayMs = rule.responder.delayMs as number | undefined;
             if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));

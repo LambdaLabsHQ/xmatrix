@@ -589,8 +589,10 @@ export const GoalCommandReceiptBar = memo(function GoalCommandReceiptBar({
  * tail draft block; clicking returns to the tail draft and focuses it.
  */
 export const DocumentJumpToTail = memo(function DocumentJumpToTail({
+  preserveEditor,
   onClick,
 }: {
+  preserveEditor: boolean;
   onClick: () => void;
 }) {
   return (
@@ -600,6 +602,8 @@ export const DocumentJumpToTail = memo(function DocumentJumpToTail({
       data-testid="timeline-jump-to-tail"
       aria-label="Jump to end"
       title="回到文末继续输入"
+      // Keep an empty draft at the end, but let an earlier question blur.
+      onMouseDown={preserveEditor ? (event) => event.preventDefault() : undefined}
       onClick={onClick}
       style={{ borderRadius: 9999 }}
       className="pointer-events-auto inline-flex h-7 items-center gap-1 px-2.5 text-xs font-medium text-foreground/85 transition-colors hover:text-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 motion-reduce:animate-none"

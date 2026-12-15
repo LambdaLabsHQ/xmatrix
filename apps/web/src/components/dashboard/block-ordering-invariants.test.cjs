@@ -191,6 +191,36 @@ test("Web invariant: inline insert editor, remote live insert drafts, pending ou
   assert.deepEqual(grouped.get("A1")?.map((d) => d.draftId), ["d-first", "d-second"]);
 });
 
+test("live moves and reverts replace the complete placement without needing a body edit", () => {
+  const history = sampleSubtreeHistory();
+  const original = { ...history[1], entityVersion: 1 };
+  const movedAt = "2026-12-02T09:00:00.000Z";
+  const moved = editedHistoryMessage([original], msg("A1", 2, {
+    entityVersion: 2, movedAt, position: "0000000000000000003V", afterMessageId: "B",
+  }));
+  assert.ok(moved);
+  const live = mergeChannelHistory("ch-1", history, [moved]);
+  assert.deepEqual(live.map(m => m.messageId), ["A", "B", "A1"]);
+  assert.equal(live[2].parentMessageId, undefined);
+  assert.equal(live[2].editedAt, undefined);
+  assert.equal(live[2].body, original.body);
+  const stale = mergeChannelHistory("ch-1", live, [original]);
+  assert.equal(stale[2].position, moved.position);
+  assert.equal(stale[2].parentMessageId, undefined);
+
+  const reverted = editedHistoryMessage(stale, { ...original, entityVersion: 3, movedAt });
+  const restored = mergeChannelHistory("ch-1", stale, [reverted]);
+  assert.equal(restored[1].parentMessageId, "A");
+  assert.equal(restored[1].afterMessageId, undefined);
+  assert.equal(editedHistoryMessage(restored, moved), undefined);
+  const textEdit = editedHistoryMessage(restored, msg("A1", 2, {
+    body: "Adjusted", editedAt: "2026-12-02T10:00:00.000Z", entityVersion: 4, movedAt,
+  }));
+  assert.equal(textEdit.position, original.position);
+  assert.equal(textEdit.parentMessageId, "A");
+  assert.equal(textEdit.body, "Adjusted");
+});
+
 test("Web invariant: in-place edit preserves original sentAt, position, parentMessageId, and document rank", () => {
   const history = sampleSubtreeHistory();
   const edited = editedHistoryMessage(history, {

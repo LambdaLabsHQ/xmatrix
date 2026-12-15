@@ -112,11 +112,16 @@ function captureReadingAnchorSnapshot(root: HTMLElement): ReadingAnchorSnapshot 
     const rect = content.getBoundingClientRect();
     const offset = rect.top - rootTop;
     if (rect.bottom <= rootTop) continue;
+    // A single tall answer may fill the viewport. Anchor to its visible
+    // portion, not the next row below the screen when the editor closes.
+    if (rect.top >= rootBottom && clippedFallback) break;
     if (!chosen) {
       if (rect.top >= rootTop - 1) {
         chosen = { rowId: row.id, offset, rectTop: rect.top };
       } else if (!clippedFallback) {
-        clippedFallback = { rowId: row.id, offset, rectTop: rect.top };
+        // A remount seeks the row wrapper, whereas layout corrections
+        // track the inner text, which can have different top padding.
+        clippedFallback = { rowId: row.id, offset: row.getBoundingClientRect().top - rootTop, rectTop: rect.top };
       }
       continue;
     }

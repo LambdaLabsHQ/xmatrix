@@ -414,6 +414,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   pendingMemoryPages,
   desktopDocumentFlow = false,
   draftChannelMode = false,
+  channelCreating = false,
   suppressedClientMessageIds,
   tailSlot,
   onOpenTailDraft,
@@ -489,6 +490,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   desktopDocumentFlow?: boolean;
   /** True while drafting a brand-new conversation inside this unified channel surface. */
   draftChannelMode?: boolean;
+  channelCreating?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
   onOpenTailDraft?: (files?: readonly File[]) => void;
@@ -1358,6 +1360,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   const skipTailOpening =
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail || editorAboveReplies
+    // A new Flow may only contain the author's local outbox. There is no
+    // history to admit until creation returns, so show that pending text now.
+    || (channelCreating && timeline.every((item) => item.own && item.sendStatus && !item.messageId))
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
   const stableRowKeyById = useMemo(() => {
     const state = stableFoldKeyRef.current;
@@ -2040,7 +2045,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // anchored near the tail, realign immediately so a shrinking scrollport never
   // leaves a blank viewport below the last message.
   useEffect(() => {
-    if (!timelineScrollRoot || opening || settling || rows.length === 0) return;
+    if (!timelineScrollRoot || opening || settling || editorAboveReplies || rows.length === 0) return;
     let lastClientHeight = timelineScrollRoot.clientHeight;
     const resize = new ResizeObserver(() => {
       const nextClientHeight = timelineScrollRoot.clientHeight;
@@ -2054,7 +2059,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     });
     resize.observe(timelineScrollRoot);
     return () => resize.disconnect();
-  }, [messagesEndRef, opening, rows.length, settling, stableOnScrollPositionChange, timelineScrollRoot]);
+  }, [editorAboveReplies, messagesEndRef, opening, rows.length, settling, stableOnScrollPositionChange, timelineScrollRoot]);
 
   const scrollToMessage = useStableCallback((
     messageId: string,
@@ -2134,7 +2139,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       jumpStartRef.current = null;
       if (rowEl?.id) readingAnchor.hold(rowEl.id);
     };
-    const list = timelineVirtuosoRef.current;
+    // Replies below the editor are already mounted outside the virtual list.
+    const list = index < listRows.length ? timelineVirtuosoRef.current : null;
     const current = resolveTarget();
     if (!list && (!current.focusEl || !container)) return "unavailable";
     if (list && (jumpScrollTargetRef.current === jumpKey
@@ -2346,7 +2352,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           const index = rows.findIndex(
             (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
           );
-          if (index < 0) return;
+          if (index < 0 || index >= listRows.length) return;
           const scrollRoot = timelineScrollRef.current;
           if (index === rows.length - 1 && scrollRoot && offset >= scrollRoot.clientHeight * 0.5) {
             list.scrollToIndex({ index, align: "end" });
@@ -2361,6 +2367,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     armPrependSettle,
     channel?.id,
     nextTimelineFirstItemIndex,
+    listRows.length,
     nonTailStructureChanged,
     opening,
     prependedCount,
@@ -2507,7 +2514,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     pendingVisibleScopeRef.current = null;
   }, [channel?.id]);
 
-  const handleTimelineItemsRendered = useStableCallback((items: ListItem<TimelineItem>[]) => {
+  const reportRenderedRows = useStableCallback((items: readonly { data?: TimelineItem }[]) => {
     if (channel?.id) {
       const { invocationIds, agentIds } = collectVisibleRowScopes(items, timelineById);
       pendingVisibleScopeRef.current = { channelId: channel.id, invocationIds, agentIds };
@@ -2522,20 +2529,35 @@ export const MessageTimeline = memo(function MessageTimeline({
     for (const [cid, seq] of computeExposedHighWater(items, channel?.id)) stableOnMessageExposed(cid, seq);
   });
 
-  // Virtuoso's itemsRendered excludes the footer. Count a saved reply there
-  // only once it actually enters the scrollport, just like a visible list row.
-  useEffect(() => {
-    const footer = messagesEndRef.current;
-    if (!rowsAfterEditor.length || !footer || !timelineScrollRoot) return;
+  // Virtuoso reports only list items. The footer mounts independently, so
+  // subscribe on its own commit and feed both surfaces to the same exposure
+  // and invocation/page-edit scope calculation.
+  const renderedList = useRef<readonly ListItem<TimelineItem>[]>([]);
+  const visibleReplies = useRef<readonly { data: TimelineItem }[]>([]);
+  const handleTimelineItemsRendered = useStableCallback((items: ListItem<TimelineItem>[]) => {
+    renderedList.current = items;
+    reportRenderedRows(visibleReplies.current.length ? [...items, ...visibleReplies.current] : items);
+  });
+  const observeEditorReplies = useCallback((host: HTMLDivElement | null) => {
+    if (!host || !timelineScrollRoot) return;
     const byId = new Map(rowsAfterEditor.map((row) => [row.id, row]));
+    const visible = new Set<TimelineItem>();
     const observer = new IntersectionObserver((entries) => {
-      const exposed = entries.filter((entry) => entry.isIntersecting)
-        .map((entry) => ({ data: byId.get(entry.target.getAttribute(TIMELINE_ROW_ID_ATTRIBUTE) ?? "") }));
-      for (const [cid, seq] of computeExposedHighWater(exposed, channel?.id)) stableOnMessageExposed(cid, seq);
+      for (const entry of entries) {
+        const row = byId.get(entry.target.getAttribute(TIMELINE_ROW_ID_ATTRIBUTE) ?? "");
+        if (!row) continue;
+        if (entry.isIntersecting) visible.add(row);
+        else visible.delete(row);
+      }
+      visibleReplies.current = Array.from(visible, (data) => ({ data }));
+      reportRenderedRows([...renderedList.current, ...visibleReplies.current]);
     }, { root: timelineScrollRoot });
-    for (const row of footer.querySelectorAll(`[${TIMELINE_ROW_ID_ATTRIBUTE}]`)) observer.observe(row);
-    return () => observer.disconnect();
-  }, [channel?.id, messagesEndRef, rowsAfterEditor, stableOnMessageExposed, timelineScrollRoot]);
+    for (const row of host.querySelectorAll(`[${TIMELINE_ROW_ID_ATTRIBUTE}]`)) observer.observe(row);
+    return () => {
+      observer.disconnect();
+      visibleReplies.current = [];
+    };
+  }, [reportRenderedRows, rowsAfterEditor, timelineScrollRoot]);
 
   const launchedMentions = invocationQueryData?.launches;
   const mentionIndexRef = useRef<MentionReadIndex | null>(null);
@@ -3894,7 +3916,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       }
       const rootRect = timelineScrollRoot.getBoundingClientRect();
       const tailRect = anchor.getBoundingClientRect();
-      setTailDraftBelowViewport(tailRect.top >= rootRect.bottom - 8);
+      setTailDraftBelowViewport((editorAboveReplies ? tailRect.bottom : tailRect.top) >= rootRect.bottom - 8);
     };
     const scheduler = createPostPaintScheduler(update, 64);
     scheduler.enqueue();
@@ -4162,8 +4184,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     ) : null
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
   const editorReplies = useMemo(() => rowsAfterEditor.length
-    ? rowsAfterEditor.map((row, index) => renderTimelineRow(nextTimelineFirstItemIndex + listRows.length + index, row))
-    : null, [listRows.length, nextTimelineFirstItemIndex, renderTimelineRow, rowsAfterEditor]);
+    ? (
+      <div ref={observeEditorReplies}>
+        {rowsAfterEditor.map((row, index) => renderTimelineRow(nextTimelineFirstItemIndex + listRows.length + index, row))}
+      </div>
+    ) : null, [listRows.length, nextTimelineFirstItemIndex, observeEditorReplies, renderTimelineRow, rowsAfterEditor]);
   const sharedTimelineFooterTrailing = useMemo(() => (
     <>
       {editorReplies}
@@ -4294,6 +4319,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               <div
                 ref={setTimelineScrollRoot}
                 data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
+                data-editor-above-replies={editorAboveReplies ? "" : undefined}
                 data-opening-focus={opening && focusIndex !== null ? focusIndex : undefined}
                 onClick={handleTimelineCanvasClick}
                 onPointerDown={handleTimelinePointerDown}
@@ -4487,7 +4513,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                         onJump={stableOnJumpToMessage}
                       />
                     )}
-                    {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
+                    {tailDraftBelowViewport && <DocumentJumpToTail preserveEditor={hasEditorAtEnd} onClick={jumpToTailDraft} />}
                   </div>
                 </nav>
               )}
