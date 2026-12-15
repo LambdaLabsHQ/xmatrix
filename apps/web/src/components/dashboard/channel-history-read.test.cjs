@@ -60,9 +60,11 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessage
   const cleanup = startChannelHistoryRead({
     adoptIncrementalHistory: (cid, messages) => historyBook.merge(cid, messages, false),
     applyChannelHistory: (cid, messages, hasOlder) => historyBook.merge(cid, messages, hasOlder),
-    replaceChannelHistoryWindow: (cid, messages, hasOlder) => {
+    replaceChannelHistoryWindow: (cid, messages, hasOlder, olderPositionCursor, contentRevision, historyHeadSequence) => {
       replacedCalls.push({ cid, messages, hasOlder });
-      historyBook.set(cid, messages, hasOlder, undefined, { resetOlderPositionCursor: true });
+      historyBook.set(cid, messages, hasOlder, undefined, {
+        resetOlderPositionCursor: true, olderPositionCursor, contentRevision, historyHeadSequence,
+      });
     },
     subscribeAuthoritativeRefresh: (listener) => {
       refreshListeners.add(listener);

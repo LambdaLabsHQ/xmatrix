@@ -12,7 +12,6 @@ import {
   channelsToWarmHistory,
   isCachedHistoryStaleForChannel,
   newestSequence,
-  warmedHistoryWindow,
 } from "./channel-history-warmup";
 import {
   applyChannelOpenBundleToCaches,
@@ -209,7 +208,7 @@ export function useChannelHistoryWarmup(input: {
       } else if (!page.hasMore && pageMaxSequence > 0) {
         noteAuthoritativeHistoryHead(channelId, pageMaxSequence);
       }
-      historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
+      historyBook.set(channelId, page.messages, page.hasMore, undefined, {
         olderPositionCursor: earliestPositionCursor(page.messages),
         resetOlderPositionCursor: true,
         contentRevision: page.contentRevision ?? null,
@@ -281,7 +280,7 @@ export function useChannelHistoryWarmup(input: {
             if (bundlePage.messages.length > (currentHeld?.messages.length ?? 0)) {
               historyBook.set(
                 task.channelId,
-                warmedHistoryWindow(bundlePage.messages, currentHeld?.messages ?? []),
+                bundlePage.messages,
                 bundlePage.hasMore,
                 undefined,
                 {

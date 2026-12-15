@@ -307,13 +307,19 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = beginHistoryTailRead();
-        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
+        // Legacy replies may omit the head. Include the rows already held
+        // when we asked so an absent, deleted tail is never mistaken for a
+        // concurrent append.
+        const headAtFetchStart = Math.max(
+          channelCatalogHeadSequence(getCatalogChannel?.(channelId)),
+          rebuildAuthoritativeWindow ? newestSequence(held()) : 0,
+        );
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
         const resolvedHeadSequence = onlinePage.historyHeadSequence
-          ?? Math.max(newestSequence(onlinePage.messages), catalogHeadAtFetchStart);
+          ?? Math.max(newestSequence(onlinePage.messages), headAtFetchStart);
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,

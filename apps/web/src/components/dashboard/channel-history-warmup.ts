@@ -189,30 +189,39 @@ export function newestSequence(messages: readonly { sequence?: number }[]): numb
 }
 
 /**
- * The window a warm-up read leaves: the latest page merged monotonically with
+ * The window a full history read leaves: the latest page merged monotonically with
  * held rows via Z3-proved `ifcHistoryRowMergeDecision` (so a late warmup v4
  * NEVER regresses a held v5 edit or resurrects a recalled/deleted block), plus
  * any held row newer than the page head.
  */
-export function warmedHistoryWindow<T extends WarmupMessage>(page: readonly T[], held: readonly T[]): T[] {
-  const newest = newestSequence(page);
+export function warmedHistoryWindow<T extends WarmupMessage>(
+  page: readonly T[],
+  held: readonly T[],
+  historyHeadSequence: number | null = newestSequence(page),
+): T[] {
+  // A position page can omit the greatest sequence (a deletion or a move).
+  // Only appends beyond the snapshot's coverage survive when absent from it.
   const heldById = new Map<string, T>(held.map((message) => [message.messageId, message]));
   const inPage = new Set(page.map((message) => message.messageId));
-  const mergedPage = page.map((incoming) => {
-    const existing = heldById.get(incoming.messageId);
-    if (!existing) return incoming;
+  const mergedPage = page.map((snapshot) => {
+    const live = heldById.get(snapshot.messageId);
+    if (!live) return snapshot;
+    // Start from the server page so equal versions pick up fresh annotations
+    // and legacy rows without version stamps still refresh. Replay only a
+    // newer live edit or a tombstone over that base.
     const decision = ifcHistoryRowMergeDecision({
-      heldRecalled: Boolean(existing.recalledAt || existing.deletedAt),
-      incomingRecalled: Boolean(incoming.recalledAt || incoming.deletedAt),
-      heldVersion: rowEntityVersion(existing),
-      incomingVersion: rowEntityVersion(incoming),
-      heldEditedAt: parseIsoUtcMs(existing.editedAt),
-      incomingEditedAt: parseIsoUtcMs(incoming.editedAt),
+      heldRecalled: Boolean(snapshot.recalledAt || snapshot.deletedAt),
+      incomingRecalled: Boolean(live.recalledAt || live.deletedAt),
+      heldVersion: rowEntityVersion(snapshot),
+      incomingVersion: rowEntityVersion(live),
+      heldEditedAt: parseIsoUtcMs(snapshot.editedAt),
+      incomingEditedAt: parseIsoUtcMs(live.editedAt),
     });
-    return decision === "take_incoming" ? incoming : existing;
+    return decision === "take_incoming" ? live : snapshot;
   });
   return [
     ...mergedPage,
-    ...held.filter((message) => (message.sequence ?? 0) > newest && !inPage.has(message.messageId)),
+    ...held.filter((message) => historyHeadSequence !== null
+      && (message.sequence ?? 0) > historyHeadSequence && !inPage.has(message.messageId)),
   ];
 }

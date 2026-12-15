@@ -138,3 +138,21 @@ test("compacting an unpinned window preserves contentRevision and historyHeadSeq
   assert.equal(compactedA.contentRevision, 7);
   assert.equal(compactedA.historyHeadSequence, 5);
 });
+
+test("full refresh preserves newer edits and recalls while applying legacy changes and deletions", () => {
+  const book = createHistoryBook(limits, () => 0);
+  book.pin("a");
+  const upload = { ...row("a", 1), entityVersion: 1, body: "![clip](attachment:1)" };
+  const captioned = { ...upload, entityVersion: 2, body: upload.body + " Keep the ending" };
+  const recalled = { ...row("a", 2), recalledAt: "2026-07-01T01:00:00Z", body: "" };
+  book.set("a", [captioned, recalled, ...rows("a", 3, 4)], false);
+  const annotated = { ...row("a", 3), body: "Revised on a legacy server" };
+  book.set("a", [upload, row("a", 2), annotated], false, 0, {
+    resetOlderPositionCursor: true, historyHeadSequence: 4,
+  });
+  assert.deepEqual(book.messages("a"), [captioned, recalled, annotated]);
+  book.set("a", [], false, 0, { resetOlderPositionCursor: true, historyHeadSequence: 4, contentRevision: 5 });
+  // An earlier reply racing the deletion has no tombstone to compare against.
+  book.set("a", [upload], false, 0, { resetOlderPositionCursor: true, historyHeadSequence: 4, contentRevision: 4 });
+  assert.deepEqual(book.messages("a"), []);
+});

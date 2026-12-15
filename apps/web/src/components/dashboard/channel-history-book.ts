@@ -1,5 +1,6 @@
 import { historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
+import { warmedHistoryWindow } from "./channel-history-warmup";
 import { sameValue } from "../../lib/same-value";
 import {
   compactChannelHistoryWindow,
@@ -34,13 +35,13 @@ export type HistoryWindowWriteOptions = {
    */
   readonly olderPositionCursor?: HistoryPositionCursor | "preserve";
   /**
-   * When true, replaces the window's `olderPositionCursor` directly (used when
-   * rebuilding a fresh contiguous tail window after a large disconnect gap).
+   * Full position page. Reset the older boundary and retain concurrent
+   * deliveries beyond the page's historyHeadSequence, plus newer edits.
    */
   readonly resetOlderPositionCursor?: boolean;
   /**
    * Server content revision associated with this window write:
-   * - `number`: records the server revision.
+   * - `number`: advances the server revision.
    * - `null`: authoritative server page omitted revision info; clears any previously held revision.
    * - omitted / `undefined`: preserves the held revision (unless `resetOlderPositionCursor` is true).
    */
@@ -115,7 +116,18 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       options?: HistoryWindowWriteOptions,
     ): HistoryWindow {
       const held = windows.get(channelId);
-      const rows = sortChannelHistory(filterHistoryForChannel(channelId, [...messages]));
+      // A hard deletion leaves no row to compare. A snapshot from before
+      // the applied revision cannot replace the window or its cursors.
+      if (options?.resetOlderPositionCursor && held?.contentRevision !== undefined
+        && typeof options.contentRevision === "number" && options.contentRevision < held.contentRevision) {
+        return held;
+      }
+      const page = filterHistoryForChannel(channelId, [...messages]);
+      // Every full replacement (focus, resume, reconnect or prewarm) races
+      // live delivery. Reconcile once, against the window at commit time.
+      const rows = sortChannelHistory(held && options?.resetOlderPositionCursor
+        ? warmedHistoryWindow(page, held.messages, options.historyHeadSequence ?? null)
+        : page);
       const older = hasOlderMessages ?? held?.hasOlderMessages ?? false;
       const cursorOpt = options?.olderPositionCursor;
       const resolvedCursor = options?.resetOlderPositionCursor
@@ -129,7 +141,7 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       const nextContentRevision = options?.contentRevision === null
         ? undefined
         : options?.contentRevision !== undefined
-          ? options.contentRevision
+          ? Math.max(held?.contentRevision ?? 0, options.contentRevision)
           : options?.resetOlderPositionCursor
             ? undefined
             : held?.contentRevision;
