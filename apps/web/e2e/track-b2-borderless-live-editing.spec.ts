@@ -354,7 +354,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     }).toBe(true);
     const patches = await fixtureRequestBodies(page, "track-b2-patch-first");
     const continuedPatch = patches[patches.length - 1] as Record<string, unknown>;
-    expect(String(continuedPatch.body)).toContain("第二段可合并正文 继续写");
+    expect(String(continuedPatch.body)).toBe(mergedDraft + " 继续写");
   });
 
   test("edit mode matches view mode 1:1 across headings, lists, quotes, code, tables, links, and @mentions with <= 2px height delta and zero syntax markers", async ({ page }) => {
