@@ -363,7 +363,10 @@ test.describe("narrow viewport agents drawer", () => {
     await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
     await expect(page.locator(".app-agent-work-island")).toHaveCount(0);
     await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
-    await expect(page.locator(".app-details")).toHaveCount(0);
+    // The shell can reserve the wide rail before matchMedia resolves. At
+    // 1024px only its empty, hidden placeholder may remain in the DOM.
+    await expect(page.locator(".app-details")).toBeHidden();
+    await expect(page.locator('.app-details:not([data-testid="desktop-details-rail-placeholder"][aria-hidden="true"]:empty)')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Channel details" })).toHaveCount(0);
 
     await page.setViewportSize({ width: 390, height: 844 });
