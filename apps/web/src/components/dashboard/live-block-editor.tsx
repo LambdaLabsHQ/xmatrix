@@ -342,7 +342,7 @@ export interface PendingLiveUpload {
 }
 
 export interface LiveBlockCommitError {
-  readonly message: string;
+  readonly text: string;
   readonly retryable: boolean;
   readonly requiresSignIn: boolean;
   readonly reference?: string;
@@ -352,12 +352,12 @@ export interface LiveBlockCommitError {
   readonly failedAccessToken?: string | null;
 }
 
-export function plainLiveBlockCommitError(message: string | null): LiveBlockCommitError | null {
-  if (!message) return null;
+export function plainLiveBlockCommitError(text: string | null): LiveBlockCommitError | null {
+  if (!text) return null;
   return {
-    message,
+    text,
     retryable: false,
-    requiresSignIn: isSessionEndedMessage(message),
+    requiresSignIn: isSessionEndedMessage(text),
   };
 }
 
@@ -549,7 +549,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     if (commitError.failedAccessToken && currentAccessToken === commitError.failedAccessToken) return;
     if (commitError.failedAccountId && currentUserId && currentUserId !== commitError.failedAccountId) {
       setCommitError({
-        message: "You signed in with a different account. Copy your text before posting it here.",
+        text: "You signed in with a different account. Copy your text before posting it here.",
         retryable: false,
         requiresSignIn: false,
         canRetryCommit: false,
@@ -557,7 +557,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       return;
     }
     setCommitError({
-      message: "Signed back in. Click Try again or press ⌘/Ctrl+Enter to send your message.",
+      text: "Signed back in. Click Try again or press ⌘/Ctrl+Enter to send your message.",
       retryable: true,
       requiresSignIn: false,
       canRetryCommit: commitError.canRetryCommit ?? true,
@@ -1526,7 +1526,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           className="mt-2"
           density="compact"
           testId="live-block-commit-error"
-          message={commitError.message}
+          message={commitError.text}
           requiresSignIn={commitError.requiresSignIn}
           preserveDraftOnSignIn
           onRetry={commitError.retryable && commitError.canRetryCommit ? () => retryCommitRef.current?.() : undefined}

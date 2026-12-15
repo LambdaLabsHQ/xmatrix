@@ -36,6 +36,7 @@ import {
   type MessageReferenceCatalog,
 } from "@/components/dashboard/message-reference-catalog";
 import type { ComposerSendSnapshot } from "@/components/dashboard/workspace-shell-message-model";
+import { actionClass } from "@/components/ui/action-tone";
 import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import { LiquidGlassLensDefs } from "@/components/ui/liquid-glass-lens";
@@ -1082,7 +1083,7 @@ function Surface() {
                   <button
                     type="button"
                     onClick={() => void cancelExtensionSignIn()}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-full border-0 bg-foreground/[0.06] px-3.5 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-foreground/[0.1]"
+                    className={actionClass({ variant: "secondary", size: "sm" })}
                   >
                     Cancel
                   </button>
@@ -1102,14 +1103,14 @@ function Surface() {
                     type="button"
                     disabled={startingSignIn}
                     onClick={() => void startExtensionSignIn()}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-full border-0 bg-[oklch(0.83_0.07_76)] px-4 text-[12.5px] font-semibold text-[oklch(0.12_0.015_55)] transition-opacity hover:opacity-90 disabled:opacity-55"
+                    className={actionClass({ variant: "primary", size: "sm" })}
                   >
                     {startingSignIn ? "Opening sign-in…" : "Sign in to xMatrix"}
                   </button>
                   <button
                     type="button"
                     onClick={() => tellFrame({ type: "close" })}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent px-3 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                    className={actionClass({ variant: "quiet", size: "sm" })}
                   >
                     Close
                   </button>

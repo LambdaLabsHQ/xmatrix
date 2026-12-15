@@ -815,8 +815,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const failureAction = propsRef.current.mode === "insert" ? "Couldn't send the message" : "That didn't work";
     const described = describeError(error, failureAction);
     setCommitError(described ? {
-      ...described,
+      text: described.message,
+      retryable: described.retryable,
       requiresSignIn: Boolean(described.requiresSignIn),
+      ...(described.reference ? { reference: described.reference } : {}),
+      ...(described.report ? { report: described.report } : {}),
       canRetryCommit: true,
       failedAccountId: authUserRef.current?.id ?? null,
       failedAccessToken: authAccessTokenRef.current ?? null,
