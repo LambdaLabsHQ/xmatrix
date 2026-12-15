@@ -6,11 +6,13 @@ const {
   buildNavHistorySnapshot,
   createInitialNavHistory,
   inferNavEntryMeta,
+  navShortcutDirection,
   pushNavHistory,
   readNavEntryIdFromState,
   replaceNavHistory,
   syncNavHistoryOnPopState,
   updateCurrentNavHistoryMeta,
+  updateCurrentNavHistoryScrollTop,
   withNavEntryId,
 } = require("./workspace-nav-history.ts");
 
@@ -158,4 +160,32 @@ test("inferNavEntryMeta and history state entry-id helpers classify routes accur
   assert.equal(stamped?.custom, true);
   assert.equal(readNavEntryIdFromState(null), null);
   assert.equal(readNavEntryIdFromState({}), null);
+});
+
+test("updateCurrentNavHistoryScrollTop clamps, rounds, and preserves identity when unchanged", () => {
+  let state = createInitialNavHistory("/app/lambda/pages?page=p1", { title: "Long Doc", kind: "page" });
+  state = updateCurrentNavHistoryScrollTop(state, 412.6);
+  assert.equal(state.entries[0].scrollTop, 413);
+  assert.equal(updateCurrentNavHistoryScrollTop(state, 413), state);
+  const reset = updateCurrentNavHistoryScrollTop(state, -50);
+  assert.equal(reset.entries[0].scrollTop, 0);
+});
+
+test("navShortcutDirection matches VS Code and platform shortcuts and ignores IME/prevented events", () => {
+  const base = { key: "", code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+  // macOS: VS Code Ctrl+- / Ctrl+Shift+- AND Cmd+[ / Cmd+]
+  assert.equal(navShortcutDirection({ ...base, ctrlKey: true, code: "Minus", key: "-" }, true), "back");
+  assert.equal(navShortcutDirection({ ...base, ctrlKey: true, shiftKey: true, code: "Minus", key: "_" }, true), "forward");
+  assert.equal(navShortcutDirection({ ...base, metaKey: true, code: "BracketLeft", key: "[" }, true), "back");
+  assert.equal(navShortcutDirection({ ...base, metaKey: true, code: "BracketRight", key: "]" }, true), "forward");
+  assert.equal(navShortcutDirection({ ...base, altKey: true, key: "ArrowLeft" }, true), null);
+
+  // Windows / Linux: VS Code Alt+Left / Alt+Right
+  assert.equal(navShortcutDirection({ ...base, altKey: true, key: "ArrowLeft" }, false), "back");
+  assert.equal(navShortcutDirection({ ...base, altKey: true, key: "ArrowRight" }, false), "forward");
+  assert.equal(navShortcutDirection({ ...base, ctrlKey: true, key: "-" }, false), null);
+
+  // Guards
+  assert.equal(navShortcutDirection({ ...base, altKey: true, key: "ArrowLeft", defaultPrevented: true }, false), null);
+  assert.equal(navShortcutDirection({ ...base, altKey: true, key: "ArrowLeft", isComposing: true }, false), null);
 });
