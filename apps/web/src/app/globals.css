@@ -227,7 +227,8 @@
     color: var(--foreground);
   }
 
-  .xmatrix-app button:not(:disabled) {
+  /* Cursor labels own both their fade and their half-line offset. */
+  .xmatrix-app button:not(:disabled, [data-working-cursor-flag]) {
     transition:
       background-color 160ms ease,
       border-color 160ms ease,
@@ -236,7 +237,7 @@
       transform 160ms ease;
   }
 
-  .xmatrix-app button:not(:disabled):active {
+  .xmatrix-app button:not(:disabled, [data-working-cursor-flag]):active {
     transform: translateY(1px);
   }
 

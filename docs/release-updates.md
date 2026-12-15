@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — translucent cursor labels on hover
+
+Web cursor labels for people and agents fade to half opacity over 200 ms on
+hover and return to full opacity on exit. Reduced motion skips the animation.
+Revert the Web change and redeploy to restore the previous fade.
+
 ## Unreleased — isolate standalone CLI tests
 
 The CLI startup and configuration tests now use their own profile even

@@ -3,7 +3,9 @@ import { collaborativeSelectionBackground } from "../dashboard/collaborative-sel
 
 // Keep hit testing stable while the flag fades so clicks still open Agent
 // details. Tailwind scopes hover to pointing devices with hover support.
-export const CURSOR_FLAG_CLASS = "ProseMirror-yjs-cursor-label hover:not-focus-visible:opacity-0 active:opacity-0 motion-safe:transition-opacity motion-safe:duration-[120ms]";
+// Local flags pass pointer events through and supply their own transform glide.
+export const CURSOR_FLAG_FADE = "hover:not-focus-visible:opacity-50 active:opacity-50 data-pointer-over:opacity-50 motion-safe:[transition:opacity_200ms_ease-in-out,var(--cursor-glide,transform_0s)]";
+export const CURSOR_FLAG_CLASS = `ProseMirror-yjs-cursor-label ${CURSOR_FLAG_FADE}`;
 
 export interface PageCursorAwarenessUser {
   readonly id?: string;
