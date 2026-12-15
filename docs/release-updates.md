@@ -27,7 +27,7 @@ Web `ChannelBlockYjsPool` and `useChannelBlockYjsPool` now forward all late CRDT
 
 ## Unreleased — keep Flow history and its revision together
 
-Web accepts complete windows only from the HTTP and socket history decoders. A partial page, a copied cache result or a late response cannot certify a new revision. An incremental read that races an edit or deletion now fetches a fresh window. Web CI checks the write interfaces and who can issue their inputs. Verify with the history book and history read tests plus the Web typecheck and IFC gate. No protocol or storage format changes. To roll back, revert this change and deploy a verified Web beta.
+Web accepts complete windows only from the HTTP and socket history decoders. A partial page, a copied cache result or a late response cannot certify a new revision. An incremental read that races an edit or deletion now fetches a fresh window. After a hard deletion, Web retains the minimum valid revision until that window arrives. A missing or older revision cannot clear the remaining text. Verify by running the two-video cases in mobile-foreground-refresh.spec.ts. Web CI checks the write interfaces and who can issue their inputs. Verify with the history book and history read tests plus the Web typecheck and IFC gate. No protocol or storage format changes. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — protect Flow text across selection delete, multi-video uploads, and DO hibernation
 
