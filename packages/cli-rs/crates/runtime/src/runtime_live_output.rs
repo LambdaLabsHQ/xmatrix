@@ -195,7 +195,7 @@ impl ActiveBlockStream {
         let initial = if self.reopening {
             utf8_prefix_max_bytes(text, BLOCK_STREAM_BODY_MAX_BYTES)
         } else {
-            piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS)
+            piece_max_utf16(text, BLOCK_STREAM_DELTA_MAX_CHARS)
         };
         self.sent_bytes = initial.len();
         self.opened = true;
@@ -1011,7 +1011,7 @@ impl Reporter {
                 frames.extend(bs.open_frame(&self.channel_id, &draft.text));
             } else if draft.text.len() > bs.sent_bytes {
                 let chunk =
-                    piece_max(&draft.text[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
+                    piece_max_utf16(&draft.text[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
                         .to_string();
                 if !chunk.is_empty() {
                     bs.sent_bytes += chunk.len();
@@ -1523,7 +1523,7 @@ impl Reporter {
                         break;
                     }
                     let chunk =
-                        piece_max(&body[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
+                        piece_max_utf16(&body[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
                             .to_string();
                     if chunk.is_empty() {
                         break;
@@ -1834,6 +1834,20 @@ fn piece_max(text: &str, max_chars: usize) -> &str {
     text.char_indices()
         .nth(max_chars)
         .map_or(text, |(end, _)| &text[..end])
+}
+
+/// Slices a UTF-8 prefix whose UTF-16 code-unit length (matching JS `string.length`
+/// validated by Hub `BLOCK_STREAM_DELTA_MAX_CHARS`) never exceeds `max_utf16_units`.
+fn piece_max_utf16(text: &str, max_utf16_units: usize) -> &str {
+    let mut units = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > max_utf16_units {
+            return &text[..idx];
+        }
+        units = next;
+    }
+    text
 }
 
 fn build_active_block_stream(
@@ -2289,23 +2303,40 @@ fn enqueue_block_stream_frames(
 ) -> bool {
     let mut sent_any = false;
     let generation = relay.connection_generation();
-    for frame in frames {
-        let (is_open, stream_block_id) = match &frame {
+    let mut iter = frames.into_iter();
+    while let Some(frame) = iter.next() {
+        let (is_open, is_abort, stream_block_id) = match &frame {
             AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
-                (true, Some(block_id.clone()))
+                (true, false, Some(block_id.clone()))
             }
             AgentInstanceClientMessage::BlockStreamDelta { block_id, .. } => {
-                (false, Some(block_id.clone()))
+                (false, false, Some(block_id.clone()))
             }
-            _ => (false, None),
+            AgentInstanceClientMessage::BlockStreamAbort { block_id, .. } => {
+                (false, true, Some(block_id.clone()))
+            }
+            _ => (false, false, None),
         };
-        if relay.send_block_stream_frame(frame) {
+        if is_abort {
+            let frame_retry = frame.clone();
+            if relay.send_block_stream_frame(frame) {
+                sent_any = true;
+            } else {
+                // Re-queue failed Abort at front of outbox so reconnect clears stale viewer preview.
+                reporter.block_stream_outbox.push_front(frame_retry);
+                break;
+            }
+        } else if relay.send_block_stream_frame(frame) {
             sent_any = true;
             if is_open && let Some(block_id) = stream_block_id {
                 reporter.note_block_stream_opened_generation(&block_id, generation);
             }
-        } else if let Some(block_id) = stream_block_id {
-            reporter.block_stream_open_dropped(&block_id);
+        } else {
+            if let Some(block_id) = stream_block_id {
+                reporter.block_stream_open_dropped(&block_id);
+            }
+            // Do not enqueue subsequent orphan Deltas after an Open or Delta failed to send.
+            break;
         }
     }
     sent_any
@@ -4891,5 +4922,33 @@ mod tests {
         assert!(reporter.has_pending_block_stream());
         let reopened = reporter.take_block_stream_frames();
         assert_single_reopen_frame(&reopened, &opened_block_id, "前半段后半段");
+    }
+
+    #[test]
+    fn block_stream_v1_surrogate_pair_emoji_slices_by_utf16_code_units() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+        // Each 🚀 is 1 Rust char but 2 UTF-16 code units: 5,000 emojis = 10,000 UTF-16 units (> 8,000 Hub cap).
+        let emoji_body = "🚀".repeat(5_000);
+        let ends = reporter.text(&format!("⟦doc append final⟧{emoji_body}⟦/doc⟧"));
+        let _ = closed(ends);
+        let outbox = reporter.drain_block_stream_outbox();
+        assert_eq!(outbox.len(), 2, "5,000 surrogate-pair emojis must split across 2 UTF-16 bounded frames");
+        match &outbox[0] {
+            AgentInstanceClientMessage::BlockStreamOpen {
+                initial_text: Some(text),
+                ..
+            } => {
+                assert_eq!(text.encode_utf16().count(), BLOCK_STREAM_DELTA_MAX_CHARS);
+            }
+            other => panic!("expected BlockStreamOpen, got {other:?}"),
+        }
+        match &outbox[1] {
+            AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. } => {
+                assert_eq!(append.encode_utf16().count(), 10_000 - BLOCK_STREAM_DELTA_MAX_CHARS);
+            }
+            other => panic!("expected BlockStreamDelta, got {other:?}"),
+        }
     }
 }
