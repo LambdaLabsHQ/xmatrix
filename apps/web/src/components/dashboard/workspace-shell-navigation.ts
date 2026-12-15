@@ -17,6 +17,11 @@ import {
 } from "./workspace-shell-path";
 import { BROWSER_BACK_ENTRY_STATE_KEY } from "./browser-back-entry-script";
 import { pointerActivationAlreadyHandled } from "./pointer-activation-guard";
+import {
+  recordNavHistoryPush,
+  recordNavHistoryReplace,
+  withNavEntryId,
+} from "./workspace-nav-history";
 
 import {
   useCallback,
@@ -451,25 +456,33 @@ function entryState(state: Record<string, unknown> | null): Record<string, unkno
 /**
  * A phone screen goes Back to its parent screen, never to the entry before
  * it, so on a phone moving between screens rewrites the one entry instead of
- * stacking another. Elsewhere it is an ordinary browser step.
+ * stacking another. Elsewhere it is an ordinary browser step tracked in the
+ * workspace viewing stack.
  */
 export function pushBrowserPath(path: string, state?: Record<string, unknown>) {
-  if (currentBrowserLocation() === path) return;
-  const data = state ? { ...window.history.state, ...state } : null;
-  if (window.matchMedia("(max-width: 767px)").matches) window.history.replaceState(entryState(data), "", path);
+  if (currentLoginReturnPath() === path) return;
+  if (!path.includes("#") && currentBrowserLocation() === path) return;
+  const isPhone = window.matchMedia("(max-width: 767px)").matches;
+  const navId = isPhone ? recordNavHistoryReplace(path) : recordNavHistoryPush(path);
+  const baseData = state ? { ...window.history.state, ...state } : null;
+  const data = withNavEntryId(baseData, navId);
+  if (isPhone) window.history.replaceState(entryState(data), "", path);
   else window.history.pushState(data, "", path);
 }
 
-export function replaceBrowserPath(path: string) {
-  if (currentBrowserLocation() === path) return;
-  window.history.replaceState(entryState(null), "", path);
+export function replaceBrowserPath(path: string, options?: { readonly preserveMeta?: boolean }) {
+  if (currentLoginReturnPath() === path) return;
+  const navId = recordNavHistoryReplace(path, options);
+  window.history.replaceState(entryState(withNavEntryId(null, navId)), "", path);
 }
 
 
 
 export function clearBrowserHash() {
   if (typeof window === "undefined" || !window.location.hash) return;
-  window.history.replaceState(entryState(null), "", currentBrowserLocation());
+  const path = currentBrowserLocation();
+  const navId = recordNavHistoryReplace(path);
+  window.history.replaceState(entryState(withNavEntryId(null, navId)), "", path);
 }
 
 

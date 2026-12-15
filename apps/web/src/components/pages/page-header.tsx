@@ -20,6 +20,7 @@ import {
 import type { PageSummary } from "@/lib/pages/page-client";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
+import { WorkspaceHistoryNav } from "@/components/dashboard/workspace-nav-controls";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Button } from "@/components/ui/button";
@@ -158,6 +159,7 @@ export function PageHeader(props: PageHeaderProps) {
         testId="page-controls"
         left={
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {!phone && <WorkspaceHistoryNav />}
             {historyBar}
           </div>
         }
@@ -175,6 +177,7 @@ export function PageHeader(props: PageHeaderProps) {
       testId="page-controls"
       left={
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {!phone && <WorkspaceHistoryNav />}
         {backToLabel && onReturnToMessage && (
           <button
             type="button"

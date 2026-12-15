@@ -1341,7 +1341,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
 
   useShellLocationSync({
-    setMobileChannelDetailsOpen, setBrowserPath, pathname, setBrowserHash, setSelectedPageId, timelineActiveRef,
+    setComposingConversation, setMobileChannelDetailsOpen, setPendingExplicitSpaceId,
+    setBrowserPath, pathname, setBrowserHash, setSelectedPageId, timelineActiveRef,
     timelineScrollRef, timelinePinnedToBottomRef, timelineScrollTopRef, markSelectedChannelReadNow, messagesEndRef,
   });
 
@@ -2279,7 +2280,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const canonicalPath = channelAppPath(selectedChannel, spaces);
     if (currentBrowserLocation() !== canonicalPath) {
       const liveHash = typeof window !== "undefined" ? window.location.hash : "";
-      replaceBrowserPath(`${canonicalPath}${liveHash}`);
+      replaceBrowserPath(`${canonicalPath}${liveHash}`, { preserveMeta: true });
       setBrowserPath(canonicalPath);
     }
   }, [selectedChannel, spaces, view]);
@@ -2301,7 +2302,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       : SPLIT_TOOL_VIEWS.includes(view) ? viewSelectionPath(viewPath, currentBrowserLocation()) : viewPath;
     if (location !== canonicalPath) {
       const liveHash = view === "pages" && typeof window !== "undefined" ? window.location.hash : "";
-      replaceBrowserPath(`${canonicalPath}${liveHash}`);
+      replaceBrowserPath(`${canonicalPath}${liveHash}`, { preserveMeta: true });
       setBrowserPath(canonicalPath);
     }
   }, [currentSpaceId, routeInfo.conversationKey, selectedChannel, selectedPageId, spaces, view]);

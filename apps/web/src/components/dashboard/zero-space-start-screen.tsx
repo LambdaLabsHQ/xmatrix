@@ -37,7 +37,7 @@ export function ZeroSpaceStartScreen({
 
   return (
     <div
-      className="app-tool-paper app-tool-detail app-below-band flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-5 md:px-6"
+      className="app-tool-paper app-tool-detail flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-5 md:px-6"
       data-testid="zero-space-start"
     >
       <div className="w-full max-w-2xl space-y-6 pt-[calc(var(--mobile-topbar-space,3.75rem)+1rem)] pb-24 md:py-12">
