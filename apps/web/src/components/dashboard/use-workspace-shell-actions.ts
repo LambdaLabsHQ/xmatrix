@@ -4033,13 +4033,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               ...(newAttachments.length ? { addedFiles: newAttachments } : {}),
             })
           : undefined;
-        if (newAttachments.length > 0 && s.user?.id) {
-          seedChannelAttachmentMedia(
-            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-            newAttachments,
-            allAttachments,
-          );
-        }
+        const seedMedia = (files?: readonly ChannelAttachment[]) => {
+          if (newAttachments.length && s.user?.id) {
+            seedChannelAttachmentMedia(
+              { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+              newAttachments,
+              files,
+            );
+          }
+        };
+        seedMedia(allAttachments);
         let resolvedAttachments = allAttachments;
         if (newAttachments.length && channel) {
           const bindings = messageAttachmentBindings(newAttachments);
@@ -4064,13 +4067,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             return { ...item, id: nextId, version: nextVersion };
           });
           resolvedAttachments = [...existingAttachments, ...reconciledNew];
-          if (s.user?.id) {
-            seedChannelAttachmentMedia(
-              { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-              newAttachments,
-              resolvedAttachments,
-            );
-          }
+          seedMedia(resolvedAttachments);
         }
         if (attachmentsOnly) {
           // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
@@ -4107,13 +4104,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const resolvedUpdated = mergedAttachments !== updated.attachments
           ? { ...updated, attachments: mergedAttachments }
           : updated;
-        if (newAttachments.length > 0 && s.user?.id) {
-          seedChannelAttachmentMedia(
-            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-            newAttachments,
-            resolvedUpdated.attachments,
-          );
-        }
+        seedMedia(resolvedUpdated.attachments);
         return resolvedUpdated;
       },
       { rethrow: true },

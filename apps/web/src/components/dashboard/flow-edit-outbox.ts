@@ -2,39 +2,42 @@
  * history cache. The operation id prevents a delayed ack in a second tab
  * from removing a newer attempt. No upload handles or access tokens. */
 const STORE = "changes";
-let database: Promise<IDBDatabase> | undefined;
 
 function openOutbox() {
-  if (database) return database;
-  const opening = new Promise<IDBDatabase>((resolve, reject) => {
+  return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("xmatrix-flow-outbox", 1);
     request.onupgradeneeded = () => {
       const store = request.result.createObjectStore(STORE, { keyPath: ["account", "block"] });
       store.createIndex("account", "account");
     };
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => { db.close(); database = undefined; };
-      resolve(db);
-    };
-  });
-  database = opening;
-  void opening.catch(() => { database = undefined; });
-  return opening;
-}
-
-async function transact<T>(mode: IDBTransactionMode, start: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const db = await openOutbox();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
-    tx.onabort = () => reject(tx.error);
-    const request = start(tx.objectStore(STORE));
-    tx.oncomplete = () => resolve(request.result);
+    request.onsuccess = () => resolve(request.result);
   });
 }
 
 export function flowEditOutbox(account: string) {
+  // A burst of work shares one connection in this account. Release it as
+  // soon as the last transaction completes, including on quota failure.
+  let database: Promise<IDBDatabase> | undefined;
+  let active = 0;
+  async function transact<T>(mode: IDBTransactionMode, start: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    active++;
+    let db: IDBDatabase | undefined;
+    try {
+      db = await (database ??= openOutbox());
+      const tx = db.transaction(STORE, mode);
+      return await new Promise<T>((resolve, reject) => {
+        tx.onabort = () => reject(tx.error);
+        const request = start(tx.objectStore(STORE));
+        tx.oncomplete = () => resolve(request.result);
+      });
+    } finally {
+      if (--active === 0) {
+        database = undefined;
+        db?.close();
+      }
+    }
+  }
   return {
     async read(): Promise<unknown[]> {
       const rows = await transact("readonly", store => store.index("account").getAll(account));
