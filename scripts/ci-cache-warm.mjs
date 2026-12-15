@@ -5,6 +5,7 @@
 // do not spend hosted Linux runner slots.
 import fs from "node:fs";
 import { isCliMain } from "./cli-entrypoint.mjs";
+import { isReleaseNotesDocPath } from "./release-notes.mjs";
 
 const SHARED_CONFIG_PATHS = [
   "package.json",
@@ -112,7 +113,9 @@ function touches(files, roots) {
  * given changed repository paths.
  */
 export function cacheWarmTargets(changedFiles) {
-  const files = (changedFiles ?? []).map(normalizePath).filter(Boolean);
+  const files = (changedFiles ?? [])
+    .map(normalizePath)
+    .filter((file) => Boolean(file) && !isReleaseNotesDocPath(file));
   return {
     node: touches(files, NODE_CACHE_PATHS),
     web: touches(files, WEB_CACHE_PATHS),

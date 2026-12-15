@@ -16,6 +16,8 @@ name: CI Cache Warm
 on:
   push:
     branches: [beta]
+    paths-ignore:
+      - docs/releases/**
   workflow_dispatch:
     inputs:
       target:

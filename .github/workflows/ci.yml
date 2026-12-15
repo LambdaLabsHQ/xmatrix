@@ -173,6 +173,7 @@ jobs:
           echo "Comparing changes against $base"
           immediate_diff="$RUNNER_TEMP/ci-immediate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.zlist"
           git diff --name-only --diff-filter=ACDMRTUXB -z "$base" "$GITHUB_SHA" > "$immediate_diff"
+          node scripts/release-notes.mjs validate-paths < "$immediate_diff"
           areas="$(node scripts/ci-areas.mjs < "$immediate_diff")"
           cli="$(printf '%s\n' "$areas" | sed -n 's/^cli=//p')"
           areas="$(printf '%s\ncli_windows=%s\n' "$areas" "$cli")"
@@ -225,8 +226,8 @@ jobs:
           retention-days: 3
 
   node-checks:
-    # This common gate runs for every change; the aggregate still fails on an
-    # unselected failure. It waits only for the tier. Shared checks use the
+    # This common gate runs for every non-release-notes change; the aggregate
+    # still fails on an unselected failure. It waits only for the tier. Shared checks use the
     # existing Linux CI pool by default; release callers retain their explicit
     # offload_runner override. With parallel jscpd (~28s) and shared-worker
     # protocol tests, `node-checks` and `duplicates` fit comfortably in one job
@@ -235,7 +236,7 @@ jobs:
     # A pull request names the job `node-tests`, which scripts/ci-ledger.mjs
     # maps to `node-checks` so a release train of the tested tree reuses it.
     needs: changes
-    if: needs.changes.result == 'success' && !contains(needs.changes.outputs.reused, ' node-checks ')
+    if: needs.changes.result == 'success' && (needs.changes.outputs.node == 'true' || needs.changes.outputs.duplicates == 'true') && !contains(needs.changes.outputs.reused, ' node-checks ')
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false

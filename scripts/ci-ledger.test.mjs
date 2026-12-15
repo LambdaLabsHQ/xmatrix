@@ -129,6 +129,43 @@ test("the key is the content tree, and a release commit reuses its source's", ()
     });
     assert.equal(currentLedgerKey(edited, root), git("rev-parse", `${edited}^{tree}`));
     assert.notEqual(currentLedgerKey(edited, root), currentLedgerKey(source, root));
+
+    // Authored release-notes Markdown under docs/releases/ keeps the ledger key
+    // identical to the code tree without docs/releases/ so merging release notes
+    // never invalidates existing CI evidence (both when docs/ has sibling files
+    // and when docs/ holds only releases/).
+    git("checkout", "--quiet", "--detach", source);
+    mkdirSync(path.join(root, "docs/releases/5.1.18"), { recursive: true });
+    writeFileSync(path.join(root, "docs/releases/5.1.18/web.md"), "- Cleaner release notes.\n");
+    writeFileSync(path.join(root, "docs/releases/README.md"), "# Authoring release notes\n");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "docs(release): add 5.1.18 notes");
+    const withNotesOnlyDocs = git("rev-parse", "HEAD");
+    assert.equal(currentLedgerKey(withNotesOnlyDocs, root), currentLedgerKey(source, root));
+
+    git("checkout", "--quiet", "--detach", source);
+    mkdirSync(path.join(root, "docs"), { recursive: true });
+    writeFileSync(path.join(root, "docs/guide.md"), "# Guide\n");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "docs: add guide");
+    const withGuide = git("rev-parse", "HEAD");
+    const guideTree = git("rev-parse", `${withGuide}^{tree}`);
+    assert.equal(currentLedgerKey(withGuide, root), guideTree);
+
+    mkdirSync(path.join(root, "docs/releases/5.1.18"), { recursive: true });
+    writeFileSync(path.join(root, "docs/releases/5.1.18/web.md"), "- Cleaner release notes.\n");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "docs(release): add 5.1.18 notes beside guide");
+    const withGuideAndNotes = git("rev-parse", "HEAD");
+    assert.equal(currentLedgerKey(withGuideAndNotes, root), guideTree);
+
+    // Adding an unexpected file under docs/releases/ fails closed to the raw Git tree.
+    writeFileSync(path.join(root, "docs/releases/5.1.18/evil.mjs"), "export default 1;\n");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "unexpected file in docs/releases");
+    const withUnexpected = git("rev-parse", "HEAD");
+    assert.equal(currentLedgerKey(withUnexpected, root), git("rev-parse", `${withUnexpected}^{tree}`));
+    assert.notEqual(currentLedgerKey(withUnexpected, root), guideTree);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

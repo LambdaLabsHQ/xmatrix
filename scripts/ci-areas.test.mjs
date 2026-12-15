@@ -14,6 +14,30 @@ test("documentation-only changes do not run unrelated build partitions", () => {
   assert.deepEqual(affectedPartitions(["docs/architecture.md"]), ["duplicates"]);
 });
 
+test("release-notes-only changes skip all build and test partitions while failing closed on other files", () => {
+  assert.deepEqual(
+    affectedPartitions(["docs/releases/5.1.18/web.md", "docs/releases/5.1.18/summary.md", "docs/releases/README.md"]),
+    [],
+  );
+  assert.deepEqual(githubOutputs(["docs/releases/5.1.18/web.md"]), {
+    node: false,
+    web: false,
+    hub: false,
+    desktop: false,
+    android: false,
+    cli: false,
+    duplicates: false,
+  });
+  // Mixing release notes with code still runs every affected partition.
+  assert.deepEqual(
+    affectedPartitions(["docs/releases/5.1.18/web.md", "apps/web/src/app.tsx"]),
+    ["node-checks", "web", "web-browser", "duplicates"],
+  );
+  // Unexpected or non-allowlisted files under docs/releases/ fail closed into CI.
+  assert.deepEqual(affectedPartitions(["docs/releases/5.1.18/extra.md"]), ["duplicates"]);
+  assert.deepEqual(affectedPartitions(["docs/releases/5.1.18/evil.mjs"]), ["duplicates"]);
+});
+
 test("Chrome extension changes run the Node checks containing its tests", () => {
   assert.deepEqual(affectedPartitions(["apps/chrome-extension/src/hub-client.js"]), ["node-checks", "duplicates"]);
 });

@@ -10,7 +10,12 @@ function documentationMarkdown() {
   const walk = (dir) => readdirSync(dir).flatMap((name) => {
     const entry = new URL(name, dir);
     const stats = statSync(entry);
-    if (stats.isDirectory()) return walk(new URL(`${name}/`, dir));
+    if (stats.isDirectory()) {
+      // Authored release notes under `docs/releases/` are validated directly by
+      // `scripts/release-notes.mjs` and excluded from CI build/ledger gates.
+      if (dir.href === docsRoot.href && name === "releases") return [];
+      return walk(new URL(`${name}/`, dir));
+    }
     return name.endsWith(".md") ? [{ url: entry, size: stats.size }] : [];
   });
   return walk(docsRoot).sort((left, right) => left.url.pathname.localeCompare(right.url.pathname));
