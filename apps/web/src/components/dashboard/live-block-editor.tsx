@@ -1573,7 +1573,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
         <div
           className={cn(
             "relative flex items-center gap-2 text-muted-foreground",
-            pendingCommandCopy ? "mt-2 [@media(pointer:coarse)]:mt-2.5" : "mt-1.5",
+            pendingCommandCopy ? "mt-2" : "mt-1.5",
+            // The touch attachment row already occupies this space when a command appears.
+            "[@media(pointer:coarse)]:mt-2.5 [@media(pointer:coarse)]:min-h-9",
             !pendingCommandCopy && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >

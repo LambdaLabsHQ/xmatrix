@@ -1506,7 +1506,7 @@ test("inline hover edit and delete confirmation work on landed declarative comma
 test.describe("mobile touch command confirmation separation", () => {
   test.use({ viewport: { width: 390, height: 852 }, isMobile: true, hasTouch: true });
 
-  test("touch editing hides the local writing pill, separates confirm controls below the text, and dismisses focus on explicit tap", async ({ page }) => {
+  async function openPendingCommand(page: Page) {
     const nowIso = "2026-09-13T00:00:10.000Z";
     const committedId = "message-mobile-touch-confirm";
     const committedMessage = {
@@ -1568,9 +1568,80 @@ test.describe("mobile touch command confirmation separation", () => {
     const tailEditor = tailWrap.locator("[data-live-block-editor]");
     await expect(tailEditor).toBeVisible();
     await tailEditor.tap();
-    await page.keyboard.type("修一下同步问题 @codex");
+    const footerSize = () => tailWrap.evaluate((wrap) => {
+      const editor = wrap.querySelector("[data-live-block-editor]")!;
+      return wrap.getBoundingClientRect().bottom - editor.getBoundingClientRect().bottom;
+    });
+    await page.keyboard.type("修一下同步问题 ");
+    const before = await footerSize();
+    await page.keyboard.type("@codex");
     await page.keyboard.press("Escape");
 
+    await expect(tailWrap.getByTestId("live-block-command-confirm")).toBeVisible();
+    // The attachment row must not grow and displace the caret when Confirm appears.
+    expect(await footerSize()).toBeCloseTo(before, 0);
+    return { tailWrap, tailEditor };
+  }
+
+  test("a touch Return without beforeinput finishes before the next character", async ({ page }) => {
+    const client = await page.context().newCDPSession(page);
+    await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
+    const { tailEditor } = await openPendingCommand(page);
+    // A key pair without beforeinput still inserts one break before the
+    // next text, even next to a decorated command (observed on WebKit).
+    for (const type of ["rawKeyDown", "keyUp"] as const) {
+      await client.send("Input.dispatchKeyEvent", {
+        type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13,
+      });
+    }
+    await page.keyboard.insertText("正文");
+    await expect(tailEditor.locator("p")).toHaveCount(2);
+    await expect(tailEditor.locator("p").last()).toHaveText("正文");
+    await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
+  });
+
+  test("soft keyboard confirmation and paragraph edits leave a pending @command editable", async ({ page }) => {
+    const client = await page.context().newCDPSession(page);
+    await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
+    const { tailWrap, tailEditor } = await openPendingCommand(page);
+    // Keep the composition settle timer pending through the next real break.
+    await page.clock.install({ time: new Date() });
+    await page.clock.pauseAt(new Date(Date.now() + 1200));
+    // A bare IME confirmation has no paragraph intent.
+    await client.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229,
+    });
+    await expect(tailEditor.locator("p")).toHaveCount(1);
+    await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
+    await client.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["InsertParagraph"],
+    });
+    await expect(tailEditor.locator("p")).toHaveCount(2);
+    await client.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+    await client.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229, commands: ["InsertParagraph"],
+    });
+    await client.send("Input.insertText", { text: "你" });
+    await page.keyboard.insertText("好");
+    await expect(tailEditor.locator("p")).toHaveCount(2);
+    await expect(tailEditor.locator("p").last()).toHaveText("你好");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("继续");
+    await page.clock.runFor(300);
+    await expect(tailEditor.locator("p")).toHaveCount(3);
+    await expect(tailEditor.locator("p").last()).toHaveText("继续");
+    await expect(tailEditor).toBeFocused();
+    await expect(tailWrap.getByTestId("live-block-command-confirm")).toBeVisible();
+    await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
+    const writes = [
+      ...(await fixtureRequestBodies(page, "mobile-confirm-post")),
+      ...(await fixtureRequestBodies(page, "mobile-confirm-patch")),
+    ] as Array<{ body?: string }>;
+    expect(writes.some((entry) => entry.body?.includes("@codex"))).toBe(false);
+  });
+
+  test("touch editing hides the local writing pill, separates confirm controls below the text, and dismisses focus on explicit tap", async ({ page }) => {
+    const { tailWrap, tailEditor } = await openPendingCommand(page);
     // Local human cursor pill ("正在写") stays hidden on coarse touch devices so it never crowds the caret.
     await expect(tailWrap.locator('[data-local-human-cursor-flag="true"]')).toBeHidden();
 
