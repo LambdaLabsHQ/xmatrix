@@ -44,6 +44,10 @@ function deleteAdjacentAtom(view: EditorView, backward: boolean): boolean {
   return true;
 }
 
+function usesTouchControls(view: EditorView): boolean {
+  return Boolean(view.dom.ownerDocument.defaultView?.matchMedia?.("(pointer: coarse)").matches);
+}
+
 export interface DocumentKeyHandlers {
   readonly isBusy?: (view: EditorView) => boolean;
   readonly onKeyDown?: (view: EditorView, event: KeyboardEvent) => boolean;
@@ -55,7 +59,7 @@ export interface DocumentKeyHandlers {
  * prevent default for a plain text deletion the browser should perform.
  */
 export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorProps {
-  let hardwareKey: string | undefined;
+  let hardwareKey: KeyboardEvent | undefined;
   // ProseMirror can replay Enter on iOS (keydown without input) or Android
   // (a suggestion and paragraph in one DOM batch). Bind the continuation
   // to the original editor, document and caret, never to elapsed time.
@@ -65,30 +69,49 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
     hardwareKey = undefined;
     return false;
   };
+  const consumeEnter = (view: EditorView): boolean => {
+    const origin = enter;
+    enter = undefined;
+    return Boolean(origin && !origin.event.defaultPrevented && origin.view === view
+      && !view.isDestroyed && view.hasFocus() && view.editable && !view.composing && !handlers.isBusy?.(view)
+      && origin.state.doc === view.state.doc && origin.state.selection.eq(view.state.selection));
+  };
   return {
     handleKeyDown(view, event) {
       if (event.key === "Enter" && !event.target && !(event instanceof KeyboardEvent)) {
-        const origin = enter;
-        enter = undefined;
-        if (view.isDestroyed || !view.hasFocus() || !view.editable || !origin || origin.event.defaultPrevented
-          || origin.view !== view || origin.state.doc !== view.state.doc
-          || !origin.state.selection.eq(view.state.selection)) return true;
+        return !consumeEnter(view);
       }
+      // A paragraph edit (including PM's deferred replay) can use the
+      // structural keymaps, never the application's confirmation shortcuts.
+      // Touch keyboards also send ordinary Enter/13 for the return key.
+      if (event.key === "Enter" && (!event.target || usesTouchControls(view))) return false;
       return handlers.onKeyDown?.(view, event) ?? false;
     },
     handleDOMEvents: {
       blur: reset,
       pointerdown: reset,
       compositionstart: reset,
-      keyup() {
+      keyup(view, event) {
+        const down = hardwareKey;
         hardwareKey = undefined;
+        // WebKit may omit beforeinput next to a decorated mention. Finish
+        // the still-unhandled return before the next character arrives.
+        // Either beforeinput or PM's replay can already have consumed it.
+        if (event.key !== "Enter" || !down || enter?.event !== down || !usesTouchControls(view)) return false;
+        if (!event.isTrusted || !isTargetOwnedByEditorDom(view.dom, event.target)) return false;
+        if (!consumeEnter(view) || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+        const press = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, shiftKey: down.shiftKey });
+        view.someProp("handleKeyDown", (handle) => handle(view, press));
         return false;
       },
       keydown(view, event) {
         reset();
         if (!event.isTrusted || !isTargetOwnedByEditorDom(view.dom, event.target)) return false;
-        if (event.keyCode !== 229) hardwareKey = event.key;
-        if (hardwareKey === "Enter" && !event.isComposing && !view.composing) {
+        // Leave candidate acceptance to the IME, including an Enter/229
+        // with no compositionstart. Do not cancel the browser's keydown.
+        if (event.keyCode === 229 || event.isComposing || view.composing) return event.key === "Enter";
+        hardwareKey = event;
+        if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !handlers.isBusy?.(view)) {
           enter = { view, state: view.state, event };
         }
         return false;
@@ -104,13 +127,22 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
         const backward = key === "Backspace";
         if (!event.isTrusted || event.defaultPrevented || !view.editable
           || !isTargetOwnedByEditorDom(view.dom, event.target)) return backward;
-        if (event.isComposing || view.composing || handlers.isBusy?.(view)) return backward;
+        if (event.isComposing || view.composing) {
+          if (key === "Enter" && event.cancelable) event.preventDefault();
+          return backward;
+        }
+        // After compositionend, publishing and shortcuts can still be
+        // settling. An explicit non-composing break is already a new edit.
+        if (key !== "Enter" && handlers.isBusy?.(view)) return backward;
         if (key === "Enter") enter = { view, state: view.state, event };
         if (!event.cancelable) return backward;
-        if (key !== "Enter" && previousKey === key) return backward;
-        const press = new KeyboardEvent("keydown", {
-          key, code: key, keyCode, shiftKey: event.inputType === "insertLineBreak",
-        });
+        if (key !== "Enter" && previousKey?.key === key) return backward;
+        // Chrome on Android can skip keydown bindings for Enter/13. Only
+        // pass on the original key for a matching physical paragraph edit.
+        const press = event.inputType === "insertParagraph" && previousKey?.key === "Enter"
+          && !previousKey.defaultPrevented ? previousKey : new KeyboardEvent("keydown", {
+            key, code: key, keyCode, shiftKey: event.inputType === "insertLineBreak",
+          });
         if (view.someProp("handleKeyDown", (handle) => handle(view, press))
           || (key !== "Enter" && deleteAdjacentAtom(view, backward))) {
           reset();

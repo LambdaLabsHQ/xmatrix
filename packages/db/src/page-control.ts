@@ -467,7 +467,9 @@ function linkAnchor(value: PageLinkAnchor): PageLinkAnchor {
   if (!quote || !position(value.from) || !position(value.to)) {
     throw new PageControlError("invalid_request", 400, "an anchor is a quote with from and to positions");
   }
-  const anchor = { quote, from: value.from, to: value.to };
+  const rawRange = value.range;
+  const range = rawRange && Number.isSafeInteger(rawRange.start) && Number.isSafeInteger(rawRange.end) && rawRange.start >= 0 && rawRange.end > rawRange.start ? { start: rawRange.start, end: rawRange.end } : undefined;
+  const anchor: PageLinkAnchor = { quote, from: value.from, to: value.to, ...(range ? { range } : {}) };
   if (JSON.stringify(anchor).length > 4000) throw new PageControlError("invalid_request", 400, "the anchor is too large");
   return anchor;
 }

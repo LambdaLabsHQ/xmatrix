@@ -3027,7 +3027,7 @@ export class PostgresSpaceControlRepository {
         metadata_json: Record<string, unknown> | null;
         created_by_user_id: string | null;
       }>({
-        name: "channel_list_space_flow_subscribers_v2",
+        name: "channel_list_space_flow_subscribers_v4",
         text: `SELECT c.channel_id, c.mode, c.metadata_json,
             (SELECT s.owner_user_id FROM data.spaces s WHERE s.space_id = c.space_id LIMIT 1) AS created_by_user_id
           FROM data.channels c
@@ -3090,7 +3090,7 @@ export class PostgresSpaceControlRepository {
         activity_at: Date | string | null;
         updated_at: Date | string;
       }>({
-        name: "channel_list_recent_open_space_flows_v2",
+        name: "channel_list_recent_open_space_flows_v3",
         text: `SELECT channel_id, name, metadata_json, activity_at, updated_at
           FROM data.channels
           WHERE space_id = $1

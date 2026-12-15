@@ -17,6 +17,7 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
   const delEnd = delStart + "remove me".length;
 
   const updates = [];
+  let syncedAnnotationsJson = null;
   const fakeTx = {
     async query(q) {
       if (q.name === "message_doc_comment_annotations_lock_v1") {
@@ -65,8 +66,23 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
           },
         ];
       }
-      if (q.name === "message_doc_comment_annotation_reanchor_v1") {
+      if (q.name === "message_doc_comment_annotation_reanchor_v2") {
         updates.push({ id: q.values[2], payload: JSON.parse(q.values[3]) });
+        return [{ version: 2, updated_at: "2026-12-15T20:50:00Z" }];
+      }
+      if (q.name === "message_doc_comment_annotations_json_lock_v1") {
+        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+        return [{
+          annotations_json: [
+            { id: "ann-open", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, version: 1, payload: { charStart: openStart, charEnd: openEnd } },
+            { id: "ann-del", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, version: 1, payload: { charStart: delStart, charEnd: delEnd } },
+            { id: "ann-other", namespace: "xmatrix.other", version: 1, payload: { keep: true } },
+          ],
+        }];
+      }
+      if (q.name === "message_doc_comment_annotations_json_sync_v1") {
+        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+        syncedAnnotationsJson = JSON.parse(q.values[3]);
         return [];
       }
       throw new Error(`Unexpected query: ${q.name}`);
@@ -94,6 +110,74 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
   assert.equal(delUpd.payload.charEnd, 0);
   assert.equal(delUpd.payload.quote, "remove me");
   assert.equal(CHANNEL_DOCUMENT_COMMENT_NAMESPACE, "xmatrix.doc_comment.v1");
+  assert.ok(Array.isArray(syncedAnnotationsJson), "must sync data.messages.annotations_json");
+  const syncedOpen = syncedAnnotationsJson.find((entry) => entry.id === "ann-open");
+  assert.equal(syncedOpen.version, 2);
+  assert.equal(syncedOpen.payload.quote, "夜调 1 次 'claude-fable-5-2'");
+  const syncedOther = syncedAnnotationsJson.find((entry) => entry.id === "ann-other");
+  assert.deepEqual(syncedOther.payload, { keep: true });
+});
+
+test("listTargetInlineCommentCandidates queries canonical data.messages columns without metadata_json", async () => {
+  let executedSql = "";
+  const fakeDb = {
+    cacheMode: "disabled",
+    placementHints: {
+      get: () => ({ spaceId: "sp-1", shardId: "sh-1", placementEpoch: 1, state: "active", targetShardId: null, planClass: "default" }),
+    },
+    async transaction(_ctx, fn) {
+      return fn({
+        async query(q) {
+          executedSql = q.text;
+          return [{
+            message_id: "c-1",
+            channel_id: "ch-1",
+            timeline_sequence: 7,
+            position: "0000000007",
+            parent_message_id: "m-1",
+            entity_version: 1,
+            author_kind: "agent",
+            author_id: "a-1",
+            message_kind: "xmatrix.message.text",
+            content_hash: "h",
+            payload_kind: "relay_v2",
+            payload_ref: "inline",
+            reactions_json: [],
+            annotations_json: [],
+            attachments_json: [],
+            sent_at: "2026-12-15T20:46:00Z",
+            edited_at: null,
+            moved_at: null,
+            recalled_at: null,
+            deleted_at: null,
+            updated_at: "2026-12-15T20:46:00Z",
+            search_rank_sequence: "pg:0001",
+            codec_id: "relay-v2",
+            payload_schema_version: 2,
+            field_presence_base64: "AA",
+            payload_bundle_base64: "BB",
+            body_hash: "bh",
+            sender_snapshot_digest: "sd",
+            record_digest: "rd",
+            record_encoded_bytes: 128,
+          }];
+        },
+      });
+    },
+  };
+  const rows = await listTargetInlineCommentCandidates(fakeDb, {
+    requestId: "req-1",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    targetMessageId: "m-1",
+  });
+  assert.doesNotMatch(executedSql, /metadata_json/);
+  assert.match(executedSql, /container_kind\s*=\s*'channel'/);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].messageId, "c-1");
+  assert.deepEqual(rows[0].reactions, []);
+  assert.deepEqual(rows[0].annotations, []);
+  assert.deepEqual(rows[0].attachments, []);
 });
 
 test("reanchorPageCommentsInTx updates open page comment range, quote, and block_id on page edit", async () => {
