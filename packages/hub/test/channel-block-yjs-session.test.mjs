@@ -4037,3 +4037,116 @@ test("ChannelBlockDoHost onAlarm applies bounded exponential backoff on persiste
     peer.destroy();
   }
 });
+
+test("ChannelBlockSession reconciles 2 simultaneously uploaded video UUIDs even when alt texts differ", async () => {
+  const initialBody = "剪辑需求";
+  const u1 = "11111111-1111-4111-8111-111111111111";
+  const u2 = "22222222-2222-4222-8222-222222222222";
+  const h = createHarness({ initialBody, initialVersion: 1 });
+  const user = makeYjsPeer("c-two-videos", { id: "u-daniel", label: "Daniel" });
+  await h.join(user);
+  try {
+    const withTwoUuids = `${initialBody}\n\n![clip_a.mp4](attachment:${u1})![clip_b.mp4](attachment:${u2})\n\n请把前十秒裁掉并加字幕`;
+    const update = user.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withTwoUuids), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(user.id, update);
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+
+    const synced = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: `${initialBody}\n\n![video-1](attachment:1)![video-2](attachment:2)`,
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+      hasAttachments: true,
+    });
+    assert.equal(synced.applied, true);
+    assert.equal(h.session.currentMarkdown().includes(u1), false);
+    assert.equal(h.session.currentMarkdown().includes(u2), false);
+    assert.equal(h.session.currentMarkdown().includes("请把前十秒裁掉并加字幕"), true);
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+
+    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body.includes("请把前十秒裁掉并加字幕"), true);
+  } finally {
+    await h.session.disconnect(user.id);
+    h.peers.delete(user.id);
+    user.destroy();
+  }
+});
+
+test("ChannelBlockSession never tombstones an attachment-bearing block when its text body is emptied", async () => {
+  const h = createHarness({
+    initialBody: "视频说明文字",
+    initialVersion: 1,
+    loadBlock: async () => ({ body: "视频说明文字", entityVersion: 1, hasAttachments: true }),
+  });
+  const user = makeYjsPeer("c-att-keep", { id: "u-daniel", label: "Daniel" });
+  await h.join(user);
+  try {
+    const clearUpdate = user.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(""), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(user.id, clearUpdate);
+    assert.equal(h.session.shouldDeferIdleFlush({ allowTombstoneEmpty: true }), true);
+    await h.session.receive(user.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+    assert.equal(h.tombstones.length, 0, "attachment-bearing block must not tombstone on blur");
+    await h.session.disconnect(user.id);
+    assert.equal(h.tombstones.length, 0, "attachment-bearing block must not tombstone on disconnect");
+  } finally {
+    h.peers.delete(user.id);
+    user.destroy();
+  }
+});
+
+test("ChannelBlockDoHost warm post-hibernation reload reconciles against newer prefetchedHead and 0-client closeAgentStream persists", async () => {
+  const { fixture, peer } = createSeededDoHostPeer({
+    channelId: "chan-warm-hibernate",
+    blockId: "blk-warm-hibernate",
+    initialBody: "![v1.mp4](attachment:1)![v2.mp4](attachment:2)",
+    lastNotifiedBody: "![v1.mp4](attachment:1)![v2.mp4](attachment:2)",
+  });
+  try {
+    // 1. Cold load populates `this.rehydrated`, then session hibernates while DO isolate stays warm.
+    const initial = await fixture.host["ready"](fixture.attachment.principal);
+    assert.ok(initial);
+    initial.hibernate();
+    assert.equal(initial.loaded, false);
+
+    // 2. Warm reload after hibernation with a newer prefetchedHead (v4) must advance Y.Doc instead of reviving stale v1.
+    fixture.setConnected(false);
+    const reloaded = await fixture.host["ready"](fixture.attachment.principal, {
+      body: "![v1.mp4](attachment:1)![v2.mp4](attachment:2)\n\n补充完整的剪辑要求",
+      entityVersion: 4,
+      hasAttachments: true,
+    });
+    assert.ok(reloaded);
+    assert.equal(reloaded.currentEntityVersion, 4);
+    assert.equal(
+      reloaded.currentMarkdown(),
+      "![v1.mp4](attachment:1)![v2.mp4](attachment:2)\n\n补充完整的剪辑要求",
+    );
+
+    // 3. 0-client Agent stream close persists updated snapshot before hibernation so storage stays at v5.
+    const opened = reloaded.openAgentStream({
+      ownerId: "agent-1",
+      authorLabel: "antigravity:1",
+      mode: "append",
+      initialText: "\n\n剪辑方案已生成",
+      since: Date.now(),
+    });
+    assert.equal(opened.ok, true);
+    const closed = await reloaded.closeAgentStream({
+      ownerId: "agent-1",
+      finalBody: "\n\n剪辑方案已生成",
+      commitStream: async ({ convergedBody }) => ({ entityVersion: 5, sequence: 1, body: convergedBody }),
+    });
+    assert.equal(closed.ok, true);
+    const storedAfterClose = await fixture.host["ctx"].storage.get("channelBlockState");
+    assert.equal(storedAfterClose.entityVersion, 5);
+    assert.equal(storedAfterClose.committedBody.includes("剪辑方案已生成"), true);
+  } finally {
+    peer.destroy();
+  }
+});

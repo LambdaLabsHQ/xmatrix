@@ -316,7 +316,7 @@ export function useFlowSelectionDelete({
       if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
       const range = selection.getRangeAt(0);
       if (isExcludedNode(range.startContainer) || isExcludedNode(range.endContainer)) return null;
-      if (!container.contains(range.commonAncestorContainer) && !range.intersectsNode(container)) return null;
+      if (!container.contains(range.commonAncestorContainer)) return null;
 
       const startPm = lookupLiveBlockEditorView(range.startContainer);
       const endPm = lookupLiveBlockEditorView(range.endContainer);

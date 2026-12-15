@@ -229,4 +229,55 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await page.keyboard.press("Backspace");
     await expect(memEditor).toContainText("Keep prefix keep suffix.");
   });
+
+  test("unfocused browser-wide select-all + Backspace or Space never wipes Flow text blocks", async ({ page }) => {
+    const messages = [
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "vid-1",
+        sequence: 1,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: E2E_NOW,
+        body: "Please edit these two uploaded videos carefully",
+        attachments: [
+          { id: "v1", name: "clip1.mp4", mimeType: "video/mp4", kind: "video" },
+          { id: "v2", name: "clip2.mp4", mimeType: "video/mp4", kind: "video" },
+        ],
+      },
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "txt-2",
+        sequence: 2,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+        body: "Cut the first 10 seconds and add Chinese subtitles",
+      },
+    ];
+    await openFlow(page, messages);
+    await expect(page.locator('[id="message:txt-2"] [data-live-block-editor="edit"]')).toBeVisible();
+
+    // Simulate browser-wide Cmd/Ctrl+A when no editor is focused (range.commonAncestorContainer is document.body).
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      const range = document.createRange();
+      range.selectNodeContents(document.body);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Space");
+
+    await expect(page.locator('[id="message:vid-1"] [data-live-block-editor="edit"]')).toContainText(
+      "Please edit these two uploaded videos carefully",
+    );
+    await expect(page.locator('[id="message:txt-2"] [data-live-block-editor="edit"]')).toContainText(
+      "Cut the first 10 seconds and add Chinese subtitles",
+    );
+    expect(await fixtureRequestBodies(page, "patch-vid-1")).toEqual([]);
+    expect(await fixtureRequests(page, "delete-txt-2")).toEqual([]);
+  });
 });

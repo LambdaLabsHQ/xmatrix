@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — protect Flow text across selection delete, multi-video uploads, and DO hibernation
+
+Web cross-block selection deletion now requires the DOM selection common ancestor to stay inside the Flow timeline container, preventing an unfocused browser-wide select-all followed by Backspace, Delete, or a printable key from recalling every text block while leaving only attachment-bearing rows. Web inline attachment canonicalization now handles multiple videos or images on one line, live-block empty checks keep blocks with existing media attachments, bound-insert Escape reverts to the committed baseline instead of an empty body, and CRDT fallback detaches `ySyncPlugin` and flushes diverged text over HTTP. Hub `ChannelBlockDoHost` now reconciles dormant persisted snapshots against newer Postgres heads on warm post-hibernation reloads, `ChannelBlockSession` persists 0-client Agent stream closes and propagates `hasAttachments` so attachment-bearing blocks cannot auto-tombstone on empty text, `reconcileUnresolvedAttachmentRefs` reconciles multi-video order-matched refs, and `planChannelDocumentPatch` edits attachment-bearing chunks instead of recalling them. Web and Hub only; no schema or protocol change. Verify with `inline-attachments.test.cjs`, `flow-single-state-selection-delete.spec.ts`, `channel-block-yjs-session.test.mjs`, and `channel-document-adapter.test.mjs`. To roll back, revert this change and deploy verified Hub and Web betas.
+
 ## Unreleased — Android Backspace in Flow editors
 
 Android soft keyboards can delete text in a Flow without a character reappearing.
