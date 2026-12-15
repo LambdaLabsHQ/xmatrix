@@ -15,7 +15,7 @@ import {
   type SerializedAgentStop,
 } from "@xmatrix/protocol";
 import type { CommandNotice } from "./command-notices";
-import type { InteractionRecords, MessageLaunchMatches } from "./mention-invocation-state";
+import type { InteractionRecords } from "./mention-invocation-state";
 import type { NornInstanceDelivery } from "./norn-instance-invocation-chip";
 
 export type MentionReadMessageScope = {
@@ -150,8 +150,6 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
 export function buildMessageInteractionRecords<Target>(
   scope: MentionReadMessageScope | null | undefined,
   options: {
-    readonly launchMatches?: MessageLaunchMatches;
-    readonly sourceOffset?: (start: number) => number | undefined;
     readonly mentions?: InteractionRecords<Target>["mentions"];
   } = {},
 ): InteractionRecords<Target> {
@@ -172,9 +170,6 @@ export function buildMessageInteractionRecords<Target>(
     continuations: scope?.continuations,
     rejections: scope?.rejections,
     launches,
-    ...(options.launchMatches && options.sourceOffset
-      ? { launchMatches: options.launchMatches, sourceOffset: options.sourceOffset }
-      : {}),
     ...(stop ? { stop } : {}),
     ...(turnInterrupt ? { turnInterrupt } : {}),
     ...(scope?.controls ? { controls: scope.controls } : {}),
