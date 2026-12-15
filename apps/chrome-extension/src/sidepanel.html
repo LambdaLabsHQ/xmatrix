@@ -18,9 +18,8 @@
   </section>
 
   <section id="view-signing-in" class="view center" hidden>
-    <h1 id="signing-in-title" class="display">Approve in the tab</h1>
-    <p id="signing-in-lede" class="lede">Check that xMatrix shows the same code, then approve it there.</p>
-    <div id="user-code-box" class="request"><p id="user-code" class="code"></p></div>
+    <h1 id="signing-in-title" class="display">Finish signing in</h1>
+    <p id="signing-in-lede" class="lede">Complete sign-in in the xMatrix window — this panel updates automatically.</p>
     <p id="sign-in-error" class="error" role="alert" hidden></p>
     <button id="retry-sign-in" type="button" class="pill wood" hidden>Start again</button>
     <button id="cancel-sign-in" type="button" class="pill white">Cancel</button>
@@ -46,16 +45,12 @@
       <div class="play-bar-row">
         <div class="play-bar-copy">
           <span id="session-expired-title" class="play-bar-title danger">Your session has ended</span>
-          <span id="session-expired-detail" class="play-bar-detail">Sign in in a new tab to keep working — your draft stays here.</span>
+          <span id="session-expired-detail" class="play-bar-detail">Sign in to keep working — your draft stays here.</span>
         </div>
         <div class="play-bar-actions">
           <button id="session-expired-action" type="button" class="play-bar-btn primary">Sign in</button>
           <button id="session-expired-cancel" type="button" class="play-bar-btn" hidden>Cancel</button>
         </div>
-      </div>
-      <div id="session-expired-code-row" class="play-bar-code-row" hidden>
-        <span class="play-bar-code-label">Confirm code in the new tab:</span>
-        <code id="session-expired-code" class="play-bar-code"></code>
       </div>
     </div>
     <div id="outbox-failure-bar" class="play-bar alert" role="alert" hidden>

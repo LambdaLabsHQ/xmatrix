@@ -8,17 +8,18 @@ import {
   accountFrom,
   answerBrowserRead,
   createConversation,
+  createPkcePair,
   listSpaces,
   readConnectorCredentials,
+  redeemAppSignInCode,
   saveConnectorCredentials,
   sameSession,
   sendMessage,
   freshAccessToken,
   hubUrl,
-  pollDeviceSignIn,
   signOut,
-  startDeviceSignIn,
   tokenExpiresAt,
+  tryExtensionCookieSignIn,
   withSession,
 } from "./hub-client.js";
 import { capturableUrl, discussionTitle, pagePassage, pageTitle } from "./passage.js";
@@ -46,7 +47,7 @@ import {
   readPlayBucketsFromTab,
 } from "./play-reports-bucket.js";
 
-const SIGN_IN_ALARM = "sign-in";
+const SIGN_IN_TTL_MS = 10 * 60 * 1000;
 const MENU_ASK = "ask";
 const MENU_PAGE = "ask-page";
 const MENU_PLAY_BUCKET = "sync-play-bucket";
@@ -64,7 +65,6 @@ export function initBackgroundRuntime({
   setTimeout: setTimeoutFn = (...args) => globalThis.setTimeout(...args),
   clearTimeout: clearTimeoutFn = (id) => globalThis.clearTimeout(id),
   now = () => Date.now(),
-  sleep: sleepFn,
 } = {}) {
   const manifest = chrome.runtime.getManifest();
   const deps = { fetch: (...args) => fetchFn(...args), hubUrl: hubUrl(manifest), version: manifest.version };
@@ -91,62 +91,151 @@ export function initBackgroundRuntime({
 
   const authed = (call) => withSession(deps, store, call);
 
-  // ---- Sign-in: the person approves in a tab, so the panel may lose focus meanwhile.
+  // ---- Sign-in: silent cookie reuse first, falling back to Web `/login` + PKCE over externally_connectable.
 
-  const sleep = sleepFn ?? ((ms) => new Promise((resolve) => setTimeoutFn(resolve, ms)));
-  let polling = false;
+  let silentSignInPromise = null;
 
-  async function failSignIn(signIn, error) {
-    await chrome.storage.session.set({ signIn: { ...signIn, error } });
-    await chrome.alarms.clear(SIGN_IN_ALARM);
-  }
-
-  /** Asks the Hub until the sign-in is approved, declined or expired; one loop at a time. */
-  async function pollSignIn() {
-    if (polling) return;
-    polling = true;
+  function fallbackWebLoginUrl(hubOrigin) {
     try {
-      for (;;) {
-        const { signIn } = await chrome.storage.session.get("signIn");
-        if (!signIn || signIn.error) return;
-        if (now() > signIn.expiresAt) {
-          await failSignIn(signIn, "The sign-in request expired. Start again.");
-          return;
-        }
-        let wait = 5_000;
-        try {
-          const answer = await pollDeviceSignIn(deps, signIn.deviceCode);
-          if (answer.session) {
-            await store.set(answer.session);
-            await chrome.storage.session.remove("signIn");
-            await chrome.alarms.clear(SIGN_IN_ALARM);
-            return;
-          }
-          wait = answer.intervalMs;
-        } catch (error) {
-          if (error instanceof HubError && error.status === 429) wait = 10_000;
-          else if (error instanceof HubError && error.status >= 400 && error.status < 500) {
-            await failSignIn(signIn, error.message);
-            return;
-          }
-        }
-        await sleep(wait);
-      }
-    } finally {
-      polling = false;
+      const parsed = new URL(hubOrigin);
+      if (parsed.hostname === "xmatrix-hub.xmatrix.sh") return "https://xmatrix.sh/login";
+      if (parsed.hostname === "beta-hub.xmatrix.sh") return "https://beta.xmatrix.sh/login";
+      if (parsed.hostname === "hub.xmatrix.page") return "https://xmatrix.page/login";
+      if (parsed.hostname === "beta-hub.xmatrix.page") return "https://beta.xmatrix.page/login";
+      return new URL("/login", parsed.origin).toString();
+    } catch {
+      return "https://xmatrix.sh/login";
     }
   }
 
-  async function beginSignIn() {
-    const started = await startDeviceSignIn(deps);
-    await chrome.storage.session.set({
-      signIn: { deviceCode: started.deviceCode, userCode: started.userCode, expiresAt: started.expiresAt },
+  async function isExplicitlySignedOut() {
+    const { signedOutExplicitly = false } = await chrome.storage.local.get("signedOutExplicitly");
+    return signedOutExplicitly === true;
+  }
+
+  /**
+   * Attempts to establish a session silently from the browser's existing xMatrix web session cookie.
+   * Deduplicates concurrent callers and skips after an explicit extension sign-out so account switching works.
+   */
+  async function trySilentSignIn({ expectedUserId = null } = {}) {
+    const existing = await store.get();
+    if (existing) {
+      if (expectedUserId && existing.user?.id !== expectedUserId) return { signedIn: false, loginUrl: null };
+      return { signedIn: true, session: existing };
+    }
+    if (await isExplicitlySignedOut()) return { signedIn: false, loginUrl: null };
+    if (silentSignInPromise) return silentSignInPromise;
+    silentSignInPromise = (async () => {
+      try {
+        const result = await tryExtensionCookieSignIn(deps, { silent: true });
+        if (result.signedIn && result.session) {
+          if (expectedUserId && result.session.user?.id !== expectedUserId) {
+            return { signedIn: false, loginUrl: null };
+          }
+          if (await isExplicitlySignedOut() || await store.get()) return { signedIn: false, loginUrl: null };
+          await store.set(result.session);
+          await chrome.storage.session.remove("signIn").catch(() => undefined);
+          return { signedIn: true, session: result.session };
+        }
+        return { signedIn: false, loginUrl: result.loginUrl ?? null };
+      } catch {
+        return { signedIn: false, loginUrl: null };
+      }
+    })().finally(() => {
+      silentSignInPromise = null;
     });
-    // The worker may be stopped while the person approves; the alarm wakes it to keep asking.
-    await chrome.alarms.create(SIGN_IN_ALARM, { periodInMinutes: 0.5 });
-    await chrome.tabs.create({ url: started.verificationUri });
-    pollSignIn();
-    return { userCode: started.userCode };
+    return silentSignInPromise;
+  }
+
+  async function openSignInWindow(url) {
+    if (typeof chrome.windows?.create === "function") {
+      try {
+        const created = await chrome.windows.create({
+          url,
+          type: "popup",
+          width: 460,
+          height: 680,
+          focused: true,
+        });
+        const tabId = created?.tabs?.[0]?.id;
+        return { tabId: Number.isInteger(tabId) ? tabId : null, windowId: Number.isInteger(created?.id) ? created.id : null };
+      } catch {
+        // Fall through to opening a normal tab.
+      }
+    }
+    const tab = await chrome.tabs.create({ url });
+    return { tabId: Number.isInteger(tab?.id) ? tab.id : null, windowId: Number.isInteger(tab?.windowId) ? tab.windowId : null };
+  }
+
+  async function beginSignIn() {
+    const switchAccount = await isExplicitlySignedOut();
+    let loginUrl = null;
+    if (!switchAccount) {
+      try {
+        const cookieResult = await tryExtensionCookieSignIn(deps, { silent: true });
+        if (cookieResult.signedIn && cookieResult.session) {
+          await store.set(cookieResult.session);
+          await chrome.storage.local.remove("signedOutExplicitly").catch(() => undefined);
+          await chrome.storage.session.remove("signIn").catch(() => undefined);
+          return { signedIn: true };
+        }
+        loginUrl = cookieResult.loginUrl;
+      } catch (error) {
+        if (error instanceof HubError && error.status === 426) throw error;
+        // Fall through to interactive Web login with fallback URL.
+      }
+    } else {
+      try {
+        const meta = await tryExtensionCookieSignIn(deps, { silent: false });
+        loginUrl = meta.loginUrl;
+      } catch {
+        // Use fallback Web login URL.
+      }
+    }
+
+    const { codeVerifier, codeChallenge, state } = await createPkcePair(cryptoApi);
+    const target = new URL(loginUrl || fallbackWebLoginUrl(deps.hubUrl));
+    target.searchParams.set("extension_auth", "1");
+    target.searchParams.set("code_challenge", codeChallenge);
+    target.searchParams.set("code_challenge_method", "S256");
+    target.searchParams.set("state", state);
+    if (switchAccount) target.searchParams.set("switch_account", "1");
+
+    const opened = await openSignInWindow(target.toString());
+    await chrome.storage.session.set({
+      signIn: {
+        state,
+        codeVerifier,
+        expiresAt: now() + SIGN_IN_TTL_MS,
+        ...(opened.tabId !== null ? { tabId: opened.tabId } : {}),
+        ...(opened.windowId !== null ? { windowId: opened.windowId } : {}),
+      },
+    });
+    return { pending: true };
+  }
+
+  async function completeExternalSignIn({ code, state }, senderTabId) {
+    if (typeof code !== "string" || !code || typeof state !== "string" || !state) {
+      throw new Error("Invalid sign-in callback.");
+    }
+    const { signIn } = await chrome.storage.session.get("signIn");
+    if (!signIn || signIn.error || signIn.state !== state || typeof signIn.codeVerifier !== "string") {
+      throw new Error("This sign-in request does not match or already ended.");
+    }
+    if (now() > signIn.expiresAt) {
+      await chrome.storage.session.set({
+        signIn: { ...signIn, error: "The sign-in request expired. Start again." },
+      });
+      throw new Error("The sign-in request expired. Start again.");
+    }
+    const session = await redeemAppSignInCode(deps, { code, codeVerifier: signIn.codeVerifier });
+    await store.set(session);
+    await chrome.storage.local.remove("signedOutExplicitly").catch(() => undefined);
+    await chrome.storage.session.remove("signIn").catch(() => undefined);
+    if (Number.isInteger(senderTabId) && senderTabId === signIn.tabId) {
+      await chrome.tabs.remove(senderTabId).catch(() => undefined);
+    }
+    return { ok: true };
   }
 
   // ---- Passages: picked on a page, waiting for the panel's app to take them.
@@ -455,6 +544,8 @@ export function initBackgroundRuntime({
 
   async function endSession() {
     const session = await store.get();
+    await chrome.storage.local.set({ signedOutExplicitly: true }).catch(() => undefined);
+    await chrome.storage.session.remove("signIn").catch(() => undefined);
     await outbox.clearAll().catch(() => undefined);
     await store.set(null);
     if (session) await signOut(deps, session).catch(() => undefined);
@@ -467,7 +558,11 @@ export function initBackgroundRuntime({
         return href ? { text: "", label: pageTitle(tab.title) || new URL(href).host, href } : null;
       })
       : await pendingAsk(tab.id);
-    const stored = await store.get();
+    let stored = await store.get();
+    if (!stored) {
+      const silent = await trySilentSignIn();
+      if (silent.signedIn) stored = silent.session;
+    }
     const session = stored ? { token: stored.token, user: stored.user ?? null } : null;
     if (!session?.user) throw Object.assign(new Error("Sign in to xMatrix in the side panel first."), { code: "signed_out" });
     const { lastSpace } = await chrome.storage.local.get("lastSpace");
@@ -741,20 +836,42 @@ export function initBackgroundRuntime({
     async state() {
       const session = await store.get();
       const { signIn } = await chrome.storage.session.get("signIn");
-      return { signedIn: Boolean(session), signIn: signIn ?? null };
+      const activeSignIn = signIn && now() <= signIn.expiresAt
+        ? (signIn.error ? { error: signIn.error } : {})
+        : null;
+      if (signIn && !activeSignIn) await chrome.storage.session.remove("signIn").catch(() => undefined);
+      return { signedIn: Boolean(session), signIn: activeSignIn };
+    },
+    async trySilentSignIn() {
+      const result = await trySilentSignIn();
+      return { signedIn: result.signedIn };
     },
     signIn: beginSignIn,
     async cancelSignIn() {
+      const { signIn } = await chrome.storage.session.get("signIn");
       await chrome.storage.session.remove("signIn");
-      await chrome.alarms.clear(SIGN_IN_ALARM);
+      if (Number.isInteger(signIn?.tabId)) {
+        await chrome.tabs.remove(signIn.tabId).catch(() => undefined);
+      }
     },
     signOut: endSession,
     async session({ renew = false }) {
       let session = await store.get();
       if (!session) return null;
+      const previousUserId = session.user?.id ?? null;
       if (renew || tokenExpiresAt(session.token) - now() <= 10 * 60 * 1000) {
         const token = await freshAccessToken(deps, store, renew ? Infinity : undefined, session);
-        if (!token) return null;
+        if (!token) {
+          // Only attempt same-account silent cookie recovery when the store is genuinely empty
+          // (i.e. not replaced by a newer sign-in while the old refresh was in flight).
+          if (previousUserId && !(await store.get())) {
+            const recovered = await trySilentSignIn({ expectedUserId: previousUserId });
+            if (recovered.signedIn && recovered.session) {
+              return { token: recovered.session.token, user: recovered.session.user ?? null };
+            }
+          }
+          return null;
+        }
         session = await store.get();
         if (session?.token !== token) return null;
       }
@@ -977,6 +1094,9 @@ export function initBackgroundRuntime({
   chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
     if (!isTrustedWebAppOrigin(originOfSender(sender), { allowLocalhost: Boolean(manifest.key) })) return false;
     if (message?.protocol !== "xmatrix-embed/1") return false;
+    if (message.type === "auth-code") {
+      return replyAsync(() => completeExternalSignIn(message, sender?.tab?.id), reply, { includeValue: false });
+    }
     if (message.type === "google-play-bucket") {
       return replyAsync(() => findOpenPlayConsoleBuckets(chrome), reply);
     }
@@ -999,7 +1119,7 @@ export function initBackgroundRuntime({
     if (sender.id !== chrome.runtime.id) return false;
     const answer = (work) => replyAsync(() => work, reply);
     if (message?.type === "askWarm" && sender.tab && !isExtensionPage(sender)) {
-      panelHandlers.session({}).catch(() => undefined);
+      store.get().then((existing) => (existing ? panelHandlers.session({}) : trySilentSignIn())).catch(() => undefined);
       reply({ ok: true });
       return false;
     }
@@ -1111,7 +1231,6 @@ export function initBackgroundRuntime({
   chrome.action.onClicked.addListener((tab) => openPanel(tab));
 
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === SIGN_IN_ALARM) pollSignIn();
     if (alarm.name === OUTBOX_ALARM_NAME) outbox.flushDue().catch(() => undefined);
   });
 
@@ -1123,6 +1242,9 @@ export function initBackgroundRuntime({
     clearTabThread(chrome, tabId).catch(() => undefined);
     void clearOpenPath(tabId);
     pendingAskHtmlByTab.delete(tabId);
+    chrome.storage.session.get("signIn").then(({ signIn }) => {
+      if (signIn?.tabId === tabId) return chrome.storage.session.remove("signIn");
+    }).catch(() => undefined);
     chrome.storage.session.remove([`ask:${tabId}`, `playBucketHint:${tabId}`]).catch(() => undefined);
   });
 

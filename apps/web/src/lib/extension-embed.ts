@@ -902,6 +902,42 @@ export function openWebPageLink(
   if (showEmbedWebPage(href)) event.preventDefault();
 }
 
+/**
+ * Hands a one-time PKCE authorization code from Web `/login` back to the
+ * xMatrix Chrome extension over `externally_connectable`. Resolves `true` once
+ * the extension redeemed the code and persisted its session.
+ */
+export function deliverExtensionSignInCode(
+  input: { code: string; state: string },
+): Promise<{ ok: true } | { ok: false; error?: string }> {
+  const runtime = browserExtensionRuntime();
+  if (!runtime) return Promise.resolve({ ok: false, error: "Chrome extension messaging is unavailable in this browser." });
+  return new Promise((resolve) => {
+    try {
+      runtime.sendMessage(
+        EXTENSION_ID,
+        { protocol: PROTOCOL, type: "auth-code", code: input.code, state: input.state },
+        (response) => {
+          if (runtime.lastError) {
+            resolve({ ok: false, error: runtime.lastError.message || "Couldn't reach the xMatrix Chrome extension." });
+            return;
+          }
+          if (response?.ok) {
+            resolve({ ok: true });
+            return;
+          }
+          const error = typeof (response as { error?: unknown } | undefined)?.error === "string"
+            ? (response as { error: string }).error
+            : "The xMatrix Chrome extension rejected this sign-in.";
+          resolve({ ok: false, error });
+        },
+      );
+    } catch {
+      resolve({ ok: false, error: "Couldn't reach the xMatrix Chrome extension." });
+    }
+  });
+}
+
 /** Opens an address in a browser tab of its own, from the panel. */
 export function openEmbedInTab(href: string) {
   const parent = extensionEmbedParent();

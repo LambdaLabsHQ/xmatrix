@@ -473,6 +473,10 @@ export const HUB_ROUTES = {
   /** The app trades its one-time code and PKCE verifier for a session. */
   
   app_sign_in_token: "/api/auth/app/token",
+  /** Silent Chrome extension sign-in from the browser's existing web session cookie. */
+  extension_sign_in_session: "/api/auth/extension/session",
+  /** Authenticated Web `/login` mints a one-time PKCE code for the Chrome extension. */
+  extension_sign_in_authorize: "/api/auth/extension/authorize",
   refresh: "/api/auth/refresh",
   me: "/api/auth/me",
   /** Unauthenticated read; see human-avatar.ts for why a face is public. */
@@ -605,6 +609,7 @@ export const WEB_PROXY_ROUTES = {
   cli_device_describe: "/api/xmatrix/cli/device/describe",
   cli_device_decline: "/api/xmatrix/cli/device/decline",
   app_sign_in_token: "/api/xmatrix/app-sign-in/token",
+  extension_sign_in_authorize: "/api/xmatrix/extension-sign-in/authorize",
   native_session: "/api/xmatrix/native-session",
   /** A native app page's account calls, sent on with the app's own session cookie. */
   
