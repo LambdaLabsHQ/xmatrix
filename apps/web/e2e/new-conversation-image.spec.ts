@@ -7,8 +7,8 @@ import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureChannelCreate, fixtur
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-async function stubImageUpload(page: Page) {
-  await fixtureRule(page, { id: "upload-intents", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST", responder: { kind: "relayV2UploadIntent" } });
+async function stubImageUpload(page: Page, held = false) {
+  await fixtureRule(page, { id: "upload-intents", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST", responder: { kind: "relayV2UploadIntent", held } });
   await fixtureJson(page, "blob-refs", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
   await fixtureJson(page, "upload-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
 }
@@ -245,7 +245,7 @@ test("sending a pasted image in a new conversation via Cmd+Enter keeps the image
   expectZeroFlickerImageProbe(probe);
 });
 
-test("pause-saving a tail image+caption in an existing Flow clears the persisted draft and never remounts a duplicate gray skeleton block", async ({ page }) => {
+async function openTailWithHistory(page: Page, holdFirst = false) {
   const bytes = Buffer.from(imageData, "base64");
   const contentHash = createHash("sha256").update(bytes).digest("hex");
   const caption = "点完变成这样";
@@ -288,7 +288,7 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
     spaces: [E2E_SPACE],
     channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }],
   });
-  await stubImageUpload(page);
+  await stubImageUpload(page, holdFirst);
   await fixtureJson(
     page,
     "existing-history",
@@ -311,6 +311,11 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
   await timeline.getByTestId("document-tail-trigger").click();
   const tailSlot = timeline.getByTestId("document-tail-slot");
   await expect(tailSlot).toBeVisible();
+  return { timeline, tailSlot, bytes, caption };
+}
+
+test("pause-saving a tail image+caption in an existing Flow clears the persisted draft and never remounts a duplicate gray skeleton block", async ({ page }) => {
+  const { timeline, tailSlot, bytes, caption } = await openTailWithHistory(page);
   await tailSlot.locator('input[type="file"]').setInputFiles({
     name: "shot.png",
     mimeType: "image/png",
@@ -353,3 +358,68 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
   await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
   await expect(timeline.locator(".app-media-skeleton-image")).toHaveCount(0);
 });
+
+for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_MOBILE_CONTEXT]] as const) {
+  test.describe(`mixed uploads on ${device}`, () => {
+    test.use(context);
+
+    test("returning to a Flow restores and sends only the completed image", async ({ page }) => {
+      const { timeline, tailSlot, bytes, caption } = await openTailWithHistory(page, true);
+      const picker = tailSlot.locator('input[type="file"]');
+      const editor = tailSlot.locator('[data-live-block-editor="insert"]');
+      await picker.setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: bytes });
+      await expect.poll(() => fixtureRequests(page, "upload-intents")).toHaveLength(1);
+      // Hold both requests first so pause-saving cannot race the second selection.
+      await fixtureRule(page, {
+        id: "interrupted",
+        pattern: "**/relay-v2/private-r2/upload-intents",
+        method: "POST",
+        responder: { kind: "relayV2UploadIntent", held: true },
+      });
+      await picker.setInputFiles({
+        name: "shot[1].png", mimeType: "image/png", buffer: Buffer.concat([bytes, Buffer.from([0])]),
+      });
+      await expect.poll(() => fixtureRequests(page, "interrupted")).toHaveLength(1);
+      await editor.locator("p").last().click();
+      await page.keyboard.insertText(caption);
+      await releaseFixture(page, "upload-intents");
+      await expect.poll(() => fixtureRequests(page, "upload-bytes")).toHaveLength(1);
+      await expect(editor.getByRole("progressbar")).toHaveCount(1);
+      const before = page.url();
+      const navigate = (path: string) => page.evaluate((to) => {
+        window.history.pushState(null, "", to);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, path);
+      await navigate(new URL(before).pathname.split("/channels/")[0] + "/more");
+      await expect(tailSlot).toHaveCount(0);
+      await expect(timeline.getByText("Prior block", { exact: true })).toHaveCount(0);
+      await releaseFixture(page, "interrupted");
+      const prior = timeline.getByText("Prior block", { exact: true });
+      if (device === "phone") {
+        await page.getByRole("button", { name: "Flow", exact: true }).tap();
+        const open = page.getByRole("button", { name: "Open #general" });
+        await expect(open.or(prior).first()).toBeVisible();
+        if (await open.isVisible()) await open.tap();
+      } else {
+        await navigate(before);
+      }
+      await expect(prior).toBeVisible();
+      const trigger = timeline.getByTestId("document-tail-trigger");
+      if (await trigger.isVisible()) await trigger.click();
+      await expect(editor).toContainText(caption);
+      await expect(editor.locator('img[alt="shot.png"]')).toHaveJSProperty("naturalWidth", 1);
+      await expect(editor.locator('img[alt="shot[1].png"], .app-media-skeleton')).toHaveCount(0);
+      expect(await fixtureRequestBodies(page, "tail-image-send")).toEqual([]);
+      await editor.locator("p").last().click();
+      await page.keyboard.press("End");
+      await page.keyboard.insertText("!");
+      await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toEqual([
+        expect.objectContaining({
+          body: `![shot.png](attachment:1)\n\n${caption}!`,
+          attachments: [expect.objectContaining({ name: "shot.png", mimeType: "image/png" })],
+        }),
+      ]);
+      expect(await fixtureRequests(page, "upload-bytes")).toHaveLength(1);
+    });
+  });
+}

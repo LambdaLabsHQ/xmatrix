@@ -1015,7 +1015,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     } else {
       setDraftText(syncedMd);
       if (canPublishDraft()) {
-        propsRef.current.onBodyChange?.(syncedMd);
+        propsRef.current.onBodyChange?.(syncedMd, attachedFilesRef.current);
       }
     }
 
@@ -1585,7 +1585,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
           setDraftText(nextMd);
           if (canPublishDraft()) {
-            propsRef.current.onBodyChange?.(nextMd);
+            propsRef.current.onBodyChange?.(nextMd, attachedFilesRef.current);
           }
           updateMentionMenu(this);
           return;
@@ -1612,7 +1612,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           setDraftText(nextMd);
         }
         if (canPublishDraft()) {
-          propsRef.current.onBodyChange?.(nextMd);
+          propsRef.current.onBodyChange?.(nextMd, attachedFilesRef.current);
         }
         updateMentionMenu(this);
         if (!isImeBusy(this)) {

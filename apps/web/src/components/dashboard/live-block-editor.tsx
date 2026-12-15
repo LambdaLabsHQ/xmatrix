@@ -162,6 +162,8 @@ export interface LiveBlockEditorProps {
   readonly initialBody: string;
   /** Authoritative committed body on the server when `initialBody` already carries unsynced local edits (e.g. post-promotion). */
   readonly initialBaselineBody?: string;
+  /** Completed, unsent uploads in this channel's in-memory insert draft. */
+  readonly initialDraftAttachments?: readonly ChannelAttachment[];
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
   /** Working-presence cursors (e.g. Agent cursors) anchored to this block so they stay visible inline while editing. */
@@ -225,7 +227,7 @@ export interface LiveBlockEditorProps {
     file: File,
     options?: DocumentAttachmentUploadOptions,
   ) => Promise<ChannelAttachment | null>;
-  readonly onBodyChange?: (body: string) => void;
+  readonly onBodyChange?: (body: string, attachments: readonly ChannelAttachment[]) => void;
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
   readonly onTaskEdit?: (edit: TaskCheckboxEdit) => void;
   readonly onCommit: (body: string, meta: LiveBlockCommitMeta) =>
@@ -531,7 +533,9 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const [mentionQuery, setMentionQuery] = useState<ActiveMentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
-  const [attachedFiles, setAttachedFiles] = useState<ChannelAttachment[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<ChannelAttachment[]>(
+    () => [...(props.initialDraftAttachments ?? [])],
+  );
   const [inlineImageIds, setInlineImageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingUploads, setPendingUploads] = useState<PendingLiveUpload[]>([]);
   const pendingUploadsRef = useRef<Map<string, PendingLiveUpload>>(new Map());
@@ -745,7 +749,9 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   attachedFilesRef.current = attachedFiles;
   // Keeps freshly uploaded image metadata across Undo -> Redo so restoring a
   // deleted inline image node immediately regains both preview and upload ref.
-  const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(new Map());
+  const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(
+    new Map(props.initialDraftAttachments?.map((file) => [file.id, file])),
+  );
   // Maps canonical 1-based attachment slots committed via HTTP PATCH in this
   // editor session to their preview metadata so rewriting `attachment:<uuid>`
   // to `attachment:<N>` keeps the exact same `<img>`/`<video>` mounted with
