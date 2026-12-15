@@ -6,7 +6,7 @@ name: CI Budget
 #
 # Runs only from the default branch — never inside pull request CI, which holds
 # no write token. When an uncooled actionable breach occurs, this workflow
-# finishes with `failure` on `main`, which GitHub delivers to xMatrix Hub as
+# finishes with `failure` on `beta`, which GitHub delivers to xMatrix Hub as
 # `workflow_run.completed` (`GitHub.ciFailed`) to wake the event-driven Norn
 # delivery-pipeline program.
 on:

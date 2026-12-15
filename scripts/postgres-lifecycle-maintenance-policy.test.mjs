@@ -15,7 +15,7 @@ const broker = {
   id: 41,
   path: ".github/workflows/production-postgres-lifecycle-maintenance-request.yml",
   event: "workflow_dispatch",
-  head_branch: "main",
+  head_branch: "beta",
   conclusion: "success",
   display_title: lifecycleRequestTitle("true", "10000"),
 };
@@ -32,12 +32,16 @@ function valid(overrides = {}) {
     currentSha: sha,
     dryRun: "true",
     maxRows: "10000",
-    brokerIsInMain: true,
+    defaultBranch: "beta",
+    brokerIsInDefaultBranch: true,
     ...overrides,
   };
 }
 
 test("lifecycle execution accepts one exact production-tag broker receipt", () => {
+  for (const override of [{ defaultBranch: "main" }, { defaultBranch: "" }, { brokerIsInDefaultBranch: false }]) {
+    assert.throws(() => requireLifecycleExecutionAuthority(valid(override)), /default branch history/u);
+  }
   assert.deepEqual(requireLifecycleExecutionAuthority(valid()), {
     brokerRunId: "41", dryRun: true, maxRows: 10000,
   });

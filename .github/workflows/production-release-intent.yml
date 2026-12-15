@@ -6,7 +6,7 @@ run-name: Production Release Intent ${{ inputs.channel }} ${{ inputs.release_com
 # version itself; the version says the channel (scripts/release-train.mjs):
 #
 # - beta, the default: any Agent, after merging. The train ships the union of
-#   every open beta its frozen main revision contains as X.Y.Z-beta.N: the Hub
+#   every open beta its frozen beta revision contains as X.Y.Z-beta.N: the Hub
 #   and the beta Web to production, clients to their dev channel and TestFlight.
 #   A train that ships the Hub ships it alone; the rest follows in the next.
 # - stable: the stable release Agent, naming a beta it verified and the patch,

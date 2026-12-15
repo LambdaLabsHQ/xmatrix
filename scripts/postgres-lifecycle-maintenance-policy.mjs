@@ -19,9 +19,9 @@ export function requireLifecycleExecutionAuthority(input) {
     && input.broker?.event !== "schedule") {
     throw new Error("maintenance broker identity is invalid");
   }
-  if (input.broker?.head_branch !== "main" || input.broker?.conclusion !== "success"
-    || !input.brokerIsInMain) {
-    throw new Error("maintenance broker must be a successful main-history run");
+  if (!input.defaultBranch || input.broker?.head_branch !== input.defaultBranch || input.broker?.conclusion !== "success"
+    || !input.brokerIsInDefaultBranch) {
+    throw new Error("maintenance broker must be a successful run in default branch history");
   }
   if (dryRun !== "true" && dryRun !== "false") throw new Error("dry_run is invalid");
   if (!["10000", "100000", "1000000"].includes(maxRows)) throw new Error("max_rows is invalid");

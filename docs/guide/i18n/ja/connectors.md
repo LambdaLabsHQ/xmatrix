@@ -94,7 +94,7 @@ GitHub 連携は `repo:` 起動条件の基盤でもあります。連携する�
 | Stripe | `stripe` | 決済失敗、紛争（Dispute）、サブスクリプション変更（Stripe 連携、または独自 Webhook による全イベント） | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute`（読み取りのみ） |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, サイトマップ、プロパティ、所有権確認 |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（書き込みはデフォルトで承認制。[ガイド](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)） |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（書き込みはデフォルトで承認制。[ガイド](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)） |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status`（デフォルトで承認制） |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -161,7 +161,7 @@ GitHub 連携は `repo:` 起動条件の基盤でもあります。連携する�
 @googleads:set_campaign_status:1234567890/987654321 {"status":"ENABLED","currencyCode":"USD","expectedDailyBudgetMicros":"1000000"}
 ```
 
-100 万マイクロがアカウント通貨の 1 単位に相当します。1 日平均予算は厳密な上限ではなく、Google が特定の日に平均を上回って消化する場合があります。広告の審査と配信は非同期です。結果が不確定な書き込みを再実行する前には必ずクエリで確認してください。完全な設定手順と仕様は [Google Ads コネクタドキュメント](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md)を参照してください。
+100 万マイクロがアカウント通貨の 1 単位に相当します。1 日平均予算は厳密な上限ではなく、Google が特定の日に平均を上回って消化する場合があります。広告の審査と配信は非同期です。結果が不確定な書き込みを再実行する前には必ずクエリで確認してください。完全な設定手順と仕様は [Google Ads コネクタドキュメント](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md)を参照してください。
 
 ## App Store へのアプリ公開
 
@@ -210,7 +210,7 @@ App Store Connect を連携すると、エージェントがビルドのアッ�
 
 `review_messages` は最新の審査スレッド（スレッド ID、メッセージ ID、添付ファイルメタデータを含む）を読み取ります。古いスレッドを読むにはスレッド ID を、長文本文を読むにはメッセージ ID を追加します。保存済み Web セッションがあれば、`review_attachments` で添付一覧を取得し、`review_attachment` で署名付きの一時ダウンロード URL を発行できます（Apple の Cookie や API キーなしで取得可能です）。
 
-`review_draft` で未送信の返信下書きと現在のダイジェストを読み取り、`edit_review_draft` で下書きを作成・更新・削除します。`send_review_draft` はその正確な下書きを送信し、Apple 側の反映メッセージを確認します。返信送信までは下書きのまま保持され、返信を送ってもアプリ自体は再提出されません。送信結果が不確かな場合は再試行前にスレッドを確認してください。引数や制限の詳細は[審査ワークフロー](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md)を参照してください。
+`review_draft` で未送信の返信下書きと現在のダイジェストを読み取り、`edit_review_draft` で下書きを作成・更新・削除します。`send_review_draft` はその正確な下書きを送信し、Apple 側の反映メッセージを確認します。返信送信までは下書きのまま保持され、返信を送ってもアプリ自体は再提出されません。送信結果が不確かな場合は再試行前にスレッドを確認してください。引数や制限の詳細は[審査ワークフロー](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md)を参照してください。
 
 ### ファイルのアップロード
 

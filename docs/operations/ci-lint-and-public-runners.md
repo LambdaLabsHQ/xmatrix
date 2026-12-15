@@ -176,14 +176,14 @@ build Web restore `web-compiler-cache-<lockfile>-*` into `apps/web/.cache/react`
 via `scripts/web-build-cache.mjs`. The cache is LRU-trimmed to 64 MiB and
 fingerprinted before and after the build. The shared action
 `.github/actions/web-build-cache-save` seeds a missing lockfile prefix,
-saves dirty main builds and saves dirty PR builds taking at least 38 seconds.
+saves dirty beta builds and saves dirty PR builds taking at least 38 seconds.
 Production uses the channel-specific `web-compiler-cache-prod-<channel>-<lockfile>-*`
-family, written by main prebuilds and restored for inline fallback builds
+family, written by beta prebuilds and restored for inline fallback builds
 (pruned to the newest entry per ref by `actions-cache-prune.yml`).
-Because pull requests can read `refs/heads/main` caches but not sibling PR
-caches — and `ci.yml` does not run on `push: main` while release trains skip
+Because pull requests can read `refs/heads/beta` caches but not sibling PR
+caches — and `ci.yml` does not run on `push: beta` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
-incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
+incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
@@ -192,7 +192,7 @@ for parallel incremental `tsc --noEmit` + `eslint --cache --cache-strategy conte
 via `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
 for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
-and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
+and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: beta` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
 pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
@@ -208,7 +208,7 @@ non-barrel modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
 trigger full-suite cache misses. Release-stamped `ci.yml` runs
 (`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped
-release checkouts never overwrite `refs/heads/main`'s pass cache, while
+release checkouts never overwrite `refs/heads/beta`'s pass cache, while
 unstamped full-tier `ci.yml` jobs guard exact-SHA saves with `cache-hit != 'true'`
 and `lookup-only` probes on `test-pass-cache`.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
@@ -227,7 +227,7 @@ revision and uses its dependency-free release verifier before switching to the
 target. A different source, extra code change, or malformed ref fails before
 target code or local actions can execute in the caller's cache scope. The
 Production Release Request caller already supplies this exact stamped child;
-public main and PR validation keep testing their triggering revision.
+public beta and PR validation keep testing their triggering revision.
 
 Changes to `packages/db` select Node, Web/browser and Hub validation because
 both products consume the shared database package. Database unit tests alone
@@ -273,13 +273,13 @@ download (avoiding unnecessary transfer and GitHub release 504s); `ci.yml`'s
 `desktop` job opts in with `electron-binary: "true"`.
 
 CodeQL runs from its own workflow (`.github/workflows/codeql.yml`), apart from
-the release train. Each push to `main` scans what every beta ships: Hub, Web
+the release train. Each push to `beta` scans what every beta ships: Hub, Web
 and Desktop JavaScript and TypeScript, plus the workflows; a running scan
 finishes and only the newest waiting push is scanned next. A daily run, or a manual dispatch, scans every
 language, Rust, Kotlin and Swift included (analyses from `codeqlAnalyses` in
 `scripts/release-train.mjs`). Swift builds on macOS with autobuild; the other
 languages use build mode `none`. Results upload as code scanning alerts on
-`main` under the same `/language:<name>` categories GitHub's default setup
+`beta` under the same `/language:<name>` categories GitHub's default setup
 used, which must stay disabled: GitHub refuses a workflow's upload while
 default setup is on. Its findings are alerts to work through, not a gate
 verdict, so no release train waits for a scan: every train used to wait about
@@ -364,7 +364,7 @@ its PID, status and adoption evidence after the reader releases the file.
 ## Deny scan
 
 In the public repository, `.github/workflows/deny-scan.yml` runs
-`node scripts/deny-scan.mjs` on every pull request and push to `main`. It reads
+`node scripts/deny-scan.mjs` on every pull request and push to `beta`. It reads
 every tracked file and refuses credentials (private keys, provider tokens, live
 Stripe keys) and the official deployment's identifiers. The identifiers come
 from the repository secret `XMATRIX_DENY_IDENTIFIERS` (a JSON array or one per
@@ -375,7 +375,7 @@ the job, since it legitimately holds the values the scan refuses.
 
 ## CI budget guard and event-driven optimization
 
-`.github/workflows/ci-budget.yml` (`CI Budget`) runs on `main` after each
+`.github/workflows/ci-budget.yml` (`CI Budget`) runs on `beta` after each
 completed pull-request `CI` run and records queue-separated active execution
 timings into the bounded orphan Git ref `refs/ci-metrics/history`
 (`scripts/ci-budget.mjs`). Recording separates runner queue delay (`changes`

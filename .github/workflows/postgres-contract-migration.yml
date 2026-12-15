@@ -6,7 +6,7 @@ run-name: PostgreSQL contract ${{ inputs.migration_id }} on ${{ inputs.environme
 # exact reviewed revision, against one environment's shards.
 #
 # Dispatch it on a release tag (`xmatrix-v*`): the `production` environment
-# admits only those refs, and a run dispatched from `main` is rejected in the
+# admits only those refs, and a run dispatched from `beta` is rejected in the
 # apply job. The `revision` input, not the dispatch ref, names the reviewed
 # commit this run checks out and applies.
 on:
@@ -18,7 +18,7 @@ on:
         type: choice
         options: [production]
       revision:
-        description: Exact reviewed commit SHA (open PR head against main, or main head)
+        description: Exact reviewed commit SHA (open PR against the default branch or its tip)
         required: true
         type: string
       migration_id:
@@ -66,10 +66,11 @@ jobs:
             const permission = (await github.rest.repos.getCollaboratorPermissionLevel({
               owner, repo, username: context.actor })).data.permission;
             if (permission !== "admin") return core.setFailed("contract migrations require a repository administrator");
-            const main = (await github.rest.repos.getBranch({ owner, repo, branch: "main" })).data.commit.sha;
-            const pulls = await github.paginate(github.rest.pulls.list, { owner, repo, state: "open", base: "main", per_page: 100 });
+            const branch = context.payload.repository.default_branch;
+            const tip = (await github.rest.repos.getBranch({ owner, repo, branch })).data.commit.sha;
+            const pulls = await github.paginate(github.rest.pulls.list, { owner, repo, state: "open", base: branch, per_page: 100 });
             const pull = pulls.find((candidate) => candidate.head.sha === REVISION);
-            if (REVISION !== main && !pull) return core.setFailed("revision is neither main nor an open PR head against main");
+            if (REVISION !== tip && !pull) return core.setFailed("revision is neither the default branch tip nor an open PR head against it");
             const ciRuns = await github.paginate(github.rest.actions.listWorkflowRuns, {
               owner, repo, workflow_id: "ci.yml", head_sha: REVISION, status: "success", per_page: 100 });
             if (!ciRuns.some((run) => run.head_sha === REVISION && run.conclusion === "success")) {

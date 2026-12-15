@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   workflow_call:
     inputs:
       force_full_matrix:
@@ -97,7 +96,7 @@ jobs:
 
       # Validate with the triggering revision's code before any target code or
       # local action can run with this branch's Actions cache scope. A beta is
-      # the stamp of the triggering main revision; a stable is the stamp of a
+      # the stamp of the triggering beta revision; a stable is the stamp of a
       # verified beta's source, which that revision contains.
       - &select_ci_ref
         name: Select the verified release revision
@@ -279,21 +278,21 @@ jobs:
         with:
           include-node-checks: ${{ contains(matrix.partitions, 'node-checks') }}
           # Release trains (`inputs.ref != ''`) check out a version-stamped
-          # release commit while still running under `refs/heads/main`; skip
-          # `test-pass-cache` so stamped manifests never overwrite main's cache.
-          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
+          # release commit while still running under `refs/heads/beta`; skip
+          # `test-pass-cache` so stamped manifests never overwrite beta's cache.
+          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
         env:
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
       - name: Save hosted Node checks caches
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success()
         uses: ./.github/actions/node-checks-caches-save
         with:
-          save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
+          save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '') }}
           turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
           turbo-matched-key: ${{ steps.node-caches.outputs.turbo-matched-key }}
           turbo-fingerprint: ${{ steps.node-caches.outputs.turbo-fingerprint }}
@@ -375,14 +374,14 @@ jobs:
         run: node scripts/turbo-cache.mjs prepare --github-output
       - name: Restore Web content-addressed test pass cache
         id: web-test-pass-cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == ''))
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == ''))
         uses: ./.github/actions/test-pass-cache-restore
         with:
           scope: web-unit
           lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Restore Web check incremental cache
         id: web-check-cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == ''))
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == ''))
         uses: ./.github/actions/web-check-cache-restore
         with:
           lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
@@ -397,37 +396,37 @@ jobs:
       - name: Run shared web checks
         if: steps.ledger.outputs.hit != 'true'
         env:
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
-          XMATRIX_WEB_CHECK_CACHE_DIR: ${{ runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && '~/.cache/xmatrix/web-check' || '' }}
+          XMATRIX_WEB_CHECK_CACHE_DIR: ${{ runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && '~/.cache/xmatrix/web-check' || '' }}
           XMATRIX_WEB_CHECK_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
         run: node scripts/ci.mjs ${{ matrix.partitions }}
       - name: Save Web content-addressed test pass cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && success()
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && success()
         uses: ./.github/actions/test-pass-cache-save
         with:
           scope: web-unit
           cache-hit: ${{ steps.web-test-pass-cache.outputs.cache-hit }}
       - name: Save Web check incremental cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && success()
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-check' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && success()
         uses: ./.github/actions/web-check-cache-save
         with:
           cache-hit: ${{ steps.web-check-cache.outputs.cache-hit }}
           before-fingerprint: ${{ steps.web-check-cache.outputs.fingerprint }}
           matched-key: ${{ steps.web-check-cache.outputs.cache-matched-key }}
-      # One writer per run. `main` refreshes when the compiler actually updated the
+      # One writer per run. `beta` refreshes when the compiler actually updated the
       # cache; pull requests also save when a divergent compile crosses the
       # duration threshold so multi-push PRs reuse their own warm compiler outputs
-      # instead of recompiling the entire PR diff against `main`, while tiny
+      # instead of recompiling the entire PR diff against `beta`, while tiny
       # fast PRs and Turbo cache hits skip the ~346 MiB upload.
       - name: Save the React Compiler cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.compile && matrix.primary && success() && steps.web-compiler-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/web-build-cache-save
         with:
           matched-key: ${{ steps.web-compiler-cache.outputs.cache-matched-key }}
-          is-main: ${{ github.ref == 'refs/heads/main' }}
+          is-main: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Save the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/scoped-turbo-cache-save
@@ -441,7 +440,7 @@ jobs:
     # Hub gates on it, so a pull request whose diff reaches the Hub runs it
     # before merge: 53 of the 65 trains that failed from 2026-11-17 to 11-24
     # failed here, on changes that had merged without it, and each one held
-    # every change riding that train until someone fixed main. Its jobs carry
+    # every change riding that train until someone fixed beta. Its jobs carry
     # the ledgered names, so a train whose content is the tree this pull
     # request tested reuses the result instead of running the suite again.
     # Waiting for the selector costs seconds and keeps the hosted jobs free
@@ -486,9 +485,9 @@ jobs:
           postgres: ${{ matrix.postgres }}
           prepare-turbo: ${{ matrix.partition == 'hub-typecheck' }}
           # Release trains (`inputs.ref != ''`) check out a version-stamped
-          # release commit while still running under `refs/heads/main`; skip
-          # `test-pass-cache` so stamped manifests never overwrite main's cache.
-          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '') }}
+          # release commit while still running under `refs/heads/beta`; skip
+          # `test-pass-cache` so stamped manifests never overwrite beta's cache.
+          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Build isolated PostgreSQL 17 test tools
         if: steps.ledger.outputs.hit != 'true' && matrix.postgres
@@ -502,7 +501,7 @@ jobs:
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
           XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
           XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.hub-caches.outputs.pg-seed-cache-hit != 'true' && '1' || '' }}
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save hosted Hub checks caches
@@ -510,7 +509,7 @@ jobs:
         uses: ./.github/actions/hub-caches-save
         with:
           partition: ${{ matrix.partition }}
-          save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || (github.ref == 'refs/heads/main' && inputs.ref == '')) && matrix.postgres }}
+          save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && matrix.postgres }}
           test-pass-cache-hit: ${{ steps.hub-caches.outputs.test-pass-cache-hit }}
           timing-history-cache-hit: ${{ steps.hub-caches.outputs.timing-history-cache-hit }}
           save-pg-seed: ${{ matrix.partition == 'hub-files' }}
@@ -691,7 +690,7 @@ jobs:
       # A restored cache from an older lockfile is only a fallback: seed this
       # lockfile on the PR too, so corrective pushes reuse their new artifacts.
       - name: Trim and stop the kache cache writer
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-test-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-test-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
         shell: powershell
         env:
           KACHE_MAX_SIZE: 640MiB
@@ -715,7 +714,7 @@ jobs:
       # locks or logs. Archiving the live root failed with tar exit code 1
       # (directory changed during read), leaving Windows on a stale cache.
       - name: Save the kache store
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-test-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-test-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
         uses: actions/cache/save@v6
         with:
           path: |

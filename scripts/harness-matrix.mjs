@@ -263,7 +263,7 @@ function planCommand(flags) {
   } else if (scope === "core") {
     selected = CORE_PRESETS.filter((id) => allSet.has(id));
   } else if (scope === "diff") {
-    const baseRef = flags.base || "origin/main";
+    const baseRef = flags.base || "origin/HEAD";
     const changedFiles = gitChangedFiles(baseRef);
     const touchesDaemonHarness = changedFiles.some(
       (file) =>
