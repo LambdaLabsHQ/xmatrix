@@ -37,8 +37,14 @@ export type InlineThreadTarget = {
  */
 export function InlineThreadCard({
   visible = true,
+  softHide = false,
   expanding = false,
   thread,
+  spaceId = null,
+  tabHasThread = false,
+  pickerThreads = [],
+  selectedDestinationId = null,
+  onSelectDestination,
   placement = "below",
   morphStartHeight = 52,
   pendingStart = null,
@@ -57,14 +63,21 @@ export function InlineThreadCard({
   onDockToSidePanel,
   onMinimize,
   onEngaged,
+  onEditingStateChange,
   onQuoteStateChange,
   onThreadBound,
   onThreadCleared,
   onPendingSendsChange,
 }: {
   visible?: boolean;
+  softHide?: boolean;
   expanding?: boolean;
   thread: InlineThreadTarget | null;
+  spaceId?: string | null;
+  tabHasThread?: boolean;
+  pickerThreads?: readonly ContinuableThread[];
+  selectedDestinationId?: string | null;
+  onSelectDestination?: (channelId: string | null) => void;
   placement?: "above" | "below";
   morphStartHeight?: number;
   pendingStart?: EmbedStartConversation | null;
@@ -83,6 +96,7 @@ export function InlineThreadCard({
   onDockToSidePanel: (options?: { messageId?: string }) => void;
   onMinimize: () => void;
   onEngaged?: () => void;
+  onEditingStateChange?: (active: boolean) => void;
   onQuoteStateChange?: (state: "staged" | "latched" | "none", id?: number) => void;
   onThreadBound?: (thread: InlineThreadTarget) => void;
   onThreadCleared?: (unsentDraft?: string, error?: string) => void;
@@ -98,6 +112,9 @@ export function InlineThreadCard({
   const composerReadyRef = useRef(false);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const wasVisibleRef = useRef(visible);
+  const softHideRef = useRef(softHide);
+  softHideRef.current = softHide;
   const openedPathRef = useRef<string | null>(null);
   const startedIdRef = useRef<string | null>(null);
   const lastSentPageRef = useRef<string | null>(null);
@@ -110,6 +127,7 @@ export function InlineThreadCard({
 
   const latestRef = useRef({
     thread,
+    spaceId,
     pendingStart,
     pendingMessage,
     stagedQuote,
@@ -121,6 +139,7 @@ export function InlineThreadCard({
     onDockToSidePanel,
     onMinimize,
     onEngaged,
+    onEditingStateChange,
     onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
@@ -128,6 +147,7 @@ export function InlineThreadCard({
   });
   latestRef.current = {
     thread,
+    spaceId,
     pendingStart,
     pendingMessage,
     stagedQuote,
@@ -139,6 +159,7 @@ export function InlineThreadCard({
     onDockToSidePanel,
     onMinimize,
     onEngaged,
+    onEditingStateChange,
     onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
@@ -274,6 +295,8 @@ export function InlineThreadCard({
         minimize();
       } else if (data.type === "engaged") {
         latestRef.current.onEngaged?.();
+      } else if (data.type === "editing-state") {
+        latestRef.current.onEditingStateChange?.(data.active === true);
       } else if (data.type === "quote-state" && (data.state === "staged" || data.state === "latched" || data.state === "none")) {
         if (data.state === "latched") latestRef.current.onEngaged?.();
         const quoteId = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : undefined;
@@ -374,8 +397,9 @@ export function InlineThreadCard({
       const el = earlyInput;
       const delta = (el?.value ?? "").slice(earlySentOffsetRef.current).trim();
       if (!delta) return;
-      const { thread: t, stagedQuote: sq, passage: p, user: u, tabId: tid, askExtension: rpc } = latestRef.current;
-      if (!t?.channelId) return;
+      const { thread: t, spaceId: sid, stagedQuote: sq, passage: p, user: u, tabId: tid, askExtension: rpc } = latestRef.current;
+      const resolvedSpaceId = t?.spaceId || sid;
+      if (!t?.channelId && !resolvedSpaceId) return;
       earlySentOffsetRef.current = el?.value.length ?? 0;
       const lead = sq ? discussionHead(sq.text, { label: sq.label, href: sq.href }) : "";
       const fullBody = `${lead}${delta}`;
@@ -383,18 +407,41 @@ export function InlineThreadCard({
       const label = sq?.label || p?.label || "";
       const metadata = href ? browserPageMetadata({ title: label, href }) : undefined;
       const clientMessageId = crypto.randomUUID();
-      void rpc("outboxRegister", {
-        clientMessageId,
-        userId: u.id,
-        ...(typeof tid === "number" ? { tabId: tid } : {}),
-        source: "inline",
-        channelId: t.channelId,
-        spaceId: t.spaceId,
-        body: fullBody,
-        ...(metadata ? { metadata } : {}),
-        ...(t.title ? { title: t.title } : {}),
-        ...(href ? { href } : {}),
-      }).catch(() => undefined);
+      if (t?.channelId) {
+        void rpc("outboxRegister", {
+          clientMessageId,
+          userId: u.id,
+          ...(typeof tid === "number" ? { tabId: tid } : {}),
+          source: "inline",
+          channelId: t.channelId,
+          spaceId: t.spaceId,
+          body: fullBody,
+          ...(metadata ? { metadata } : {}),
+          ...(t.title ? { title: t.title } : {}),
+          ...(href ? { href } : {}),
+        }).catch(() => undefined);
+      } else if (resolvedSpaceId) {
+        const title = (sq?.text || label || delta).replace(/\s+/gu, " ").trim().slice(0, 80) || "New conversation";
+        void rpc("outboxRegister", {
+          clientMessageId,
+          userId: u.id,
+          ...(typeof tid === "number" ? { tabId: tid } : {}),
+          source: "inline",
+          spaceId: resolvedSpaceId,
+          channelCreate: {
+            requestKey: `early-${clientMessageId}`,
+            spaceId: resolvedSpaceId,
+            name: title,
+            mode: "open",
+            memberName: u.name || u.email || "Human",
+            metadata: { autoName: true, createdBy: "chrome-extension" },
+          },
+          body: fullBody,
+          ...(metadata ? { metadata } : {}),
+          title,
+          ...(href ? { href } : {}),
+        }).catch(() => undefined);
+      }
       void rpc("outboxFlushTab", { source: "inline" }).catch(() => undefined);
     };
     window.addEventListener("pagehide", onPageHide);
@@ -444,13 +491,26 @@ export function InlineThreadCard({
     }, appOrigin);
   }, [appReady, pendingStart]);
 
-  // Push existing channel / pending message when switching to an already-created tab thread.
+  // Push existing channel / pending message when switching to an already-created tab thread,
+  // or switch back to a fresh draft Flow when the user selects "New conversation" in the picker.
   useEffect(() => {
-    if (!appReady || !channelPath) return;
+    if (!appReady) return;
+    const appOrigin = window.location.origin;
+    if (!channelPath) {
+      if (openedPathRef.current && openedPathRef.current !== "/app/new") {
+        openedPathRef.current = "/app/new";
+        setContentHeight(null);
+        iframeRef.current?.contentWindow?.postMessage({
+          protocol: EMBED_PROTOCOL,
+          type: "open",
+          path: "/app/new",
+        }, appOrigin);
+      }
+      return;
+    }
     if (openedPathRef.current === channelPath && !pendingMessage) return;
     openedPathRef.current = channelPath;
     setContentHeight(null);
-    const appOrigin = window.location.origin;
     iframeRef.current?.contentWindow?.postMessage({
       protocol: EMBED_PROTOCOL,
       type: "open",
@@ -479,6 +539,7 @@ export function InlineThreadCard({
       iframeRef.current?.contentWindow?.postMessage({
         protocol: EMBED_PROTOCOL,
         type: "unstage-quote",
+        ...(softHideRef.current ? { soft: true } : {}),
       }, appOrigin);
     }
   }, [appReady, stagedQuote]);
@@ -492,11 +553,18 @@ export function InlineThreadCard({
     }, appOrigin);
   }, [appReady, hostSelectionClearedSeq]);
 
+  const showPicker = !tabHasThread && pickerThreads.length > 0 && Boolean(onSelectDestination);
+  const isNewDraft = !thread?.channelId;
+  const pickerAllowance = showPicker ? (pickerThreads.length + 1) * 44 + 34 : 0;
+  const minCardHeightRem = "6.25rem";
+
   const adaptiveCardHeight = contentHeight !== null
-    ? `min(30.5rem, max(13.5rem, min(calc(100vh - 48px), ${contentHeight + 48}px)))`
+    ? `min(30.5rem, max(${minCardHeightRem}, min(calc(100vh - 48px), ${contentHeight + 48 + pickerAllowance}px)))`
     : expanding
       ? "min(30.5rem, max(16rem, calc(100vh - 48px)))"
-      : "min(22rem, max(13.5rem, calc(100vh - 48px)))";
+      : isNewDraft
+        ? `min(30.5rem, max(${minCardHeightRem}, min(calc(100vh - 48px), ${108 + pickerAllowance}px)))`
+        : "min(22rem, max(13.5rem, calc(100vh - 48px)))";
 
   const morphStyle = {
     ["--ask-morph-start-h" as string]: `${morphStartHeight}px`,
@@ -540,12 +608,16 @@ export function InlineThreadCard({
   useEffect(() => {
     const onInput = () => {
       if (!visibleRef.current) return;
-      if (earlyInput.value) latestRef.current.onEngaged?.();
+      if (earlyInput.value) {
+        latestRef.current.onEngaged?.();
+        latestRef.current.onEditingStateChange?.(true);
+      }
       if (!composing()) scheduleEarlyHandoff();
     };
     const onCompositionStart = () => {
       clearEarlyHandoffTimer();
       handoffRequestedRef.current = false;
+      latestRef.current.onEditingStateChange?.(true);
     };
     const onCompositionEnd = () => window.requestAnimationFrame(() => flushEarlyDeltaAndFocus(true));
     const onKey = (event: KeyboardEvent) => {
@@ -577,6 +649,16 @@ export function InlineThreadCard({
   // composition (waiting for `compositionend` + next frame before handing off focus).
   useEffect(() => {
     if (!visible) {
+      if (wasVisibleRef.current) {
+        wasVisibleRef.current = false;
+        lastSentStageIdRef.current = null;
+        if (appReadyRef.current) {
+          postToComposer({
+            type: "unstage-quote",
+            ...(softHideRef.current ? { soft: true } : {}),
+          });
+        }
+      }
       if (earlyHandoffTimerRef.current !== null) {
         window.clearTimeout(earlyHandoffTimerRef.current);
         earlyHandoffTimerRef.current = null;
@@ -588,6 +670,7 @@ export function InlineThreadCard({
       if (!composing() && !document.hasFocus()) earlyInput.value = "";
       return;
     }
+    wasVisibleRef.current = true;
     if (!composing() && !composerFocused && !handoffRequestedRef.current) {
       earlyInput?.focus({ preventScroll: true });
     }
@@ -597,9 +680,9 @@ export function InlineThreadCard({
     } else {
       flushEarlyDeltaAndFocus(true);
     }
-  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id, earlyInput, composing, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
+  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id, earlyInput, composing, postToComposer, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
 
-  const cardTitle = thread?.title || passage?.label || "xMatrix";
+  const cardTitle = thread?.title || (isNewDraft ? "New Flow" : passage?.label || "xMatrix");
 
   return (
     <div
@@ -666,6 +749,21 @@ export function InlineThreadCard({
           </button>
         </div>
 
+        {showPicker && onSelectDestination ? (
+          <div className="shrink-0 bg-white">
+            <AskDestinationPicker
+              threads={pickerThreads}
+              selectedChannelId={selectedDestinationId}
+              onSelect={(id) => {
+                onSelectDestination(id);
+                if (composerReadyRef.current && !composing()) {
+                  postToComposer({ type: "focus-composer" });
+                }
+              }}
+            />
+          </div>
+        ) : null}
+
         {error ? (
           <div className="shrink-0 px-3 pb-2" data-ask-interactive="true">
             <ErrorSlip message={error} density="compact" actions={errorAction} />
@@ -708,8 +806,10 @@ export function InlineThreadCard({
  * and Chrome's side panel is closed. Zero embedded App or WebSocket overhead while docked idle.
  */
 export function EdgeDockTab({
+  working = false,
   onOpenSidePanel,
 }: {
+  working?: boolean;
   onOpenSidePanel: () => void;
 }) {
   return (
@@ -727,6 +827,12 @@ export function EdgeDockTab({
       />
       <span className="relative flex size-6 items-center justify-center">
         <img src="../assets/mark.png" alt="" className="size-5 rounded-[5px]" />
+        {working ? (
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--m-ink-attention,var(--accent))] ring-2 ring-[oklch(0.968_0.011_80)] animate-pulse"
+          />
+        ) : null}
       </span>
     </button>
   );

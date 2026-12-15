@@ -44,6 +44,11 @@
   let panelOpen = false;
   let hasThread = false;
   let anchor = null;
+  let anchorRange = null;
+  let anchorScrollX = 0;
+  let anchorScrollY = 0;
+  let baseFrameTop = 0;
+  let baseFrameLeft = 0;
   let shown = "";
   let layout = { placement: "below", maxPanelHeight: 320 };
   let lastSize = null;
@@ -51,15 +56,78 @@
   let askPanelOpen = false;
   let askCollapsedHeight = 0;
   let pendingResetDraftAfterDrag = false;
-  /** Whether the user has actively interacted with an open inline thread card (pins it against scroll/outside-click dismiss). */
+  /** Whether the user has actively interacted with an open inline thread card. */
   let threadEngaged = false;
+  /** Whether the user is actively typing/composing or has an in-flight send inside the inline thread card. */
+  let threadActiveEditing = false;
   let threadOpenedAt = 0;
-  let threadOpenScrollY = 0;
-  let pendingPeekDismissOnMouseUp = false;
+  let pendingOutsideClick = null;
   let hostSelectionActive = false;
+  let selectionChangedSinceLastStage = false;
   let selectionSeq = 0;
 
   const MAX_COPY_HTML_CHARS = 64 * 1024;
+  const PEEK_SCROLL_DISMISS_PX = 80;
+  const OFFSCREEN_MARGIN_PX = 24;
+  const INTERACTIVE_SELECTOR = [
+    "a", "button", "input", "textarea", "select", "summary", "details", "label",
+    "video", "audio", "[contenteditable]", "[contenteditable='true']",
+    '[role="button"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
+    '[role="switch"]', '[role="combobox"]', '[role="option"]', '[role="link"]',
+  ].join(",");
+
+  function isInteractiveTarget(target) {
+    if (!target || typeof target.closest !== "function") return false;
+    return target.closest(INTERACTIVE_SELECTOR) !== null;
+  }
+
+  function captureSelectionRange() {
+    try {
+      const selection = globalThis.getSelection();
+      if (!selection || !selection.rangeCount) return null;
+      const range = selection.getRangeAt(selection.rangeCount - 1);
+      return typeof range?.cloneRange === "function" ? range.cloneRange() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function liveAnchorRect() {
+    if (!anchor) return null;
+    if (anchorRange) {
+      try {
+        const startNode = anchorRange.startContainer;
+        if (startNode && startNode.isConnected !== false) {
+          const r = anchorRange.getBoundingClientRect();
+          if (r && (r.width > 0 || r.height > 0 || r.top !== 0 || r.bottom !== 0)) {
+            return r;
+          }
+        }
+      } catch {
+        // Detached range: fall back to window scroll delta.
+      }
+    }
+    const dx = (window.scrollX || 0) - anchorScrollX;
+    const dy = (window.scrollY || 0) - anchorScrollY;
+    return {
+      top: anchor.top - dy,
+      bottom: anchor.bottom - dy,
+      left: anchor.left - dx,
+      width: anchor.width ?? 0,
+      height: anchor.height ?? 0,
+    };
+  }
+
+  function scrollOffsetFromAnchor() {
+    if (!anchor) return { dx: 0, dy: 0, current: null };
+    const current = liveAnchorRect();
+    if (!current) return { dx: 0, dy: 0, current: null };
+    return {
+      dx: current.left - anchor.left,
+      dy: current.top - anchor.top,
+      current,
+    };
+  }
 
   /**
    * Captures the active selection's rich HTML strictly in memory (never written to
@@ -178,12 +246,14 @@
     if (frame && document.activeElement === frame) frame.blur();
     mode = "hidden";
     shown = "";
+    anchorRange = null;
     lastSize = null;
     lastFrameHeight = 0;
     askPanelOpen = false;
     askCollapsedHeight = 0;
     threadEngaged = false;
-    pendingPeekDismissOnMouseUp = false;
+    threadActiveEditing = false;
+    pendingOutsideClick = null;
     hostSelectionActive = false;
     pendingResetDraftAfterDrag = !resetDraft && wasAsk;
     pendingMessage = null;
@@ -244,12 +314,14 @@
   }
 
   /** Docks a compact tab flush to the right viewport edge when this page already has a thread and the panel is closed. */
-  function showDock() {
+  function showDock({ soft = false } = {}) {
     askPanelOpen = false;
     askCollapsedHeight = 0;
     threadEngaged = false;
-    pendingPeekDismissOnMouseUp = false;
+    threadActiveEditing = false;
+    pendingOutsideClick = null;
     hostSelectionActive = false;
+    anchorRange = null;
     if (panelOpen || !hasThread) return hide();
     clearStoredPassage();
     if (frame && document.activeElement === frame) frame.blur();
@@ -257,8 +329,14 @@
     shown = "";
     lastSize = null;
     ensureFrame();
-    pendingMessage = { xmatrixAsk: "dock" };
+    pendingMessage = soft ? { xmatrixAsk: "dock", soft: true } : { xmatrixAsk: "dock" };
     deliver();
+  }
+
+  /** Soft-docks an engaged inline card (scrolled off-screen or settled click-outside), preserving mid-thought multi-quote state. */
+  function softDock() {
+    if (hasThread && !panelOpen) showDock({ soft: true });
+    else hide();
   }
 
   /** Closes the active popup: returns to the right-edge dock if this page already has a thread, else hides cleanly. */
@@ -310,11 +388,15 @@
         : innerHeight - EDGE_MARGIN - (frameHeight - bottomInset);
       const clampedTop = Math.max(EDGE_MARGIN - topInset, Math.min(top, bottomLimit));
       lastFrameHeight = frameHeight;
+      baseFrameTop = clampedTop;
+      baseFrameLeft = left;
+      const { dx, dy } = mode === "thread" ? scrollOffsetFromAnchor() : { dx: 0, dy: 0 };
+      const liveLeft = Math.max(minLeft, Math.min(left + dx, maxLeft));
       if (mode === "ask" && !askPanelOpen) askCollapsedHeight = height;
       const wasHidden = frame.style.visibility !== "visible";
       frame.style.right = "auto";
-      frame.style.top = `${clampedTop}px`;
-      frame.style.left = `${left}px`;
+      frame.style.top = `${clampedTop + dy}px`;
+      frame.style.left = `${liveLeft}px`;
       frame.style.width = `${frameWidth}px`;
       frame.style.height = `${frameHeight}px`;
       applySurfaceClipPath(frameHeight, height);
@@ -372,16 +454,20 @@
   async function open(text, rect, html = "") {
     const seq = ++selectionSeq;
     pendingResetDraftAfterDrag = false;
-    pendingPeekDismissOnMouseUp = false;
-    anchor = rect;
+    pendingOutsideClick = null;
+    anchor = { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width ?? 0, height: rect.height ?? 0 };
+    anchorRange = captureSelectionRange();
+    anchorScrollX = window.scrollX || 0;
+    anchorScrollY = window.scrollY || 0;
     shown = text;
     hostSelectionActive = true;
+    selectionChangedSinceLastStage = false;
     if (mode === "dock" && frame) {
       frame.style.visibility = "hidden";
       frame.style.clipPath = "none";
     }
     ensureFrame();
-    if (hasThread && !panelOpen && frame) {
+    if (!panelOpen && frame) {
       frame.style.clipPath = "inset(50%)";
       frame.style.visibility = "visible";
       frame.focus({ preventScroll: true });
@@ -400,12 +486,15 @@
       if (typeof prepared.value.panelOpen === "boolean") panelOpen = prepared.value.panelOpen;
       if (typeof prepared.value.hasThread === "boolean") hasThread = prepared.value.hasThread;
     }
-    const nextMode = hasThread && !panelOpen ? "thread" : "ask";
+    // Whenever the side panel is closed, open directly as a live document (`thread`) —
+    // even on brand-new tabs with no Flow yet. Keep the 1-line `ask` bar only when the
+    // side panel is already open beside this tab.
+    const nextMode = !panelOpen ? "thread" : "ask";
     mode = nextMode;
     if (nextMode === "thread") {
       threadEngaged = false;
+      threadActiveEditing = false;
       threadOpenedAt = Date.now();
-      threadOpenScrollY = window.scrollY;
     }
     layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
     prepareAskFrameBox();
@@ -437,8 +526,10 @@
     const text = String(globalThis.getSelection() ?? "").trim();
     const rect = selectionRect();
     if (mode === "thread") {
-      if (text.length >= 2 && rect && !inEditable()) {
-        pendingPeekDismissOnMouseUp = false;
+      const selectionUpdated = selectionChangedSinceLastStage || text !== shown;
+      if (text.length >= 2 && rect && !inEditable() && selectionUpdated) {
+        pendingOutsideClick = null;
+        selectionChangedSinceLastStage = false;
         const html = captureSelectionHtml();
         const seq = ++selectionSeq;
         shown = text;
@@ -468,9 +559,14 @@
         }).catch(() => undefined);
         return;
       }
-      if (pendingPeekDismissOnMouseUp) {
-        pendingPeekDismissOnMouseUp = false;
-        if (!threadEngaged) dismiss();
+      if (pendingOutsideClick) {
+        const outside = pendingOutsideClick;
+        pendingOutsideClick = null;
+        if (!threadEngaged) {
+          dismiss();
+        } else if (!outside.interactive && !threadActiveEditing) {
+          softDock();
+        }
       }
       return;
     }
@@ -508,7 +604,15 @@
     } else if (event.data.type === "engaged") {
       if (mode === "thread") {
         threadEngaged = true;
-        pendingPeekDismissOnMouseUp = false;
+        pendingOutsideClick = null;
+      }
+    } else if (event.data.type === "activity") {
+      if (mode === "thread") {
+        threadActiveEditing = event.data.active === true;
+        if (threadActiveEditing) {
+          threadEngaged = true;
+          pendingOutsideClick = null;
+        }
       }
     } else if (event.data.type === "mode") {
       if (event.data.mode === "thread") {
@@ -517,16 +621,20 @@
         mode = "thread";
         hasThread = true;
         threadEngaged = true;
-        pendingPeekDismissOnMouseUp = false;
-        if (!anchor) anchor = { top: 64, bottom: 64, left: Math.max(EDGE_MARGIN, innerWidth - 520) };
+        pendingOutsideClick = null;
+        if (!anchor) {
+          anchor = { top: 64, bottom: 64, left: Math.max(EDGE_MARGIN, innerWidth - 520), width: 0, height: 0 };
+          anchorScrollX = window.scrollX || 0;
+          anchorScrollY = window.scrollY || 0;
+        }
       } else if (event.data.mode === "ask") {
         askPanelOpen = false;
         askCollapsedHeight = 0;
         mode = "ask";
         hasThread = false;
       } else if (event.data.mode === "dock") {
-        hasThread = true;
-        showDock();
+        if (hasThread) showDock();
+        else hide();
       }
     } else if (event.data.type === "docked") {
       // Side panel opened via ◫ or edge dock: hide the in-page surface cleanly.
@@ -545,7 +653,13 @@
       return;
     }
     if (!anchor) return;
-    if (mode === "ask") {
+    const live = liveAnchorRect();
+    if (live) {
+      anchor = { top: live.top, bottom: live.bottom, left: live.left, width: live.width ?? 0, height: live.height ?? 0 };
+      anchorScrollX = window.scrollX || 0;
+      anchorScrollY = window.scrollY || 0;
+    }
+    if (mode === "ask" || mode === "thread") {
       const next = chooseLayout(anchor, innerHeight);
       if (next.placement !== layout.placement || next.maxPanelHeight !== layout.maxPanelHeight) {
         layout = next;
@@ -559,14 +673,15 @@
     if (lastSize) place(lastSize.width, lastSize.height, lastSize);
   });
 
-  // D1: A click on the page hides a bare ask capsule; an unengaged Peek thread card
-  // waits until mouseup so dragging a new selection updates the staged quote in place
-  // without flashing to the dock, while a plain click on blank space returns to dock.
-  // Once engaged, the inline card stays pinned while reading/scrolling (closed via ×, Escape, or ◫).
+  // Intent-aware click outside:
+  // - Never flash-close on mousedown (could be the start of a drag selection).
+  // - Wait for mouseup: drag-select stages/appends quote; plain click on blank space
+  //   dismisses Peek or soft-docks a settled engaged card; clicking interactive webpage
+  //   controls (buttons, tabs, summaries, inputs) or clicking while actively editing keeps it open.
   listen(document, "mousedown", (event) => {
     if (event.target === frame) return;
     if (mode === "ask") hide({ resetDraft: false });
-    else if (mode === "thread" && !threadEngaged) pendingPeekDismissOnMouseUp = true;
+    else if (mode === "thread") pendingOutsideClick = { interactive: isInteractiveTarget(event.target) };
   }, true);
   listen(window, "blur", () => {
     if (pendingResetDraftAfterDrag) {
@@ -581,6 +696,7 @@
     const collapsed = globalThis.getSelection()?.isCollapsed !== false;
     if (collapsed || inEditable()) {
       prewarmedDrag = false;
+      selectionChangedSinceLastStage = false;
       if (collapsed && hostSelectionActive) {
         hostSelectionActive = false;
         if (frame && frameReady && (mode === "ask" || mode === "thread")) {
@@ -589,10 +705,11 @@
       }
       return;
     }
+    selectionChangedSinceLastStage = true;
     // Even a retained dock may outlive its session. Overlap the throttled
     // session check with the drag, without sending URL, title or selection.
     warm();
-    if (hasThread && !panelOpen && mode === "dock" && frame && frameReady && !prewarmedDrag) {
+    if (!panelOpen && (mode === "dock" || mode === "hidden") && frame && frameReady && !prewarmedDrag) {
       prewarmedDrag = true;
       frame.contentWindow?.postMessage({ xmatrixAsk: "prewarm" }, ORIGIN);
       return;
@@ -626,18 +743,52 @@
       setTimeout(onSelection, 0);
     }
   });
-  // Scrolling dismisses a bare selection capsule or an unengaged Peek thread card,
-  // but NEVER closes an engaged inline conversation or the right-edge dock tab.
-  listen(document, "scroll", (event) => {
+  // Document-anchored sticky scrolling:
+  // - The floating thread card rides 1:1 with its anchored webpage paragraph (handling both
+  //   window scroll and inner scroll containers via capture-phase scroll + live anchor Range).
+  // - Unengaged Peek rides gently under small nudges (< 80px), then dismisses once scrolled
+  //   away or once its highlighted selection leaves the viewport.
+  // - Engaged thread glides with the text until the card scrolls out of the viewport, then
+  //   soft-docks cleanly to the right edge so the user never loses a live conversation or
+  //   cross-screen multi-quote session.
+  listen(document, "scroll", () => {
     if (mode === "ask" && document.activeElement !== frame) {
       dismiss();
-    } else if (
-      mode === "thread"
-      && !threadEngaged
-      && Date.now() - threadOpenedAt > 160
-      && (event.target !== document || Math.abs(window.scrollY - threadOpenScrollY) >= 4)
-    ) {
-      dismiss();
+      return;
+    }
+    if (mode !== "thread" || !frame || !anchor) return;
+    const { dx, dy, current } = scrollOffsetFromAnchor();
+    if (!current) return;
+    const topInset = Number.isFinite(lastSize?.topInset) ? lastSize.topInset : DEFAULT_TOP_INSET;
+    const bottomInset = Number.isFinite(lastSize?.bottomInset) ? lastSize.bottomInset : DEFAULT_BOTTOM_INSET;
+    const leftInset = Number.isFinite(lastSize?.leftInset) ? lastSize.leftInset : DEFAULT_SIDE_INSET;
+    const rightInset = Number.isFinite(lastSize?.rightInset) ? lastSize.rightInset : DEFAULT_SIDE_INSET;
+    const frameWidth = lastSize ? Math.min(lastSize.width, innerWidth - 2 * EDGE_MARGIN + leftInset + rightInset) : 480;
+    const minLeft = EDGE_MARGIN - leftInset;
+    const maxLeft = innerWidth - EDGE_MARGIN - (frameWidth - rightInset);
+    const frameTopNow = baseFrameTop + dy;
+    frame.style.top = `${frameTopNow}px`;
+    frame.style.left = `${Math.max(minLeft, Math.min(baseFrameLeft + dx, maxLeft))}px`;
+
+    if (!threadEngaged) {
+      if (
+        Date.now() - threadOpenedAt > 160
+        && (Math.abs(dy) >= PEEK_SCROLL_DISMISS_PX || current.bottom <= 16 || current.top >= innerHeight - 16)
+      ) {
+        dismiss();
+      }
+      return;
+    }
+
+    const surfaceHeight = lastSize?.height ?? lastFrameHeight;
+    const visibleTop = layout.placement === "above"
+      ? frameTopNow + Math.max(0, lastFrameHeight - surfaceHeight) + topInset
+      : frameTopNow + topInset;
+    const visibleBottom = layout.placement === "above"
+      ? frameTopNow + lastFrameHeight - bottomInset
+      : frameTopNow + surfaceHeight - bottomInset;
+    if (visibleBottom < OFFSCREEN_MARGIN_PX || visibleTop > innerHeight - OFFSCREEN_MARGIN_PX) {
+      softDock();
     }
   }, { capture: true, passive: true });
 

@@ -30,6 +30,7 @@ import {
   Braces,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Eye,
@@ -38,11 +39,12 @@ import {
   Globe,
   Link2,
   MessageSquare,
+  Quote,
   Terminal,
   Workflow,
   WrapText,
 } from "lucide-react";
-import { openWebPageLink } from "@/lib/extension-embed";
+import { isExtensionInlinePopover, openWebPageLink } from "@/lib/extension-embed";
 import { isShortCell } from "../pages/page-table-cells";
 import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
@@ -640,6 +642,53 @@ function renderTaskListItem(
   );
 }
 
+function extractPlainHastText(node: SelectionHastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (!("children" in node) || !node.children?.length) return "";
+  return node.children.map(extractPlainHastText).join(" ");
+}
+
+function InlineCollapsibleQuote({
+  preview,
+  host,
+  children,
+}: {
+  readonly preview: string;
+  readonly host: string | null;
+  readonly children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (expanded) {
+    return (
+      <div data-inline-collapsible-quote="expanded" className="my-1.5">
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="mb-1 inline-flex cursor-pointer items-center gap-1 text-[11.5px] font-medium text-foreground/50 transition-colors hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5" strokeWidth={2} aria-hidden="true" />
+          <span>Hide quoted passage</span>
+        </button>
+        {children}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-inline-collapsible-quote="collapsed"
+      onClick={() => setExpanded(true)}
+      title={preview}
+      className="my-1.5 flex w-full cursor-pointer items-center gap-1.5 rounded-[10px] bg-[color-mix(in_oklch,var(--foreground)_3.5%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3 py-1.5 text-left text-[12.5px] leading-[1.4] text-foreground/70 transition-colors hover:text-foreground"
+    >
+      <ChevronRight className="size-3.5 shrink-0 text-foreground/45" strokeWidth={2} aria-hidden="true" />
+      <Quote className="size-3 shrink-0 text-foreground/45" strokeWidth={2} aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate">{preview || "Quoted passage"}</span>
+      {host ? <span className="shrink-0 text-[11.5px] text-foreground/45">{host}</span> : null}
+    </button>
+  );
+}
+
 function renderHastChildren(
   children: readonly SelectionHastNode[] | undefined,
   options: PageHastRenderOptions,
@@ -649,6 +698,26 @@ function renderHastChildren(
   if (!children || children.length === 0) return null;
   if (children.length === 1) {
     return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
+  }
+  // Inside the on-page floating popover, the highlighted text is already visible on
+  // the webpage right behind the card. Hide a single attributed quote when prose
+  // accompanies it (full App & Side Panel still render every quote card in full),
+  // and collapse multi-quote or quote-only blocks into a compact expandable 1-line pill.
+  const inlinePopover = !options.diffMode && !inListItem && isExtensionInlinePopover();
+  let inlineQuoteCount = 0;
+  let inlineHasProse = false;
+  if (inlinePopover) {
+    for (let i = 0; i < children.length; i += 1) {
+      const node = children[i]!;
+      if (i + 1 < children.length && extractAttributedQuoteFromHastPair(node, children[i + 1], PAGE_DOC_COLLABORATIVE_CURSOR_TAG)) {
+        inlineQuoteCount += 1;
+        i += 1;
+        continue;
+      }
+      if (extractPlainHastText(node).trim().length > 0) {
+        inlineHasProse = true;
+      }
+    }
   }
   const rendered: ReactNode[] = [];
   for (let index = 0; index < children.length; index += 1) {
@@ -660,6 +729,19 @@ function renderHastChildren(
     if (attributed) {
       const pNode = children[index + 1]!;
       const { source, linkNode, trailingCursorNodes } = attributed;
+      if (inlinePopover && inlineQuoteCount === 1 && inlineHasProse) {
+        if (trailingCursorNodes.length > 0) {
+          rendered.push(
+            <Fragment key={index}>
+              {trailingCursorNodes.map((cursorNode, cursorIdx) =>
+                renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
+              )}
+            </Fragment>,
+          );
+        }
+        index += 1;
+        continue;
+      }
       const SourceIcon = ATTRIBUTED_QUOTE_ICONS[source.kind];
       const onOpenInternalAppLink = options.onOpenInternalAppLink;
       const handleAttributionClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
@@ -683,7 +765,7 @@ function renderHastChildren(
           openWebPageLink(event, source.href);
         }
       };
-      rendered.push(
+      const fullQuoteNode = (
         <Fragment key={index}>
           <blockquote
             data-attributed-quote="body"
@@ -731,8 +813,22 @@ function renderHastChildren(
               : null}
           </CommentPassage>
           <FlowParagraphInlineEmbeds node={pNode} />
-        </Fragment>,
+        </Fragment>
       );
+      if (inlinePopover) {
+        const preview = extractPlainHastText(child).replace(/\s+/gu, " ").trim();
+        rendered.push(
+          <InlineCollapsibleQuote
+            key={index}
+            preview={preview}
+            host={source.showHost && source.host ? source.host : null}
+          >
+            {fullQuoteNode}
+          </InlineCollapsibleQuote>,
+        );
+      } else {
+        rendered.push(fullQuoteNode);
+      }
       index += 1;
       continue;
     }

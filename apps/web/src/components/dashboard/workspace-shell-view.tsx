@@ -45,6 +45,7 @@ import {
   copyHostPassage,
   announceEmbedComposerReady,
   announceEmbedContentHeight,
+  announceEmbedEditingState,
   announceEmbedEngaged,
   announceEmbedMinimize,
   announceEmbedOutboxAck,
@@ -1499,7 +1500,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     (routeInfo.channelKey || routeInfo.legacyChannelId || routeInfo.conversationKey || companionPage?.path)
   );
   const companionIdle = Boolean(
-    companion && !inlinePopover && !selectedChannel && !composingConversation && !companionBoundChannelRoute
+    companion && !selectedChannel && !composingConversation && !companionBoundChannelRoute
   );
   useEffect(() => {
     if (companionIdle) startNewConversation();
@@ -1515,6 +1516,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [inlineEngaged, setInlineEngaged] = useState(false);
   const inlineEngagedRef = useRef(false);
   inlineEngagedRef.current = inlineEngaged;
+  const bumpInlineEditingRef = useRef<(() => void) | null>(null);
+  const resetInlineEditingRef = useRef<(() => void) | null>(null);
   const tailMaterializeLeadRef = useRef<(() => boolean) | null>(null);
   const tailFocusRef = useRef<(() => void) | null>(null);
   const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean, appendAtEnd?: boolean) => void) | null>(null);
@@ -1550,6 +1553,44 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
 
   useEffect(() => {
     if (!inlinePopover) return;
+    let composing = false;
+    let editingActive = false;
+    let settleTimer: number | null = null;
+    const setEditing = (next: boolean) => {
+      if (editingActive === next) return;
+      editingActive = next;
+      announceEmbedEditingState(next);
+    };
+    const bumpEditing = (delayMs = 1_800) => {
+      setEditing(true);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        if (!composing) setEditing(false);
+      }, delayMs);
+    };
+    bumpInlineEditingRef.current = () => bumpEditing(1_800);
+    resetInlineEditingRef.current = () => {
+      composing = false;
+      editingActive = false;
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
+    const onEditorKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        event.key !== "Escape"
+        && event.key !== "Tab"
+        && !event.metaKey
+        && !event.ctrlKey
+        && !event.altKey
+        && target?.closest("[data-live-block-editor]")
+      ) {
+        bumpEditing(1_800);
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -1567,17 +1608,48 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const onPointerDown = () => {
       markInlineEngaged();
     };
+    const onCompositionStart = () => {
+      composing = true;
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      setEditing(true);
+    };
+    const onCompositionEnd = () => {
+      composing = false;
+      bumpEditing(1_800);
+    };
+    const onInput = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest("[data-live-block-editor]")) return;
+      bumpEditing(1_800);
+    };
     const onCopy = (event: ClipboardEvent) => {
       const sq = stagedQuoteRef.current;
       if (!sq?.hostSelectionActive || !sq.text) return;
       copyHostPassage(event, sq);
     };
+    window.addEventListener("keydown", onEditorKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("compositionstart", onCompositionStart, true);
+    document.addEventListener("compositionend", onCompositionEnd, true);
+    document.addEventListener("beforeinput", onInput, true);
+    document.addEventListener("input", onInput, true);
     document.addEventListener("copy", onCopy);
     return () => {
+      bumpInlineEditingRef.current = null;
+      resetInlineEditingRef.current = null;
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      if (editingActive) announceEmbedEditingState(false);
+      window.removeEventListener("keydown", onEditorKeyDown, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("compositionstart", onCompositionStart, true);
+      document.removeEventListener("compositionend", onCompositionEnd, true);
+      document.removeEventListener("beforeinput", onInput, true);
+      document.removeEventListener("input", onInput, true);
       document.removeEventListener("copy", onCopy);
     };
   }, [inlinePopover, markInlineEngaged]);
@@ -2616,26 +2688,47 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
   }, [latestTimelineMessageId]);
   useEffect(() => {
+    const activeBoundId = tailActiveBoundBlockIdRef.current;
+    if (
+      activeBoundId
+      && selectedChannel?.id
+      && boundTailChannelByBlockIdRef.current.get(activeBoundId) === selectedChannel.id
+    ) {
+      return;
+    }
     tailActiveBoundBlockIdRef.current = null;
     clearTailDraftOutbox();
   }, [clearTailDraftOutbox, selectedChannel?.id]);
 
   // Subscribe to transient in-memory staged quotes from the inline card shell.
+  const isDraftMainSurfaceRef = useRef(false);
+  isDraftMainSurfaceRef.current = mainSurfaceTarget.kind === "draft_new_flow";
+  const newConversationTitleBodyRef = useRef("");
+  newConversationTitleBodyRef.current = newConversationTitleBody;
   useEffect(() => {
     if (!inlinePopover) return;
     return subscribeEmbedStageQuote({
       onStage: (quote) => {
-        const channelId = selectedChannelIdRef.current;
-        const hasTypedText = Boolean(channelId && readActiveTailDraftBody(channelId).trim().length > 0);
+        const isDraft = isDraftMainSurfaceRef.current;
+        const channelId = isDraft ? null : selectedChannelIdRef.current;
         const boundId = tailActiveBoundBlockIdRef.current;
+        const hasTypedText = isDraft
+          ? newConversationTitleBodyRef.current.trim().length > 0
+          : Boolean(
+              channelId
+              && suppressedTailClientIds.size === 0
+              && readActiveTailDraftBody(channelId).trim().length > 0,
+            );
         const lastRowId = timeline.length > 0 ? timeline[timeline.length - 1]?.messageId ?? null : null;
-        const hasActiveSameSessionTail = Boolean(
-          channelId
-          && (
-            (boundId && (!lastRowId || lastRowId === boundId))
-            || hasTypedText
-          ),
-        );
+        const hasActiveSameSessionTail = isDraft
+          ? Boolean(hasTypedText || boundId)
+          : Boolean(
+              channelId
+              && (
+                (boundId && (!lastRowId || lastRowId === boundId))
+                || hasTypedText
+              ),
+            );
         if (hasActiveSameSessionTail) {
           if (stagedQuoteRef.current?.position === "before" && hasTypedText) {
             tailMaterializeLeadRef.current?.();
@@ -2655,16 +2748,50 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           }
         }
       },
-      onUnstage: () => {
+      onUnstage: (options) => {
         // Shell explicitly requested unstage (e.g. dock/hide): reset local state quietly
         // without echoing `quote-state: "none"` back, so a rapid re-selection never races.
+        // A soft-dock (scrolled off-screen or settled click-outside) preserves an active
+        // mid-thought bound block so selecting a second passage farther down the page
+        // seamlessly appends it as a multi-quote; explicit × / Escape hard-releases it.
+        const soft = options?.soft === true;
+        const hadBoundBlock = tailActiveBoundBlockIdRef.current !== null || suppressedTailClientIds.size > 0;
         setStagedQuote(null);
         inlineEngagedRef.current = false;
         setInlineEngaged(false);
+        resetInlineEditingRef.current?.();
+        const channelId = selectedChannelIdRef.current;
+        if (soft) {
+          if (!hadBoundBlock) {
+            clearTailDraftOutbox();
+            if (isDraftMainSurfaceRef.current && !newConversationTitleBodyRef.current.trim()) {
+              setNewConversationDraft("");
+              setNewConversationTitleBody("");
+            } else if (channelId && !readActiveTailDraftBody(channelId).trim()) {
+              dismissTailDraft(channelId);
+            }
+          }
+          return;
+        }
         tailActiveBoundBlockIdRef.current = null;
         clearTailDraftOutbox();
-        const channelId = selectedChannelIdRef.current;
-        if (channelId && suppressedTailClientIds.size === 0 && !readActiveTailDraftBody(channelId).trim()) {
+        if (hadBoundBlock) {
+          releaseTailInsertClientId();
+          newConversationCreatedChannelRef.current = null;
+          newConversationCreateRef.current = null;
+          setDraftChannelSession(null);
+          if (channelId) {
+            clearTailDraftText(channelId);
+            dismissTailDraft(channelId);
+          }
+          return;
+        }
+        if (isDraftMainSurfaceRef.current && !newConversationTitleBodyRef.current.trim()) {
+          setNewConversationDraft("");
+          setNewConversationTitleBody("");
+          return;
+        }
+        if (channelId && !readActiveTailDraftBody(channelId).trim()) {
           dismissTailDraft(channelId);
         }
       },
@@ -2675,11 +2802,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [
     canUseSelectedChannel,
     clearTailDraftOutbox,
+    clearTailDraftText,
     dismissTailDraft,
     inlinePopover,
     messagesEndRef,
     openTailDraft,
     readActiveTailDraftBody,
+    releaseTailInsertClientId,
     selectedChannelIdRef,
     suppressedTailClientIds.size,
     tailDraftState?.channelId,
@@ -2710,7 +2839,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
 
   // Notify the inline card shell when the tail LiveBlockEditor is ready for focus/early-input handoff,
   // and flush any buffered early keystrokes once mounted.
-  const inlineTailEditorMounted = Boolean(inlinePopover && showTailSlot && mainSurfaceTarget.kind !== "empty" && mainSurfaceTarget.kind !== "draft_new_flow");
+  const inlineTailEditorMounted = Boolean(inlinePopover && showTailSlot && mainSurfaceTarget.kind !== "empty");
   useEffect(() => {
     if (!inlinePopover) return;
     if (!inlineTailEditorMounted) {
@@ -2749,15 +2878,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     let rafId = 0;
     let lastReported = 0;
     // Track the reader's position before content grows. A single reply can
-    // add more than a screenful, so testing proximity after layout is too late;
-    // only disengage when the reader actually scrolls upward.
+    // add more than a screenful, and iframe/Virtuoso resizes can clamp scrollTop
+    // downward without user input; only disengage on an actual upward user scroll.
     let followQuote = true;
     let lastScrollTop = scrollRoot.scrollTop;
+    let lastUserScrollGestureAt = 0;
+    const markUserScrollGesture = () => {
+      lastUserScrollGestureAt = Date.now();
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) lastUserScrollGestureAt = Date.now();
+    };
     const onScroll = () => {
       const currentScrollTop = scrollRoot.scrollTop;
       if (isTimelineNearBottom(scrollRoot)) {
         followQuote = true;
-      } else if (currentScrollTop < lastScrollTop - 2) {
+      } else if (
+        currentScrollTop < lastScrollTop - 2
+        && Date.now() - lastUserScrollGestureAt < 600
+      ) {
         followQuote = false;
       }
       lastScrollTop = currentScrollTop;
@@ -2790,15 +2929,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (messagesEndRef.current) ro?.observe(messagesEndRef.current);
     const mo = typeof MutationObserver === "function" ? new MutationObserver(schedule) : null;
     mo?.observe(scrollRoot, { childList: true, subtree: true, characterData: true });
+    scrollRoot.addEventListener("wheel", onWheel, { passive: true });
+    scrollRoot.addEventListener("touchmove", markUserScrollGesture, { passive: true });
+    scrollRoot.addEventListener("pointerdown", markUserScrollGesture, { passive: true });
     scrollRoot.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      scrollRoot.removeEventListener("wheel", onWheel);
+      scrollRoot.removeEventListener("touchmove", markUserScrollGesture);
+      scrollRoot.removeEventListener("pointerdown", markUserScrollGesture);
       scrollRoot.removeEventListener("scroll", onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
       stopContentResize();
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [inlinePopover, messagesEndRef, selectedChannel?.id, showTailSlot, stagedQuote?.id, timelineScrollRef]);
+  }, [inlinePopover, mainSurfaceTarget.kind, messagesEndRef, selectedChannel?.id, showTailSlot, stagedQuote?.id, timelineScrollRef]);
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
   const handleOpenFlowOverview = useStableCallback(() => openPage(OVERVIEW_PAGE_ID));
@@ -2850,6 +2995,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const attachments = meta.attachments ? [...meta.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
     const seamlessBind = meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true;
+    const preferredClientId = tailDraftOutboxIdRef.current;
+    tailDraftOutboxIdRef.current = null;
     return runTailInsertCommit(
       seamlessBind,
       () => {
@@ -2906,6 +3053,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           : committedId;
       },
       true,
+      preferredClientId,
     );
   });
   const handleDeleteTailBoundBlock = useStableCallback((blockId: string) => {
@@ -2952,7 +3100,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const initialDraft = boundChannelId
       ? composerDraftAtom.read(channelKey(boundChannelId))
       : { text: newConversationDraft, invocationDraft: undefined, attachments: undefined };
-    const activeStagedQuote = inlinePopover && !isDraftTarget ? stagedQuote : null;
+    const activeStagedQuote = inlinePopover ? stagedQuote : null;
     const stagedLeadMarkdown = activeStagedQuote?.position === "before"
       ? discussionHead(activeStagedQuote.text, { label: activeStagedQuote.label, href: activeStagedQuote.href })
       : null;
@@ -2967,6 +3115,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <div className="pb-3">
         <div
           data-testid="document-tail-slot"
+          data-staged-quote-hidden={activeStagedQuote?.position === "before" ? "true" : undefined}
           className={cn(
             !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
             companion ? cn("px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
@@ -2981,23 +3130,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onDismiss={() => setNewConversationError(null)}
               />
             )}
-            {activeStagedQuote && activeStagedQuote.position === "before" ? (
-              <StagedQuoteSlip
-                text={activeStagedQuote.text}
-                label={activeStagedQuote.label}
-                href={activeStagedQuote.href}
-                position="before"
-                onDismiss={dismissStagedQuote}
-              />
-            ) : null}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
               startsConversation={isDraftTarget}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
-              placeholder={isDraftTarget ? undefined : "Write, or @agent…"}
-              rotatingHint={isDraftTarget ? {
+              placeholder={isDraftTarget && !inlinePopover ? undefined : "Write, or @agent…"}
+              rotatingHint={isDraftTarget && !inlinePopover ? {
                 active: true,
                 commands: false,
                 channels: channels.length > 0,
@@ -3021,8 +3161,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               materializeLeadRef={inlinePopover ? tailMaterializeLeadRef : undefined}
               focusComposerRef={inlinePopover ? tailFocusRef : undefined}
               seedEarlyInputRef={inlinePopover ? tailSeedEarlyInputRef : undefined}
-              onConfirmedDraftChange={inlinePopover && boundChannel !== null
+              onConfirmedDraftChange={inlinePopover && (boundChannel !== null || isDraftTarget)
                 ? (fullBody) => {
+                    bumpInlineEditingRef.current?.();
                     if (!fullBody.trim()) {
                       clearTailDraftOutbox();
                       return;
@@ -3031,25 +3172,51 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     tailDraftOutboxIdRef.current = clientMessageId;
                     const browserPage = embedBrowserPage();
                     const metadata = browserPage ? browserPageMetadata(browserPage) : undefined;
-                    announceEmbedOutboxRegister({
-                      clientMessageId,
-                      ...(user?.id ? { userId: user.id } : {}),
-                      channelId: boundChannel.id,
-                      spaceId: boundChannel.spaceId,
-                      body: fullBody,
-                      draftMutable: true,
-                      ...(metadata ? { metadata } : {}),
-                      ...(boundChannel.name ? { title: boundChannel.name } : {}),
-                      ...(browserPage?.href ? { href: browserPage.href } : {}),
-                    });
+                    if (boundChannel !== null) {
+                      announceEmbedOutboxRegister({
+                        clientMessageId,
+                        ...(user?.id ? { userId: user.id } : {}),
+                        channelId: boundChannel.id,
+                        spaceId: boundChannel.spaceId,
+                        body: fullBody,
+                        draftMutable: true,
+                        ...(metadata ? { metadata } : {}),
+                        ...(boundChannel.name ? { title: boundChannel.name } : {}),
+                        ...(browserPage?.href ? { href: browserPage.href } : {}),
+                      });
+                    } else if (currentSpaceId) {
+                      const title = automaticConversationName(fullBody);
+                      announceEmbedOutboxRegister({
+                        clientMessageId,
+                        ...(user?.id ? { userId: user.id } : {}),
+                        spaceId: currentSpaceId,
+                        channelCreate: {
+                          requestKey: `draft-${clientMessageId}`,
+                          spaceId: currentSpaceId,
+                          name: title,
+                          mode: newConversationMode,
+                          memberName: user?.name || user?.email || "Human",
+                          metadata: { autoName: true, createdBy: "chrome-extension" },
+                        },
+                        body: fullBody,
+                        draftMutable: true,
+                        ...(metadata ? { metadata } : {}),
+                        title,
+                        ...(browserPage?.href ? { href: browserPage.href } : {}),
+                      });
+                    }
                   }
                 : undefined}
-              onEmptyEnter={inlinePopover && boundChannelId !== null && stagedLeadMarkdown
+              onEmptyEnter={inlinePopover && (boundChannelId !== null || isDraftTarget) && stagedLeadMarkdown
                 ? () => {
                     const sq = stagedQuoteRef.current;
                     if (!sq || sq.position !== "before") return false;
                     const quoteBody = discussionHead(sq.text, { label: sq.label, href: sq.href }).trimEnd();
                     handleStagedQuoteConsumed();
+                    if (boundChannelId === null) {
+                      void commitDraftChannelFirstBlock(quoteBody, { reason: "shortcut", notifyAgents: false, launch: false });
+                      return true;
+                    }
                     void runTailInsertCommit(
                       false,
                       () => dismissTailDraft(boundChannelId),
@@ -3083,9 +3250,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               mentionCandidates={inlineMentionCandidates}
               onBodyChange={boundChannelId === null
                 ? (nextBody) => {
+                    if (inlinePopover) bumpInlineEditingRef.current?.();
                     setNewConversationTitleBody(nextBody);
                   }
                 : (nextBody, attachments) => {
+                    if (inlinePopover) bumpInlineEditingRef.current?.();
+                    if (tailActiveBoundBlockIdRef.current !== null) return;
                     composerDraftAtom.updateChannel(
                       channelKey(boundChannelId),
                       (current) => editText({ ...current, attachments }, nextBody),
@@ -3131,6 +3301,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   }}
               onBindBlock={boundChannelId === null
                 ? (blockId) => {
+                    tailActiveBoundBlockIdRef.current = blockId;
+                    clearTailDraftOutbox();
                     bindTailInsertBlock(blockId);
                     const createdChannel = newConversationCreatedChannelRef.current;
                     if (!createdChannel) return;
@@ -3145,9 +3317,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   }
                 : (blockId) => {
                     tailActiveBoundBlockIdRef.current = blockId;
+                    clearTailDraftOutbox();
                     bindTailInsertBlock(blockId);
                     rememberBoundTailChannel(blockId, boundChannelId);
                     clearTailDraftText(boundChannelId);
+                    if (inlinePopover && boundChannel) {
+                      const page = embedBrowserPage();
+                      announceEmbedPageThread({
+                        path: `/app/${boundChannel.spaceId}/channels/${boundChannel.id}`,
+                        title: boundChannel.name || page?.title || "",
+                        href: page?.href ?? "",
+                      });
+                    }
                   }}
               onEditBoundBlock={handleEditTailBoundBlock}
               onDeleteBoundBlock={handleDeleteTailBoundBlock}
@@ -3219,6 +3400,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 label={activeStagedQuote.label}
                 href={activeStagedQuote.href}
                 position="after"
+                compact
                 onDismiss={dismissStagedQuote}
               />
             ) : null}
@@ -3237,6 +3419,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     channels.length,
     companion,
     composerDraftAtom,
+    currentSpaceId,
     desktopTailHasHistory,
     dismissStagedQuote,
     dismissTailDraft,
@@ -3252,6 +3435,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     markInlineEngaged,
     newConversationDraft,
     newConversationError,
+    newConversationMode,
     pendingDraftFiles,
     releaseTailInsertClientId,
     rememberBoundTailChannel,
@@ -3261,7 +3445,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     stagedQuote,
     tailDraftKey,
     uploadInlineDocumentImage,
+    user?.email,
     user?.id,
+    user?.name,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const mobileOverviewSection = useMemo(
@@ -3526,7 +3712,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ["owner", "admin"].includes(transferSpaceRole(space, user.id) || ""))} />}
       {/* In a page's margin the card is the header: the page draws its title, passage and actions.
           In the Chrome side panel, CompanionHeader draws the single quiet bar above this surface. */}
-      {companion && isDraftSurface && (
+      {companion && !inlinePopover && isDraftSurface && (
         <CompanionDraftHeader
           mode={newConversationMode}
           modeLabel={draftModeLabel}
@@ -3951,6 +4137,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <div
         ref={shellRootRef}
         data-companion={companion ? "true" : undefined}
+        data-inline-popover={inlinePopover ? "true" : undefined}
         style={companion ? ({
           "--app-panel-paper": "#ffffff",
           "--background": "#ffffff",
@@ -4191,7 +4378,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             // The companion is one conversation: the page's, or a new one about the page.
             // Pre-warmed inline popover frames stay blank until an explicit `open` selects a channel.
             <>
-              {(inlinePopover || companionBoundChannelRoute) && !selectedChannel ? (
+              {companionBoundChannelRoute && !selectedChannel ? (
                 <div
                   aria-label="Loading conversation"
                   className="flex flex-1 items-center justify-center bg-white"

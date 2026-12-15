@@ -2094,6 +2094,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }, [shownSpaceId, shownSpaceName]);
 
   const handleEmbedOpen = useStableCallback((path: string, channel?: SerializedChannel, pending?: EmbedPendingMessage) => {
+    if (path === "/app/new" || path === "/app") {
+      openNewConversation();
+      return true;
+    }
     // A conversation the extension just started may be past the window of the catalog this app lists.
     if (channel && !s.realtimeChannels.get(channel.id)) {
       const opened = decodeChannelSnapshot(channel);

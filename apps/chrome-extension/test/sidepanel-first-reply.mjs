@@ -237,11 +237,34 @@ test("the side panel keeps the first question focused until a click below the re
 
 // Only the packaged selection iframe combines the shared editor, destination
 // rows and extension stylesheet. A side panel by itself has no destination list.
-test("the selection picker and question share one paper margin, even in a narrow window", async (t) => {
-  const { worker, context, hubUrl, space } = await launchExtension(t);
-  await context.route(hubUrl + "/**", (route) => route.request().isNavigationRequest()
-    ? route.fulfill({ contentType: "text/html", body: "<title>Example</title><p>Select a sentence</p>" })
-    : route.fulfill({ json: route.request().url() === hubUrl + "/api/spaces" ? { spaces: [space] } : {} }));
+test("the selection picker and live document share one paper margin, even in a narrow window", async (t) => {
+  const { worker, context, hub, hubUrl, user, space, session } = await launchExtension(t);
+  hub.on("connection", (socket) => {
+    socket.on("message", (data) => {
+      const { type, requestId } = JSON.parse(data);
+      if (type === "human_connect") socket.send(JSON.stringify({ type: "human_connected", user, requestId }));
+    });
+  });
+  const now = new Date().toISOString();
+  const otherChannel = {
+    id: "other", spaceId: space.id, name: "Existing conversation",
+    mode: "open", createdBy: user.id, createdAt: now, updatedAt: now, historyHeadSequence: 0,
+  };
+  await context.route(hubUrl + "/**", (route) => {
+    if (route.request().isNavigationRequest()) {
+      return route.fulfill({ contentType: "text/html", body: "<title>Example</title><p>Select a sentence</p>" });
+    }
+    const url = new URL(route.request().url()).pathname;
+    let json = {};
+    if (url === "/api/auth/refresh") json = session;
+    else if (url === "/api/client-compatibility") json = { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: hubUrl };
+    else if (url === "/api/auth/me") json = { user };
+    else if (url === "/api/spaces") json = { spaces: [space] };
+    else if (url === "/api/channels/page") json = { rows: [{ channel: otherChannel }], nextCursor: null };
+    else if (url === "/api/channels/resolve") json = { channels: [otherChannel] };
+    else if (url === `/api/channels/${otherChannel.id}/history`) json = { messages: [], hasMore: false };
+    return route.fulfill({ json });
+  });
   const [source] = context.pages();
   await source.goto(hubUrl);
   await worker.evaluate(async (spaceId) => {
@@ -259,36 +282,34 @@ test("the selection picker and question share one paper margin, even in a narrow
   const existing = choices.getByRole("option", { name: /Existing conversation/ });
   const fresh = choices.getByRole("option", { name: /New conversation/ });
   await expect(fresh).toHaveAttribute("aria-selected", "true");
-  const field = frame.getByLabel("Ask about this");
-  const paper = frame.locator(".app-composer-box");
-  await expect(paper).toHaveCSS("backdrop-filter", "none");
-  const hint = frame.locator(".app-composer-hint-overlay");
-  await expect(hint).toBeVisible();
-  assert.equal((await hint.boundingBox()).x - (await choices.boundingBox()).x, 20);
+  // Opens directly into the live document card (no legacy AskCaptureInput box).
+  await expect(frame.locator(".app-composer-box")).toHaveCount(0);
+  const app = frame.frameLocator('iframe[title="xMatrix conversation"]');
+  const field = app.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(field).toBeVisible({ timeout: 10_000 });
+  await expect(field).toBeFocused({ timeout: 10_000 });
+  // Single selected passage stays hidden inside the floating live document.
+  await expect(app.getByTestId("staged-quote-slip")).toHaveCount(0);
+  await expect(app.getByTestId("document-tail-slot")).toHaveAttribute("data-staged-quote-hidden", "true");
+  const card = frame.locator(".ask-thread-card");
   await expect(choices.getByText("Ask in", { exact: true })).toHaveCSS("padding-left", "20px");
-  await field.fill("Follow up");
+  await page.keyboard.type("Follow up");
+  await expect(field).toContainText("Follow up");
   for (const width of [1440, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
-    await expect(paper).toHaveCSS("width", `${Math.min(width - 16, 480)}px`);
-    const { x: left, width: paperWidth } = await paper.boundingBox();
-    assert.ok(left >= 8 && left + paperWidth <= width - 8);
+    await expect(card).toBeVisible();
+    const { x: left, width: cardWidth } = await card.boundingBox();
+    assert.ok(left >= 8 && left + cardWidth <= width - 8);
     for (const text of ["Existing conversation", "New conversation", "About this page only"]) {
       const line = await choices.getByText(text, { exact: true }).boundingBox();
-      assert.equal(line.x - left, 20, text);
+      assert.equal(Math.round(line.x - left), 20, text);
     }
-    const caret = await field.evaluate((el) => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      return range.getBoundingClientRect().left - el.closest(".app-composer-box").getBoundingClientRect().left;
-    });
-    assert.equal(caret, 20);
   }
   await expect(fresh).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await existing.click();
   await page.mouse.move(1, 1);
   await expect(existing).toHaveAttribute("aria-selected", "true");
   await expect(existing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(field).toHaveText("Follow up");
 });
 
 test("selecting on a bound-Flow page opens the inline live document with zero-leak staged quote, rich copy, IME cancel, and unified commit", async (t) => {
@@ -418,23 +439,22 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await injectSelection(worker);
 
   // 1) Selecting text on bound-Flow page opens InlineThreadCard directly (no Ask bar, no Ask in picker).
+  // Single passage stays visually hidden inside the popover (it is already highlighted on the webpage).
   await page.locator("#p1").click({ clickCount: 3 });
   const outer = page.frameLocator('iframe[title="Ask xMatrix"]');
   await expect(outer.getByLabel("Ask about this")).toHaveCount(0);
   await expect(outer.getByRole("listbox", { name: "Ask in" })).toHaveCount(0);
   const app = outer.frameLocator('iframe[title="xMatrix conversation"]');
   const slip = app.getByTestId("staged-quote-slip");
-  await expect(slip).toBeVisible({ timeout: 10_000 });
-  await expect(slip).toContainText("First quoted sentence here");
+  const tailSlot = app.getByTestId("document-tail-slot");
   const tailEditor = app.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
-  await expect(tailEditor).toBeVisible();
-  await expect(tailEditor).toBeFocused();
+  await expect(tailEditor).toBeVisible({ timeout: 10_000 });
+  await expect(tailEditor).toBeFocused({ timeout: 10_000 });
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
+  await expect(slip).toHaveCount(0);
 
   // Wait > 600ms (> LIVE_BLOCK_AUTOCOMMIT_MS = 450ms) and assert ZERO Hub writes and ZERO live_block_draft broadcasts!
   await page.waitForTimeout(650);
-  // A mounted editor can be clipped by its own scrollport. Exercise the
-  // actual nested iframe geometry, including the transition from preview.
-  await expect(slip).toBeInViewport({ ratio: 1 });
   await expect(tailEditor).toBeInViewport({ ratio: 1 });
   assert.equal(postedMessages.length, 0, "staging a quote must never POST to Hub");
   assert.equal(patchedMessages.length, 0, "staging a quote must never PATCH to Hub");
@@ -452,10 +472,12 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   assert.match(copied.html, /<b>quoted<\/b>/u);
   assert.match(copied.html, /href="https:\/\/example\.test\/ref"/u);
 
-  // 3) Re-selecting a second paragraph updates the staged quote in place WITHOUT jumping the card or writing.
+  // 3) Re-selecting a second paragraph updates the hidden staged quote in place WITHOUT jumping the card or writing.
   const boxBefore = await page.locator('iframe[title="Ask xMatrix"]').boundingBox();
   await page.locator("#p2").click({ clickCount: 3 });
-  await expect(slip).toContainText("Second highlighted paragraph for re-selection");
+  await page.waitForTimeout(200);
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
+  await expect(slip).toHaveCount(0);
   const boxAfter = await page.locator('iframe[title="Ask xMatrix"]').boundingBox();
   assert.equal(Math.round(boxAfter.x), Math.round(boxBefore.x), "card x must not jump on re-selection");
   assert.equal(Math.round(boxAfter.y), Math.round(boxBefore.y), "card y must not jump on re-selection");
@@ -470,7 +492,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
 
   // 5) Re-open by selecting #p1, simulate Chinese IME composition pause (>500ms) + Esc cancel -> 0 writes!
   await page.locator("#p1").click({ clickCount: 3 });
-  await expect(slip).toContainText("First quoted sentence here");
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
   await expect(tailEditor).toBeFocused();
   // Ask Chromium to actually modify the editable range. Synthetic DOM
   // events alone leave it blank and cannot catch residual pinyin.
@@ -490,11 +512,10 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect(tailEditor).toHaveText("");
   assert.equal(postedMessages.length, 0, "cancelled IME composition must not commit staged quote");
   assert.equal(draftFrames.length, 0, "pre-edit text must not reach collaborators");
-  await expect(slip).toBeVisible();
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
 
   // 6) Now type real prose: commits ONE unified block with attributed quote + prose + browserPage,
-  // and subsequent typing edits the bound block in place WITHOUT losing the quote.
-  const previewY = (await slip.boundingBox()).y;
+  // hides the redundant single quote inside the floating popover, and subsequent typing edits in place WITHOUT losing the quote.
   await page.keyboard.type("Why does it work this way?");
   await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(1);
   assert.equal(createdChannels.length, 0);
@@ -504,8 +525,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect(slip).toHaveCount(0);
 
   const landed = app.locator('[data-attributed-quote="body"]').filter({ hasText: "First quoted sentence here" }).first();
-  await expect(landed).toBeInViewport({ ratio: 1 });
-  await expect.poll(async () => Math.abs((await landed.boundingBox()).y - previewY)).toBeLessThan(12);
+  await expect(landed).toBeHidden();
 
   // Continue typing in the same bound editor -> PATCH keeps the attributed quote intact.
   await page.keyboard.type(" More details.");
@@ -513,12 +533,13 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   assert.match(patchedMessages.at(-1).body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
   assert.match(patchedMessages.at(-1).body, /Why does it work this way\? More details\./u);
 
-  // 7) Multi-quote in the same open session: select #p4 while bound block is active -> stages in position="after",
+  // 7) Multi-quote in the same open session: select #p4 while bound block is active -> stages in compact position="after" chip,
   // zero premature write, then typing appends quote + prose into the SAME block!
   const patchCountBeforeMulti = patchedMessages.length;
   await page.locator("#p4").click({ clickCount: 3 });
   await expect(slip).toBeVisible();
   await expect(slip).toHaveAttribute("data-staged-quote-position", "after");
+  await expect(slip).toHaveAttribute("data-staged-quote-compact", "true");
   await expect(slip).toContainText("Fourth quote for multi-quote flow");
   await page.waitForTimeout(550);
   assert.equal(patchedMessages.length, patchCountBeforeMulti, "staging follow-up quote must not write before typing");
@@ -533,7 +554,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await outer.getByRole("button", { name: "Minimize to right edge" }).click();
   await expect(outer.locator(".ask-edge-dock")).toBeVisible();
   await page.locator("#p3").click({ clickCount: 3 });
-  await expect(slip).toBeVisible();
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
   await page.waitForTimeout(200);
   await page.evaluate(() => window.scrollBy(0, 120));
   await expect(outer.locator(".ask-edge-dock")).toBeVisible();
@@ -541,9 +562,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.locator("#p3").click({ clickCount: 3 });
-  await expect(slip).toBeVisible();
-  await expect(slip).toHaveAttribute("data-staged-quote-position", "before");
-  await expect(slip).toContainText("Third quote for Enter-only commit");
+  await expect(tailSlot).toHaveAttribute("data-staged-quote-hidden", "true");
   await expect(tailEditor).toBeFocused();
 
   // Simulate one large incoming reply while the selection is still local.
@@ -554,7 +573,6 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   historyMessages.push(reply);
   for (const socket of hub.clients) socket.send(JSON.stringify({ type: "channel_message_received", message: reply }));
   await expect(app.getByText("Last line of the reply.", { exact: true }).first()).toBeVisible();
-  await expect(slip).toBeInViewport({ ratio: 1 });
   await expect(tailEditor).toBeInViewport({ ratio: 1 });
   assert.equal(postedMessages.length, 1, "a reply must not publish the staged quote");
   await page.keyboard.press("Enter");
@@ -621,7 +639,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   const highlightOnlyTab = await openBoundTab();
   await highlightOnlyTab.locator("#p1").click({ clickCount: 3 });
   const hoApp = highlightOnlyTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
-  await expect(hoApp.getByTestId("staged-quote-slip")).toBeVisible({ timeout: 10_000 });
+  await expect(hoApp.getByTestId("document-tail-slot")).toHaveAttribute("data-staged-quote-hidden", "true", { timeout: 10_000 });
   await highlightOnlyTab.close();
   await page.waitForTimeout(300);
   assert.equal(postedMessages.length, countBeforeCloseTests, "closing tab after highlight-only must send 0 messages");
@@ -691,14 +709,15 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect(picker).toBeVisible();
   await expect(picker.getByRole("option", { name: /Current page Flow/ })).toBeVisible();
   await expect(picker.getByRole("option", { name: /New conversation/ })).toHaveAttribute("aria-selected", "true");
-  // Immediate typing after selection on a brand-new tab (without clicking the input) AND typing after
-  // clicking the non-interactive "Ask in" heading must both land in the visible composer, never `#ask-input`.
-  await expect(freshFrame.getByLabel("Ask about this")).toBeFocused();
+  const freshApp = freshFrame.frameLocator('iframe[title="xMatrix conversation"]');
+  const freshEditor = freshApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  // Immediate typing after selection on a brand-new tab (without clicking the input) lands in the live document editor!
+  await expect(freshEditor).toBeFocused({ timeout: 10_000 });
   await freshPage.keyboard.type("Visible ");
   await picker.getByText("Ask in", { exact: true }).click();
   await freshPage.keyboard.type("question?");
   await freshPage.keyboard.press("Backspace");
-  await expect(freshFrame.getByLabel("Ask about this")).toHaveText("Visible question");
+  await expect(freshEditor).toHaveText("Visible question");
   assert.equal(await freshFrame.locator("#ask-input").inputValue(), "");
 });
 
