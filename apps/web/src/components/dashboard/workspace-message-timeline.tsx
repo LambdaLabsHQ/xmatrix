@@ -2982,6 +2982,28 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
 
+  // A bound insert is hidden from rendered rows but is still in the timeline.
+  // Resolve its actual predecessor, even if another message arrived meanwhile.
+  const mergeSavedInsert = useStableCallback((blockId: string, body: string): boolean => {
+    const source = timelineRef.current.find((item) => item.messageId === blockId);
+    if (!source?.own || source.recalledAt || source.attachments?.length || source.body !== body) return false;
+    const previous = findAdjacentCoEditableRow(timelineRef.current, blockId, "up", isRowStreaming);
+    if (!previous?.messageId || !channelId) return false;
+    const { merged, joinOffset } = computeMergedBlockBody(previous.body, body);
+    crdtSessionPool.evict(channelId, previous.messageId);
+    crdtSessionPool.evict(channelId, blockId);
+    // Keep the saved source on a refusal or a conflicting edit. The shell
+    // reports write failures and the original row reappears on release.
+    void Promise.resolve(stableOnEdit(previous, merged, { notifyAgents: true, baseBody: previous.body }))
+      .then((receipt) => {
+        if (receipt && receipt.blockId === previous.messageId && receipt.body === merged) {
+          stableOnRecall(source, { expectedEntityVersion: source.entityVersion });
+        }
+      }, () => {});
+    openLiveEditBlock(previous.messageId, { kind: "offset", offset: joinOffset }, merged, previous.body);
+    return true;
+  });
+
   const handleMergeBlockWithPrevious = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
     if (!message.messageId || (!message.own && !isCoEditableFlowRow(message, isRowStreaming))) return false;
     if (message.recalledAt) return false;
@@ -3332,7 +3354,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId || undefined)}
                 onCancel={closeLiveInsert}
-                onMergeWithPrevious={(currentBody): boolean => {
+                onMergeWithPrevious={(currentBody, boundBlockId): boolean => {
+                  if (boundBlockId) {
+                    if (!mergeSavedInsert(boundBlockId, currentBody)) return false;
+                    closeLiveInsert();
+                    return true;
+                  }
                   const target = isCoEditableRow && !isRowStreaming(message)
                     ? message
                     : findAdjacentCoEditableRow(rowsRef.current, message.messageId!, "up", isRowStreaming);
@@ -3400,6 +3427,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     handleLiveBlockFocusChange,
     handleMergeBlockWithNext,
     handleMergeBlockWithPrevious,
+    mergeSavedInsert,
     handleNavigateAdjacentBlock,
     handleQuickCommentBlock,
     handleStartLiveEditorComment,
@@ -4014,7 +4042,8 @@ export const MessageTimeline = memo(function MessageTimeline({
         openLiveEditBlock(last.messageId, caret);
         return true;
       },
-      mergeTailWithLastCoEditable: (tailBody: string) => {
+      mergeTailWithLastCoEditable: (tailBody: string, boundBlockId?: string) => {
+        if (boundBlockId) return mergeSavedInsert(boundBlockId, tailBody);
         const last = findLastCoEditableRow(rows, isRowStreaming);
         if (!last?.messageId) return false;
         if (!tailBody.trim()) {
@@ -4031,7 +4060,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => {
       timelineEditBridgeRef.current = null;
     };
-  }, [channel?.id, crdtSessionPool, isRowStreaming, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
+  }, [channel?.id, crdtSessionPool, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   // The inline card already sizes itself to its editor. A desktop refocus

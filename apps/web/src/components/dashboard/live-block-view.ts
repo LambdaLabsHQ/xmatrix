@@ -479,7 +479,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const md = propsRef.current.mode === "insert" && currentMarkdown().trim().length === 0
       ? ""
       : currentMarkdown();
-    const handled = propsRef.current.onMergeWithPrevious(md);
+    // An insert can already be a server block even while its editor still
+    // owns the draft slot. Do not move text while its identity is unresolved,
+    // or move a caption without the attachments it belongs to.
+    if (propsRef.current.mode === "insert" && (
+      writeLoop.isInFlight() || uploadingCountRef.current > 0 || attachedFilesRef.current.length > 0
+    )) return true;
+    const handled = propsRef.current.onMergeWithPrevious(md, session.boundBlockId ?? undefined);
     if (!handled) return false;
     session.skipParkOnUnmount = true;
     session.dismissed = true;
