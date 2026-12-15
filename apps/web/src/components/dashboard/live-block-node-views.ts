@@ -8,8 +8,8 @@ import {
   tableScrollWrapperTabIndex,
 } from "@xmatrix/core-mbt";
 import type { Node as DocNode } from "prosemirror-model";
-import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
+import { Plugin, TextSelection } from "prosemirror-state";
+import type { EditorView, NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 import { codeBlockFoldKey, type DocumentBlockFoldStore } from "@/components/document/block-fold-store";
 import {
@@ -1046,8 +1046,6 @@ export function pageMermaidCodeBlockView(): (
   };
 }
 
-const PICTURE_ROW_KEY = new PluginKey<DecorationSet>("live-block-picture-row");
-
 /**
  * Matches read-mode `pictureRow()` in `inline-pictures.tsx`: a paragraph whose
  * inline children are exclusively `attachment:<n>` images (plus optional
@@ -1069,33 +1067,6 @@ export function isAttachmentPictureRowParagraph(node: DocNode): boolean {
     }
   }
   return pictures > 0;
-}
-
-function buildPictureRowDecorations(doc: DocNode): DecorationSet {
-  const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
-    if (node.type.name === "paragraph") {
-      if (isAttachmentPictureRowParagraph(node)) {
-        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "message-picture-row" }));
-      }
-      return false;
-    }
-    return true;
-  });
-  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
-}
-
-export function liveBlockPictureRowDecorations(): Plugin {
-  return new Plugin<DecorationSet>({
-    key: PICTURE_ROW_KEY,
-    state: {
-      init: (_config, state) => buildPictureRowDecorations(state.doc),
-      apply: (tr, set, _old, state) => (tr.docChanged ? buildPictureRowDecorations(state.doc) : set),
-    },
-    props: {
-      decorations: (state) => PICTURE_ROW_KEY.getState(state) ?? DecorationSet.empty,
-    },
-  });
 }
 
 /**

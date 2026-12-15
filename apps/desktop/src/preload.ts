@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
   platform: process.platform,
   ...(appVersion ? { version: appVersion } : {}),
   getContext: () => ipcRenderer.invoke("desktop:get-context"),
+  getLaunchTiming: () => ipcRenderer.invoke("desktop:launch-timing"),
   setBadge: (state: DesktopBadgeState) => ipcRenderer.invoke("desktop:set-badge", state),
   setTitle: (title: string) => ipcRenderer.invoke("desktop:set-title", title),
   openWindow: (path?: string) => ipcRenderer.invoke("desktop:open-window", path),

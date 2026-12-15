@@ -1,5 +1,8 @@
 import { decodeUnverifiedJwtClaims } from "./jwt-claims";
 
+/** How long one session read may take before it counts as unanswered. */
+export const SESSION_READ_TIMEOUT_MS = 15_000;
+
 export const AUTH_SESSION_REFRESH_MARGIN_SECONDS = 5 * 60;
 
 export interface RefreshableAuthSession {

@@ -17,6 +17,7 @@ function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLin
     status,
     type,
     body,
+    text: async () => body,
     headers: { get: () => contentType },
     clone() { return response(body, { status, type, contentType }); },
   });
@@ -87,7 +88,12 @@ function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLin
       credentials: "same-origin",
       ...opts,
     });
-  return { navigate, fetchStatic, fetched, putCalls, clientMessages, store, response };
+  const prepare = async (url = "https://beta.xmatrix.sh/app") => {
+    const waits = [];
+    listeners.get("message")({ data: { type: "PREPARE_APP" }, source: { url }, waitUntil: p => waits.push(p) });
+    await Promise.all(waits);
+  };
+  return { prepare, navigate, fetchStatic, fetched, putCalls, clientMessages, store, response };
 }
 
 test("an ordinary open serves the cached shell at once and refreshes it behind", async () => {
@@ -188,4 +194,43 @@ test("retries a transient static chunk failure once and relays throttled SW_ERRO
   const aborted = await failing.fetchStatic("/assets/aborted-1234abcd.js", { signal: ac.signal });
   assert.equal(aborted.type, "error");
   assert.equal(failing.clientMessages.length, 1);
+});
+
+test("a first visit stages the complete shell and a broken deployment cannot evict it", async () => {
+  const shell = name => '<meta name="xmatrix-opening-files" content="/assets/' + name + '-12345678.js /assets/theme-abcdefgh.css">';
+  let version = "first";
+  let broken = false;
+  const worker = loadWorker({ fetchImpl: async (req, init) => {
+    const url = typeof req === "string" ? req : req.url;
+    if (url === "/app") return worker.response(shell(version));
+    assert.equal(init.credentials, "omit");
+    if (url.endsWith(".css")) return worker.response("style", { contentType: "text/css" });
+    if (broken) return worker.response("not a JS file");
+    return worker.response(version, { contentType: "application/javascript" });
+  } });
+  await worker.prepare();
+  assert.equal(worker.store.get("/app"), shell("first"));
+  assert.equal(worker.putCalls.at(-1).key, "/app");
+  version = "second";
+  broken = true;
+  assert.equal(await worker.navigate("default"), shell("first"));
+  assert.equal(worker.store.get("/app"), shell("first"));
+  assert.equal(worker.store.get("/assets/first-12345678.js"), "first");
+  broken = false;
+  assert.equal(await worker.navigate("default"), shell("first"));
+  assert.equal(worker.store.get("/app"), shell("second"));
+  assert.equal(worker.store.get("/assets/second-12345678.js"), "second");
+  assert.equal(worker.fetched.filter(r => r.url.endsWith(".css")).length, 1);
+});
+
+test("shell staging accepts only same-origin hashed assets and app clients", async () => {
+  for (const entry of ["/api/session", "//other.test/app.js", "/assets/../api/stored-12345678.js", "/assets/a.js"]) {
+    const worker = loadWorker({ cachedShell: "held", freshShell: '<meta name="xmatrix-opening-files" content="' + entry + '">' });
+    await worker.prepare("https://other.test/app");
+    await worker.prepare("https://beta.xmatrix.sh/login");
+    assert.equal(worker.fetched.length, 0);
+    await worker.prepare();
+    assert.deepEqual(worker.fetched.map(r => r.url), ["/app"]);
+    assert.equal(worker.store.get("/app"), "held");
+  }
 });

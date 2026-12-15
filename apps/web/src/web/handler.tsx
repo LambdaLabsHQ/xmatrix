@@ -9,7 +9,7 @@ import { isAppShellPath } from "@/lib/app-shell-route";
 import { HubPreconnect } from "@/components/app-preparation/hub-preconnect";
 
 interface Entry { js: string; css: string[]; preload: string[] }
-declare const __WEB_ENTRIES__: { workspace: Entry; reader: Entry; appPreload: string[]; sidebarScript: string };
+declare const __WEB_ENTRIES__: { desktopStart: string; workspace: Entry; reader: Entry; appPreload: string[]; openingFiles: string[]; sidebarScript: string };
 declare const __STARTUP_FRAME__: string;
 declare const __WEB_DIGEST__: string;
 
@@ -24,6 +24,8 @@ function documentHtml(meta: Metadata, reader?: ReaderDocument, startup = "") {
     </>}
     <script dangerouslySetInnerHTML={{ __html: startup ? themeScript + __WEB_ENTRIES__.sidebarScript : themeScript }} />
     {startup && <style>{'html[data-desktop-platform="ios"] .app-mobile-tab-dock{display:none!important;visibility:hidden!important}'}</style>}
+    {startup && <meta name="xmatrix-opening-files" content={__WEB_ENTRIES__.openingFiles.join(" ")} />}
+    {startup && <script type="module" async src={__WEB_ENTRIES__.desktopStart} />}
     {entry.css.map(href => <link key={href} rel="stylesheet" href={href} />)}
     {entry.preload.map(href => <link key={href} rel="modulepreload" href={href} />)}
     <script type="module" src={entry.js} />
