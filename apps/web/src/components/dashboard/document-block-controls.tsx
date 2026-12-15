@@ -370,59 +370,35 @@ function allocateLiveInsertClientId(): string {
 /** True when a timeline row belongs to a live insert editor that still owns the visual copy. */
 export function isTimelineItemSuppressedByLiveInsert(
   item: Pick<TimelineItem, "id" | "messageId">,
-  suppressedA?: ReadonlySet<string>,
-  suppressedB?: ReadonlySet<string>,
+  suppressedIds?: ReadonlySet<string>,
 ): boolean {
-  if ((!suppressedA || suppressedA.size === 0) && (!suppressedB || suppressedB.size === 0)) {
-    return false;
-  }
+  if (!suppressedIds?.size) return false;
   const clientId = item.id.startsWith("client:") ? item.id.slice(7) : undefined;
   return Boolean(
-    (clientId && (suppressedA?.has(clientId) || suppressedB?.has(clientId)))
-    || (item.messageId && (suppressedA?.has(item.messageId) || suppressedB?.has(item.messageId))),
+    (clientId && suppressedIds.has(clientId))
+    || (item.messageId && suppressedIds.has(item.messageId)),
   );
 }
 
 /**
- * True when the tail live-insert editor currently owns the conversation's
- * leading block (no visible renderable row precedes the suppressed tail block).
- * Keeping the tail draft host parked above `<Virtuoso>` while true preserves
- * document order (e.g. first message `m1` above `xmatrix-summon:m1` and early
- * Agent replies) and avoids DOM reparenting or focus/IME interruption when
- * auto-summon fires while the user is still typing.
+ * Resolve the editor slot from the same visible document order as every
+ * other row. Only the editor may draw its bound block until handoff.
  */
-export function isLeadingSuppressedTailBlock(input: {
-  readonly timeline: readonly Pick<TimelineItem, "id" | "messageId" | "recalledAt">[];
-  readonly suppressedTailIds?: ReadonlySet<string>;
-  readonly inlineSuppressedIds?: ReadonlySet<string>;
-  readonly continuedTurnFailures?: ReadonlySet<string>;
-  readonly hostedCommentMessageIds?: ReadonlySet<string>;
-}): boolean {
-  const {
-    timeline,
-    suppressedTailIds,
-    inlineSuppressedIds,
-    continuedTurnFailures,
-    hostedCommentMessageIds,
-  } = input;
-  if (!suppressedTailIds || suppressedTailIds.size === 0) return false;
-  for (const item of timeline) {
-    if (
-      item.recalledAt
-      || continuedTurnFailures?.has(item.id)
-      || (item.messageId && hostedCommentMessageIds?.has(item.messageId))
-    ) {
-      continue;
+export function splitLiveTailRows<T extends Pick<TimelineItem, "id" | "messageId">>(
+  rows: readonly T[],
+  suppressedTailIds?: ReadonlySet<string>,
+) {
+  if (!suppressedTailIds?.size) return { items: [...rows], editorIndex: -1 };
+  const items: T[] = [];
+  let editorIndex = -1;
+  for (const row of rows) {
+    if (isTimelineItemSuppressedByLiveInsert(row, suppressedTailIds)) {
+      if (editorIndex < 0) editorIndex = items.length;
+    } else {
+      items.push(row);
     }
-    if (isTimelineItemSuppressedByLiveInsert(item, suppressedTailIds)) {
-      return true;
-    }
-    if (isTimelineItemSuppressedByLiveInsert(item, inlineSuppressedIds)) {
-      continue;
-    }
-    return false;
   }
-  return false;
+  return { items, editorIndex };
 }
 
 /**
@@ -613,8 +589,10 @@ export const GoalCommandReceiptBar = memo(function GoalCommandReceiptBar({
  * tail draft block; clicking returns to the tail draft and focuses it.
  */
 export const DocumentJumpToTail = memo(function DocumentJumpToTail({
+  preserveEditor,
   onClick,
 }: {
+  preserveEditor: boolean;
   onClick: () => void;
 }) {
   return (
@@ -624,6 +602,8 @@ export const DocumentJumpToTail = memo(function DocumentJumpToTail({
       data-testid="timeline-jump-to-tail"
       aria-label="Jump to end"
       title="回到文末继续输入"
+      // Keep an empty draft at the end, but let an earlier question blur.
+      onMouseDown={preserveEditor ? (event) => event.preventDefault() : undefined}
       onClick={onClick}
       style={{ borderRadius: 9999 }}
       className="pointer-events-auto inline-flex h-7 items-center gap-1 px-2.5 text-xs font-medium text-foreground/85 transition-colors hover:text-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 motion-reduce:animate-none"

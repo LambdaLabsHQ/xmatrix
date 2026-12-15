@@ -514,7 +514,7 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
     liveInsertWindowKeydownEligible,
   } = require("@xmatrix/core-mbt");
   const {
-    isLeadingSuppressedTailBlock,
+    splitLiveTailRows,
     isTimelineItemSuppressedByLiveInsert,
   } = require("./document-block-controls.tsx");
 
@@ -540,53 +540,26 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, suppressed), true);
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "message:cid-1", messageId: "cid-1" }, suppressed), true);
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-2", messageId: "msg-2" }, suppressed), false);
-  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, undefined, suppressed), true);
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, new Set()), false);
 
-  // Leading suppressed tail block stays parked above Virtuoso when auto-summon / early replies arrive below it.
-  const firstTailSuppressed = new Set(["cid-first", "m-first"]);
-  assert.equal(
-    isLeadingSuppressedTailBlock({
-      timeline: [
-        { id: "message:m-first", messageId: "m-first" },
-        { id: "message:xmatrix-summon:m-first", messageId: "xmatrix-summon:m-first" },
-        { id: "message:m-agent", messageId: "m-agent" },
-      ],
-      suppressedTailIds: firstTailSuppressed,
-    }),
-    true,
-  );
-  assert.equal(
-    isLeadingSuppressedTailBlock({
-      timeline: [
-        { id: "message:m-recalled", messageId: "m-recalled", recalledAt: "2026-12-10T00:00:00.000Z" },
-        { id: "client:cid-first", messageId: "m-first" },
-        { id: "message:xmatrix-summon:m-first", messageId: "xmatrix-summon:m-first" },
-      ],
-      suppressedTailIds: firstTailSuppressed,
-    }),
-    true,
-  );
-  assert.equal(
-    isLeadingSuppressedTailBlock({
-      timeline: [
-        { id: "message:m-prior", messageId: "m-prior" },
-        { id: "message:m-first", messageId: "m-first" },
-      ],
-      suppressedTailIds: firstTailSuppressed,
-    }),
-    false,
-  );
-  assert.equal(
-    isLeadingSuppressedTailBlock({
-      timeline: [
-        { id: "message:m-first", messageId: "m-first" },
-        { id: "message:xmatrix-summon:m-first", messageId: "xmatrix-summon:m-first" },
-      ],
-      suppressedTailIds: new Set(),
-    }),
-    false,
-  );
+  // The editor replaces exactly its saved row, including before the HTTP id arrives.
+  const prior = { id: "message:prior", messageId: "prior" };
+  const question = { id: "client:cid-1", messageId: "m-first" };
+  const summon = { id: "message:xmatrix-summon:m-first", messageId: "xmatrix-summon:m-first" };
+  const answer = { id: "message:answer", messageId: "answer" };
+  assert.deepEqual(splitLiveTailRows([question, summon, answer], suppressed), {
+    items: [summon, answer], editorIndex: 0,
+  });
+  assert.deepEqual(splitLiveTailRows([prior, question], suppressed), { items: [prior], editorIndex: 1 });
+  const saved = { id: "message:m-first", messageId: "m-first" };
+  const timeline = [prior, saved, answer];
+  assert.deepEqual(splitLiveTailRows(timeline, new Set(["cid-1", "m-first"])), {
+    items: [prior, answer], editorIndex: 1,
+  });
+  assert.deepEqual(splitLiveTailRows([prior, question, saved, answer], new Set(["cid-1", "m-first"])), {
+    items: [prior, answer], editorIndex: 1,
+  });
+  assert.deepEqual(splitLiveTailRows(timeline, new Set()), { items: [prior, saved, answer], editorIndex: -1 });
 
   // Commit resolution: binds server blockId IN PLACE with 0 editor remounts (IME-independent).
   assert.equal(liveInsertCommitResolvedAction({
