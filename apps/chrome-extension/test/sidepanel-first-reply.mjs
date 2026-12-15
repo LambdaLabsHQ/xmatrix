@@ -526,6 +526,12 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
 
   const landed = app.locator('[data-attributed-quote="body"]').filter({ hasText: "First quoted sentence here" }).first();
   await expect(landed).toBeHidden();
+  const firstMsgTop = await app.getByText("Initial question about this paper", { exact: true }).first()
+    .evaluate((el) => el.getBoundingClientRect().top);
+  assert.ok(firstMsgTop <= 16, `expected first block near top of inline popover, got ${firstMsgTop}px`);
+  const proseMetrics = await app.locator("p").filter({ hasText: "Why does it work this way?" }).first()
+    .evaluate((el) => ({ marginTop: parseFloat(getComputedStyle(el).marginTop), top: el.getBoundingClientRect().top }));
+  assert.equal(proseMetrics.marginTop, 0, `expected hidden quote sibling prose margin-top 0, got ${proseMetrics.marginTop}px`);
 
   // Continue typing in the same bound editor -> PATCH keeps the attributed quote intact.
   await page.keyboard.type(" More details.");
