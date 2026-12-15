@@ -25,7 +25,9 @@ import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-repla
 import { checkedStoredIso } from "./stored-values.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { linkDatabaseFailures } from "./database-failure-evidence.js";
 import { singleReadStatements } from "./single-read-statements.js";
+import { retryBeforeCommit } from "./transaction-recovery.js";
 import { DatabaseContractError } from "./errors.js";
 import { loadVisibleLiveAgentPresence, readChannelInstances, withChannelInstanceRecords } from "./channel-agent-presence.js";
 import { insertSpaceMember, spaceMemberRole } from "./space-members.js";
@@ -780,11 +782,14 @@ export class PostgresSpaceControlRepository {
     operation: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
     // Retry only a PostgreSQL serialization failure: its transaction is known to have rolled back.
     // Unknown commit results and domain conflicts retain their original recovery contract.
+    let previousError: unknown;
     for (let attempt = 0; ; attempt++) {
       try { return await this.database.transaction(context, operation); }
       catch (error) {
+        if (previousError !== undefined) linkDatabaseFailures(error, previousError);
         if (attempt >= SERIALIZATION_RETRIES || !error || typeof error !== "object" ||
             !("code" in error) || error.code !== "40001") throw error;
+        previousError = error;
       }
       // Writers of one Space advance the same control head, and Run state commits
       // there in bursts (2026-10-13: eight in 670 ms), so the wait doubles until
@@ -3293,15 +3298,18 @@ export class PostgresSpaceControlRepository {
       );
     }
     const requestDigest = await digest(input);
-    const result = await this.transaction({
-      isolation: "serializable",
+    const needsSerializable = Boolean(transfer)
+      || (input.spaceId !== undefined && input.spaceId !== sourceSpaceId);
+    const context: DatabaseRequestContext = {
+      ...(needsSerializable ? { isolation: "serializable" as const } : {}),
       requestId, operation: `channel.${input.kind}`,
       placement: {
         spaceId: sourceSpaceId,
         shardId: placement.shardId,
         placementEpoch: placement.placementEpoch,
       },
-    }, async (transaction) => {
+    };
+    const runMutation = () => this.transaction(context, async (transaction) => {
       if (transfer) {
         const proposal = await lockTransfer(transaction, transfer.sourceSpaceId, transfer.proposalId);
         if (proposal.status === "completed") {
@@ -3309,10 +3317,10 @@ export class PostgresSpaceControlRepository {
             affectedChannelIds: proposal.snapshot_json.tree.map((row) => row.channel_id) };
         }
       }
-      const replay = await idempotentReplay(
-        transaction, sourceSpaceId, commandId, input.kind, requestDigest,
-      );
-      if (replay) return replay;
+      // Lock the Channel row before reading the idempotency ledger so same-Space
+      // READ COMMITTED configures serialize concurrent retries of the same commandId
+      // behind the in-flight writer and advance space_control_heads via row lock
+      // instead of aborting with 40001 under Space-wide head bursts (XMATRIX-HUB-7N).
       const roots = await transaction.query<ChannelRow>({
         name: "channel_mutation_root_lock_v2",
         text: `SELECT channel_id, space_id, name, mode,
@@ -3320,6 +3328,10 @@ export class PostgresSpaceControlRepository {
           FROM data.channels WHERE channel_id = $1 FOR UPDATE`,
         values: [channelId], maxRows: 1,
       });
+      const replay = await idempotentReplay(
+        transaction, sourceSpaceId, commandId, input.kind, requestDigest,
+      );
+      if (replay) return replay;
       const root = roots[0];
       if (!root || root.mode === "deleted") throw new SpaceControlError("not_found", 404, "channel not found");
       const expectedVersion = input.expectedVersion ?? Number(root.version);
@@ -3608,6 +3620,9 @@ export class PostgresSpaceControlRepository {
       });
       return result;
     });
+    const result = needsSerializable
+      ? await runMutation()
+      : await retryBeforeCommit(runMutation, { lockTimeout: true });
     const deletedChannelIds = Array.isArray(result.deletedChannelIds)
       ? result.deletedChannelIds.filter((value): value is string => typeof value === "string") : [];
     if (deletedChannelIds.length > 0) {
