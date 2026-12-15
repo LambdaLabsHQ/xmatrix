@@ -409,6 +409,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         canWriteHost={canWriteFlow}
         activity={item.activity}
         activeCursors={item.activeCursors}
+        compactByDefault
         collapsible
         hideWhenUnavailable
         onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(
@@ -564,6 +565,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
           token={scope.token}
           canWriteHost={canWriteFlow}
           activity={memoryActivityFromLinkSource(entry.source)}
+          compactByDefault
           collapsible
           hideWhenUnavailable
           onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(

@@ -782,3 +782,50 @@ export function createMemorySliceSaveQueue(
     },
   };
 }
+
+const COMPACT_PREVIEW_CHAR_LIMIT = 140;
+
+/**
+ * Produces a concise plain-text preview for resting Memory transclusions inside
+ * a Flow so embedded `page:<id>#<section>` slices stay 1–2 lines tall until
+ * expanded or clicked to edit.
+ */
+export function compactMemoryPreviewText(markdown: string): {
+  readonly text: string;
+  readonly truncated: boolean;
+} {
+  const raw = markdown.replace(/\r\n?/gu, "\n").trim();
+  if (!raw) return { text: "", truncated: false };
+  const rawLines = raw.split("\n");
+  const hasBlockStructure = rawLines.some((line) =>
+    /^ {0,3}(?:```|~~~|\|.*\|)/u.test(line),
+  );
+  const nonEmptyLines = rawLines.filter((line) => line.trim().length > 0);
+  const cleanedLines: string[] = [];
+  let inFence = false;
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (/^(?:```|~~~)/u.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!trimmed) continue;
+    // Skip markdown table divider rows like `| --- | --- |`.
+    if (/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/u.test(trimmed)) continue;
+    const stripped = trimmed
+      .replace(/^#{1,6}\s+/u, "")
+      .replace(/^(?:[-*+]|\d+[.)])\s+/u, "")
+      .replace(/^>\s?/u, "")
+      .replace(/!?\[([^[\]]*)\]\([^()]*\)/gu, "$1")
+      .replace(/[*_~`]+/gu, "")
+      .replace(/\|/gu, " · ")
+      .replace(/\s+/gu, " ")
+      .replace(/^(?:·\s*)+|(?:·\s*)+$/gu, "")
+      .trim();
+    if (stripped) cleanedLines.push(stripped);
+  }
+  const text = cleanedLines.join(" · ").replace(/\s+/gu, " ").trim();
+  const truncated =
+    hasBlockStructure || nonEmptyLines.length > 2 || text.length > COMPACT_PREVIEW_CHAR_LIMIT;
+  return { text, truncated };
+}

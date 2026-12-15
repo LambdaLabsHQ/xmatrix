@@ -76,6 +76,7 @@ import { RichMessageContent } from "./workspace-shell-rich-message";
 import {
   advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
+  compactMemoryPreviewText,
   createMemorySliceSaveQueue,
   extractMemorySectionSlice,
   findMemoryProseBlockRange,
@@ -145,6 +146,8 @@ export interface MemoryLiveBlockWindowProps {
   readonly hideWhenUnavailable?: boolean;
   /** Streamlined chrome when grouped inside a PageEditCard. */
   readonly embeddedInEditCard?: boolean;
+  /** Starts as a high-density 2-line preview inside Flows and expands on demand or click-to-edit. */
+  readonly compactByDefault?: boolean;
   /** Enters direct WYSIWYG edit mode as soon as the slice resolves (e.g. clicking a PageEditCard preview). */
   readonly autoEditOnMount?: boolean;
   /** Reader-facing Memory interaction kind (e.g. updated, read, referenced, linked). */
@@ -200,6 +203,7 @@ export function MemoryLiveBlockWindow({
   collapsible = false,
   hideWhenUnavailable = false,
   embeddedInEditCard = false,
+  compactByDefault = false,
   autoEditOnMount = false,
   activity = null,
   readers,
@@ -243,6 +247,7 @@ export function MemoryLiveBlockWindow({
   clickedFocusTextsRef.current = clickedFocusTexts;
   const [justSavedLocally, setJustSavedLocally] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [expanded, setExpanded] = useState(() => !compactByDefault || autoEditOnMount);
   const targetKey = `${pageId}:${blockId ?? ""}`;
   const [optimisticOverlay, setOptimisticOverlay] = useState<{
     readonly key: string;
@@ -255,8 +260,9 @@ export function MemoryLiveBlockWindow({
     setDiffOverride(null);
     setClickedFocusTexts(null);
     setJustSavedLocally(false);
+    setExpanded(!compactByDefault || autoEditOnMount);
     setOptimisticOverlay((current) => (current && current.key !== targetKey ? null : current));
-  }, [pageId, blockId, targetKey]);
+  }, [autoEditOnMount, compactByDefault, pageId, blockId, targetKey]);
 
   const savedNoticeTimerRef = useRef<number | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
@@ -696,6 +702,7 @@ export function MemoryLiveBlockWindow({
     if (editAuthority !== "direct_edit" || !targetSlice) return;
     void preloadLiveBlockEditor();
     setCollapsed(false);
+    setExpanded(true);
     setDiffOverride(false);
     const nextSeed = editSeed + 1;
     const nextEditKey = `memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`;
@@ -963,9 +970,12 @@ export function MemoryLiveBlockWindow({
     );
   }
 
+  const isCompact = Boolean(compactByDefault && !expanded && !editing);
+  const compactPreview = isCompact && slice ? compactMemoryPreviewText(displayMarkdown) : null;
+  const compactDiffLimit = 2;
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
-  const showFooter = Boolean(slice && !diffOpen && slice.omittedAfter > 0);
-  const showLiveEditor = editAuthority === "direct_edit" && editorChunkReady;
+  const showFooter = Boolean(!isCompact && slice && !diffOpen && slice.omittedAfter > 0);
+  const showLiveEditor = editAuthority === "direct_edit" && editorChunkReady && !isCompact;
   const iconButtonClass =
     "inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
@@ -1192,14 +1202,35 @@ export function MemoryLiveBlockWindow({
                       r{previousRevision} → r{headRevision} · latest page changes
                     </p>
                   )}
-                  {latestDiff.entries.map((entry, index) => (
-                    <MemoryRichDiffBlock
+                  {(isCompact ? latestDiff.entries.slice(0, compactDiffLimit) : latestDiff.entries).map((entry, index) => (
+                    <div
                       key={index}
-                      entry={entry}
-                      entryIndex={index}
-                      editable={canDirectEditDiff}
-                    />
+                      className={cn(isCompact && !entry.replacedDoc && "max-h-[3.75rem] overflow-hidden")}
+                    >
+                      <MemoryRichDiffBlock
+                        entry={entry}
+                        entryIndex={index}
+                        editable={canDirectEditDiff}
+                        compact={isCompact}
+                      />
+                    </div>
                   ))}
+                  {isCompact && (
+                    latestDiff.entries.length > compactDiffLimit
+                    || latestDiff.entries.some((entry) => entry.plainText.length > 140 || entry.plainText.includes("\n"))
+                  ) && (
+                    <button
+                      type="button"
+                      data-testid="memory-live-window-expand"
+                      data-inline-edit-bypass="true"
+                      onClick={() => setExpanded(true)}
+                      className="mt-0.5 cursor-pointer p-0 text-[11.5px] text-muted-foreground hover:text-foreground"
+                    >
+                      {latestDiff.entries.length > compactDiffLimit
+                        ? `Show all ${latestDiff.entries.length} changes`
+                        : "Show more"}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
@@ -1209,7 +1240,7 @@ export function MemoryLiveBlockWindow({
             </div>
           ) : slice ? (
             <MemoryTransclusionDepthProvider depth={depth + 1}>
-              {slice.omittedBefore > 0 && (
+              {!isCompact && slice.omittedBefore > 0 && (
                 <p
                   data-testid="memory-live-window-omitted-before"
                   className="pt-1 pb-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/75 select-none"
@@ -1220,7 +1251,37 @@ export function MemoryLiveBlockWindow({
                   </span>
                 </p>
               )}
-              {showLiveEditor ? (
+              {isCompact && compactPreview ? (
+                <div className="pt-0.5">
+                  <div
+                    data-testid="memory-live-window-body"
+                    data-memory-compact="true"
+                    data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
+                    onClick={() => {
+                      setExpanded(true);
+                      if (editAuthority === "direct_edit") {
+                        openInlineEdit();
+                      }
+                    }}
+                    className={cn(
+                      "text-[13px] leading-[1.45] text-foreground/85",
+                      editAuthority === "direct_edit" ? "cursor-text" : "cursor-pointer",
+                    )}
+                  >
+                    <p className="line-clamp-2">{compactPreview.text}</p>
+                  </div>
+                  {(compactPreview.truncated || slice.omittedBefore > 0 || slice.omittedAfter > 0) && (
+                    <button
+                      type="button"
+                      data-testid="memory-live-window-expand"
+                      onClick={() => setExpanded(true)}
+                      className="mt-0.5 cursor-pointer p-0 text-[11.5px] text-muted-foreground hover:text-foreground"
+                    >
+                      Show more
+                    </button>
+                  )}
+                </div>
+              ) : showLiveEditor ? (
                 <div
                   data-testid="memory-live-window-body"
                   data-coeditable-block="true"

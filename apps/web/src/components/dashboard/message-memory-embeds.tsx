@@ -52,6 +52,7 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
             readers={hasReaders ? target.readers : undefined}
             focusTexts={target.focusTexts}
             activeCursors={target.activeCursors}
+            compactByDefault
             collapsible
             hideWhenUnavailable
             onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(pageId, blockId ?? null, {

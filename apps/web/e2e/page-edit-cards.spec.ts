@@ -374,6 +374,8 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(diffView).toBeVisible();
   await expect(diffView.locator("ins").first()).toHaveText("from Shanghai on GA 859");
   await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(liveWindow.getByTestId("memory-live-window-body")).toHaveAttribute("data-memory-compact", "true");
+  await expect(liveWindow.getByTestId("memory-live-window-editor")).toHaveCount(0);
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
   // Standalone Memory slip has zero card shadow, zero outer border, and zero backdrop blur.
@@ -1181,6 +1183,12 @@ test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bul
   const diff = win.getByTestId("memory-live-window-diff");
   await expect(diff).toBeVisible();
   await expect(win).toContainText("r25 → r26");
+  // Multi-entry diffs default to compact preview in Flow and expand on demand.
+  const expandBtn = win.getByTestId("memory-live-window-expand");
+  await expect(expandBtn).toHaveText("Show all 3 changes");
+  await expect(diff.locator("table")).toHaveCount(0);
+  await expandBtn.click();
+  await expect(expandBtn).toHaveCount(0);
 
   // 1. In-place edited paragraph preserves <strong> and renders <ins> inline.
   await expect(diff.locator("strong").first()).toHaveText("频道是面向读者的实时求值文档，不是聊天日志");
