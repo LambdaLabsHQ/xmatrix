@@ -61,8 +61,7 @@
         "$TURBO_ROOT$/packages/hub/src/channel-block-session.ts",
         "$TURBO_ROOT$/packages/hub/src/channel-document-adapter.ts",
         "$TURBO_ROOT$/docs/guide/**",
-        "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs",
-        "!e2e/**"
+        "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"
       ],
       "passThroughEnv": ["XMATRIX_WEB_CHECK_CACHE_DIR", "XMATRIX_WEB_CHECK_CACHE_MODE"],
       "outputs": []
