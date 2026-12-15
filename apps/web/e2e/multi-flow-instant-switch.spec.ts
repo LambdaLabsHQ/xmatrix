@@ -265,11 +265,22 @@ test("top sidebar Memory-rich Flow auto-completes openBundle after /api/channels
     },
   });
   await fixtureRule(page, {
+    id: "open-empty-a",
+    pattern: "**/api/xmatrix/channels/open",
+    method: "POST",
+    responder: {
+      kind: "static",
+      forChannelId: chA.id,
+      json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: chA.contentAuthority } },
+    },
+  });
+  await fixtureRule(page, {
     id: "open-bundle-b",
     pattern: "**/api/xmatrix/channels/open",
     method: "POST",
     responder: {
       kind: "static",
+      forChannelId: chB.id,
       json: {
         history: {
           messages: msgsB,

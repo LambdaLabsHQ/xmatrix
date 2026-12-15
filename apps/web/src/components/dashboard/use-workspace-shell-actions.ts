@@ -1,4 +1,5 @@
 "use client";
+import { requireSnapshot } from "./channel-history-input";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
@@ -2817,13 +2818,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         limit: INITIAL_HISTORY_LIMIT,
       });
       if (s.selectedChannelIdRef.current !== channelId) return;
-      applyChannelHistory(
-        channelId,
-        onlinePage.messages,
-        onlinePage.hasMore,
-        earliestPositionCursor(onlinePage.messages),
-        onlinePage.contentRevision ?? null,
-      );
+      applyChannelHistory(requireSnapshot(onlinePage), "merge");
       recordHistoryTailBase(channelId);
       setHistoryError(null);
     } catch (err) {
