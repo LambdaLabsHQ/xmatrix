@@ -36,6 +36,51 @@ interface CachedBundledLaunches {
   readonly receivedAt: number;
   readonly sourceMessageIds: readonly string[];
   readonly page: AgentInvocationQueryPage;
+  readonly contentRevision?: number;
+}
+
+interface ChannelSidecarRevisionWatermark {
+  readonly contentRevision: number;
+}
+
+function channelSidecarRevisionKey(userId: string, channelId: string) {
+  return ["channel-open-bundle-sidecar-revision", userId, channelId] as const;
+}
+
+/**
+ * Monotonic revision gate for channel-scoped `openBundle` sidecars.
+ * Once a channel's sidecars are hydrated at a confirmed revision `R`, neither
+ * an older revision (`< R`) nor an unversioned bundle may overwrite them.
+ */
+export function canApplyChannelOpenBundleSidecars(
+  queryClient: QueryClient,
+  userId: string,
+  channelId: string,
+  contentRevision: number | undefined,
+): boolean {
+  const held = queryClient.getQueryData<ChannelSidecarRevisionWatermark>(
+    channelSidecarRevisionKey(userId, channelId),
+  );
+  if (held === undefined) return true;
+  if (contentRevision === undefined) return false;
+  return contentRevision >= held.contentRevision;
+}
+
+function recordChannelOpenBundleSidecarRevision(
+  queryClient: QueryClient,
+  userId: string,
+  channelId: string,
+  contentRevision: number,
+  updatedAt: number,
+): void {
+  const key = channelSidecarRevisionKey(userId, channelId);
+  const held = queryClient.getQueryData<ChannelSidecarRevisionWatermark>(key);
+  if (held && held.contentRevision >= contentRevision) return;
+  queryClient.setQueryData<ChannelSidecarRevisionWatermark>(
+    key,
+    { contentRevision },
+    { updatedAt },
+  );
 }
 
 interface CachedBundledPageEdits {
@@ -156,6 +201,69 @@ export function applyChannelOpenBundleToCaches(
   const { channelId, spaceId } = bundle;
   const identity = { userId };
   const now = Date.now();
+  const normalizedRevision =
+    typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0
+      ? contentRevision
+      : undefined;
+
+  if (bundle.pageSummaries && spaceId) {
+    seedBundledPageSummaries(queryClient, userId, spaceId, bundle.pageSummaries, now);
+  }
+
+  if (bundle.pageDocuments && spaceId) {
+    for (const [pageId, rawDoc] of Object.entries(bundle.pageDocuments)) {
+      if (!isPageDocumentRecord(rawDoc) || rawDoc.pageId !== pageId) continue;
+      if (rawDoc.revisionInfo?.revision !== undefined && rawDoc.revisionInfo.revision !== rawDoc.headRevision) continue;
+      const summary = queryClient.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
+      if (!olderPageHead(summary, rawDoc)) {
+        queryClient.setQueryData<PageDocument>(
+          xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+          (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
+          { updatedAt: now },
+        );
+      }
+      if (rawDoc.headRevision > 0) {
+        queryClient.setQueryData<PageDocument>(
+          xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, rawDoc.headRevision]),
+          rawDoc,
+          { updatedAt: now },
+        );
+        queryClient.setQueryData<string>(
+          xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, rawDoc.headRevision]),
+          rawDoc.body,
+          { updatedAt: now },
+        );
+      }
+    }
+  }
+
+  if (bundle.pageRevisions && spaceId) {
+    for (const [key, rawDoc] of Object.entries(bundle.pageRevisions)) {
+      if (!isPageDocumentRecord(rawDoc)) continue;
+      const sep = key.lastIndexOf(":");
+      const parsedRev = sep > 0 ? Number(key.slice(sep + 1)) : NaN;
+      const pageId = sep > 0 ? key.slice(0, sep) : rawDoc.pageId;
+      const revision = Number.isSafeInteger(parsedRev) && parsedRev > 0 ? parsedRev : rawDoc.headRevision;
+      if (!pageId || rawDoc.pageId !== pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
+      queryClient.setQueryData<PageDocument>(
+        xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]),
+        rawDoc,
+        { updatedAt: now },
+      );
+      queryClient.setQueryData<string>(
+        xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]),
+        rawDoc.body,
+        { updatedAt: now },
+      );
+    }
+  }
+
+  if (!canApplyChannelOpenBundleSidecars(queryClient, userId, channelId, normalizedRevision)) {
+    return;
+  }
+  if (normalizedRevision !== undefined) {
+    recordChannelOpenBundleSidecarRevision(queryClient, userId, channelId, normalizedRevision, now);
+  }
 
   if (Array.isArray(bundle.evaluationTraces)) {
     queryClient.setQueryData(
@@ -215,58 +323,6 @@ export function applyChannelOpenBundleToCaches(
 
   if (spaceId) seedConversationMemory(queryClient, userId, spaceId, channelId, bundle, now);
 
-  if (bundle.pageSummaries && spaceId) {
-    seedBundledPageSummaries(queryClient, userId, spaceId, bundle.pageSummaries, now);
-  }
-
-  if (bundle.pageDocuments && spaceId) {
-    for (const [pageId, rawDoc] of Object.entries(bundle.pageDocuments)) {
-      if (!isPageDocumentRecord(rawDoc) || rawDoc.pageId !== pageId) continue;
-      if (rawDoc.revisionInfo?.revision !== undefined && rawDoc.revisionInfo.revision !== rawDoc.headRevision) continue;
-      const summary = queryClient.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
-      if (!olderPageHead(summary, rawDoc)) {
-        queryClient.setQueryData<PageDocument>(
-          xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
-          (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
-          { updatedAt: now },
-        );
-      }
-      if (rawDoc.headRevision > 0) {
-        queryClient.setQueryData<PageDocument>(
-          xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, rawDoc.headRevision]),
-          rawDoc,
-          { updatedAt: now },
-        );
-        queryClient.setQueryData<string>(
-          xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, rawDoc.headRevision]),
-          rawDoc.body,
-          { updatedAt: now },
-        );
-      }
-    }
-  }
-
-  if (bundle.pageRevisions && spaceId) {
-    for (const [key, rawDoc] of Object.entries(bundle.pageRevisions)) {
-      if (!isPageDocumentRecord(rawDoc)) continue;
-      const sep = key.lastIndexOf(":");
-      const parsedRev = sep > 0 ? Number(key.slice(sep + 1)) : NaN;
-      const pageId = sep > 0 ? key.slice(0, sep) : rawDoc.pageId;
-      const revision = Number.isSafeInteger(parsedRev) && parsedRev > 0 ? parsedRev : rawDoc.headRevision;
-      if (!pageId || rawDoc.pageId !== pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
-      queryClient.setQueryData<PageDocument>(
-        xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]),
-        rawDoc,
-        { updatedAt: now },
-      );
-      queryClient.setQueryData<string>(
-        xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]),
-        rawDoc.body,
-        { updatedAt: now },
-      );
-    }
-  }
-
   if (bundle.privateConnectorResults) {
     for (const [messageId, state] of Object.entries(bundle.privateConnectorResults)) {
       if (!state || (state.status !== "ok" && state.status !== "unavailable")) continue;
@@ -281,8 +337,15 @@ export function applyChannelOpenBundleToCaches(
   if (bundle.agentLaunches && Array.isArray(bundle.agentLaunches.sourceMessageIds)) {
     const existing = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
     const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
+    const canMergeExisting = Boolean(
+      freshExisting
+      && (normalizedRevision === undefined
+        || freshExisting.contentRevision === undefined
+        || normalizedRevision === freshExisting.contentRevision),
+    );
+    const base = canMergeExisting ? freshExisting : undefined;
     const mergedSourceIds = [...new Set([
-      ...(freshExisting?.sourceMessageIds ?? []),
+      ...(base?.sourceMessageIds ?? []),
       ...bundle.agentLaunches.sourceMessageIds,
     ])];
     queryClient.setQueryData<CachedBundledLaunches>(
@@ -290,7 +353,8 @@ export function applyChannelOpenBundleToCaches(
       {
         receivedAt: now,
         sourceMessageIds: mergedSourceIds,
-        page: mergeInvocationPages(freshExisting?.page, bundle.agentLaunches.page),
+        page: mergeInvocationPages(base?.page, bundle.agentLaunches.page),
+        ...(normalizedRevision !== undefined ? { contentRevision: normalizedRevision } : {}),
       },
       { updatedAt: now },
     );
@@ -298,10 +362,6 @@ export function applyChannelOpenBundleToCaches(
 
   if (bundle.pageEdits && Array.isArray(bundle.pageEdits.messageIds)) {
     const edits = Array.isArray(bundle.pageEdits.edits) ? (bundle.pageEdits.edits as PageMessageEdit[]) : [];
-    const normalizedRevision =
-      typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0
-        ? contentRevision
-        : undefined;
     seedBundledPageEdits(queryClient, userId, channelId, {
       spaceId: bundle.pageEdits.spaceId,
       messageIds: bundle.pageEdits.messageIds,
