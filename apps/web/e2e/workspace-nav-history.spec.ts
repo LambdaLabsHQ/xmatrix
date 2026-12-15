@@ -51,13 +51,15 @@ test("desktop viewing stack navigates back, forward, and via history menu across
   await fixtureJson(page, "page-recent-changes", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/recent-changes(?:\?.*)?$/u, {
     pageId: PAGE_A.pageId, headRevision: 2, entries: [], hasMore: false, nextBeforeRevision: null,
   });
+  const longBody = (title: string) =>
+    `# ${title}\n\n${Array.from({ length: 45 }, (_, i) => `## Section ${i + 1}\n\nParagraph ${i + 1} for ${title} scrolling verification.\n`).join("\n")}`;
   for (const entry of pages) {
     await fixtureJson(page, `page-doc-${entry.pageId}`,
       new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${entry.pageId}$`, "u"),
       {
         page: {
           ...entry,
-          body: `# ${entry.title}\n\nBody of ${entry.title}.\n`,
+          body: longBody(entry.title),
           revisionInfo: { revision: 2, kind: "edit", authors: [], conversationIds: [], createdAt: NOW },
         },
       });
@@ -80,6 +82,11 @@ test("desktop viewing stack navigates back, forward, and via history menu across
   await expect(backButton).toHaveAttribute("aria-label", "Back to general");
   await expect(forwardButton).toBeDisabled();
 
+  // Scroll down inside Memory Page A so Back restores reading position like VS Code.
+  const pageScroller = page.locator(".app-main .app-page-article").first();
+  await expect.poll(async () => pageScroller.evaluate((el) => el.scrollHeight > el.clientHeight + 400)).toBe(true);
+  await pageScroller.evaluate((el) => { el.scrollTop = 360; });
+
   await page.locator(".app-sidebar").getByText(PAGE_B.title, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`page=${PAGE_B.pageId}`, "u"));
   await expect(page.getByTestId("page-header-title")).toHaveText(PAGE_B.title);
@@ -91,18 +98,19 @@ test("desktop viewing stack navigates back, forward, and via history menu across
   await expect(backButton).toBeEnabled();
   await expect(backButton).toHaveAttribute("aria-label", `Back to ${PAGE_B.title}`);
 
-  // Step back: Settings -> Page B -> Page A.
+  // Step back via button and keyboard shortcut: Settings -> Page B -> Page A (restoring scrollTop).
   await backButton.click();
   await expect(page).toHaveURL(new RegExp(`page=${PAGE_B.pageId}`, "u"));
   await expect(forwardButton).toBeEnabled();
   await expect(forwardButton).toHaveAttribute("aria-label", "Forward to Settings");
 
-  await backButton.click();
+  await page.keyboard.press("Alt+ArrowLeft");
   await expect(page).toHaveURL(new RegExp(`page=${PAGE_A.pageId}`, "u"));
   await expect(forwardButton).toHaveAttribute("aria-label", `Forward to ${PAGE_B.title}`);
+  await expect.poll(async () => pageScroller.evaluate((el) => el.scrollTop)).toBeGreaterThanOrEqual(300);
 
-  // Step forward: Page A -> Page B.
-  await forwardButton.click();
+  // Step forward via keyboard shortcut: Page A -> Page B.
+  await page.keyboard.press("Alt+ArrowRight");
   await expect(page).toHaveURL(new RegExp(`page=${PAGE_B.pageId}`, "u"));
 
   // Right-click Back opens the viewing stack menu and jumps straight to Flow 1.

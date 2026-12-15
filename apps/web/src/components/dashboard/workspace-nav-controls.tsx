@@ -6,6 +6,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import {
+  navShortcutDirection,
   WorkspaceNavHistoryContext,
   WorkspaceNavHistoryStore,
   useWorkspaceNavHistory,
@@ -94,8 +95,8 @@ export function WorkspaceHistoryNav({ className }: WorkspaceHistoryNavProps) {
   }, [openMenu, backEntries.length, forwardEntries.length]);
 
   const apple = isApplePlatform();
-  const backShortcut = apple ? "⌘[" : "Alt+←";
-  const forwardShortcut = apple ? "⌘]" : "Alt+→";
+  const backShortcut = apple ? "Ctrl+- / ⌘[" : "Alt+←";
+  const forwardShortcut = apple ? "Ctrl+Shift+- / ⌘]" : "Alt+→";
   const backTitle = previousEntry ? `Back to ${previousEntry.title} (${backShortcut})` : `Back (${backShortcut})`;
   const forwardTitle = nextEntry ? `Forward to ${nextEntry.title} (${forwardShortcut})` : `Forward (${forwardShortcut})`;
 
@@ -230,7 +231,8 @@ export function WorkspaceHistoryNav({ className }: WorkspaceHistoryNavProps) {
 
 /**
  * Global desktop keyboard shortcuts for Back / Forward across the workspace
- * viewing stack: `⌘[` / `⌘]` on macOS and `Alt+←` / `Alt+→` elsewhere.
+ * viewing stack, matching VS Code (`Ctrl+-` / `Ctrl+Shift+-` + `⌘[` / `⌘]` on
+ * macOS, `Alt+←` / `Alt+→` elsewhere) in capture phase so editors do not swallow them.
  */
 export function useWorkspaceNavShortcuts(enabled: boolean): void {
   const store = useWorkspaceNavHistoryStore();
@@ -238,33 +240,19 @@ export function useWorkspaceNavShortcuts(enabled: boolean): void {
     if (!enabled || !store) return;
     const apple = isApplePlatform();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (apple) {
-        if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-        if (event.code === "BracketLeft" || event.key === "[") {
-          if (store.goBack()) event.preventDefault();
-          return;
-        }
-        if (event.code === "BracketRight" || event.key === "]") {
-          if (store.goForward()) event.preventDefault();
-        }
-        return;
-      }
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.key === "ArrowLeft") {
+      const direction = navShortcutDirection(event, apple);
+      if (direction === "back") {
         if (store.goBack()) event.preventDefault();
-        return;
-      }
-      if (event.key === "ArrowRight") {
+      } else if (direction === "forward") {
         if (store.goForward()) event.preventDefault();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [enabled, store]);
 }
 
-/** Keeps the current viewing-stack entry's label synced with the active screen. */
+/** Keeps the current viewing-stack entry's label synced and restores saved scroll on Back/Forward. */
 export function useWorkspaceNavTitleSync(meta: {
   readonly title: string;
   readonly kind: NavEntryKind;
@@ -276,5 +264,6 @@ export function useWorkspaceNavTitleSync(meta: {
   useEffect(() => {
     if (!enabled || !store || !title.trim()) return;
     store.syncMeta({ title, kind, ...(path ? { path } : {}) });
+    store.consumePendingScrollRestore();
   }, [enabled, store, title, kind, path]);
 }
