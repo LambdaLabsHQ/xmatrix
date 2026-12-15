@@ -839,7 +839,7 @@ export function attachmentDownloadHref(attachment: ChannelAttachment): string {
   if (!source || source.startsWith("data:") || source.startsWith("blob:")) return source;
 
   try {
-    const parsed = new URL(source, "https://xmatrix.sh");
+    const parsed = new URL(source, "https://xmatrix.page");
     parsed.searchParams.set("download", "1");
     if (source.startsWith("/")) {
       return `${parsed.pathname}${parsed.search}${parsed.hash}`;
