@@ -1,4 +1,9 @@
 import grammar from "./message-interaction-grammar.json" with { type: "json" };
+import {
+  MENTION_BASE_OPEN_CHAR_SOURCE,
+  isMentionCloseBoundary,
+  isMentionOpenBoundary,
+} from "./mention-boundary.js";
 
 /** A finite grammar vocabulary. Descriptors reference rules; they never supply
  * regular expressions or executable parsers. The JSON is also consumed by CLI. */
@@ -79,16 +84,19 @@ export function matchInteractionGrammar(id: string, body: string): InteractionGr
   const compiled = COMPILED.get(id);
   if (!compiled) return [];
   const { rule, source } = compiled;
-  const close = rule.boundary === "space" ? "(?=\\s|\\(|$)" : "(?=[\\s\\]})，。！？；、）】》」』]|$)";
   const pattern = rule.mode === "mention"
-    ? new RegExp(`(?:^|[\\s([{])(?<invocation>${source})${close}`, "giu")
+    ? new RegExp(`(?<invocation>${source})`, "giu")
     : new RegExp(`^\\s*(?<invocation>${source})\\s*$`, "iu");
   const matches: InteractionGrammarMatch[] = [];
   for (const match of rule.mode === "mention" ? body.matchAll(pattern) : [pattern.exec(body)]) {
     if (!match?.groups) continue;
     const { invocation, ...args } = match.groups;
     const start = match.index! + match[0].indexOf(invocation!);
-    matches.push({ start, end: start + invocation!.length,
+    const end = start + invocation!.length;
+    if (rule.mode === "mention") {
+      if (!isMentionOpenBoundary(body, start) || !isMentionCloseBoundary(body, end)) continue;
+    }
+    matches.push({ start, end,
       arguments: Object.fromEntries(Object.entries(args).filter((entry): entry is [string, string] => entry[1] !== undefined)) });
   }
   return matches;
@@ -100,5 +108,5 @@ export function interactionMentionScanner(id: string): RegExp {
   const rule = COMPILED.get(id)?.rule;
   if (!rule || rule.mode !== "mention") throw new Error("Not a mention grammar");
   const source = compileTerms(rule.terms.slice(1), new Set());
-  return new RegExp(`(?:^|[\\s([{])[@＠](${source})(?=[\\s\\]})，。！？；、）】》」』]|$)`, "giu");
+  return new RegExp(`(?:^|[${MENTION_BASE_OPEN_CHAR_SOURCE}*_])[@＠](${source})(?=[\\s\\]})*_,;!、，。；：！\\p{Pe}\\p{Pi}\\p{Pf}"']|$)`, "giu");
 }

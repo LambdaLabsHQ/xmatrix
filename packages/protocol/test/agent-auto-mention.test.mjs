@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hasRetiredAgentLaunchMention, parseAutoLaunchMentions, formatAutoLaunchMention } from "../dist/agent-auto-mention.js";
+import {
+  deriveHarnessInvocationSelections,
+  digestCanonicalCloneCborV1,
+  parseBoundCollaboratorDeclarations,
+  summonMentions,
+} from "../dist/index.js";
 
 test("direct runtime addresses share launch conditions and reject conflicting runtimes", () => {
   for (const name of ["codex", "claude", "claude_code"]) {
@@ -184,4 +190,146 @@ test("canonical unparenthesized @agent k:v syntax supports repo, model, effort, 
   assert.equal(proseParen.error, undefined);
   assert.equal(proseParen.text, "@claude");
   assert.deepEqual(proseParen.tags, { harness: "claude" });
+});
+
+test("unified Markdown emphasis, Unicode brackets/punctuation, and spaceless scripts", () => {
+  const boldAndCjk = parseAutoLaunchMentions("**@cursor**、（@grok）请同步看下");
+  assert.deepEqual(
+    boldAndCjk.map((m) => ({ text: m.text, harness: m.tags.harness })),
+    [
+      { text: "@cursor", harness: "cursor" },
+      { text: "@grok", harness: "grok" },
+    ],
+  );
+
+  // Emphasis and brackets with launch conditions stop before closing delimiters.
+  for (const body of [
+    "**@cursor model:gpt-5.4**",
+    "（@cursor model:gpt-5.4）",
+    "_@cursor model:gpt-5.4_",
+    "@cursor model:gpt-5.4，请看",
+  ]) {
+    const [m] = parseAutoLaunchMentions(body);
+    assert.ok(m, body);
+    assert.equal(m.error, undefined, body);
+    assert.equal(m.text, "@cursor model:gpt-5.4", body);
+    assert.deepEqual(m.tags, { harness: "cursor", model: "gpt-5.4" }, body);
+  }
+
+  // Condition-first summons inside bold/brackets.
+  for (const body of ["**@machine:Laptop effort:high**", "（@machine:Laptop effort:high）"]) {
+    const [m] = parseAutoLaunchMentions(body);
+    assert.ok(m, body);
+    assert.equal(m.error, undefined, body);
+    assert.deepEqual(m.tags, { machine: "Laptop", effort: "high" }, body);
+  }
+
+  // Spaceless scripts (Han, Japanese, Thai) and Unicode quotes/brackets open and close mentions.
+  for (const [body, harness] of [
+    ["请@claude看下", "claude"],
+    ["確認@claudeお願い", "claude"],
+    ["ให้@claudeดู", "claude"],
+    ["«@claude»", "claude"],
+    ["【P0】@cursor 负责前端", "cursor"],
+    ["*@claude*", "claude"],
+    ["_@claude_", "claude"],
+    ["***@claude***", "claude"],
+    ["**_@claude_**", "claude"],
+    ["**@claude?**", "claude"],
+    ["（@claude?）", "claude"],
+  ]) {
+    const [m] = parseAutoLaunchMentions(body);
+    assert.ok(m, `expected summon in ${body}`);
+    assert.equal(m.tags.harness, harness, body);
+    if (body.includes("?")) assert.equal(m.tags.reuse, "idle", body);
+  }
+
+  // Counterexamples that must NEVER summon:
+  // - fullwidth question mark (even outside closing emphasis)
+  // - internationalized emails (RFC 6531) and domain/path continuations
+  // - space-delimited scripts immediately preceding `@`
+  // - unbalanced/literal `*`/`_` that do not form AST emphasis/strong nodes
+  // - handoff tails and retired `@auto[…]`
+  for (const body of [
+    "要不要叫 @claude？",
+    "**@claude**？",
+    "_@claude_？",
+    "**@cursor model:gpt-5.4**？",
+    "用户@claude.com",
+    "**@claude**.com",
+    "**@claude**/pkg",
+    "@cursor/pkg",
+    "müller@claude",
+    "иван@claude",
+    "철수@claude",
+    "foo_@claude_",
+    "foo**@claude**",
+    "2*@claude",
+    " *@claude",
+    " _@claude",
+    "@claude*",
+    "@claude_",
+    "**@claude*",
+    "\\*@claude\\*",
+    "@codex:1:handoff:@claude",
+    "@auto[model=a]",
+  ]) {
+    assert.deepEqual(parseAutoLaunchMentions(body), [], `must not summon: ${body}`);
+  }
+});
+
+test("summonMentions and deriveHarnessInvocationSelections ignore @ mentions inside quoted condition values", async () => {
+  const goalBody = '@auto goal:"先请 @codex 看看"';
+  assert.deepEqual(summonMentions(goalBody), [
+    { start: 0, end: goalBody.length, text: goalBody },
+  ]);
+  const goalDerived = deriveHarnessInvocationSelections({
+    spaceId: "space-1",
+    body: goalBody,
+    bodyHash: await digestCanonicalCloneCborV1(goalBody),
+    revision: 1,
+  });
+  assert.equal(goalDerived.selections.length, 1);
+  assert.equal(goalDerived.selections[0].text, "@auto");
+  assert.deepEqual(goalDerived.selections[0].target, { kind: "auto" });
+
+  const machineBody = '@machine:"请 @claude 查看"';
+  assert.deepEqual(summonMentions(machineBody), [
+    { start: 0, end: machineBody.length, text: machineBody },
+  ]);
+  const machineDerived = deriveHarnessInvocationSelections({
+    spaceId: "space-1",
+    body: machineBody,
+    bodyHash: await digestCanonicalCloneCborV1(machineBody),
+    revision: 1,
+  });
+  assert.equal(machineDerived.selections.length, 1);
+  assert.equal(machineDerived.selections[0].text, machineBody);
+  assert.deepEqual(machineDerived.selections[0].target, { kind: "auto" });
+});
+
+test("parseBoundCollaboratorDeclarations honors unified emphasis, CJK brackets, and question-mark boundaries", () => {
+  for (const body of [
+    "**@codex:7 machine:Laptop**",
+    "（@codex:7 machine:Laptop）",
+    "_@codex:7 machine:Laptop_",
+    "请@codex:7 machine:Laptop，看下",
+  ]) {
+    const [decl] = parseBoundCollaboratorDeclarations(body);
+    assert.ok(decl, `expected bound declaration in ${body}`);
+    assert.equal(decl.agent, "codex", body);
+    assert.equal(decl.ordinal, 7, body);
+    assert.equal(decl.parsed.error, undefined, body);
+    assert.deepEqual(decl.parsed.tags, { machine: "Laptop" }, body);
+  }
+
+  for (const body of [
+    "**@codex:7**？",
+    "**@codex:7 machine:Laptop**？",
+    "foo_@codex:7_",
+    "@codex:7*",
+    "用户@codex:7.com",
+  ]) {
+    assert.deepEqual(parseBoundCollaboratorDeclarations(body), [], `must ignore: ${body}`);
+  }
 });

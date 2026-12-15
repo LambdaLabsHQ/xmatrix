@@ -2,6 +2,7 @@ import { INTERACTION_CONDITION_FIELDS_SOURCE, INTERACTION_LAUNCH_FIELDS, MESSAGE
 import { isHarnessParameterId, parseHarnessParameterValues } from "./harness-parameters.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { createInstanceMentionScanner, isAbsoluteLocalPath, repoSummonReference } from "./agent-mention.js";
+import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
@@ -188,8 +189,9 @@ const CONDITION_BREAK = "[\\t\\p{Zs}]";
 const CONDITION_FIELDS = INTERACTION_CONDITION_FIELDS_SOURCE;
 const QUOTED_DOUBLE = '"(?:[^"\\\\]|""|\\\\"|\\\\)*"';
 const QUOTED_SINGLE = "'(?:[^'\\\\]|\\\\'|\\\\)*'";
+const CONDITION_UNQUOTED_STOP = `\\s"'()*（）【】《》「」『』“”‘’、，。；：！？`;
 const CONDITION = new RegExp(
-  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^\\s"'()]+)(?=[\\s()]|$)`, "u");
+  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^${CONDITION_UNQUOTED_STOP}]+)`, "u");
 const BROKEN_CONDITION = new RegExp(`^${CONDITION_BREAK}+(?:${CONDITION_FIELDS}|param\\.[^\\s:]*):`, "u");
 const RETIRED_MODE = new RegExp(`^${CONDITION_BREAK}+(?:mode|oneshot):`, "u");
 
@@ -225,19 +227,32 @@ function assignConditionField(
  * is ordinary prose rather than an error. A repeated or conflicting field is
  * still refused: those are a launch the author did not unambiguously ask for.
  */
-export function parseLaunchConditions(body: string, from: number): Omit<AutoLaunchMention, "start" | "text"> {
+export function parseLaunchConditions(
+  body: string,
+  from: number,
+  openedByUnderscore = false,
+): Omit<AutoLaunchMention, "start" | "text"> {
   const tags: AutoLaunchTags = {};
   const conditions: AutoLaunchCondition[] = [];
   let end = from;
   for (let match = CONDITION.exec(body.slice(end)); match; match = CONDITION.exec(body.slice(end))) {
-    const start = end + match[0].length - match[1]!.length - match[2]!.length - 1;
-    const itemEnd = end + match[0].length;
+    const key = match[1]!;
+    let rawValue = match[2]!;
+    const start = end + match[0].length - key.length - rawValue.length - 1;
+    let itemEnd = end + match[0].length;
+    if (openedByUnderscore && !rawValue.startsWith('"') && !rawValue.startsWith("'")) {
+      const trimmed = rawValue.replace(/_+$/u, "");
+      if (trimmed.length > 0 && trimmed.length < rawValue.length) {
+        itemEnd -= rawValue.length - trimmed.length;
+        rawValue = trimmed;
+      }
+    }
     const err = assignConditionField(
-      match[1]!,
-      match[2]!,
+      key,
+      rawValue,
       start,
       itemEnd,
-      start + match[1]!.length + 1,
+      start + key.length + 1,
       tags,
       conditions,
     );
@@ -256,7 +271,7 @@ export function parseLaunchConditions(body: string, from: number): Omit<AutoLaun
 }
 
 /** `@machine:Laptop`: a condition written as the summon's first word. */
-const CONDITION_SUMMON = new RegExp(`(?:^|[\\s([{])[@＠](?=(?:${CONDITION_FIELDS}):)`, "gu");
+const CONDITION_SUMMON = new RegExp(`[@＠](?=(?:${CONDITION_FIELDS}):)`, "gu");
 const CONDITION_SUMMON_TEXT = new RegExp(`^[@＠](?:${CONDITION_FIELDS}):`, "u");
 
 /** Whether a summon's text starts with a condition rather than an address. */
@@ -266,7 +281,9 @@ export function isConditionSummonText(text: string): boolean {
 
 /** Whether a summon lets Jev choose the harness: `@auto …`, `@auto? …` or `@machine:…`. */
 export function isAutoLaunchSummonText(text: string): boolean {
-  return /^[@＠]auto\??(?=\s|\(|$)/iu.test(text) || isConditionSummonText(text);
+  const autoMatch = /^[@＠]auto\??/iu.exec(text);
+  if (autoMatch && isMentionCloseBoundary(text, autoMatch[0].length)) return true;
+  return isConditionSummonText(text);
 }
 
 /**
@@ -276,24 +293,34 @@ export function isAutoLaunchSummonText(text: string): boolean {
  */
 export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchMention, "start" | "text"> | undefined {
   if (!isConditionSummonText(body.slice(at))) return undefined;
+  const openedByUnderscore = at > 0 && body[at - 1] === "_";
   const synthetic = `${body.slice(0, at)} ${body.slice(at + 1)}`;
   const firstMatch = CONDITION.exec(synthetic.slice(at));
   if (!firstMatch) return undefined;
-  const firstEnd = at + firstMatch[0].length;
+  const firstKey = firstMatch[1]!;
+  let firstRawValue = firstMatch[2]!;
+  let firstEnd = at + firstMatch[0].length;
+  if (openedByUnderscore && !firstRawValue.startsWith('"') && !firstRawValue.startsWith("'")) {
+    const trimmed = firstRawValue.replace(/_+$/u, "");
+    if (trimmed.length > 0 && trimmed.length < firstRawValue.length) {
+      firstEnd -= firstRawValue.length - trimmed.length;
+      firstRawValue = trimmed;
+    }
+  }
   const tags: AutoLaunchTags = {};
   const conditions: AutoLaunchCondition[] = [];
-  const start = at + firstMatch[0].length - firstMatch[1]!.length - firstMatch[2]!.length - 1;
+  const start = at + firstMatch[0].length - firstKey.length - firstMatch[2]!.length - 1;
   const firstErr = assignConditionField(
-    firstMatch[1]!,
-    firstMatch[2]!,
+    firstKey,
+    firstRawValue,
     start,
     firstEnd,
-    start + firstMatch[1]!.length + 1,
+    start + firstKey.length + 1,
     tags,
     conditions,
   );
   if (firstErr) return { end: firstEnd, tags, conditions, error: firstErr };
-  const rest = parseLaunchConditions(body, firstEnd);
+  const rest = parseLaunchConditions(body, firstEnd, openedByUnderscore);
   const mergedTags: AutoLaunchTags = { ...tags };
   const mergedConditions = [...conditions];
   let mergedError = rest.error;
@@ -334,7 +361,7 @@ export function parseAutoLaunchMentions(
 ): AutoLaunchMention[] {
   const mentions: AutoLaunchMention[] = [];
   /* `@auto[…]` was the shipped spelling and is no longer a mention at all: the
-     lookahead refuses the bracket, so such a body reads as the prose it looks
+     close-boundary check refuses `[`, so such a body reads as the prose it looks
      like and starts nothing. */
   const starts = [
     ...matchInteractionGrammar("launch.address.v1", body).map(match => ({
@@ -344,7 +371,8 @@ export function parseAutoLaunchMentions(
       reuseSugar: Boolean(match.arguments.reuse),
     })),
     ...(body.length > MESSAGE_INTERACTION_LIMITS.bodyLength ? [] : [...body.matchAll(CONDITION_SUMMON)]
-      .map(match => ({ start: match.index! + match[0].length - 1, end: match.index! + match[0].length - 1, name: undefined, reuseSugar: false }))),
+      .map(match => ({ start: match.index!, end: match.index!, name: undefined, reuseSugar: false }))
+      .filter(candidate => isMentionOpenBoundary(body, candidate.start))),
   ].sort((left, right) => left.start - right.start);
   let consumedUntil = 0;
   for (const { start, end, name, reuseSugar } of starts) {
@@ -354,7 +382,7 @@ export function parseAutoLaunchMentions(
     else {
       const harness = name.toLowerCase() === "auto" ? undefined : agentPresetForLauncher(name)?.id;
       if (name.toLowerCase() !== "auto" && !harness) continue;
-      parsed = parseLaunchConditions(body, end);
+      parsed = parseLaunchConditions(body, end, start > 0 && body[start - 1] === "_");
       if (reuseSugar) {
         if (parsed.tags.reuse !== undefined) {
           parsed.error ??= "Each launch parameter can appear only once.";
@@ -370,6 +398,7 @@ export function parseAutoLaunchMentions(
       }
     }
     if (!parsed) continue;
+    if (!isMentionCloseBoundary(body, parsed.end)) continue;
     mentions.push({ start, text: body.slice(start, parsed.end), ...parsed });
     consumedUntil = parsed.end;
   }

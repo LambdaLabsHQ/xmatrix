@@ -1,9 +1,22 @@
 import { parseMarkdown } from "./markdown.js";
 import { decodeString } from "micromark-util-decode-string";
 import { AGENT_NAME_SOURCE, createInstanceMentionScanner, existingInstanceMentionScanner, handoffInstanceMentionScanner, rebornInstanceMentionScanner } from "./agent-mention.js";
+import {
+  codePointBefore,
+  isMentionBaseCloseBoundary,
+  isMentionBaseOpenChar,
+  isMentionBoundaryEmphasisChar,
+  isMentionOpenBoundary,
+} from "./mention-boundary.js";
 import { INTERACTION_CONDITION_FIELDS_SOURCE } from "./message-interaction-grammar.js";
 
 export interface NonOperationalMentionRange { start: number; end: number }
+
+export interface OperationalMentionContext {
+  readonly nonOperationalRanges: readonly NonOperationalMentionRange[];
+  readonly emphasisOpenEdges: ReadonlyMap<number, number>;
+  readonly emphasisCloseEdges: ReadonlyMap<number, number>;
+}
 
 const LITERAL_NODES = new Set([
   "code", "inlineCode", "blockquote", "link", "linkReference", "image", "imageReference",
@@ -71,15 +84,30 @@ function autolinkSourceRanges(body: string, source: Node): NonOperationalMention
   return offset === end ? ranges : undefined;
 }
 
+function allEmphasisDelimiters(body: string, start: number, end: number): boolean {
+  if (end <= start) return false;
+  for (let i = start; i < end; i++) {
+    if (!isMentionBoundaryEmphasisChar(body[i])) return false;
+  }
+  return true;
+}
+
 /** Parse the same Markdown/GFM contexts as the message renderer. Offsets refer
  * to the original UTF-16 string; no rewriting of paths or message text occurs.
- * A quoted workspace argument can contain Markdown punctuation, so eligibility
- * is determined at the opening @, not by rewriting the complete match.
+ * Collects both non-operational literal ranges and transparent `strong` /
+ * `emphasis` delimiter edges in a single AST pass.
  */
-export function nonOperationalMentionRanges(body: string): NonOperationalMentionRange[] {
-  if (!body) return [];
+export function operationalMentionContext(body: string): OperationalMentionContext {
+  const empty: OperationalMentionContext = {
+    nonOperationalRanges: [],
+    emphasisOpenEdges: new Map(),
+    emphasisCloseEdges: new Map(),
+  };
+  if (!body) return empty;
   const root = parseMarkdown(body);
   const ranges: NonOperationalMentionRange[] = [];
+  const emphasisOpenEdges = new Map<number, number>();
+  const emphasisCloseEdges = new Map<number, number>();
   const recoveredAutolinks = new Set<Node>();
   const pending: { node: Node; source: Node }[] = [{ node: root, source: root }];
   while (pending.length) {
@@ -96,11 +124,27 @@ export function nonOperationalMentionRanges(body: string): NonOperationalMention
           if (recovered) { recoveredAutolinks.add(source); ranges.push(...recovered); continue; }
         }
         // Unmappable or other unpositioned literals still cannot authorize a call.
-        return [{ start: 0, end: body.length }];
+        return {
+          nonOperationalRanges: [{ start: 0, end: body.length }],
+          emphasisOpenEdges: new Map(),
+          emphasisCloseEdges: new Map(),
+        };
       }
-    } else if (node.children) {
-      for (let index = node.children.length - 1; index >= 0; index--) {
-        pending.push({ node: node.children[index]!, source: positioned ? node : source });
+    } else {
+      if (positioned && (node.type === "strong" || node.type === "emphasis") && node.children?.length) {
+        const innerStart = node.children[0]?.position?.start.offset;
+        const innerEnd = node.children[node.children.length - 1]?.position?.end.offset;
+        if (typeof innerStart === "number" && innerStart > start && allEmphasisDelimiters(body, start, innerStart)) {
+          emphasisOpenEdges.set(innerStart, start);
+        }
+        if (typeof innerEnd === "number" && innerEnd < end && allEmphasisDelimiters(body, innerEnd, end)) {
+          emphasisCloseEdges.set(innerEnd, end);
+        }
+      }
+      if (node.children) {
+        for (let index = node.children.length - 1; index >= 0; index--) {
+          pending.push({ node: node.children[index]!, source: positioned ? node : source });
+        }
       }
     }
   }
@@ -112,7 +156,16 @@ export function nonOperationalMentionRanges(body: string): NonOperationalMention
     if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
     else merged.push({ ...range });
   }
-  return merged;
+  return { nonOperationalRanges: merged, emphasisOpenEdges, emphasisCloseEdges };
+}
+
+/** Parse the same Markdown/GFM contexts as the message renderer. Offsets refer
+ * to the original UTF-16 string; no rewriting of paths or message text occurs.
+ * A quoted workspace argument can contain Markdown punctuation, so eligibility
+ * is determined at the opening @, not by rewriting the complete match.
+ */
+export function nonOperationalMentionRanges(body: string): NonOperationalMentionRange[] {
+  return [...operationalMentionContext(body).nonOperationalRanges];
 }
 
 export function isOperationalMentionStart(start: number, ranges: readonly NonOperationalMentionRange[]): boolean {
@@ -125,25 +178,108 @@ export function isOperationalMentionStart(start: number, ranges: readonly NonOpe
   return low === 0 || start >= ranges[low - 1]!.end;
 }
 
-export function filterOperationalMentions<T extends { start: number }>(
+function hasValidAstOpenBoundary(
+  body: string,
+  start: number,
+  emphasisOpenEdges: ReadonlyMap<number, number>,
+): boolean {
+  if (start <= 0) return true;
+  if (!isMentionBoundaryEmphasisChar(body[start - 1])) {
+    return isMentionBaseOpenChar(codePointBefore(body, start));
+  }
+  let pos = start;
+  while (pos > 0 && emphasisOpenEdges.has(pos)) {
+    pos = emphasisOpenEdges.get(pos)!;
+  }
+  if (pos === start) return false;
+  if (pos > 0 && isMentionBoundaryEmphasisChar(body[pos - 1])) return false;
+  return pos === 0 || isMentionBaseOpenChar(codePointBefore(body, pos));
+}
+
+function hasValidAstCloseBoundary(
+  body: string,
+  end: number,
+  emphasisCloseEdges: ReadonlyMap<number, number>,
+): boolean {
+  if (end >= body.length) return true;
+  if (!isMentionBoundaryEmphasisChar(body[end])) {
+    return isMentionBaseCloseBoundary(body, end);
+  }
+  let pos = end;
+  while (pos < body.length && emphasisCloseEdges.has(pos)) {
+    pos = emphasisCloseEdges.get(pos)!;
+  }
+  if (pos === end) return false;
+  if (pos < body.length && isMentionBoundaryEmphasisChar(body[pos])) return false;
+  return isMentionBaseCloseBoundary(body, pos);
+}
+
+/**
+ * Authoritative AST-backed operational check for a mention or summon span.
+ * Verifies:
+ * 1. `start` is outside non-operational Markdown literals (code, quote, link, delete, etc.).
+ * 2. Any leading `*`/`_` before `start` genuinely opens AST `strong`/`emphasis` node(s),
+ *    and the character outside them is a valid base opener.
+ * 3. When `end` is provided, any trailing `*`/`_` after `end` genuinely closes AST
+ *    `strong`/`emphasis` node(s), and the character outside them is a valid base closer
+ *    (so `**@claude**？`, `**@claude**.com`, `@claude*`, and `foo_@claude_` are all rejected).
+ */
+export function isOperationalMentionSpan(
+  body: string,
+  start: number,
+  end?: number,
+  context?: OperationalMentionContext,
+): boolean {
+  const ctx = context ?? operationalMentionContext(body);
+  if (!isOperationalMentionStart(start, ctx.nonOperationalRanges)) return false;
+  if (!hasValidAstOpenBoundary(body, start, ctx.emphasisOpenEdges)) return false;
+  if (end !== undefined && !hasValidAstCloseBoundary(body, end, ctx.emphasisCloseEdges)) return false;
+  return true;
+}
+
+export function filterOperationalMentions<T extends { start: number; end?: number }>(
   body: string,
   matches: readonly T[],
   excludedRanges?: readonly NonOperationalMentionRange[],
 ): T[] {
   if (!matches.length) return [];
-  const ranges = excludedRanges ?? nonOperationalMentionRanges(body);
-  return matches.filter(match => isOperationalMentionStart(match.start, ranges));
+  if (!excludedRanges) {
+    const context = operationalMentionContext(body);
+    return matches.filter(match => isOperationalMentionSpan(body, match.start, match.end, context));
+  }
+  let lazyContext: OperationalMentionContext | undefined;
+  return matches.filter(match => {
+    if (!isOperationalMentionStart(match.start, excludedRanges)) return false;
+    const touchesEmphasis =
+      (match.start > 0 && isMentionBoundaryEmphasisChar(body[match.start - 1])) ||
+      (match.end !== undefined && match.end < body.length && isMentionBoundaryEmphasisChar(body[match.end]));
+    if (touchesEmphasis) {
+      lazyContext ??= operationalMentionContext(body);
+      return hasValidAstOpenBoundary(body, match.start, lazyContext.emphasisOpenEdges) &&
+        (match.end === undefined || hasValidAstCloseBoundary(body, match.end, lazyContext.emphasisCloseEdges));
+    }
+    if (match.start > 0 && !isMentionBaseOpenChar(codePointBefore(body, match.start))) return false;
+    if (match.end !== undefined && !isMentionBaseCloseBoundary(body, match.end)) return false;
+    return true;
+  });
 }
 
 export function hasOperationalAgentInvocation(body: string): boolean {
   const conditionHandoff = new RegExp(
-    `(?:^|[\\s([{])[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d{0,15}:handoff:[@＠](?:${INTERACTION_CONDITION_FIELDS_SOURCE}):)`,
+    `[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d{0,15}:handoff:[@＠](?:${INTERACTION_CONDITION_FIELDS_SOURCE}):)`,
     "giu",
   );
-  const candidates = [createInstanceMentionScanner(), rebornInstanceMentionScanner(), handoffInstanceMentionScanner(), conditionHandoff, existingInstanceMentionScanner()]
-    .flatMap(scanner => [...body.matchAll(scanner)].map(match => ({
-      start: match.index! + match[0].length - match[1]!.length - 1,
-    })));
+  const conditionMatches: Array<{ start: number; end?: number }> = [...body.matchAll(conditionHandoff)]
+    .map(match => ({ start: match.index! }))
+    .filter(match => isMentionOpenBoundary(body, match.start));
+  const candidates = [
+    ...[createInstanceMentionScanner(), rebornInstanceMentionScanner(), handoffInstanceMentionScanner(), existingInstanceMentionScanner()]
+      .flatMap(scanner => [...body.matchAll(scanner)].map(match => {
+        const start = match.index! + match[0].length - match[1]!.length - 1;
+        return { start, end: start + match[1]!.length + 1 };
+      })),
+    ...conditionMatches,
+  ];
   return filterOperationalMentions(body, candidates).length > 0;
 }
 

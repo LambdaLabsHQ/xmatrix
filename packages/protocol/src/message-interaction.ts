@@ -31,6 +31,7 @@ import {
 } from "./agent-stop-command.js";
 import { parseBlockRevisionCommand, type BlockRevisionCommand } from "./block-revision-command.js";
 import { mentionAddressTokens, scanMentionAddresses } from "./mention-address.js";
+import { isMentionOpenBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions } from "./operational-mention-context.js";
 import { isRetiredInteractionRule, MESSAGE_INTERACTION_LIMITS } from "./message-interaction-grammar.js";
 export type InteractionTargetKind = "human" | "broadcast" | "agent" | "instance" | "router" | "connector" | "service";
@@ -242,10 +243,12 @@ export function isAutoSummonCandidateBody(body: string): boolean {
   ) {
     return false;
   }
-  const bareMentions = [...authored.matchAll(/(?:^|\s)([@＠][^\s]+)/gu)].map((match) => ({
-    start: (match.index ?? 0) + match[0].length - match[1]!.length,
-    end: (match.index ?? 0) + match[0].length,
-  }));
+  const bareMentions = [...authored.matchAll(/[@＠][^\s*（）【】《》「」『』“”‘’、，。；：！？.,!?;:()[\]{}]+/gu)]
+    .map((match) => ({
+      start: match.index ?? 0,
+      end: (match.index ?? 0) + match[0].length,
+    }))
+    .filter((match) => isMentionOpenBoundary(authored, match.start));
   if (filterOperationalMentions(authored, bareMentions).length > 0) return false;
   return true;
 }

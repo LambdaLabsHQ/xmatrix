@@ -35,8 +35,6 @@ struct Rule {
     operation: String,
     mode: String,
     #[serde(default)]
-    boundary: Option<String>,
-    #[serde(default)]
     retired: bool,
     terms: Vec<Term>,
 }
@@ -177,7 +175,7 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
             0,
         );
         let regex_source = if rule.mode == "mention" {
-            format!(r"(?iu)(?:^|[{JS_WS_CLASS}(\[\{{])(?P<invocation>{source})")
+            format!(r"(?iu)(?P<invocation>{source})")
         } else {
             format!(r"(?iu)^[{JS_WS_CLASS}]*(?P<invocation>{source})[{JS_WS_CLASS}]*$")
         };
@@ -203,18 +201,59 @@ fn utf16_offset(s: &str, byte_idx: usize) -> usize {
     s[..byte_idx].encode_utf16().count()
 }
 
-fn close_boundary_ok(boundary: Option<&str>, tail: &str) -> bool {
-    let Some(next) = tail.chars().next() else {
+static BASE_OPEN_CHAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^[{JS_WS_CLASS}\p{{Ps}}\p{{Pe}}\p{{Pi}}\p{{Pf}}\x22',;、，。；：！？\p{{Han}}\p{{Hiragana}}\p{{Katakana}}\p{{Thai}}\p{{Lao}}\p{{Khmer}}\p{{Myanmar}}]$"
+    ))
+    .expect("valid mention open boundary regex")
+});
+
+static BASE_CLOSE_CHAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^[{JS_WS_CLASS}\p{{Ps}}\p{{Pe}}\p{{Pi}}\p{{Pf}}\x22',;!、，。；：！\p{{Han}}\p{{Hiragana}}\p{{Katakana}}\p{{Thai}}\p{{Lao}}\p{{Khmer}}\p{{Myanmar}}]$"
+    ))
+    .expect("valid mention close boundary regex")
+});
+
+static DOMAIN_OR_ID_CONT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\p{L}\p{N}_]$").expect("valid domain continuation regex")
+});
+
+fn open_boundary_ok(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end_matches(['*', '_']);
+    let Some(prev) = trimmed.chars().next_back() else {
         return true;
     };
-    if boundary == Some("space") {
-        return is_js_whitespace(next) || next == '(';
+    let mut buf = [0u8; 4];
+    BASE_OPEN_CHAR_RE.is_match(prev.encode_utf8(&mut buf))
+}
+
+fn close_boundary_ok(tail: &str) -> bool {
+    let trimmed = tail.trim_start_matches(['*', '_']);
+    let mut chars = trimmed.chars();
+    let Some(next) = chars.next() else {
+        return true;
+    };
+    if next == '[' || next == '{' {
+        return false;
     }
-    is_js_whitespace(next)
-        || matches!(
-            next,
-            ']' | '}' | ')' | '，' | '。' | '！' | '？' | '；' | '、' | '）' | '】' | '》' | '」' | '』'
-        )
+    if next == '.' {
+        return match chars.next() {
+            None => true,
+            Some(after) => {
+                let mut buf = [0u8; 4];
+                !DOMAIN_OR_ID_CONT_RE.is_match(after.encode_utf8(&mut buf))
+            }
+        };
+    }
+    if next == ':' {
+        return match chars.next() {
+            None => true,
+            Some(after) => is_js_whitespace(after),
+        };
+    }
+    let mut buf = [0u8; 4];
+    BASE_CLOSE_CHAR_RE.is_match(next.encode_utf8(&mut buf))
 }
 
 fn build_match(
@@ -256,7 +295,7 @@ pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGr
             };
             let inv = caps.name("invocation").expect("invocation capture");
             let full = caps.get(0).expect("full match");
-            if close_boundary_ok(compiled.rule.boundary.as_deref(), &body[inv.end()..]) {
+            if open_boundary_ok(&body[..inv.start()]) && close_boundary_ok(&body[inv.end()..]) {
                 matches.push(build_match(body, compiled, &caps));
                 cursor = full.end().max(cursor + 1);
             } else {
