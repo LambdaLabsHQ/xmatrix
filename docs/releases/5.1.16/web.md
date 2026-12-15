@@ -2,4 +2,5 @@
 - Recently visited Flows now refresh in the background, so switching back can show new messages and Memory edits sooner.
 - On desktop, the workspace stays visible as it opens. Returning to a Flow restores the sidebar width, pinned rows and details column.
 - The embedded editor keeps your draft open if you need to sign in again while saving.
+- When a compatible Chrome extension opens the web sign-in page, you can finish signing in without copying a device code.
 - Agents can load the public xMatrix versioning skill again. Its release commands use the beta branch. Links to the Google Ads connector guide and privacy policy history now follow the repository’s default branch.
