@@ -4,6 +4,7 @@ import {
   E2E_NOW,
   E2E_DESKTOP_CONTEXT,
   E2E_MOBILE_CONTEXT,
+  conversationOpened,
   openGeneralChannelWithHistory,
 } from "./workspace-fixtures";
 
@@ -25,6 +26,8 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_
         body: `${"A long message paragraph for expansion testing.\n\n".repeat(150)}END OF LONG MESSAGE`,
       }]);
       const row = page.locator(".app-message-row").filter({ hasText: "A long message paragraph" });
+      await expect(row).toBeVisible();
+      await conversationOpened(page);
       const content = row.locator(".rich-message");
       await expect(row.getByRole("button", { name: "Show more", exact: true })).toHaveCount(0);
       await expect(row.getByRole("button", { name: "Show less", exact: true })).toHaveCount(0);

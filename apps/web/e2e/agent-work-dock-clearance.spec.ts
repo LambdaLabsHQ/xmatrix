@@ -118,6 +118,7 @@ async function openChannelWithAgents(page: Page, agentCount: number, additionalC
   }
   // Geometry is read from the conversation's own list, not the rows it opens on.
   await conversationOpened(page);
+  await expect(page.locator(`.app-message-timeline [id="message:message-${MESSAGE_COUNT}"]`)).toBeVisible();
 }
 
 async function tailGeometry(page: Page) {
