@@ -624,3 +624,33 @@ test("loadTypescriptModule tracks static new URL targets precisely and fails clo
   const afterAlpha = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
   assert.deepEqual(afterAlpha.uncachedFiles, files);
 });
+
+test("package tests scanning cross-repo dirs via path.join(repoRoot, ...) invalidate when scanned files change", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/src/alpha.ts": "export const alpha = 1;\n",
+    "apps/web/src/view.ts": "export const view = 'v1';\n",
+    "packages/protocol/test/guardrail.test.mjs": [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "import { fileURLToPath } from 'node:url';",
+      "const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');",
+      "const dirs = [path.join(repoRoot, 'packages/protocol/src'), path.join(repoRoot, 'apps/web/src')];",
+      "console.log(fs.readdirSync(dirs[1]));",
+      "",
+    ].join("\n"),
+    "packages/protocol/test/local.test.mjs": [
+      "import { alpha } from '../src/alpha.ts';",
+      "console.log(alpha);",
+      "",
+    ].join("\n"),
+  });
+  const files = ["packages/protocol/test/guardrail.test.mjs", "packages/protocol/test/local.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env }).recordPassed();
+
+  // Editing apps/web/src must invalidate guardrail.test.mjs without invalidating local.test.mjs.
+  await writeFile(path.join(root, "apps/web/src/view.ts"), "export const view = 'v2';\n");
+  const afterWebEdit = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterWebEdit.cachedFiles, ["packages/protocol/test/local.test.mjs"]);
+  assert.deepEqual(afterWebEdit.uncachedFiles, ["packages/protocol/test/guardrail.test.mjs"]);
+});
