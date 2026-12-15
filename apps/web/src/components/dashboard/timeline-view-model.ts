@@ -136,7 +136,7 @@ function selectPrioritizedScopeIds(
 }
 
 export function expandPageEditsScope(
-  timeline: readonly TimelineItem[],
+  timeline: readonly Pick<TimelineItem, "senderKind" | "messageId" | "writing">[],
   visibleIds: readonly string[] | undefined,
   previousIds: readonly string[] | undefined,
   maxAgentIds = 100,

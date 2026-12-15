@@ -6,13 +6,11 @@ import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
-import { WEB_PROXY_ROUTES, HUB_ROUTES, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
+import { pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
-import { withAttemptTimeout } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
@@ -28,7 +26,7 @@ import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-sli
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import {
   fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
-  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey,
+  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey, readMessagePageEdits,
 } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
@@ -77,15 +75,7 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
         expectedRevision,
         signal,
         readBundled: () => readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision),
-        fetchHttp: () => withAttemptTimeout(15_000, signal, (attempt) =>
-          xmatrixHubRead<{ edits?: PageMessageEdit[]; contentAuthority?: unknown }>({
-            method: "POST",
-            hubPath: HUB_ROUTES.channel_page_edits(channelId!),
-            webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-            body: { messageIds },
-            token: token!,
-            signal: attempt,
-          })),
+        fetchHttp: () => readMessagePageEdits(channelId!, messageIds, token!, signal),
       });
       signal.throwIfAborted();
       if (user?.id && channelId && expectedRevision !== undefined && result.contentRevision === expectedRevision
