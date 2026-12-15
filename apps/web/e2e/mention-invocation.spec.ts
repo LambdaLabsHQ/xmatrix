@@ -66,6 +66,17 @@ async function installInvocationFixture(page: Page, launches: unknown[], body = 
   return push;
 }
 
+test("formatted names and CJK brackets share the original summon boundaries", async ({ page }) => {
+  const body = "**@cursor**、（@grok） **@claude**？ 用户@claude.com `@claude`";
+  await installInvocationFixture(page, ["cursor", "grok"].map(name => ({
+    ...launch(name, "registration"), sourceMention: `@${name}`,
+  })), body);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const chips = page.locator(".app-mention-invocation");
+  await expect(chips.locator(".app-mention-chip-label")).toHaveText(["@cursor", "@grok"]);
+  await expect(chips).toHaveCount(2);
+});
+
 test("repository baseline remains in finished invocation details with UTC and unknown evidence", async ({ page }) => {
   const baseline = { baseRef: "origin/main", baseOid: "a".repeat(40), confirmedAt: "2026-10-08T10:00:00Z",
     remote: { baseRef: "origin/trunk", baseOid: "b".repeat(40), confirmedAt: "2026-10-08T10:01:00Z" },

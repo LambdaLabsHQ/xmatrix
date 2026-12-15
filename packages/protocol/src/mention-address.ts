@@ -20,22 +20,10 @@
  * only the client knows what it is allowed to render.
  */
 
-/**
- * A mention opens at the start of the body or after whitespace, a bracket, or
- * a quote -- including the CJK forms people actually write mentions inside, so
- * `（@codex）` addresses codex.
- */
-const MENTION_OPEN_BOUNDARY = /[\s([{"'“”‘’（）【】《》「」『』、，。；：！？]/u;
-
-/**
- * Control syntax that rides along after the identity: `:new`, `:once`,
- * `:reborn`, instance ordinals, `:handoff:@successor`. It is consumed so the
- * mention ends where the *name* ends, and ignored because it addresses the
- * same subject either way.
- */
 import { agentInvocationTailLength } from "./agent-mention.js";
+import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 
-const MENTION_CONTROL_TAIL = /^(?::[A-Za-z0-9_/@-]+)+/u;
+const MENTION_CONTROL_TAIL = /^(?::(?:[1-9]\d*|[A-Za-z0-9/@-]+(?:_[A-Za-z0-9/@-]+)*))+/u;
 
 /** Names that address every member of a Channel rather than one. */
 export const MENTION_BROADCAST_NAMES: readonly string[] = ["everyone", "channel", "all", "here"];
@@ -51,7 +39,7 @@ export interface MentionAddressMatch {
 
 /** Validate an opening position in the original, undecoded message. */
 export function isMentionAddressStart(body: string, index: number): boolean {
-  return (body[index] === "@" || body[index] === "＠") && opensMention(body, index);
+  return (body[index] === "@" || body[index] === "＠") && isMentionOpenBoundary(body, index);
 }
 
 /** The single canonical form a token is compared in. */
@@ -76,23 +64,35 @@ export function mentionAddressTokens(names: Iterable<string>): string[] {
   return [...tokens].sort((left, right) => right.length - left.length);
 }
 
-function opensMention(body: string, index: number): boolean {
-  if (index === 0) return true;
-  return MENTION_OPEN_BOUNDARY.test(body[index - 1]!);
+function mentionAddressCloseOk(body: string, end: number): boolean {
+  if (isMentionCloseBoundary(body, end)) return true;
+  // Allow a single ASCII `?` right after a human/address mention (`Hey @Daniel?`)
+  // or reuse sugar (`@claude?`), while keeping fullwidth `？` (`要不要叫 @claude？`)
+  // and `??` rejected.
+  return body[end] === "?" && isMentionCloseBoundary(body, end + 1);
 }
 
 /**
  * A name has to end where the mention ends, or `@codexfoo` addresses codex.
  *
- * "Ends" means the next character cannot continue a name: word characters and
- * hyphens do, everything else -- punctuation, whitespace, and every CJK
- * character -- does not. Judging by what may *follow* instead, as one of the
- * two old copies did, silently dropped every mention written against Chinese
- * text.
+ * Identifier characters (`[a-zA-Z0-9-]`) always continue the name. Underscore
+ * closes only when peeling trailing emphasis reaches a valid close boundary
+ * (`_@codex_` vs `@codex_v2`). Control tails (`:1`, `:new`, `:handoff:...`)
+ * are validated once consumed.
  */
-function nameEndsHere(rest: string, name: string): boolean {
-  if (!rest.startsWith(name)) return false;
-  return !/^[\w-]/u.test(rest.slice(name.length));
+function nameEndsHere(body: string, nameEnd: number, rawRest: string, name: string): boolean {
+  if (rawRest.length < name.length) return false;
+  if (rawRest.slice(0, name.length).toLowerCase() !== name) return false;
+  const after = rawRest.slice(name.length);
+  if (!after) return true;
+  const next = after[0]!;
+  if (/[a-zA-Z0-9-]/u.test(next)) return false;
+  if (next === ":") {
+    if (agentInvocationTailLength(after) !== undefined || MENTION_CONTROL_TAIL.test(after)) {
+      return true;
+    }
+  }
+  return mentionAddressCloseOk(body, nameEnd);
 }
 
 /**
@@ -106,21 +106,23 @@ export function scanMentionAddresses(
   tokens: readonly string[],
 ): MentionAddressMatch[] {
   if (!body || tokens.length === 0) return [];
-  const lowered = body.toLowerCase();
   const matches: MentionAddressMatch[] = [];
 
   for (let index = 0; index < body.length; index += 1) {
     const character = body[index];
     if (character !== "@" && character !== "＠") continue;
-    if (!opensMention(body, index)) continue;
+    if (!isMentionOpenBoundary(body, index)) continue;
 
-    const rest = lowered.slice(index + 1);
-    const token = tokens.find((candidate) => nameEndsHere(rest, candidate));
+    // Slice the original string before lowercasing so characters whose lowercase
+    // form changes UTF-16 length (e.g. `İ` -> `i\u0307`) never shift offsets.
+    const rawRest = body.slice(index + 1);
+    const token = tokens.find((candidate) => nameEndsHere(body, index + 1 + candidate.length, rawRest, candidate));
     if (!token) continue;
 
-    const suffix = rest.slice(token.length);
+    const suffix = rawRest.slice(token.length);
     const tailLength = agentInvocationTailLength(suffix) ?? MENTION_CONTROL_TAIL.exec(suffix)?.[0].length ?? 0;
     const end = index + 1 + token.length + tailLength;
+    if (!mentionAddressCloseOk(body, end)) continue;
     matches.push({ start: index, end, token });
     // Resume past this mention so a control tail cannot be rescanned as one.
     index = end - 1;

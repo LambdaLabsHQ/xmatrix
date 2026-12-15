@@ -4,7 +4,7 @@
 
 Opening a Flow with linked Memory pages and `PageEditCards` now batches
 conversation cursor trail + page links into one DB session and all
-open-bundle head PageDocuments, historical diff revisions (with
+open-bundle head PageDocuments, newest-tail historical diff revisions (with
 deduplicated `block_revisions`), and chip-only summaries into a single
 `readInSpace` session instead of up to 40+ per-page sessions, avoiding
 Cloudflare Worker outbound connection queueing on heavy Memory Flows.
@@ -12,6 +12,13 @@ Hover and pointer-down preloads also hydrate half-warmed Memory-rich
 Flows in one bundled request instead of falling back to multi-wave
 client reads on click. DB, Hub, and Web. To roll back, revert this
 change and ship a verified Hub + Web beta.
+
+## Unreleased — faster returns to Flows with Memory edits
+
+Web reuses the comparison between two cached Memory revisions when
+you return to a Flow. This avoids parsing two full documents for every
+unchanged edit card. Replacing either document refreshes the comparison.
+Revert the Web change and deploy a verified beta to roll back.
 
 ## Unreleased — keep Flow messages visible on slow frames
 
@@ -26,6 +33,14 @@ Web now uses the same message spans in Read and Edit. A name assembled by
 Markdown decoding no longer shows a pending summon or borrows another
 paragraph’s receipt. No data migration is required. To roll back, revert
 this Web change and deploy a verified beta.
+
+## Unreleased — formatted Agent mentions
+
+Hub, Web and CLI recognize names in emphasis, brackets and lists, including
+`**@cursor**、（@grok）`. A full-width question mark still prevents a summon.
+Quote machine names containing punctuation. No migration is required.
+To roll back, revert the shared grammar and its consumers and redeploy the
+verified Hub, Web and CLI builds.
 
 ## Unreleased — faster returns to long Flows
 

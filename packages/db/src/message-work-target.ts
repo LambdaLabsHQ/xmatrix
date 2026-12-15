@@ -44,9 +44,9 @@ export interface MessageWorkTargetInput {
 }
 
 const MAX_BARE_MENTION_CANDIDATE_TOKENS = 16;
-const BARE_TOKEN_SEGMENT = /^([^\s([{"'“”‘’（）【】《》「」『』、，。；：！？.,!?;:\]})]{1,80})/u;
+const BARE_TOKEN_SEGMENT = /^([^\s*\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'、，。；：！？.,!?;:]{1,80})/u;
 const ASCII_PREFIX_TOKEN = /^([a-z0-9][a-z0-9_-]{0,79})/iu;
-const SECOND_WORD_SEGMENT = /^ ([^\s([{"'“”‘’（）【】《》「」『』、，。；：！？.,!?;:\]})]{1,40})/u;
+const SECOND_WORD_SEGMENT = /^ ([^\s*\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'、，。；：！？.,!?;:]{1,40})/u;
 
 const LIVE_ELIGIBLE_SQL = `i.status IN ('online','idle','busy')
   AND NULLIF(i.presentation_json->>'offlineReason', '') IS NULL

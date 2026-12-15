@@ -41,7 +41,10 @@ import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
+import { BOUND_DECLARATION_HEAD_RE } from "./launch-condition-syntax.js";
+import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 import {
+  filterOperationalMentions,
   isOperationalMentionStart,
   nonOperationalMentionRanges,
   type NonOperationalMentionRange,
@@ -988,8 +991,6 @@ export interface BoundCollaboratorDeclaration {
   readonly parsed: ReturnType<typeof parseLaunchConditions>;
 }
 
-const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})(?![A-Za-z0-9_.:-])/u;
-
 /**
  * Parses operational bound collaborator declarations (`@agent:N [k:v ...]`)
  * in `body`, skipping code fences, inline code, links, and retired lifecycle
@@ -1000,20 +1001,20 @@ export function parseBoundCollaboratorDeclarations(
   excludedRanges?: readonly NonOperationalMentionRange[],
 ): BoundCollaboratorDeclaration[] {
   if (!body || (!body.includes("@") && !body.includes("＠"))) return [];
-  const excluded = excludedRanges ?? nonOperationalMentionRanges(body);
   const found: BoundCollaboratorDeclaration[] = [];
   for (let i = 0; i < body.length; i += 1) {
     const ch = body.charCodeAt(i);
     if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
-    if (i > 0 && !CONDITION_SUMMON_BOUNDARY_RE.test(body[i - 1]!)) continue;
-    if (!isOperationalMentionStart(i, excluded)) continue;
+    if (!isMentionOpenBoundary(body, i)) continue;
     const match = BOUND_DECLARATION_HEAD_RE.exec(body.slice(i));
     if (!match) continue;
     const agent = match[1]!;
     const ordinal = Number(match[2]!);
     if (!Number.isSafeInteger(ordinal) || ordinal < 1) continue;
     const headEnd = i + match[0].length;
-    const parsed = parseLaunchConditions(body, headEnd);
+    if (!isMentionCloseBoundary(body, headEnd)) continue;
+    const parsed = parseLaunchConditions(body, headEnd, i);
+    if (!isMentionCloseBoundary(body, parsed.end)) continue;
     found.push({
       start: i,
       end: parsed.end,
@@ -1026,7 +1027,7 @@ export function parseBoundCollaboratorDeclarations(
     });
     i = Math.max(headEnd, parsed.end) - 1;
   }
-  return found;
+  return filterOperationalMentions(body, found, excludedRanges);
 }
 
 /** True when `body` holds any unbound summon or bound `:N` collaborator declaration. */
@@ -1389,12 +1390,6 @@ function scanImmediateIncompleteFieldLength(markdown: string, afterOffset: numbe
   return end > i ? end - afterOffset : 0;
 }
 
-const CONDITION_SUMMON_BOUNDARY_RE = /[\s([{（【「『,，;；:：]/u;
-
-/**
- * Operational spans of incomplete condition-first summons (`@repo:`, `@model:`,
- * `@pwd:"/work`) anywhere in `markdown`, excluding code fences/inline code/links.
- */
 function scanIncompleteConditionSummons(
   markdown: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
@@ -1405,7 +1400,7 @@ function scanIncompleteConditionSummons(
   for (let i = 0; i < markdown.length; i += 1) {
     const ch = markdown.charCodeAt(i);
     if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
-    if (i > 0 && !CONDITION_SUMMON_BOUNDARY_RE.test(markdown[i - 1]!)) continue;
+    if (!isMentionOpenBoundary(markdown, i)) continue;
     if (!isOperationalMentionStart(i, excluded)) continue;
     const end = scanIncompleteFieldTokenEnd(markdown, i + 1);
     if (end > i + 1) {

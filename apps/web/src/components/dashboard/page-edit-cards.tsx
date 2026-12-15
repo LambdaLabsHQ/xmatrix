@@ -41,6 +41,7 @@ export interface PageEditOpening {
 const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
 /** How many changed lines a folded card previews, each on one line. */
 const PREVIEW = 2;
+const EMPTY_REVISION = { body: "" };
 const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
 
 /**
@@ -188,7 +189,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
         pageApi.read(spaceId, edit.pageId, token, revision, signal).then((result) => result.page),
     })),
     combine: (results) => ({
-      bodies: results.map((result) => result.data?.body),
+      pages: results.map((result) => result.data),
       latestPage: results[revisions.indexOf(latestRevision)]?.data ?? null,
       failed: results.some((result) => result.isError),
       loading: results.some((result) => result.isLoading),
@@ -239,10 +240,19 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   }, [documentSessionPool, edit.pageId, latestPage, latestRevision, onOpen, pageDocumentKey, queryClient]);
   const entries = useMemo<PageRichDiffEntry[] | null>(() => {
     // Before the first revision a page was empty.
-    const body = (revision: number) => revision > 0 ? read.bodies[revisions.indexOf(revision)] : "";
-    if (runs.some(({ from, to }) => body(from) === undefined || body(to) === undefined)) return null;
-    return runs.flatMap(({ from, to }) => pageRichDiffBlocks(body(from)!, body(to)!));
-  }, [read.bodies, revisions, runs]);
+    const page = (revision: number) => revision > 0 ? read.pages[revisions.indexOf(revision)] : EMPTY_REVISION;
+    const changes: PageRichDiffEntry[] = [];
+    for (const { from, to } of runs) {
+      const before = page(from);
+      const after = page(to);
+      if (before?.body === undefined || after?.body === undefined) return null;
+      const diff = documentSessionPool
+        ? documentSessionPool.pool.getRevisionDiff(before, after, pageRichDiffBlocks)
+        : pageRichDiffBlocks(before.body, after.body);
+      for (const entry of diff) changes.push(entry);
+    }
+    return changes;
+  }, [documentSessionPool, read.pages, revisions, runs]);
   const editedSlices = useMemo(
     () => (entries?.length ? extractEditedMemorySlices(entries) : []),
     [entries],

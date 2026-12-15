@@ -1,3 +1,4 @@
+import type { PageRichDiffEntry } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { LazyFactorySlot, WarmSessionLruPool } from "./warm-session-lru-pool";
@@ -7,6 +8,13 @@ const DEFAULT_IDLE_TTL_MS = 120_000;
 const MAX_PARSED_PREVIEW_DOCS = 32;
 const MAX_LIVE_BLOCK_DOCS = 512;
 const MAX_CACHED_LIVE_BLOCK_CHARS = 65_536;
+
+type RevisionBody = { readonly body: string };
+type RevisionDiff = {
+  readonly before: string;
+  readonly after: string;
+  readonly entries: readonly PageRichDiffEntry[];
+};
 
 export interface DocumentSessionUser {
   readonly id?: string;
@@ -57,6 +65,7 @@ export class DocumentSessionPool {
   private readonly store: WarmSessionLruPool<PageLiveSession, undefined>;
   private readonly parsedDocs = new Map<string, DocNode>();
   private readonly liveBlockDocs = new Map<string, DocNode>();
+  private revisionDiffs = new WeakMap<RevisionBody, WeakMap<RevisionBody, RevisionDiff>>();
 
   constructor(options: DocumentSessionPoolOptions = {}) {
     this.sessionFactory = new LazyFactorySlot(
@@ -99,11 +108,7 @@ export class DocumentSessionPool {
    */
   setScope(spaceId: string | null, userId: string | null, token: string | null): void {
     if (!spaceId || !userId || !token) {
-      this.scope = null;
-      this.parsedDocs.clear();
-      this.liveBlockDocs.clear();
-      this.store.destroyActive();
-      this.store.clearParked();
+      this.destroyAll();
       return;
     }
     if (this.scope?.spaceId === spaceId && this.scope.userId === userId) {
@@ -115,6 +120,11 @@ export class DocumentSessionPool {
       return;
     }
     this.scope = { spaceId, userId, token };
+    this.clearDocuments();
+  }
+
+  private clearDocuments(): void {
+    this.revisionDiffs = new WeakMap();
     this.parsedDocs.clear();
     this.liveBlockDocs.clear();
     this.store.destroyActive();
@@ -162,6 +172,25 @@ export class DocumentSessionPool {
     }
     this.liveBlockDocs.set(markdown, doc);
     return doc;
+  }
+
+  /** The query cache owns both revisions. Reopening a Flow can reuse the
+   * exact diff without keeping either document alive after eviction. */
+  getRevisionDiff(
+    before: RevisionBody,
+    after: RevisionBody,
+    compute: (before: string, after: string) => readonly PageRichDiffEntry[],
+  ): readonly PageRichDiffEntry[] {
+    let bases = this.revisionDiffs.get(after);
+    const hit = bases?.get(before);
+    if (hit && hit.before === before.body && hit.after === after.body) return hit.entries;
+    const entries = compute(before.body, after.body);
+    if (!bases) {
+      bases = new WeakMap();
+      this.revisionDiffs.set(after, bases);
+    }
+    bases.set(before, { before: before.body, after: after.body, entries });
+    return entries;
   }
 
   /** Pre-parses `markdown` into the Space/user-scoped LRU cache ahead of click. */
@@ -239,9 +268,6 @@ export class DocumentSessionPool {
 
   destroyAll(): void {
     this.scope = null;
-    this.parsedDocs.clear();
-    this.liveBlockDocs.clear();
-    this.store.destroyActive();
-    this.store.clearParked();
+    this.clearDocuments();
   }
 }
