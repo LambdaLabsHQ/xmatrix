@@ -99,6 +99,8 @@ export interface HarnessInventoryItem {
   path?: string;
   version?: string;
   probeStatus: "ok" | "missing" | "unsupported" | "timeout" | "failed" | "unrecognized";
+  /** Native selectors listed by the installed CLI without opening a session. */
+  modelIds?: string[];
   /** Newest version on the harness's official registry, when it publishes to one. */
   latestVersion?: string;
   /** Effective automatic updating on this machine: native control or the daemon's own update. */
@@ -154,6 +156,14 @@ function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok:
   return { ok: true, ...(detail ? { detail } : {}) };
 }
 
+// No stderr, free text, partial catalogs or extra fields cross this boundary.
+function openCodeModelIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > 4096 ||
+      !value.every(id => typeof id === "string" && id.length <= 160 && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./:+-]+$/u.test(id)) ||
+      JSON.stringify(value).length > 16 * 1024) return undefined;
+  return [...value];
+}
+
 /** Fail closed, strip unknown keys, and keep daemon output out of persisted metadata. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u;
 
@@ -182,9 +192,11 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
     if (!item.installed && (item.path !== undefined || item.version !== undefined) ||
         item.probeStatus === "ok" && (!item.installed || item.version === undefined) ||
         item.probeStatus === "missing" && item.installed) return undefined;
+    const modelIds = item.installed && item.id === "opencode" ? openCodeModelIds(item.modelIds) : undefined;
     ids.add(item.id);
     items.push({ id: item.id, installed: item.installed,
       probeStatus: item.probeStatus as HarnessInventoryItem["probeStatus"],
+      ...(modelIds ? { modelIds } : {}),
       ...(item.path === undefined ? {} : { path: item.path as string }),
       ...(item.version === undefined ? {} : { version: item.version as string }),
       ...(item.latestVersion === undefined ? {} : { latestVersion: item.latestVersion as string }),

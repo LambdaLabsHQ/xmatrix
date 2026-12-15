@@ -1715,5 +1715,40 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.equal(retryCandidates.find(c => c.key.harness === "codex")?.priorAttemptFailedAt, undefined,
       "untried harness must remain untripped on Norn @auto retry");
 
+    // On first use, completion must lead to a real launch, including the
+    // second check against the authored model at staging and commit.
+    const openKey = { ...key, harness: "opencode" };
+    await sql(`INSERT INTO data.agent_registrations VALUES ('owner','machine','opencode',1,now(),now());
+      INSERT INTO data.space_agent_registrations VALUES ('space','owner','machine','opencode','OpenCode',
+        '{"workspaceReferences":[],"routing":{"schemaVersion":1,"enabled":true,"models":[],"description":""}}',1,now(),now())`);
+    await access.change({ key: openKey, actorUserId: "owner", commandId: "grant-open", expectedRevision: 1,
+      state: "active", limits: { workspaces: [], models: [], capabilities: [] } });
+    const { spaceId: _openSpace, ...openPhysical } = openKey;
+    await new PostgresAgentEnvironmentRepository(database).change({ key: openPhysical, actorUserId: "owner",
+      commandId: "env-open", expectedVersion: 0, expectedMachineVersion: 1, machineMaxConcurrent: 4,
+      environment: { schemaVersion: 1, enabled: true, models: [], description: "", availability: "unattended",
+        capabilities: [], launch: { runtime: "opencode", backend: "acp" } } });
+    const model = "vendor/deepseek-test";
+    await sql(`UPDATE data.machine_daemons SET capabilities_json=capabilities_json||'["registration_native_model_v1"]'::jsonb,
+      metadata_json=jsonb_build_object('harnesses',$1::jsonb) WHERE machine_id='machine'`, [JSON.stringify({
+      schemaVersion: 1, capturedAt: new Date().toISOString(), items: [
+        { id: "opencode", installed: true, probeStatus: "ok", version: "2.5.1", modelIds: [model, "vendor/other"] }] })]);
+    const start = async (id, written, chosen) => launches.dispatchFromMessage(
+      await managedMessage(id, "@opencode", { kind: "registration", key: openKey }, " model:" + written),
+      async () => ({ key: openKey, model: "", useRuntimeDefaultModel: true, preferredModel: chosen }));
+    assert.equal((await start("open-mismatch", model, "vendor/other")).prepared.length, 0);
+    assert.equal((await start("open-unknown", "vendor/missing", "vendor/missing")).prepared.length, 0);
+    const firstOpen = await start("open-first", model, model);
+    assert.deepEqual(firstOpen.rejected, []);
+    const openPayload = (await sql(`SELECT spawn_payload_json FROM data.agent_launches WHERE launch_id=$1`,
+      [firstOpen.prepared[0].launchId])).rows[0].spawn_payload_json;
+    assert.equal(openPayload.context.preferredModel, model);
+    await sql(`UPDATE data.instances SET presentation_json=$2 WHERE instance_id=$1`,
+      [firstOpen.prepared[0].instanceId, { modelsObservedAt: new Date().toISOString(), models: [{ model: "vendor/other" }] }]);
+    assert.equal((await start("open-session", model, model)).prepared.length, 0, "never supplement a session catalog");
+
+    await sql(`UPDATE data.instances SET presentation_json='{"models":[]}' WHERE instance_id=$1`, [firstOpen.prepared[0].instanceId]);
+    assert.equal((await start("open-empty", model, model)).prepared.length, 0, "respect an explicit catalog withdrawal");
+
   } finally { await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await setup.end(); }
 });

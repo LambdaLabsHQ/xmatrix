@@ -18,6 +18,17 @@ test("inventory validates bounds and strips untrusted diagnostics", () => {
     [{ id: "codex", installed: false, probeStatus: "missing" }]);
 });
 
+test("OpenCode discovery retains only bounded native ids and discards a malformed report as a whole", () => {
+  const read = (modelIds, id = "opencode") => parseHarnessInventory({ ...inventory,
+    items: [{ ...inventory.items[0], id, modelIds }] }).items[0].modelIds;
+  assert.deepEqual(read(["p/m:v1", "p/sub/m"]), ["p/m:v1", "p/sub/m"]);
+  assert.deepEqual(read([]), []);
+  assert.equal(read(["p/m"], "codex"), undefined);
+  for (const bad of ["diagnostic", "p/xx yy", "p/m\n", "/m", "p/", "p/" + "a".repeat(160), null]) {
+    assert.equal(read(["p/m", bad]), undefined);
+  }
+});
+
 test("a harness read only under its owner's grant reports that grant, and only it can be granted", () => {
   const item = { ...inventory.items[0], id: "cursor" };
   for (const quotaAccess of ["granted", "not_granted", "probes_off"]) {
