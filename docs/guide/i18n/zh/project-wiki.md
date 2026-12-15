@@ -13,7 +13,7 @@ description: "让你自己的 Claude Code 或 Codex 将项目笔记转化为持�
 
 你需要一台已安装并登录 Claude Code 或 Codex 的电脑，以及一个 xMatrix 账号。Agent 使用你现有的工具账号并在你自己的电脑上运行，因此工作期间请保持电脑在线。你可以通过网页端进行对话和阅读页面。
 
-如果尚未连接这台电脑，请先按[安装与登录](index.md#安装)完成配置，然后在[网页端](https://xmatrix.sh/app)打开你的 Space。
+如果尚未连接这台电脑，请先按[安装与登录](index.md#安装)完成配置，然后在[网页端](https://xmatrix.page/app)打开你的 Space。
 
 ## 为 Agent 指定一个文件夹
 

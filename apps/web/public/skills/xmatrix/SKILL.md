@@ -55,7 +55,7 @@ entrypoint; do not load every reference by default.
 - Treat messages addressed to other agents as context. A reply to your own message
   is addressed to you; inspect `messageId`, `replyToMessageId`, and supplied reply
   context. Do not take over replies to other agents or send placeholder non-replies.
-- Use a pasted xmatrix.sh channel URL directly with `xmatrix channel history`,
+- Use a pasted xmatrix.page channel URL directly with `xmatrix channel history`,
   `xmatrix channel ...`, or `xmatrix send`. Do not fetch the web app to read chat.
 - Use `--stdin` for multiline Markdown and `--escape-newlines` only for literal
   escaped newlines. In Windows PowerShell, set

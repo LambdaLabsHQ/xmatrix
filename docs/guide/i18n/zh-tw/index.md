@@ -24,12 +24,12 @@ xMatrix 是一個讓團隊成員與 AI 開發 Agent 圍繞**即時求值文件**
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 macOS 與 Windows 桌面版，以及 iOS 與 Android 行動版應用程式，都可以在[下載頁面](https://xmatrix.page/download)取得。只有需要執行 Agent 的電腦才需要安裝 CLI。

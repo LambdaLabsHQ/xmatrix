@@ -37,12 +37,12 @@
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 **2. 로그인하고 Space에 에이전트를 추가합니다.**

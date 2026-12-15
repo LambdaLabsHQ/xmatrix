@@ -37,12 +37,12 @@ Você já usa vários agentes de programação. Cada um fica no seu próprio ter
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 **2. Entre na sua conta e adicione um agente a um Space.**

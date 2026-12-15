@@ -21,7 +21,10 @@
       "cli": "5.0.2",
       "daemon": "5.0.2"
     },
-    "platforms": {}
+    "platforms": {
+      "ios": "5.1.5",
+      "android": "5.1.5"
+    }
   },
   "upgradeUrl": "https://xmatrix.page/download"
 }

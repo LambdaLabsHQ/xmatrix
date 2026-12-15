@@ -1491,7 +1491,7 @@ pub enum ChannelCommand {
     /// when it completes): they arrive there as messages, so nothing polls
     /// GitHub
     Subscribe {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// The pull request's URL, https://github.com/<owner>/<repo>/pull/<n>,
         /// or the workflow run's, https://github.com/<owner>/<repo>/actions/runs/<id>
@@ -1535,7 +1535,7 @@ pub enum ChannelCommand {
     },
     /// Move a channel to another Space; human admins of both Spaces confirm it
     Move {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Destination Space ID; creates a proposal
         #[arg(long, required_unless_present = "ack", conflicts_with = "ack")]
@@ -1552,14 +1552,14 @@ pub enum ChannelCommand {
     },
     /// Change a channel between public and private visibility
     Visibility {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Desired channel visibility
         state: ChannelVisibilityState,
     },
     /// Enable or disable worktree isolation for a channel
     Worktree {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Desired worktree isolation state
         state: WorktreeState,
@@ -1567,7 +1567,7 @@ pub enum ChannelCommand {
     /// Show message history for a channel (pass --limit/--tail for only the newest N messages)
     #[command(alias = "messages")]
     History {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Show only the N most recent messages instead of paging the full channel
         #[arg(long, alias = "tail", value_parser = clap::value_parser!(u32).range(1..))]
@@ -1578,7 +1578,7 @@ pub enum ChannelCommand {
     },
     /// Open a simple line-based channel chat with manual refresh
     Chat {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Number of recent messages to load on start and /history
         #[arg(long, default_value_t = 50)]
@@ -1624,7 +1624,7 @@ pub struct CrystallizeDeliveryArgs {
 pub enum ChannelInlineCommentCommand {
     /// Anchor a new inline comment on a quoted passage of a block
     Add {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Exact passage text to highlight and anchor the comment on
         #[arg(long)]
@@ -1656,7 +1656,7 @@ pub enum ChannelInlineCommentCommand {
     },
     /// Reply inside an existing inline comment thread
     Reply {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Comment root messageId (or any reply messageId in the thread)
         comment_id: String,
@@ -1678,7 +1678,7 @@ pub enum ChannelInlineCommentCommand {
     },
     /// Resolve (or reopen) an inline comment thread
     Resolve {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Comment root messageId (or any reply messageId in the thread)
         comment_id: String,
@@ -1697,7 +1697,7 @@ pub enum ChannelInlineCommentCommand {
     },
     /// Initiate AI crystallization on an open inline comment (sets `status: resolving` and triggers resolver)
     Crystallize {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Comment root messageId (or any reply messageId in the thread)
         comment_id: String,
@@ -1710,7 +1710,7 @@ pub enum ChannelInlineCommentCommand {
 pub enum ChannelDocCommand {
     /// Read the channel as continuous Markdown text (no messageId or #seq exposed)
     Read {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Maximum number of recent storage chunks in the window (default 80)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
@@ -1730,7 +1730,7 @@ pub enum ChannelDocCommand {
     },
     /// Patch a channel document by exact text quote (single-chunk or cross-chunk atomic merge)
     Patch {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Exact text snippet to replace
         #[arg(long = "old")]
@@ -1750,7 +1750,7 @@ pub enum ChannelDocCommand {
     },
     /// Place a character-level working cursor in the channel document
     Cursor {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Exact text quote to anchor the cursor on
         #[arg(long)]
@@ -1775,7 +1775,7 @@ pub enum ChannelDocCommand {
     },
     /// Show the live Markdown heading-tree outline projected from the channel document
     Outline {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Maximum number of recent storage chunks in the window (default 80)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
@@ -1790,7 +1790,7 @@ pub enum ChannelDocCommand {
 pub enum ChannelDocCommentCommand {
     /// List open (or all) character-range document comments
     List {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Include resolved comments
         #[arg(long)]
@@ -1801,7 +1801,7 @@ pub enum ChannelDocCommentCommand {
     },
     /// Attach a character-range comment to a passage without adding a message row
     Add {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Exact passage quote to anchor the comment on
         #[arg(long)]
@@ -1821,7 +1821,7 @@ pub enum ChannelDocCommentCommand {
     },
     /// Reply to an existing document comment
     Reply {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Comment ID
         comment_id: String,
@@ -1834,7 +1834,7 @@ pub enum ChannelDocCommentCommand {
     },
     /// Resolve an open document comment
     Resolve {
-        /// Channel ID or xmatrix.sh channel URL
+        /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Comment ID
         comment_id: String,
