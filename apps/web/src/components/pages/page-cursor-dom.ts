@@ -61,6 +61,9 @@ export function syncPageCursorStatusNode(cursor: HTMLElement, statusText: string
     statusNode.style.fontWeight = "500";
     statusNode.style.opacity = "0.95";
     statusNode.style.whiteSpace = "nowrap";
+    statusNode.style.minWidth = "0";
+    statusNode.style.overflow = "hidden";
+    statusNode.style.textOverflow = "ellipsis";
     pill.append(statusNode);
   }
   const text = `· ${statusText}`;
@@ -133,6 +136,7 @@ export function buildUnifiedPageCursorElement(
   label.dataset.workingCursorActorKind = actorKind;
   label.style.backgroundColor = color;
   label.style.color = "#ffffff";
+  label.style.minWidth = "0";
 
   const avatar = document.createElement("span");
   avatar.className = "ProseMirror-yjs-cursor-avatar";
@@ -157,6 +161,7 @@ export function buildUnifiedPageCursorElement(
   const name = document.createElement("span");
   name.className = "ProseMirror-yjs-cursor-name";
   name.style.maxWidth = "12rem";
+  name.style.minWidth = "0";
   name.style.overflow = "hidden";
   name.style.textOverflow = "ellipsis";
   name.textContent = displayName;
@@ -169,6 +174,9 @@ export function buildUnifiedPageCursorElement(
     status.style.fontWeight = "500";
     status.style.opacity = "0.95";
     status.style.whiteSpace = "nowrap";
+    status.style.minWidth = "0";
+    status.style.overflow = "hidden";
+    status.style.textOverflow = "ellipsis";
     status.textContent = `· ${statusText}`;
     label.append(avatar, name, status);
   } else {
