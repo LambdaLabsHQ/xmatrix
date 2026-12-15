@@ -170,3 +170,35 @@ test("docx xml and generic folder keep links, media, csv, and same titles", () =
   assert.match(parsed.pages.find((p) => p.exportPath === "sheet.csv").rawBody, /\| Build, ship \| line1<br>line2 \|/u);
   assert.equal(parsed.pages.find((p) => p.exportPath === "page.html").title, "Page");
 });
+
+test("workspace-import-knowledge avoids double-unescaping, strips nested/spaced script tags, and stays O(n) on adversarial inputs", () => {
+  const md = htmlToMarkdown(
+    `<scr<script>x</script>ipt>bad1</script ><style>s{}</style ><p>&amp;lt;b&amp;gt;literal&amp;lt;/b&amp;gt; and &lt;ok&gt;</p>`
+    + `<table><tr><th>a\\|b</th></tr><tr><td>c|d</td></tr></table>`,
+  );
+  assert.doesNotMatch(md, /bad1/u);
+  assert.doesNotMatch(md, /<script/iu);
+  assert.match(md, /&lt;b&gt;literal&lt;\/b&gt; and <ok>/u);
+  assert.match(md, /a\\\\\\\|b/u);
+
+  const start = performance.now();
+  const obsidian = parseObsidianExport([
+    { path: "Vault/Adversarial.md", text: `${"[[".repeat(10_000)}\n${"!".repeat(1_000)}` },
+  ]);
+  assert.equal(obsidian.pages.length, 2);
+
+  const enex = parseEvernoteExport([
+    {
+      path: "big.enex",
+      text: `<en-export><note><title>${"<![CDATA[".repeat(5_000)}</title>${"<tag>".repeat(5_000)}${"<resource>".repeat(5_000)}</note></en-export>`,
+    },
+  ]);
+  assert.equal(enex.pages.length, 1);
+
+  const docs = parseGenericDocsExport([
+    { path: "a.html", text: `<h1>${"<".repeat(10_000)}</h1>` },
+    { path: "b.docx", text: `#\t${"\t".repeat(10_000)}\n${"![](".repeat(5_000)}` },
+  ]);
+  assert.equal(docs.pages.length, 2);
+  assert.ok(performance.now() - start < 500, "workspace-import-knowledge must remain linear-time");
+});

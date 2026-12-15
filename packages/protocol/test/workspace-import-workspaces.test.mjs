@@ -641,3 +641,24 @@ test("attachment disambiguation: T3 V2 project thread attachments and Slack dupl
   assert.deepEqual(rewrittenSlack.referencedAssets.sort(), ["files/F000/photo.png", "files/F001/photo.png"]);
   assert.match(designPage.rawBody, /https:\/\/slack\.example\/photo/);
 });
+
+test("workspace-import-workspaces decodes Slack entities in a single pass and parses Markdown headings/frontmatter in O(n)", () => {
+  const slack = parseSlackExport([
+    {
+      path: "general/2026-12-15.json",
+      text: JSON.stringify([
+        { ts: "1700000001.000100", user: "U1", text: "&amp;lt;script&amp;gt; and &lt;ok&gt;" },
+      ]),
+    },
+  ]);
+  assert.match(slack.pages[0].rawBody, /&lt;script&gt; and <ok>/u);
+
+  const start = performance.now();
+  const spaces = "\t".repeat(15_000);
+  const raft = parseRaftExport([
+    { path: "a.md", text: `---\ntitle:${spaces}\n---\nbody` },
+    { path: "b.md", text: `#\t${spaces}\nbody` },
+  ]);
+  assert.equal(raft.pages.length, 2);
+  assert.ok(performance.now() - start < 500, "workspace-import-workspaces must remain linear-time");
+});
