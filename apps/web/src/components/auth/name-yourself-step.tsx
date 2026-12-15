@@ -115,11 +115,21 @@ export function NameYourselfStep({ token, email, onNamed }: {
   );
 }
 
+function trimTrailingAsciiDigits(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code < 48 || code > 57) break;
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /** `daniel.wang+xm@…` → "Daniel Wang"; trailing digits dropped, nothing for an all-digit address. */
 export function nameFromEmail(email: string): string {
   const local = email.split("@")[0]?.split("+")[0] ?? "";
   return local.split(/[._-]+/u)
-    .map((word) => word.replace(/\d+$/u, ""))
+    .map(trimTrailingAsciiDigits)
     .filter((word) => /[a-z]/iu.test(word))
     .map((word) => word[0]!.toUpperCase() + word.slice(1).toLowerCase())
     .join(" ")
