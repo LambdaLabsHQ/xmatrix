@@ -910,15 +910,29 @@ pub async fn execute_marked_control(
             after,
         } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
+            let is_space_flows = url.trim().eq_ignore_ascii_case("space:flows");
             let is_workflow =
                 url.starts_with("https://github.com/") && url.contains("/actions/runs/");
-            let suffix = if is_workflow {
+            let suffix = if is_space_flows {
+                "space-flows"
+            } else if is_workflow {
                 "workflow-runs"
             } else {
                 "pull-requests"
             };
             let route = format!("/api/channels/{}/{suffix}", enc(target));
-            let payload = crate::build_subscribe_payload(url, under.as_deref(), after.as_deref());
+            let payload = if is_space_flows {
+                let mut body = json!({ "enabled": true });
+                if let Some(u) = under.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["underMessageId"] = json!(u);
+                }
+                if let Some(a) = after.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["afterMessageId"] = json!(a);
+                }
+                body
+            } else {
+                crate::build_subscribe_payload(url, under.as_deref(), after.as_deref())
+            };
             let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
@@ -926,7 +940,7 @@ pub async fn execute_marked_control(
                 Some(payload),
             )
             .await?;
-            if !is_workflow && answer["subscription"].as_str() != Some("subscribed") {
+            if !is_workflow && !is_space_flows && answer["subscription"].as_str() != Some("subscribed") {
                 return Err(format!(
                     "subscription was not accepted ({})",
                     answer["subscription"].as_str().unwrap_or("unsubscribed")

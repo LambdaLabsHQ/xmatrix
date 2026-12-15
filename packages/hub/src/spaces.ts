@@ -8,6 +8,7 @@ import {
   type PostgresMembershipMutation,
   type SpaceControlPrincipal,
 } from "@xmatrix/db";
+import { channelSpaceFlowSubscription } from "@xmatrix/protocol";
 
 import { isBlockPlacementsEnabled, type BlockPlacementsFlagEnv } from "./block-placements-flag";
 import { withChannelHeadPreview } from "./channel-head-preview";
@@ -22,6 +23,7 @@ import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { wakeRegistrationChannels } from "./registration-authority-wake";
 import { projectRegistrationQuota } from "./registration-quota-presentation";
 import { relayChannelCatalogPublishCommittedChanges } from "./relay-channel-catalog-notification-delivery";
+import { fanoutSpaceFlowCatalogEvent, type SpaceFlowCatalogEvent } from "./space-flow-subscription";
 import type { RuntimeLiveDeliverySelf } from "./runtime-transport/runtime-principal-delivery";
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
 import type { Env } from "./types";
@@ -40,6 +42,8 @@ export interface SpacesDependencies {
   database?: AuthorityDatabase;
   directoryDatabase?: AuthorityDatabase;
   publishCatalogChanges?: (changes: readonly ChannelCatalogChangeAudience[]) => Promise<void>;
+  /** Pushes settled open-Flow catalog changes to subscribed Flows on the same stream. */
+  fanoutSpaceFlowEvent?: (event: SpaceFlowCatalogEvent) => Promise<unknown>;
   /** Tells the Channels whose running executions an authority change may withdraw. */
   wakeAffectedChannels?: (database: AuthorityDatabase, spaceId: string) => Promise<unknown>;
   /** Tells these Channels to recheck their running executions. */
@@ -69,15 +73,28 @@ function spaces(env: SpacesEnv, dependencies: SpacesDependencies = {}, commandId
  * a successful command into a retry.
  */
 async function publishCatalogChanges(env: SpacesEnv, dependencies: SpacesDependencies,
-  repository: PostgresSpaceControlRepository, requestId: string, spaceIds: readonly string[]): Promise<void> {
-  if (!dependencies.publishCatalogChanges && !env.RELAY_RUNTIME) return;
-  try {
-    const changes = await repository.channelCatalogChangeAudiences({ requestId, spaceIds });
-    if (dependencies.publishCatalogChanges) await dependencies.publishCatalogChanges(changes);
-    else await relayChannelCatalogPublishCommittedChanges({ env: env as Pick<Env, "RELAY_RUNTIME" |
-      "XMATRIX_RUNTIME_LOCATION_HINT">, changes, ...(dependencies.runtimeSelf ? { self: dependencies.runtimeSelf } : {}) });
-  } catch (error) {
-    console.error("PostgreSQL Channel catalog notification failed", error);
+  repository: PostgresSpaceControlRepository, requestId: string, spaceIds: readonly string[],
+  spaceFlowEvent?: SpaceFlowCatalogEvent): Promise<void> {
+  if (dependencies.publishCatalogChanges || env.RELAY_RUNTIME) {
+    try {
+      const changes = await repository.channelCatalogChangeAudiences({ requestId, spaceIds });
+      if (dependencies.publishCatalogChanges) await dependencies.publishCatalogChanges(changes);
+      else await relayChannelCatalogPublishCommittedChanges({ env: env as Pick<Env, "RELAY_RUNTIME" |
+        "XMATRIX_RUNTIME_LOCATION_HINT">, changes, ...(dependencies.runtimeSelf ? { self: dependencies.runtimeSelf } : {}) });
+    } catch (error) {
+      console.error("PostgreSQL Channel catalog notification failed", error);
+    }
+  }
+  if (spaceFlowEvent && (dependencies.fanoutSpaceFlowEvent || env.RELAY_RUNTIME)) {
+    try {
+      if (dependencies.fanoutSpaceFlowEvent) {
+        await dependencies.fanoutSpaceFlowEvent(spaceFlowEvent);
+      } else {
+        await fanoutSpaceFlowCatalogEvent(env as Env, repository, { requestId, event: spaceFlowEvent });
+      }
+    } catch (error) {
+      console.error("Space Flow subscription fanout failed", error);
+    }
   }
 }
 
@@ -217,7 +234,18 @@ export async function createChannel(env: SpacesEnv, input: {
 }, dependencies: SpacesDependencies = {}) {
   const { repository, requestId } = spaces(env, dependencies, input.commandId);
   const created = await repository.createChannel({ requestId, ...input });
-  const publish = publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId]);
+  const spaceFlowEvent: SpaceFlowCatalogEvent | undefined = input.mode === "open"
+    ? {
+        spaceId: input.spaceId,
+        sourceChannelId: input.channelId,
+        sourceChannelName: input.name,
+        sourceChannelMode: "open",
+        sourceIsSubscriber: Boolean(channelSpaceFlowSubscription(input.metadata)),
+        kind: "created",
+        at: new Date().toISOString(),
+      }
+    : undefined;
+  const publish = publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId], spaceFlowEvent);
   if (dependencies.scheduleBackground) dependencies.scheduleBackground(publish);
   else await publish;
   return created;
@@ -239,18 +267,45 @@ export async function configureChannel(env: SpacesEnv,
   const sourceSpaceId = await repository.resolveChannelSpaceId({ requestId, channelId: input.channelId });
   const result = await repository.mutateChannel(mutation, undefined, sourceSpaceId);
   const targetSpaceId = input.spaceId?.trim() || sourceSpaceId;
-  await publishCatalogChanges(env, dependencies, repository, requestId,
-    sourceSpaceId === targetSpaceId ? [sourceSpaceId] : [sourceSpaceId, targetSpaceId]);
-  if (input.mode !== undefined || targetSpaceId !== sourceSpaceId) {
-    const channelIds = [input.channelId, ...(input.moveTree ?? []).map((item) => item.channelId)];
-    await (dependencies.recheckChannels ?? ((ids) => Promise.all(ids.map((channelId) =>
-      wakeAgentLaunchCoordinator(env, channelId, ["registrationStop"])))))(channelIds);
-  }
   // A move changes the Channel's route; read it where it is now.
   const configured = await repository.getChannel({
     requestId, spaceId: await repository.resolveChannelSpaceId({ requestId, channelId: input.channelId }),
     channelId: input.channelId, principal: { kind: "user", id: input.actorUserId },
   });
+  const configuredChannel = configured.channel && typeof configured.channel === "object" && !Array.isArray(configured.channel)
+    ? configured.channel as Record<string, unknown>
+    : undefined;
+  const spaceFlowEvent: SpaceFlowCatalogEvent | undefined =
+    configuredChannel
+    && input.spaceFlowSubscription === undefined
+    && (input.summary !== undefined || input.name !== undefined)
+    && configuredChannel.mode === "open"
+    && typeof configuredChannel.spaceId === "string"
+    && typeof configuredChannel.name === "string"
+      ? {
+          spaceId: configuredChannel.spaceId,
+          sourceChannelId: input.channelId,
+          sourceChannelName: configuredChannel.name,
+          sourceChannelMode: "open",
+          sourceIsSubscriber: Boolean(
+            configuredChannel.spaceFlowSubscription
+            ?? channelSpaceFlowSubscription(configuredChannel.metadata),
+          ),
+          kind: input.summary !== undefined ? "summary" : "renamed",
+          ...(typeof configuredChannel.summary === "string" && configuredChannel.summary.trim()
+            ? { summary: configuredChannel.summary.trim() }
+            : {}),
+          at: input.at,
+        }
+      : undefined;
+  await publishCatalogChanges(env, dependencies, repository, requestId,
+    sourceSpaceId === targetSpaceId ? [sourceSpaceId] : [sourceSpaceId, targetSpaceId],
+    spaceFlowEvent);
+  if (input.mode !== undefined || targetSpaceId !== sourceSpaceId) {
+    const channelIds = [input.channelId, ...(input.moveTree ?? []).map((item) => item.channelId)];
+    await (dependencies.recheckChannels ?? ((ids) => Promise.all(ids.map((channelId) =>
+      wakeAgentLaunchCoordinator(env, channelId, ["registrationStop"])))))(channelIds);
+  }
   return { ...result, channel: configured.channel };
 }
 

@@ -326,6 +326,8 @@ export interface SerializedChannel {
   summary?: string;
   /** Who wrote `summary`, when, and how far into the conversation it reaches. */
   summarySource?: ChannelSummarySource;
+  /** Real-time Space-wide open-Flow subscription attached to this Channel. */
+  spaceFlowSubscription?: import("./space-flow-subscription.js").SpaceFlowSubscription;
   mode: ChannelMode;
   /** Legacy UI count/sequence estimate. Not a Local Replica consistency proof. */
   messageCount?: number;

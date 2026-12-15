@@ -1,6 +1,7 @@
 import {
   MessageAuthorityError,
   PostgresNornProgramRepository,
+  XMATRIX_SYSTEM_AUTHOR_ID,
   recordEditMutationNotifyFallback,
   setEditMutationNotify,
   type MessageLiveRouting,
@@ -1289,10 +1290,12 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     commandId: string;
     channelId: string;
     messageId: string;
-    appAuthorId: string;
+    appAuthorId?: string;
+    xmatrixAuthor?: true;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
     includeActivityProvenance?: boolean;
+    scheduleAbout?: boolean;
     underMessageId?: string;
     afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
@@ -1304,7 +1307,16 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
   outcome: TMerge;
   wokenLiveInstanceIds: string[];
 }> {
-  const { channelId, messageId, appAuthorId, principal, includeActivityProvenance = true } = input;
+  const {
+    channelId,
+    messageId,
+    appAuthorId,
+    xmatrixAuthor,
+    principal,
+    includeActivityProvenance = true,
+    scheduleAbout = true,
+  } = input;
+  const authorLogId = xmatrixAuthor ? XMATRIX_SYSTEM_AUTHOR_ID : (appAuthorId ?? "github");
   const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
   return withPostgresMessageRequestScope(env, async (scope) => {
     for (let attempt = 0; attempt < MAX_GITHUB_FACT_UPSERT_ATTEMPTS; attempt += 1) {
@@ -1313,7 +1325,11 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       try {
         updated = await postgresMessageUpdateAppFact(env, {
           commandId: attemptCommandId,
-          channelId, messageId, appAuthorId, principal, merge: input.merge,
+          channelId,
+          messageId,
+          ...(xmatrixAuthor ? { xmatrixAuthor: true as const } : { appAuthorId }),
+          principal,
+          merge: input.merge,
         }, scope);
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
@@ -1351,11 +1367,11 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             wokenLiveInstanceIds = delivery.wokenInstanceIds;
           } catch (error) {
             console.warn("App fact block live update failed", {
-              appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
+              appAuthorId: authorLogId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
             });
           }
         }
-        if (!includeActivityProvenance || Boolean(updated.outcome.terminal)) {
+        if (scheduleAbout && (!includeActivityProvenance || Boolean(updated.outcome.terminal))) {
           await scheduleChannelAbout(env, { channelId, event: { kind: "edit" } }).catch(() => undefined);
         }
         return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds };
@@ -1373,6 +1389,9 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           ? { afterMessageId: input.afterMessageId.trim() }
           : {}),
       };
+      const authorFields = xmatrixAuthor
+        ? { xmatrixAuthor: true as const }
+        : { appAuthorId };
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
@@ -1381,7 +1400,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           channelId,
           body: outcome.body,
           principal,
-          appAuthorId,
+          ...authorFields,
           ...placementFields,
           residual: {
             appMetadata,
@@ -1398,7 +1417,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             channelId,
             body: outcome.body,
             principal,
-            appAuthorId,
+            ...authorFields,
             residual: { appMetadata },
           });
         } else if (error instanceof MessageAuthorityError &&
@@ -1430,7 +1449,11 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             sequence,
             ...messagePublicationEvidence(committed),
             body: outcome.body,
-            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? appAuthorId)),
+            from: productMessageSenderPresentation(
+              snapshot,
+              xmatrixAuthor ? "system" : "app",
+              String(snapshot.identityId ?? authorLogId),
+            ),
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
             ...(typeof committed.position === "string" ? { position: committed.position } : {}),
@@ -1445,11 +1468,11 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           wokenLiveInstanceIds = delivery.wokenInstanceIds;
         } catch (error) {
           console.warn("App fact block initial live delivery failed", {
-            appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
+            appAuthorId: authorLogId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
           });
         }
       }
-      if (committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
+      if (scheduleAbout && committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
           Number.isSafeInteger(sequence) && sequence >= 1) {
         await scheduleChannelAbout(env, {
           channelId,
