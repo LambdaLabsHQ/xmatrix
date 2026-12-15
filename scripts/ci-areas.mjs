@@ -175,7 +175,7 @@ export function affectedPartitions(changedFiles) {
     setupPnpmAction ||
     linuxCommonAction ||
     webWorkflow ||
-    touches(files, "apps/web", "apps/chrome-extension/scripts/build-app-cache.mjs", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "scripts/web-build-cache.mjs", "scripts/test-content-cache.mjs", "scripts/verify-moonbit.mjs");
+    touches(files, "apps/web", "apps/chrome-extension/scripts/build-app-cache.mjs", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "scripts/check-unidirectional-ifc.mjs", "scripts/check-history-book-ports.mjs", "scripts/web-build-cache.mjs", "scripts/test-content-cache.mjs", "scripts/verify-moonbit.mjs");
   const hub =
     rootShared ||
     setupPnpmAction ||
