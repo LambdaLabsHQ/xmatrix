@@ -13,6 +13,17 @@ function files(directory, prefix = "") {
     : [`${prefix}${entry.name}`]));
 }
 
+test("a store build cannot replace the unpacked extension directory", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-build-modes-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, "chrome-extension-unpacked");
+  fs.mkdirSync(out);
+  const previous = path.join(out, "manifest.json");
+  fs.writeFileSync(previous, "previous");
+  await assert.rejects(packageExtension({ out }), /--unpacked/u);
+  assert.equal(fs.readFileSync(previous, "utf8"), "previous");
+});
+
 // The extension ships the Web's workspace app built from apps/web. This is the
 // one place that build runs outside a hand-made package: a Web change that
 // brings Next's server runtime into the shell, or a route into the page that
@@ -34,6 +45,8 @@ test("the package is an extension Chrome loads, with the app built into it", asy
   ]);
   const unpacked = shippedManifest(JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8")),
     { release: "9.8.7-beta.1", unpacked: true });
+  assert.ok(unpacked.key);
+  assert.equal(unpacked.version_name, "9.8.7-beta.1");
   assert.ok(unpacked.externally_connectable?.matches.includes("http://localhost/*"));
   for (const named of [manifest.side_panel.default_path, manifest.background.service_worker, ...Object.values(manifest.icons)]) {
     assert.ok(shipped.includes(named), `the manifest names ${named}`);
