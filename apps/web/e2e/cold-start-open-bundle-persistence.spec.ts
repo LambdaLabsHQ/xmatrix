@@ -131,7 +131,7 @@ async function expectFlowContentVisible(page: Page) {
 }
 
 async function seedPersistedFlowInIdb(page: Page, withNeighbor = false) {
-  await routeHumanSocket(page);
+  const socket = await routeHumanSocket(page);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [
@@ -167,21 +167,25 @@ async function seedPersistedFlowInIdb(page: Page, withNeighbor = false) {
   await expectFlowContentVisible(page);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await page.waitForTimeout(250);
+  return socket;
 }
 
 test.use(E2E_DESKTOP_CONTEXT);
 
-test("after half an hour away a verified Flow opens with its edit and Memory while refresh is pending", async ({ page }) => {
+async function leaveVerifiedFlow(page: Page) {
   await page.clock.install();
-  await seedPersistedFlowInIdb(page, true);
+  const socket = await seedPersistedFlowInIdb(page, true);
   await fixtureRule(page, {
     id: "quiet-open", pattern: "**/api/xmatrix/channels/open",
     responder: { kind: "static", json: { history: { messages: [], hasMore: false, historyHeadSequence: 0 } } },
   });
   await page.locator('[data-channel-row-id="channel-quiet"]').click();
   await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
-  await page.clock.fastForward(30 * 60_000);
+  await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+  return socket;
+}
 
+async function reopenWhileReadsPending(page: Page) {
   // Hold every route that could otherwise hide an eviction. Reads must
   // still revalidate in the background at their original stale times.
   const requests = [
@@ -200,6 +204,31 @@ test("after half an hour away a verified Flow opens with its edit and Memory whi
   for (const id of ["edits", "links", "trail"]) {
     await expect.poll(async () => (await fixtureRequests(page, id)).length).toBeGreaterThan(0);
   }
+}
+
+test("after half an hour away a verified Flow opens with its edit and Memory while refresh is pending", async ({ page }) => {
+  await leaveVerifiedFlow(page);
+  await page.clock.fastForward(30 * 60_000);
+  await reopenWhileReadsPending(page);
+});
+
+test("a push while away verifies the new edit scope before returning, without waiting for another read", async ({ page }) => {
+  const socket = await leaveVerifiedFlow(page);
+  await page.clock.fastForward(10 * 60_000);
+  const contentAuthority = { protocolVersion: 1, contentRevision: 6 };
+  await fixtureRule(page, {
+    id: "changed-edits", pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
+    responder: { kind: "static", json: { contentAuthority, edits: REV5_BUNDLE.pageEdits.edits } },
+  });
+  const body = "Newly confirmed release notes";
+  socket.send({
+    type: "channel_message_updated", channelId: E2E_CHANNEL.id, contentAuthority,
+    message: { ...REV5_MESSAGES[1]!, entityVersion: 2, body, editedAt: new Date(Date.parse(E2E_NOW) + 2_000).toISOString() },
+  });
+  await expect.poll(async () => (await fixtureRequests(page, "changed-edits")).length, { timeout: 8_000 }).toBe(1);
+  await page.clock.fastForward(20 * 60_000);
+  await reopenWhileReadsPending(page);
+  await expect(page.getByText(body, { exact: true }).first()).toBeVisible();
 });
 
 test("cold-start reload hydrates persisted openBundle, Memory slice, and PageEditCard from IDB with 0 sidecar HTTP waits", async ({ page }) => {
