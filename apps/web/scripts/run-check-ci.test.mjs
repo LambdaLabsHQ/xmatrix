@@ -15,6 +15,7 @@ import {
   readIfcPassCache,
   resolveWebCheckCacheDir,
   resolveWebCheckCacheMode,
+  runIncrementalTypecheck,
   writeIfcPassCache,
   writeWebCheckCacheMeta,
 } from "./run-check-ci.mjs";
@@ -123,10 +124,12 @@ test("buildCheckToolInvocations passes incremental/cache flags only when cache i
   const enabledState = prepareWebCheckCache({ cacheDir, repoRoot: root, webDir });
   const enabled = buildCheckToolInvocations({ webDir, cacheState: enabledState });
   assert.deepEqual(enabled.ifc, disabled.ifc);
-  assert.deepEqual(enabled.tsc.args.slice(1), [
-    "--noEmit",
-    "--incremental",
-    "--tsBuildInfoFile",
+  assert.deepEqual(enabled.tsc.args, [
+    RUNNER_SCRIPT,
+    "--typecheck",
+    "--web-dir",
+    path.resolve(webDir),
+    "--tsbuildinfo",
     path.join(cacheDir, "tsconfig.tsbuildinfo"),
   ]);
   assert.deepEqual(enabled.eslint.args.slice(1), [
@@ -226,4 +229,82 @@ test("IFC pass cache tracks web production sources, gate scripts, protocol d.ts,
   const writeOnly = prepareWebCheckCache({ cacheDir, mode: "write-only", repoRoot: root, webDir });
   assert.equal(readIfcPassCache(writeOnly, fp1), null);
   assert.equal(fs.existsSync(writeOnly.ifcPassPath), false);
+});
+
+test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual disk writes, and keeps tsc --noEmit parity", async (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const srcDir = path.join(webDir, "src");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "tsconfig.base.json"),
+    `${JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "bundler",
+        strict: true,
+        skipLibCheck: true,
+        declaration: true,
+        declarationMap: true,
+        sourceMap: true,
+      },
+    }, null, 2)}\n`,
+  );
+  fs.writeFileSync(
+    path.join(webDir, "tsconfig.json"),
+    `${JSON.stringify({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: {
+        noEmit: true,
+        incremental: true,
+      },
+      include: ["src/**/*.ts"],
+    }, null, 2)}\n`,
+  );
+  const depPath = path.join(srcDir, "dep.ts");
+  const consumerPath = path.join(srcDir, "consumer.ts");
+  fs.writeFileSync(depPath, "export function greet(name: string): string { return `hi ${name}`; }\n");
+  fs.writeFileSync(consumerPath, 'import { greet } from "./dep";\nexport const msg: string = greet("world");\n');
+
+  const tsBuildInfoPath = path.join(cacheDir, "tsconfig.tsbuildinfo");
+
+  // 1. Cold run succeeds, writes only tsbuildinfo, clears affectedFilesPendingEmit, and creates no virtual dts dir.
+  const cold = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(cold.ok, true, cold.formatted);
+  assert.equal(fs.existsSync(tsBuildInfoPath), true);
+  assert.equal(fs.existsSync(path.join(webDir, ".xmatrix-web-check-virtual-dts")), false);
+
+  const info1 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
+  assert.equal(info1.affectedFilesPendingEmit, undefined, "in-memory emitDeclarationOnly must clear pending emits");
+  const depIdx = info1.fileNames.findIndex((name) => name.endsWith("src/dep.ts"));
+  assert.ok(depIdx >= 0);
+  const depInfo1 = info1.fileInfos[depIdx];
+  assert.equal(typeof depInfo1, "object", "dep.ts must carry a separate .d.ts signature");
+  assert.ok(depInfo1.signature && depInfo1.signature !== depInfo1.version);
+
+  // 2. Implementation-only edit changes dep.ts version while preserving its .d.ts signature.
+  fs.writeFileSync(depPath, "export function greet(name: string): string { const prefix = 'hello'; return `${prefix} ${name}`; }\n");
+  const warmBody = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(warmBody.ok, true, warmBody.formatted);
+  const info2 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
+  const depInfo2 = info2.fileInfos[info2.fileNames.findIndex((name) => name.endsWith("src/dep.ts"))];
+  assert.notEqual(depInfo2.version, depInfo1.version);
+  assert.equal(depInfo2.signature, depInfo1.signature, "implementation-only edit must keep identical .d.ts signature");
+
+  // 3. Exported signature break fails consumer typecheck and does not overwrite tsbuildinfo.
+  const buildInfoBeforeError = fs.readFileSync(tsBuildInfoPath, "utf8");
+  fs.writeFileSync(depPath, "export function greet(name: number): string { return String(name); }\n");
+  const broken = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(broken.ok, false);
+  assert.match(broken.formatted, /consumer\.ts.*TS2345/u);
+  assert.equal(fs.readFileSync(tsBuildInfoPath, "utf8"), buildInfoBeforeError, "failed check must not mutate tsbuildinfo");
+
+  // 4. Unexported return type (TS4023 under declaration emit) stays green for tsc --noEmit parity.
+  fs.writeFileSync(
+    depPath,
+    "interface PrivateBox { n: number }\nexport function greet(name: string): string { return name; }\nexport function leaky() { return { n: 1 } as PrivateBox; }\n",
+  );
+  const leaky = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(leaky.ok, true, leaky.formatted);
+  assert.equal(fs.existsSync(path.join(webDir, ".xmatrix-web-check-virtual-dts")), false);
 });
