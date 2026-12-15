@@ -1568,6 +1568,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         const row = page.locator('[id="message:msg-v"]');
         await expect(row).toContainText(current.body);
         await expect(row.locator(".app-page-edits")).toBeVisible();
+        await expect(row.getByTestId("page-edit-card")).toContainText("updated");
         await conversationOpened(page);
         await waitForStableFrames(page);
         const frames = await page.evaluate(
@@ -1577,6 +1578,11 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(frames.some((f) => f.text.includes(prior.body))).toBe(false);
         expect(frames.every((f) => f.text.includes(current.body) && f.hasEditCard)).toBe(true);
         expect(await fixtureRequests(page, editRequestId)).toHaveLength(current.entityVersion === 2 ? 2 : 3);
+      }
+      // The Flow advanced twice, but all three visits displayed the same
+      // immutable pair of Memory revisions.
+      for (const id of ["ver-page-rev1", "ver-page-rev2"]) {
+        expect(await fixtureRequests(page, id), id).toHaveLength(1);
       }
     });
 
