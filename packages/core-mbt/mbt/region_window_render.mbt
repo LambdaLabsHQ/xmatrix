@@ -221,3 +221,97 @@ pub fn channel_block_reveal_policy(
   let next_revealed = already_revealed || allow_layout_mutation
   { action, allow_layout_mutation, is_real_block_write, next_revealed }
 }
+
+///|
+pub(all) struct ColdStartListPaintDecision {
+  /// 0 = Live, 1 = Held, 2 = Cached, 3 = EmptyConfirmed, 4 = LoadingWait, 5 = Skeleton
+  source : Int
+  /// 0 = None, 1 = DirectRows, 2 = DirectFirstScreen, 3 = VirtualList
+  render_mode : Int
+  show_skeleton : Bool
+  confirmed : Bool
+}
+
+///|
+/// Formally verified zero-flash cold-start and refresh paint policy for the
+/// Channel list. Proves:
+///   - Frame 0 never flashes a skeleton before `skeleton_delay_elapsed`, even
+///     while local/IDB startup cache is still resolving.
+///   - Once `live_loaded` is true, presentation strictly uses authoritative live
+///     rows (or `EmptyConfirmed`) and never falls back to cached rows or skeleton.
+///   - Whenever rows are present (`active_count > 0`), `render_mode` is NEVER `0`
+///     (specifically, before `virtual_scroll_root_ready`, large lists render
+///     `DirectFirstScreen` instead of returning `null` and blanking a frame).
+#export_name("cold_start_list_paint_policy")
+pub fn cold_start_list_paint_policy(
+  live_loaded : Bool,
+  live_count : Int,
+  has_held_rows : Bool,
+  held_count : Int,
+  cached_count : Int,
+  loading_or_auth_pending : Bool,
+  skeleton_delay_elapsed : Bool,
+  virtual_scroll_root_ready : Bool,
+  direct_row_limit : Int,
+) -> ColdStartListPaintDecision where {
+  proof_require: live_count >= 0 &&
+    held_count >= 0 &&
+    cached_count >= 0 &&
+    direct_row_limit >= 1,
+  proof_ensure: res => res.source >= 0 &&
+    res.source <= 5 &&
+    res.render_mode >= 0 &&
+    res.render_mode <= 3 &&
+    res.show_skeleton == (res.source == 5) &&
+    res.confirmed == (live_loaded || has_held_rows),
+  proof_ensure: res => if live_loaded {
+    !res.show_skeleton &&
+    (if live_count > 0 { res.source == 0 && res.render_mode != 0 } else { res.source == 3 && res.render_mode == 0 })
+  } else if has_held_rows {
+    !res.show_skeleton &&
+    (if held_count > 0 { res.source == 1 && res.render_mode != 0 } else { res.source == 3 && res.render_mode == 0 })
+  } else if cached_count > 0 {
+    !res.show_skeleton && res.source == 2 && res.render_mode != 0
+  } else if loading_or_auth_pending && skeleton_delay_elapsed {
+    res.source == 5 && res.render_mode == 0
+  } else {
+    res.source == 4 && res.render_mode == 0 && !res.show_skeleton
+  },
+  proof_ensure: res => if res.render_mode == 3 { virtual_scroll_root_ready } else { true },
+} {
+  let source = if live_loaded {
+    if live_count > 0 { 0 } else { 3 }
+  } else if has_held_rows {
+    if held_count > 0 { 1 } else { 3 }
+  } else if cached_count > 0 {
+    2
+  } else if loading_or_auth_pending && skeleton_delay_elapsed {
+    5
+  } else {
+    4
+  }
+  let active_count = if source == 0 {
+    live_count
+  } else if source == 1 {
+    held_count
+  } else if source == 2 {
+    cached_count
+  } else {
+    0
+  }
+  let render_mode = if active_count == 0 {
+    0
+  } else if active_count <= direct_row_limit {
+    1
+  } else if virtual_scroll_root_ready {
+    3
+  } else {
+    2
+  }
+  {
+    source,
+    render_mode,
+    show_skeleton: source == 5,
+    confirmed: live_loaded || has_held_rows,
+  }
+}

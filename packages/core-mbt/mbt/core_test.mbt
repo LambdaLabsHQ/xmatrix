@@ -2610,6 +2610,52 @@ test "region window render: top spacer conservation and per-block reveal isolati
 }
 
 ///|
+test "cold_start_list_paint_policy: zero frame-0 skeleton flash, zero blank virtual frame, monotonic live takeover" {
+  // Frame 0 while cache is resolving: wait silently, never flash skeleton
+  let wait0 = @core.cold_start_list_paint_policy(false, 0, false, 0, 0, true, false, false, 40)
+  assert_eq(wait0.source, 4)
+  assert_eq(wait0.show_skeleton, false)
+  assert_eq(wait0.render_mode, 0)
+
+  // After skeleton delay with still no cache: show skeleton
+  let skel = @core.cold_start_list_paint_policy(false, 0, false, 0, 0, true, true, false, 40)
+  assert_eq(skel.source, 5)
+  assert_eq(skel.show_skeleton, true)
+
+  // Cached large list BEFORE scrollRoot attaches: DirectFirstScreen (2), NEVER None (0)!
+  let cached_large = @core.cold_start_list_paint_policy(false, 0, false, 0, 80, true, true, false, 40)
+  assert_eq(cached_large.source, 2)
+  assert_eq(cached_large.render_mode, 2)
+  assert_eq(cached_large.show_skeleton, false)
+
+  // Once scrollRoot attaches: VirtualList (3)
+  let cached_virt = @core.cold_start_list_paint_policy(false, 0, false, 0, 80, true, true, true, 40)
+  assert_eq(cached_virt.source, 2)
+  assert_eq(cached_virt.render_mode, 3)
+
+  // Held rows during Space refresh
+  let held = @core.cold_start_list_paint_policy(false, 0, true, 12, 80, true, true, true, 40)
+  assert_eq(held.source, 1)
+  assert_eq(held.render_mode, 1)
+  assert_eq(held.confirmed, true)
+
+  let held_empty = @core.cold_start_list_paint_policy(false, 0, true, 0, 80, true, true, true, 40)
+  assert_eq(held_empty.source, 3)
+  assert_eq(held_empty.render_mode, 0)
+
+  // Authoritative live rows take over monotonically
+  let live = @core.cold_start_list_paint_policy(true, 10, true, 12, 80, false, true, true, 40)
+  assert_eq(live.source, 0)
+  assert_eq(live.render_mode, 1)
+  assert_eq(live.confirmed, true)
+
+  let live_empty = @core.cold_start_list_paint_policy(true, 0, true, 12, 80, false, true, true, 40)
+  assert_eq(live_empty.source, 3)
+  assert_eq(live_empty.render_mode, 0)
+  assert_eq(live_empty.show_skeleton, false)
+}
+
+///|
 test "comment_crystallize_transition: fail-closed status, peer/auto launch conservation, and self mode" {
   let already_resolving = @core.comment_crystallize_transition(1, true, 0, true, false, true)
   assert_eq(already_resolving.allowed, false)

@@ -533,3 +533,173 @@ test("launching the bare app reopens the conversation last open on this device, 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   await expect.poll(() => new URL(page.url()).pathname).toBe("/app/personal-sspaceperso/channels");
 });
+
+function coldStartPinFixtures() {
+  const alpha = {
+    ...E2E_CHANNEL,
+    id: "channel-alpha",
+    name: "alpha",
+    updatedAt: "2026-12-14T10:00:00.000Z",
+  };
+  const beta = {
+    ...E2E_CHANNEL,
+    id: "channel-beta",
+    name: "beta",
+    updatedAt: "2026-12-14T09:00:00.000Z",
+  };
+  return { alpha, beta, channels: [alpha, beta] };
+}
+
+type ColdListFrameSample = {
+  hasSkeleton: boolean;
+  order: string[];
+  betaTop: number | null;
+  alphaTop: number | null;
+  pinWindow: boolean;
+};
+
+async function installColdStartSidebarSampler(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __coldListFrames?: ColdListFrameSample[];
+      __coldListPinWindow?: boolean;
+    };
+    w.__coldListFrames = [];
+    w.__coldListPinWindow = false;
+    const sample = () => {
+      const aside = document.querySelector(".app-sidebar");
+      if (aside) {
+        const hasSkeleton = Boolean(aside.querySelector('[role="status"][aria-label="Loading channels"]'));
+        const rows = Array.from(aside.querySelectorAll<HTMLElement>("[data-channel-row-id]"));
+        const order = rows.map((el) => el.getAttribute("data-channel-row-id") ?? "").filter(Boolean);
+        const betaEl = aside.querySelector<HTMLElement>('[data-channel-row-id="channel-beta"]');
+        const alphaEl = aside.querySelector<HTMLElement>('[data-channel-row-id="channel-alpha"]');
+        const betaTop = betaEl ? Math.round(betaEl.getBoundingClientRect().top) : null;
+        const alphaTop = alphaEl ? Math.round(alphaEl.getBoundingClientRect().top) : null;
+        w.__coldListFrames!.push({
+          hasSkeleton,
+          order,
+          betaTop,
+          alphaTop,
+          pinWindow: Boolean(w.__coldListPinWindow),
+        });
+      }
+      if (w.__coldListFrames!.length < 400) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+}
+
+async function readColdStartSidebarFrames(page: Page): Promise<ColdListFrameSample[]> {
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  return page.evaluate(
+    () => (window as unknown as { __coldListFrames?: ColdListFrameSample[] }).__coldListFrames ?? [],
+  );
+}
+
+async function stubDeferredPins(page: Page, id: string, pinnedChannelIds: string[]) {
+  await fixtureRule(page, {
+    id,
+    pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/channel-view-preference**`,
+    responder: { kind: "deferred", json: { pinnedChannelIds, version: 1 } },
+  });
+}
+
+async function expectPinnedSidebarOrderStable(
+  page: Page,
+  firstId: string,
+  secondId: string,
+  opts: { zeroSkeleton: boolean },
+) {
+  await expect(page.getByRole("button", { name: "beta", exact: true })).toBeVisible();
+  const frames = await readColdStartSidebarFrames(page);
+  const nonEmpty = frames.filter((f) => f.order.length >= 2);
+  expect(nonEmpty.length).toBeGreaterThan(0);
+  if (opts.zeroSkeleton) expect(frames.filter((f) => f.hasSkeleton)).toEqual([]);
+  expect(nonEmpty.every((f) => f.order[0] === firstId && f.order[1] === secondId)).toBe(true);
+  expect(nonEmpty.every((f) => f.betaTop !== null && f.alphaTop !== null && f.betaTop < f.alphaTop)).toBe(true);
+  // Across the 300ms delayed-pins window through pin arrival, beta never shifts down & jumps back.
+  const pinWindowTops = nonEmpty
+    .filter((f) => f.pinWindow && f.betaTop !== null)
+    .map((f) => f.betaTop as number);
+  if (pinWindowTops.length > 0) {
+    expect(
+      Math.max(...pinWindowTops) - Math.min(...pinWindowTops),
+      `betaTops=${JSON.stringify([...new Set(pinWindowTops)])}`,
+    ).toBeLessThanOrEqual(1);
+  }
+}
+
+test("reloading with cached space and pinned channels never flashes a skeleton or reorders pinned channels on cold start", async ({ page }) => {
+  const { alpha, beta, channels } = coldStartPinFixtures();
+  await installRealAuthWorkspace(page);
+  await fixtureJson(page, "signed-in-session", "**/api/auth/get-session**", SIGNED_IN_SESSION, { headers: SESSION_JWT_HEADERS });
+  await fixtureJson(page, "pins-init", `**/api/xmatrix/spaces/${E2E_SPACE.id}/channel-view-preference**`, {
+    pinnedChannelIds: [beta.id],
+    version: 1,
+  });
+  await fixtureRule(page, {
+    id: "catalog-init",
+    pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+    responder: { kind: "channelCatalog", channels },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  const sidebar = page.locator(".app-sidebar");
+  await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
+  await expect(sidebar.getByText("alpha", { exact: true })).toBeVisible();
+  // Wait for sync startup mirror + pin cache persistence.
+  await expect.poll(() => page.evaluate((spaceId) => ({
+    mirror: Boolean(window.localStorage.getItem(`xmatrix-startup-catalog-mirror:v1:e2e-user:${spaceId}`)),
+    pins: Boolean(window.localStorage.getItem(`xmatrix-channel-pins:v1:e2e-user:${spaceId}`)),
+  }), E2E_SPACE.id)).toEqual({ mirror: true, pins: true });
+
+  // Reload with deferred auth, catalog, and pins: release catalog BEFORE pins (300ms delay)
+  // and record every painted frame + pinned row Y coordinate from document start.
+  await installColdStartSidebarSampler(page);
+  await fixtureRule(page, {
+    id: "held-session",
+    pattern: "**/api/auth/get-session**",
+    responder: { kind: "deferred", json: SIGNED_IN_SESSION, headers: SESSION_JWT_HEADERS },
+  });
+  await stubDeferredPins(page, "held-pins", [beta.id]);
+  await fixtureRule(page, {
+    id: "held-catalog",
+    pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+    responder: { kind: "channelCatalog", channels, held: true },
+  });
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "held-session")).length).toBeGreaterThan(0);
+  await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
+  await releaseFixture(page, "held-session");
+  await expect.poll(async () => (await fixtureRequests(page, "held-pins")).length).toBeGreaterThan(0);
+  await expect.poll(async () => (await fixtureRequests(page, "held-catalog")).length).toBeGreaterThan(0);
+  await expect(page.getByRole("button", { name: "beta", exact: true })).toBeVisible();
+  await page.evaluate(() => { (window as unknown as { __coldListPinWindow?: boolean }).__coldListPinWindow = true; });
+  // Release live catalog 300ms BEFORE pins to verify cached pin placeholder keeps order & Y stable.
+  await releaseFixture(page, "held-catalog");
+  await page.waitForTimeout(300);
+  await releaseFixture(page, "held-pins");
+  await expectPinnedSidebarOrderStable(page, beta.id, alpha.id, { zeroSkeleton: true });
+});
+
+test("fresh cold start with 300ms delayed pin preferences never paints wrong unpinned order before jumping", async ({ page }) => {
+  const { alpha, beta, channels } = coldStartPinFixtures();
+  await installColdStartSidebarSampler(page);
+  await installRealAuthWorkspace(page);
+  await fixtureJson(page, "signed-in-session", "**/api/auth/get-session**", SIGNED_IN_SESSION, { headers: SESSION_JWT_HEADERS });
+  await stubDeferredPins(page, "delayed-pins", [beta.id]);
+  await fixtureRule(page, {
+    id: "fast-catalog",
+    pattern: /\/api\/xmatrix\/channels\/(?:page|resolve)(?:\?.*)?$/,
+    responder: { kind: "channelCatalog", channels },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "delayed-pins")).length).toBeGreaterThan(0);
+  await page.evaluate(() => { (window as unknown as { __coldListPinWindow?: boolean }).__coldListPinWindow = true; });
+  await page.waitForTimeout(300);
+  await releaseFixture(page, "delayed-pins");
+  await expectPinnedSidebarOrderStable(page, beta.id, alpha.id, { zeroSkeleton: false });
+});

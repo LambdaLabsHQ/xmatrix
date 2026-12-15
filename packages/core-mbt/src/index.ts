@@ -4819,6 +4819,78 @@ export function channelBlockRevealPolicy(i: {
   };
 }
 
+export type ColdStartListPaintSource =
+  | "live"
+  | "held"
+  | "cached"
+  | "empty_confirmed"
+  | "loading_wait"
+  | "skeleton";
+
+export type ColdStartListRenderMode =
+  | "none"
+  | "direct_rows"
+  | "direct_first_screen"
+  | "virtual_list";
+
+const COLD_START_LIST_SOURCES: readonly ColdStartListPaintSource[] = [
+  "live",
+  "held",
+  "cached",
+  "empty_confirmed",
+  "loading_wait",
+  "skeleton",
+];
+
+const COLD_START_LIST_RENDER_MODES: readonly ColdStartListRenderMode[] = [
+  "none",
+  "direct_rows",
+  "direct_first_screen",
+  "virtual_list",
+];
+
+export interface ColdStartListPaintDecision {
+  readonly source: ColdStartListPaintSource;
+  readonly renderMode: ColdStartListRenderMode;
+  readonly showSkeleton: boolean;
+  readonly confirmed: boolean;
+}
+
+export function coldStartListPaintPolicy(i: {
+  readonly liveLoaded: boolean;
+  readonly liveCount: number;
+  readonly hasHeldRows: boolean;
+  readonly heldCount: number;
+  readonly cachedCount: number;
+  readonly loadingOrAuthPending: boolean;
+  readonly skeletonDelayElapsed: boolean;
+  readonly virtualScrollRootReady: boolean;
+  readonly directRowLimit: number;
+}): ColdStartListPaintDecision {
+  const raw = mbt.cold_start_list_paint_policy(
+    i.liveLoaded,
+    Math.max(0, Math.trunc(i.liveCount)),
+    i.hasHeldRows,
+    Math.max(0, Math.trunc(i.heldCount)),
+    Math.max(0, Math.trunc(i.cachedCount)),
+    i.loadingOrAuthPending,
+    i.skeletonDelayElapsed,
+    i.virtualScrollRootReady,
+    Math.max(1, Math.trunc(i.directRowLimit)),
+  ) as {
+    source: number;
+    render_mode: number;
+    show_skeleton: boolean;
+    confirmed: boolean;
+  };
+  return {
+    source: COLD_START_LIST_SOURCES[raw.source] ?? "loading_wait",
+    renderMode: COLD_START_LIST_RENDER_MODES[raw.render_mode] ?? "none",
+    showSkeleton: raw.show_skeleton,
+    confirmed: raw.confirmed,
+  };
+}
+
 /** Independent history watermarks. An append need not change the revision. */
 export type ChannelFrameVersion = Readonly<{
   headSequence: number | null;

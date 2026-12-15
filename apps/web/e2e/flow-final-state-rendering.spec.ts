@@ -246,6 +246,12 @@ async function waitForStableFrames(page: Page, frameCount = 5) {
   }, frameCount);
 }
 
+async function selectChannelRow(page: Page, device: "desktop" | "mobile", id: string) {
+  if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
+  const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
+  await page.locator(`[${row}="${id}"]`).click();
+}
+
 async function stubMemoryIndex(page: Page) {
   await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
     pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
@@ -545,12 +551,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       });
       await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
       await expect.poll(async () => (await fixtureRequests(page, "unavailable")).length).toBeGreaterThan(0);
-      const select = async (id: string) => {
-        if (device === "mobile") await page.getByRole("button", { name: "Back to channels" }).tap();
-        const row = device === "mobile" ? "data-mobile-channel-row-id" : "data-channel-row-id";
-        await page.locator(`[${row}="${id}"]`).click();
-      };
-      await select(other.id);
+      await selectChannelRow(page, device, other.id);
       const quiet = page.locator('[id="message:quiet"]');
       await expect(quiet).toBeVisible();
       await releaseFixture(page, "unavailable");
@@ -558,7 +559,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(quiet).toBeVisible();
       const first = page.locator('[id="message:sample"]');
       await expect(first).toHaveCount(0);
-      await select(E2E_CHANNEL.id);
+      await selectChannelRow(page, device, E2E_CHANNEL.id);
       await expect(first).toBeVisible();
       await conversationOpened(page);
       await expect(first).toContainText("Start of document.");
@@ -1712,5 +1713,114 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         expect(pageWrites, "Live collaborative shift during touch must never write to Memory").toEqual([]);
       });
     }
+
+    test("reopening a cached channel whose catalog head moved never flashes stale tail rows before swapping to new content", async ({ page }) => {
+      const other = { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", messageCount: 1, historyHeadSequence: 1, updatedAt: E2E_NOW };
+      const initialTail = Array.from({ length: 4 }, (_, i) => message(`stale-${i + 1}`, i + 1, `Stale cached block ${i + 1}.`));
+      const freshTail = [
+        ...initialTail,
+        message("fresh-5", 5, "Brand new authoritative block 5."),
+        message("fresh-6", 6, "Brand new authoritative block 6."),
+      ];
+      const socket = await routeHumanSocket(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [
+          { ...E2E_CHANNEL, messageCount: 4, historyHeadSequence: 4, updatedAt: E2E_NOW, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+          other,
+        ],
+      });
+      await fixtureJson(page, "initial-general", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: initialTail, hasMore: false, historyHeadSequence: 4, contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      });
+      await fixtureJson(page, "quiet-history", "**/api/xmatrix/channels/channel-quiet/history**", {
+        messages: [{ ...message("quiet-1", 1, "Quiet room."), channelId: other.id }], hasMore: false, historyHeadSequence: 1,
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect(page.locator('[id="message:stale-4"]')).toBeVisible();
+      await conversationOpened(page);
+
+      // Leave channel-general for channel-quiet.
+      await selectChannelRow(page, device, other.id);
+      await expect(page.locator('[id="message:quiet-1"]')).toBeVisible();
+
+      // Advance channel-general's catalog head to 6 while away, and hold the catch-up fetch.
+      await fixtureRule(page, {
+        id: "fresh-general-catchup",
+        pattern: "**/api/xmatrix/channels/channel-general/history**",
+        responder: {
+          kind: "deferred",
+          json: {
+            messages: freshTail,
+            hasMore: false,
+            historyHeadSequence: 6,
+            contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+          },
+        },
+      });
+      socket.send({
+        type: "channel_updated",
+        channel: {
+          ...E2E_CHANNEL,
+          messageCount: 6,
+          historyHeadSequence: 6,
+          updatedAt: new Date(Date.parse(E2E_NOW) + 30_000).toISOString(),
+          contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+          lastMessage: {
+            messageId: "fresh-6",
+            sequence: 6,
+            from: E2E_USER_SENDER,
+            bodyPreview: "Brand new authoritative block 6.",
+            sentAt: new Date(Date.parse(E2E_NOW) + 30_000).toISOString(),
+          },
+        },
+      });
+      await waitForStableFrames(page, 2);
+
+      // Record every painted frame after clicking back into channel-general.
+      await page.evaluate(() => {
+        const w = window as unknown as { __staleHeadFrames?: Array<{ staleVisible: boolean; freshVisible: boolean }> };
+        w.__staleHeadFrames = [];
+        const tick = () => {
+          const isVisible = (id: string) => {
+            const el = document.getElementById(id);
+            if (!el) return false;
+            const style = getComputedStyle(el);
+            if (style.visibility === "hidden" || style.display === "none") return false;
+            const rect = el.getBoundingClientRect();
+            return rect.height > 0 && rect.width > 0;
+          };
+          const staleVisible = isVisible("message:stale-4");
+          const freshVisible = isVisible("message:fresh-6");
+          if (staleVisible || freshVisible) {
+            w.__staleHeadFrames!.push({ staleVisible, freshVisible });
+          }
+          if (w.__staleHeadFrames!.length < 300) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+
+      await selectChannelRow(page, device, E2E_CHANNEL.id);
+      await expect.poll(async () => (await fixtureRequests(page, "fresh-general-catchup")).length).toBeGreaterThan(0);
+      await waitForStableFrames(page, 3);
+
+      // While catch-up is deferred, ZERO frames may expose the stale tail without the new head.
+      const beforeRelease = await page.evaluate(
+        () => ((window as unknown as { __staleHeadFrames?: Array<{ staleVisible: boolean; freshVisible: boolean }> }).__staleHeadFrames ?? []).slice(),
+      );
+      expect(beforeRelease.filter((f) => f.staleVisible && !f.freshVisible)).toEqual([]);
+
+      await releaseFixture(page, "fresh-general-catchup");
+      await expect(page.locator('[id="message:fresh-6"]')).toBeVisible();
+      await conversationOpened(page);
+      await waitForStableFrames(page, 3);
+
+      const allFrames = await page.evaluate(
+        () => (window as unknown as { __staleHeadFrames?: Array<{ staleVisible: boolean; freshVisible: boolean }> }).__staleHeadFrames ?? [],
+      );
+      expect(allFrames.length).toBeGreaterThan(0);
+      expect(allFrames.filter((f) => f.staleVisible && !f.freshVisible)).toEqual([]);
+    });
   });
 }

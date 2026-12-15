@@ -141,7 +141,7 @@ export function useEmptySurfaceSkeleton(
     const timer = window.setTimeout(() => setShow(true), delayMs);
     return () => window.clearTimeout(timer);
   }, [emptyAndLoading, delayMs]);
-  return show;
+  return emptyAndLoading && show;
 }
 
 /** The conversation list while its catalog is still arriving: placeholder
