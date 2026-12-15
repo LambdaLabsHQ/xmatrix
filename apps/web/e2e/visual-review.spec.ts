@@ -332,7 +332,8 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     message: {
       ...history[history.length - 1]!,
       position: movedPosition,
-      editedAt: new Date(Date.parse(E2E_NOW) + 28_000).toISOString(),
+      afterMessageId: "vr-3",
+      movedAt: new Date(Date.parse(E2E_NOW) + 28_000).toISOString(),
     },
   });
   const movedRow = page.locator('[id="message:vr-movable-22"]');
