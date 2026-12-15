@@ -630,8 +630,28 @@ export function parseRaftExport(
     let containerId = clean.toLowerCase();
 
     for (const item of parsedItems) {
-      const rec = asRecord(item);
+      let rec = asRecord(item);
       if (!rec) continue;
+      if (rec.ok === false) {
+        const errMsg = firstString(asRecord(rec.error), ["message"]) || firstString(rec, ["error"]);
+        if (errMsg) warnings.push(`Skipped failed Raft output in "${clean}": ${errMsg}`);
+        continue;
+      }
+      // Unwrap Raft SDK `read()` envelope: `{ ok: true, state: "page", data: { target, messages }, next, text }`.
+      const dataRec = asRecord(rec.data);
+      if (
+        dataRec
+        && (
+          Array.isArray(dataRec.messages)
+          || dataRec.target !== undefined
+          || Array.isArray(dataRec.channels)
+          || Array.isArray(dataRec.notes)
+          || Array.isArray(dataRec.memories)
+          || Array.isArray(dataRec.memory)
+        )
+      ) {
+        rec = dataRec;
+      }
       const ws = firstString(asRecord(rec.workspace), ["name"]) || firstString(rec, ["workspaceName", "spaceName"]);
       if (ws) workspaceName = ws;
 
@@ -1637,6 +1657,57 @@ export function parseOrcaExport(
     const dir = dirnamePosix(clean);
     const parsedItems = parseJsonOrJsonl(file.text ?? "");
 
+    const renderOrderedEntries = (entries: readonly unknown[], limited: boolean): string => {
+      const blocks: string[] = [];
+      for (const entryRaw of entries) {
+        const entry = asRecord(entryRaw);
+        if (!entry) continue;
+        const role = firstString(entry, ["role", "author", "sender", "kind", "type"]) || "entry";
+        const text = extractTextContent(entry.text ?? entry.content ?? entry.body ?? entry.output ?? entry.message);
+        const attachments = formatAttachmentMarkdown(entry.attachments ?? entry.files, dir, lookup);
+        if (!text && attachments.length === 0) continue;
+        const tsRaw = entry.timestamp ?? entry.createdAt ?? entry.created_at;
+        const tsLabel = formatUtcTimestamp(tsRaw);
+        const header = tsLabel ? `**${role}** (${tsLabel})` : `**${role}**`;
+        blocks.push([header, text, ...attachments].filter(Boolean).join("\n"));
+      }
+      if (limited) {
+        blocks.push("> Note: Source Orca export was truncated (`limited: true`); only partial entries are included.");
+      }
+      return blocks.join("\n\n");
+    };
+
+    const ingestAgentReadResult = (readRec: Record<string, unknown>, fallbackIdx: number, fallbackProject: string) => {
+      const entries = Array.isArray(readRec.entries) ? readRec.entries : [];
+      const sessionId =
+        firstString(readRec, ["orcaSessionId", "sessionId", "session_id", "conversationId", "id"])
+        || `${clean}-entries-${fallbackIdx}`;
+      const title =
+        firstString(readRec, ["title", "name", "sessionName", "summary", "agentName"])
+        || basenamePosix(clean).replace(/\.(?:json|jsonl|ndjson)$/iu, "")
+        || sessionId;
+      const wtObj = asRecord(readRec.worktree);
+      const group =
+        firstString(asRecord(readRec.project), ["name"])
+        || firstString(wtObj, ["repoName", "repo", "project", "name", "branch"])
+        || firstString(readRec, ["project", "repoName", "repo", "repository", "worktree"])
+        || fallbackProject;
+      const limited = readRec.limited === true;
+      if (limited) {
+        warnings.push(`Orca session "${title}" (${sessionId}) was truncated in the source export (limited: true); only partial entries are included.`);
+      }
+      const parentSourceKey = ensureOrcaGroup(group, ensureFolder(dir));
+      drafts.push({
+        sourceKey: `orca:session:${sessionId}`,
+        parentSourceKey,
+        exportPath: `${dir ? `${dir}/` : ""}${sessionId}.md`,
+        title,
+        rawBody: renderOrderedEntries(entries, limited),
+        sourceKind: "page",
+        aliasPaths: [],
+      });
+    };
+
     const ingestConversationList = (
       list: readonly unknown[],
       containerProject: string,
@@ -1645,11 +1716,15 @@ export function parseOrcaExport(
       for (let i = 0; i < list.length; i++) {
         const conv = asRecord(list[i]);
         if (!conv) continue;
-        const convId = firstString(conv, ["id", "sessionId", "session_id", "conversationId"]) || `${clean}-${keySuffix}-${i + 1}`;
+        if (Array.isArray(conv.entries)) {
+          ingestAgentReadResult(conv, i, containerProject);
+          continue;
+        }
+        const convId = firstString(conv, ["orcaSessionId", "id", "sessionId", "session_id", "conversationId"]) || `${clean}-${keySuffix}-${i + 1}`;
         const convTitle = firstString(conv, ["title", "name", "summary"]) || `Conversation ${i + 1}`;
         const group =
           firstString(asRecord(conv.project), ["name"])
-          || firstString(conv, ["project", "repo", "worktree", "branch"])
+          || firstString(conv, ["project", "repoName", "repo", "worktree", "branch"])
           || containerProject;
         const parentSourceKey = ensureOrcaGroup(group, ensureFolder(dir));
         const msgs = Array.isArray(conv.messages)
@@ -1670,18 +1745,24 @@ export function parseOrcaExport(
     };
 
     const ingestWorktree = (worktreeRec: Record<string, unknown>, wtIdx: number, fallbackProject: string) => {
-      const wtId = firstString(worktreeRec, ["id", "name", "branch"]) || `${basenamePosix(clean).replace(/\.json$/iu, "")}-${wtIdx}`;
-      const wtTitle = firstString(worktreeRec, ["title", "name", "branch"]) || wtId;
+      const wtId = firstString(worktreeRec, ["id", "name", "displayName", "branch"]) || `${basenamePosix(clean).replace(/\.json$/iu, "")}-${wtIdx}`;
+      const wtTitle = firstString(worktreeRec, ["title", "displayName", "name", "branch"]) || wtId;
       const project = firstString(asRecord(worktreeRec.project), ["name"])
-        || firstString(worktreeRec, ["repo", "project", "repository"])
+        || firstString(worktreeRec, ["repoName", "repo", "project", "repository"])
         || fallbackProject;
       const parentSourceKey = ensureOrcaGroup(project, ensureFolder(dir));
       const sections: string[] = [];
       const meta: string[] = [];
       const branch = firstString(worktreeRec, ["branch"]);
-      const wtPath = firstString(worktreeRec, ["path", "worktreePath"]);
+      const baseBranch = firstString(worktreeRec, ["baseBranch", "base_branch"]);
+      const wtPath = firstString(worktreeRec, ["path", "worktreePath", "rootPath"]);
+      const status = firstString(worktreeRec, ["status", "state"]);
+      const prUrl = firstString(worktreeRec, ["prUrl", "pr_url"]) || firstString(asRecord(worktreeRec.pr), ["url"]);
       if (branch) meta.push(`- **Branch**: \`${branch}\``);
+      if (baseBranch) meta.push(`- **Base branch**: \`${baseBranch}\``);
       if (wtPath) meta.push(`- **Path**: \`${wtPath}\``);
+      if (status) meta.push(`- **Status**: ${status}`);
+      if (prUrl) meta.push(`- **PR**: ${prUrl}`);
       if (meta.length > 0) sections.push(meta.join("\n"));
 
       const reviewComments = Array.isArray(worktreeRec.diffComments)
@@ -1717,6 +1798,9 @@ export function parseOrcaExport(
       if (Array.isArray(worktreeRec.messages) && worktreeRec.messages.length > 0) {
         sections.push(`## Conversation\n\n${renderThreadedTimelineMarkdown(normalizeRaftMessages(worktreeRec.messages, dir, lookup))}`);
       }
+      if (Array.isArray(worktreeRec.entries) && worktreeRec.entries.length > 0) {
+        sections.push(`## Entries\n\n${renderOrderedEntries(worktreeRec.entries, worktreeRec.limited === true)}`);
+      }
 
       const nestedConvs = Array.isArray(worktreeRec.conversations)
         ? worktreeRec.conversations
@@ -1742,15 +1826,45 @@ export function parseOrcaExport(
       }
     };
 
-    for (let idx = 0; idx < parsedItems.length; idx++) {
-      const rec = asRecord(parsedItems[idx]);
-      if (!rec) continue;
+    // Unwrap official Orca CLI `CommandResultOutput` envelopes (`{ ok: true, result: ... }`).
+    const unwrappedItems: Record<string, unknown>[] = [];
+    for (const rawItem of parsedItems) {
+      const itemRec = asRecord(rawItem);
+      if (!itemRec) continue;
+      if (itemRec.ok === false) {
+        const errMsg = firstString(asRecord(itemRec.error), ["message"]) || firstString(itemRec, ["error"]);
+        if (errMsg) warnings.push(`Skipped failed Orca command output in "${clean}": ${errMsg}`);
+        continue;
+      }
+      if (itemRec.ok === true && "result" in itemRec) {
+        if (Array.isArray(itemRec.result)) {
+          for (const sub of itemRec.result) {
+            const subRec = asRecord(sub);
+            if (subRec) unwrappedItems.push(subRec);
+          }
+        } else {
+          const resRec = asRecord(itemRec.result);
+          if (resRec) unwrappedItems.push(resRec);
+        }
+        continue;
+      }
+      unwrappedItems.push(itemRec);
+    }
+
+    for (let idx = 0; idx < unwrappedItems.length; idx++) {
+      const rec = unwrappedItems[idx]!;
       let handled = false;
       const containerProject =
         firstString(asRecord(rec.project), ["name"])
-        || firstString(rec, ["project", "repo", "repository", "worktree"]);
+        || firstString(rec, ["project", "repoName", "repo", "repository", "worktree"]);
 
-      // Case A: Array of worktrees (`{ worktrees: [{ branch, reviewComments, conversations }] }`)
+      // Case A: Official `AgentReadResult` (`{ orcaSessionId, entries: [{ role, text }], limited? }`)
+      if (Array.isArray(rec.entries)) {
+        handled = true;
+        ingestAgentReadResult(rec, idx, containerProject);
+      }
+
+      // Case B: Array of worktrees (`{ worktrees: [{ branch, reviewComments, conversations }] }`)
       if (Array.isArray(rec.worktrees)) {
         handled = true;
         for (let w = 0; w < rec.worktrees.length; w++) {
@@ -1759,11 +1873,12 @@ export function parseOrcaExport(
         }
       }
 
-      // Case B: Single worktree object (`{ worktree: {...} }` or top-level worktree record)
+      // Case C: Single worktree object (`{ worktree: {...} }` or top-level worktree record)
       const explicitWorktree = asRecord(rec.worktree);
       const isTopLevelWorktree = !explicitWorktree
         && !Array.isArray(rec.worktrees)
-        && Boolean(rec.branch || rec.diffComments || rec.reviewComments || rec.worktreePath);
+        && !Array.isArray(rec.entries)
+        && Boolean(rec.branch || rec.diffComments || rec.reviewComments || rec.worktreePath || rec.rootPath);
       if (explicitWorktree) {
         handled = true;
         ingestWorktree(explicitWorktree, idx, containerProject);
@@ -1772,7 +1887,7 @@ export function parseOrcaExport(
         ingestWorktree(rec, idx, containerProject);
       }
 
-      // Case C: Container holding `conversations` / `sessions` / `threads` (when not already ingested inside top-level worktree)
+      // Case D: Container holding `conversations` / `sessions` / `threads` (when not already ingested inside top-level worktree)
       if (!isTopLevelWorktree) {
         const list = Array.isArray(rec.conversations)
           ? rec.conversations
@@ -1787,7 +1902,7 @@ export function parseOrcaExport(
         }
       }
 
-      // Case D: Single conversation object (`{ id, title, messages: [...] }`)
+      // Case E: Single conversation object (`{ id, title, messages: [...] }`)
       if (!handled && (Array.isArray(rec.messages) || Array.isArray(rec.turns))) {
         ingestConversationList([rec], containerProject, `single-${idx}`);
       }

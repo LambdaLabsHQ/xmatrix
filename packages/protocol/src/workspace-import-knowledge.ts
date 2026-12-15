@@ -1,3 +1,4 @@
+import { lowercaseHex } from "./hex.js";
 import { parseCsvRows, type ParsedNotionExportPage } from "./notion-migration.js";
 import type { ParsedWorkspaceImport, WorkspaceImportRawFile } from "./workspace-import-types.js";
 
@@ -371,6 +372,19 @@ function tagText(xml: string, tag: string): string | null {
   return match ? decodeEntities(match[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gu, "$1")).trim() : null;
 }
 
+function extractEnexContent(note: string): string {
+  const openStart = note.toLowerCase().indexOf("<content");
+  if (openStart < 0) return "";
+  const openEnd = note.indexOf(">", openStart);
+  const closeStart = note.toLowerCase().indexOf("</content>", openEnd + 1);
+  if (openEnd < 0 || closeStart < 0) return "";
+  const inner = note.slice(openEnd + 1, closeStart).trim();
+  if (inner.startsWith("<![CDATA[") && inner.endsWith("]]>")) {
+    return inner.slice("<![CDATA[".length, -"]]>".length);
+  }
+  return decodeEntities(inner);
+}
+
 function md5(bytes: Uint8Array): string {
   const s = [
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14,
@@ -427,7 +441,7 @@ function md5(bytes: Uint8Array): string {
   const out = new Uint8Array(16);
   const words = [a0, b0, c0, d0];
   words.forEach((word, i) => new DataView(out.buffer).setUint32(i * 4, word, true));
-  return [...out].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return lowercaseHex(out);
 }
 
 function decodeBase64(data: string): Uint8Array {
@@ -471,9 +485,7 @@ export function parseEvernoteExport(
       const seen = titleCounts.get(titleRaw.toLowerCase()) ?? 0;
       titleCounts.set(titleRaw.toLowerCase(), seen + 1);
       const title = seen === 0 ? titleRaw : `${titleRaw} (${seen + 1})`;
-      const content = /<content\b[^>]*>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/content>/iu.exec(note)?.[1]
-        ?? tagText(note, "content")
-        ?? "";
+      const content = extractEnexContent(note);
       const tags = [...note.matchAll(/<tag>([\s\S]*?)<\/tag>/giu)].map((m) => decodeEntities(m[1]!.trim()));
       const resources = [...note.matchAll(/<resource>([\s\S]*?)<\/resource>/giu)].map((m) => m[1]!);
       const byHash = new Map<string, { path: string; mime: string }>();
@@ -737,7 +749,7 @@ export function parseGenericDocsExport(
       sourceKind: "page",
       aliasPaths: [file.path, stemTitle(file.path)],
     });
-    assets.push(...[...body.matchAll(/!\[[^\]]*\]\(([^)]+)\)/gu)].map((m) => m[1]!).filter((p) => !p.includes("://")));
+    assets.push(...[...body.matchAll(/!\[[^[\]]*\]\(([^)\s]+)\)/gu)].map((m) => m[1]!).filter((p) => !p.includes("://")));
   }
   for (const file of expanded) {
     if (file.bytes && !binaries.has(file.path) && !docFiles.includes(file)) assets.push(file.path);

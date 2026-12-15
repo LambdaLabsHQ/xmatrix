@@ -402,3 +402,93 @@ test("sibling containers and project mapping regressions (T3 Chat, Raft, Orca wo
   assert.ok(issue);
   assert.equal(issue.parentSourceKey, platformFolder.sourceKey);
 });
+
+test("native CLI/SDK envelopes: Orca CommandResultOutput/AgentReadResult and Raft SDK read() response", () => {
+  // 1. Official Orca CLI outputs: chat AgentReadResult (limited: true), terminal AgentReadResult, and worktree show
+  const orca = parseOrcaExport([
+    {
+      path: "chat-read.json",
+      text: JSON.stringify({
+        ok: true,
+        result: {
+          orcaSessionId: "orca-sess-chat-1",
+          title: "Debug Session",
+          limited: true,
+          entries: [
+            { role: "user", text: "Step one without timestamp" },
+            { role: "assistant", text: "Step two with timestamp", timestamp: "2026-12-15T01:00:00Z" },
+            { role: "user", text: "Step three still third" },
+          ],
+        },
+      }),
+    },
+    {
+      path: "terminal-read.json",
+      text: JSON.stringify({
+        ok: true,
+        result: {
+          orcaSessionId: "orca-sess-term-2",
+          title: "Debug Session",
+          entries: [
+            { role: "terminal", text: "$ pnpm test\nok 1 - passed" },
+          ],
+        },
+      }),
+    },
+    {
+      path: "worktree-show.json",
+      text: JSON.stringify({
+        ok: true,
+        result: {
+          worktree: {
+            id: "wt-9",
+            displayName: "Fix OAuth",
+            branch: "fix/oauth",
+            rootPath: "/repo/wt-9",
+            repoName: "acme/web",
+            diffComments: [{ file: "auth.ts", line: 12, author: "Alice", body: "Check state param" }],
+          },
+        },
+      }),
+    },
+  ]);
+
+  const chatPage = orca.pages.find((p) => p.sourceKey === "orca:session:orca-sess-chat-1");
+  const termPage = orca.pages.find((p) => p.sourceKey === "orca:session:orca-sess-term-2");
+  const wtPage = orca.pages.find((p) => p.title === "Fix OAuth");
+  assert.ok(chatPage && termPage && wtPage, "all 3 native Orca CLI outputs parsed");
+  assert.ok(
+    chatPage.rawBody.indexOf("Step one without timestamp") < chatPage.rawBody.indexOf("Step two with timestamp")
+      && chatPage.rawBody.indexOf("Step two with timestamp") < chatPage.rawBody.indexOf("Step three still third"),
+    "AgentReadResult entries preserve strict array order",
+  );
+  assert.match(chatPage.rawBody, /limited: true/);
+  assert.ok(orca.warnings?.some((w) => w.includes("limited: true")), "limited: true surfaces warning");
+  assert.match(termPage.rawBody, /\$ pnpm test/);
+  assert.match(wtPage.rawBody, /Check state param/);
+
+  // 2. Raft SDK 0.42.0 read() envelope: { ok: true, state: "page", data: { target, messages }, next: null, text }
+  const raftSdk = parseRaftExport([
+    {
+      path: "raft-read.json",
+      text: JSON.stringify({
+        ok: true,
+        state: "page",
+        data: {
+          target: { id: "ch-release", name: "release-ops" },
+          messages: [
+            { id: "rm-1", sender: { name: "Daniel" }, text: "Ship beta 70", createdAt: "2026-12-15T09:00:00Z" },
+            { id: "rm-2", sender: { name: "Codex" }, text: "Verified green", replyTo: "rm-1", createdAt: "2026-12-15T09:05:00Z" },
+          ],
+        },
+        next: null,
+        text: "OUTER_SUMMARY_MUST_NOT_REPLACE_MESSAGES",
+      }),
+    },
+  ]);
+  const releasePage = raftSdk.pages.find((p) => p.title === "release-ops");
+  assert.ok(releasePage, "Raft SDK read() target page parsed");
+  assert.match(releasePage.rawBody, /Ship beta 70/);
+  assert.match(releasePage.rawBody, /> \*\*Codex\*\*/);
+  assert.doesNotMatch(releasePage.rawBody, /OUTER_SUMMARY_MUST_NOT_REPLACE_MESSAGES/);
+});
