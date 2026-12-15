@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased — eliminate full-Space page scan and merge Wave 2+3 in Flow open bundles
+
+Hub Flow open-bundle reads (`POST /api/channels/open` and `user_focus_channel`) now
+scope Wave-1 `memoryContext` / `conversationCursorTrail` authorization strictly to
+pages referenced by that conversation instead of scanning and TOAST-decompressing
+every page in the Space, and merge Wave-2 `pageEdits` with Wave-3 batched
+`pageDocuments`/`pageRevisions`/`summaries` into one single `readInConversation`
+Postgres session (eliminating a full serial DB session round trip and duplicate
+permission/tree checks on every cold or updated Flow open). DB and Hub only; no
+schema migration. To roll back, revert this change and deploy a verified Hub beta.
+
 ## Unreleased — zero-RTT cold-start Flow bundle and Memory snapshot hydration
 
 Web now persists each Flow's non-sensitive opening bundle (Memory links,

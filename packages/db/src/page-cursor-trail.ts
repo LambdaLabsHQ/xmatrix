@@ -10,6 +10,7 @@ import type { DatabaseTransaction } from "./contracts.js";
 export const MAX_CURSOR_TRAIL_BATCH = 20;
 export const MAX_CURSOR_TRAIL_LIST = 200;
 export const DEFAULT_CURSOR_TRAIL_LIST = 120;
+const MAX_CURSOR_TRAIL_CANDIDATE_PAGES = 500;
 
 export interface InsertPageCursorTrailInput {
   readonly spaceId: string;
@@ -147,6 +148,32 @@ export async function insertPageCursorTrailInTx(
     inserted += 1;
   }
   return inserted;
+}
+
+/**
+ * Lists distinct non-unlinked `page_id`s present in a conversation's cursor trail
+ * so callers can scope `accessibleTree` strictly to those candidate pages instead
+ * of scanning every page in the Space.
+ */
+export async function listConversationCursorTrailCandidatePageIdsInTx(
+  tx: DatabaseTransaction,
+  input: { readonly spaceId: string; readonly conversationId: string },
+): Promise<string[]> {
+  const rows = await tx.query<QueryResultRow & { page_id: string }>({
+    name: "page_cursor_trail_candidate_pages_v1",
+    text: `SELECT DISTINCT t.page_id
+      FROM data.page_cursor_trail t
+      WHERE t.space_id = $1
+        AND t.conversation_id = $2
+        AND NOT EXISTS (
+          SELECT 1 FROM data.page_unlinks u
+          WHERE u.space_id = t.space_id AND u.conversation_id = t.conversation_id AND u.page_id = t.page_id
+        )
+      LIMIT $3`,
+    values: [input.spaceId, input.conversationId, MAX_CURSOR_TRAIL_CANDIDATE_PAGES],
+    maxRows: MAX_CURSOR_TRAIL_CANDIDATE_PAGES,
+  });
+  return rows.map((row) => row.page_id);
 }
 
 /**

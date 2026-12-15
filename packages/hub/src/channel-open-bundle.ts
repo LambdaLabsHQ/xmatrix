@@ -16,7 +16,6 @@ import {
   type PageCursorTrailEntry,
   type PageDocument,
   type PageLink,
-  type PageMessageEdit,
 } from "@xmatrix/protocol";
 import { channelMessageHistory, channelMessageOutline } from "./channel-messages";
 import { connectorActionRequestRepository } from "./connectors/credentials";
@@ -290,26 +289,11 @@ function pageSummaryOf(doc: PageDocument): ChannelOpenBundlePageSummary {
   };
 }
 
-function collectEditRunRevisions(edit: PageMessageEdit): number[] {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const { revision, basedOnRevision } of edit.revisions) {
-    const base = basedOnRevision ?? revision - 1;
-    const last = runs.at(-1);
-    if (last && last.to === base) last.to = revision;
-    else runs.push({ from: base, to: revision });
-  }
-  const revs = new Set<number>();
-  for (const { from, to } of runs) {
-    if (from > 0) revs.add(from);
-    if (to > 0) revs.add(to);
-  }
-  return [...revs];
-}
-
 /**
  * Completes the `ChannelOpenBundle` after `history` finishes by querying
- * window-scoped launches, page edits, private connector results, layout-required
- * Memory documents/revisions, and chip-only page summaries in parallel.
+ * window-scoped launches, private connector results, and a single combined
+ * DB session for `pageEdits` + layout-required Memory documents/revisions +
+ * chip-only page summaries in parallel.
  * Each section is fault-isolated so an unavailable secondary store never blocks
  * opening a Channel.
  */
@@ -323,7 +307,7 @@ export async function finishChannelOpenBundle(
     readonly parallelReads: ChannelOpenParallelReads;
   },
   options?: {
-    readonly pageRepo?: Pick<PostgresPageRepository, "conversationPageEdits" | "readBundlePagesBatch">;
+    readonly pageRepo?: Pick<PostgresPageRepository, "readOpenBundleEditsAndPages">;
   },
 ): Promise<ChannelOpenBundle | null> {
   const resolvedRoute = await input.parallelReads.route;
@@ -353,18 +337,6 @@ export async function finishChannelOpenBundle(
       ? Promise.resolve(emptyLaunchesPage)
       : Promise.resolve(undefined);
 
-  const pageEditsPromise = agentMessageIds.length > 0
-    ? pageRepo.conversationPageEdits({
-      requestId: crypto.randomUUID(),
-      conversationId: input.channelId,
-      spaceId: placement.spaceId,
-      messageIds: agentMessageIds,
-      principal,
-    }).then((result) => (
-      editsMatchOpeningHistory(input.historyContentRevision, result.contentAuthority) ? result : undefined
-    )).catch(() => undefined)
-    : Promise.resolve(undefined);
-
   const privateConnectorResultsPromise: Promise<Record<string, ChannelOpenBundlePrivateConnectorResult> | undefined> =
     ownedPrivateResultMessageIds.length > 0
       ? readConnectorPrivateResults(env, {
@@ -383,14 +355,66 @@ export async function finishChannelOpenBundle(
       }).catch(() => undefined)
       : Promise.resolve(undefined);
 
+  const messageOrderIds = input.historyMessages
+    .map((m) => (typeof m.messageId === "string" ? m.messageId : ""))
+    .filter((id) => id.length > 0);
+
+  // Merge pageEdits + PageDocuments + historical diff revisions + chip summaries
+  // into ONE `readInConversation` PG session right after Wave-1 `memoryContext` lands,
+  // running in parallel with `launchesPromise` and `privateConnectorResultsPromise`.
+  const editsAndPagesPromise = input.parallelReads.memoryContext.then((memoryContext) => {
+    const trailBlockPageIds: string[] = [];
+    const trailEditedPageIds: string[] = [];
+    const linkedCandidates: Array<{ pageId: string; alwaysInclude: boolean }> = [];
+    if (!input.parallelReads.regionOnly) {
+      for (const entry of memoryContext?.entries ?? []) {
+        if (entry.verb === "editing") trailEditedPageIds.push(entry.pageId);
+        if (entry.blockId.trim().length > 0) trailBlockPageIds.push(entry.pageId);
+      }
+      for (const link of memoryContext?.links ?? []) {
+        linkedCandidates.push({
+          pageId: link.pageId,
+          alwaysInclude: link.source !== "read" || Boolean(link.anchor?.quote),
+        });
+      }
+    }
+    const hasAnyTarget =
+      agentMessageIds.length > 0
+      || inlineEmbedPageIds.length > 0
+      || inlineChipOnlyPageIds.length > 0
+      || trailBlockPageIds.length > 0
+      || linkedCandidates.length > 0;
+    if (!hasAnyTarget) {
+      return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
+    }
+    return pageRepo.readOpenBundleEditsAndPages({
+      requestId: crypto.randomUUID(),
+      spaceId: placement.spaceId,
+      conversationId: input.channelId,
+      principal,
+      agentMessageIds,
+      expectedContentRevision: input.historyContentRevision,
+      messageOrderIds,
+      inlineEmbedPageIds,
+      inlineChipOnlyPageIds,
+      trailBlockPageIds,
+      trailEditedPageIds,
+      linkedCandidates,
+      maxDocuments: MAX_BUNDLE_PAGE_DOCUMENTS,
+      maxRevisions: MAX_BUNDLE_PAGE_REVISIONS,
+      maxSummaries: MAX_BUNDLE_PAGE_SUMMARIES,
+      maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
+    }).catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined }));
+  });
+
   const [
     evaluationTraces,
     pendingCrossSpaceReads,
     connectorActionRequests,
     memoryContext,
     launchesPage,
-    pageEditsResult,
     privateConnectorResults,
+    editsAndPages,
     outline,
   ] = await Promise.all([
     input.parallelReads.evaluationTraces,
@@ -398,91 +422,23 @@ export async function finishChannelOpenBundle(
     input.parallelReads.connectorActionRequests,
     input.parallelReads.memoryContext,
     launchesPromise,
-    pageEditsPromise,
     privateConnectorResultsPromise,
+    editsAndPagesPromise,
     input.parallelReads.outline ?? Promise.resolve(undefined),
   ]);
   const memoryCursorTrail = memoryContext?.entries;
   const linkedPages = memoryContext?.links;
+  const pageEditsResult = editsAndPages.pageEdits && editsMatchOpeningHistory(
+    input.historyContentRevision,
+    editsAndPages.pageEdits.contentAuthority,
+  )
+    ? editsAndPages.pageEdits
+    : undefined;
 
-  // Sort page edits newest-message-first (DB returns rows ordered by UUID `message_id`),
-  // so Frame-0 visible tail PageEditCards always win the document/revision cap.
-  const messageOrderById = new Map<string, number>();
-  for (let i = 0; i < input.historyMessages.length; i += 1) {
-    const id = input.historyMessages[i]?.messageId;
-    if (typeof id === "string" && id.length > 0) messageOrderById.set(id, i);
-  }
-  const prioritizedEdits = [...(pageEditsResult?.edits ?? [])].sort((a, b) => (
-    (messageOrderById.get(b.messageId) ?? -1) - (messageOrderById.get(a.messageId) ?? -1)
-  ));
-
-  // Collect full PageDocument targets strictly needed for layout in this window.
-  const fullDocIds = new Set<string>();
-  const addFullDoc = (pageId: string) => {
-    if (fullDocIds.size < MAX_BUNDLE_PAGE_DOCUMENTS) fullDocIds.add(pageId);
-  };
-  const editedPageIds = new Set<string>();
-  for (const edit of prioritizedEdits) {
-    editedPageIds.add(edit.pageId);
-    addFullDoc(edit.pageId);
-  }
-  for (const pageId of inlineEmbedPageIds) addFullDoc(pageId);
-  const trailEditedPageIds = new Set<string>();
-  if (!input.parallelReads.regionOnly) {
-    for (const entry of memoryCursorTrail ?? []) {
-      if (entry.verb === "editing") trailEditedPageIds.add(entry.pageId);
-      if (entry.blockId.trim().length > 0) addFullDoc(entry.pageId);
-    }
-    let linkedCount = 0;
-    for (const link of linkedPages ?? []) {
-      if (linkedCount >= MAX_BUNDLE_LINKED_PAGES) break;
-      if (link.source !== "read" || link.anchor?.quote || editedPageIds.has(link.pageId)) {
-        addFullDoc(link.pageId);
-        linkedCount += 1;
-      }
-    }
-  }
-
-  // Collect exact historical revisions needed for PageEditCard diffs (newest tail first).
-  // Allow headroom for head revisions skipped by `readBundlePagesBatch` so non-head
-  // revisions still fill up to `MAX_BUNDLE_PAGE_REVISIONS`.
-  const explicitRevisions: Array<{ pageId: string; revision: number }> = [];
-  const seenExplicitRevs = new Set<string>();
-  const maxRevisionCandidates = MAX_BUNDLE_PAGE_REVISIONS + fullDocIds.size;
-  for (const edit of prioritizedEdits) {
-    for (const rev of collectEditRunRevisions(edit)) {
-      if (rev <= 0 || explicitRevisions.length >= maxRevisionCandidates) break;
-      const key = `${edit.pageId}:${rev}`;
-      if (seenExplicitRevs.has(key)) continue;
-      seenExplicitRevs.add(key);
-      explicitRevisions.push({ pageId: edit.pageId, revision: rev });
-    }
-  }
-  const chipSummaryIds = inlineChipOnlyPageIds
-    .filter((pageId) => !fullDocIds.has(pageId))
-    .slice(0, MAX_BUNDLE_PAGE_SUMMARIES);
-
-  // Batch-read ALL required PageDocuments, historical revisions (including
-  // auto-diff `headRevision - 1` baselines), and chip-only summaries in ONE
-  // single Postgres `readInSpace` session instead of up to 40+ N+1 sessions.
-  const batchResult = (fullDocIds.size > 0 || explicitRevisions.length > 0 || chipSummaryIds.length > 0)
-    ? await pageRepo.readBundlePagesBatch({
-      requestId: crypto.randomUUID(),
-      spaceId: placement.spaceId,
-      principal,
-      documentPageIds: [...fullDocIds],
-      summaryPageIds: chipSummaryIds,
-      revisions: explicitRevisions,
-      alwaysPrevRevisionPageIds: [...new Set([...editedPageIds, ...trailEditedPageIds])],
-      autoDiffConversationId: input.channelId,
-      maxRevisions: MAX_BUNDLE_PAGE_REVISIONS,
-    }).catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [] }))
-    : { pageDocuments: {}, pageRevisions: {}, summaries: [] };
-
-  const pageDocuments: Record<string, PageDocument> = batchResult.pageDocuments;
-  const pageRevisions: Record<string, PageDocument> = batchResult.pageRevisions;
+  const pageDocuments: Record<string, PageDocument> = editsAndPages.pageDocuments;
+  const pageRevisions: Record<string, PageDocument> = editsAndPages.pageRevisions;
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
-  for (const summary of batchResult.summaries) {
+  for (const summary of editsAndPages.summaries) {
     pageSummaries[summary.pageId] = summary;
   }
   for (const [pageId, doc] of Object.entries(pageDocuments)) {
