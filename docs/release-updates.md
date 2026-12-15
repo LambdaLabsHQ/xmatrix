@@ -1,5 +1,21 @@
 # Release Updates
 
+## Unreleased — enforce single-copy conservation across live-block attachment commits
+
+Web `buildNewConversationSendSnapshotSync` now preserves the pre-normalization
+editor `rawText` (containing `attachment:<uuid>` references and original
+whitespace) alongside the 1-based wire `body` so `commitSent` clears the
+committed draft from `composerDraftAtom` immediately when a tail block with
+images or videos auto-saves, preventing a duplicate `正在写` tail block with a
+gray image skeleton from remounting below the saved message. Simultaneously,
+`deliverOutgoingMessage` now always stages the local pending `outgoing` row
+while `suppressedIds` hides it during seamless in-place persistence, and
+unmounting an unbound insert editor mid-flight releases suppression (and strips
+aborted upload placeholders from persisted drafts) so the pending timeline row
+takes over immediately with zero gap — guaranteeing exactly one rendered copy
+at every transition (never two, never zero). Web only; no schema or protocol
+change. To roll back, revert this change and publish a verified Web beta.
+
 ## Unreleased — keep focused Flow tail editors open on canvas clicks and preserve mobile cursor status
 
 Web Flow and Memory editors now pass their own ProseMirror root (`view.dom`) instead

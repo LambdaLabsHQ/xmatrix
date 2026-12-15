@@ -244,3 +244,112 @@ test("sending a pasted image in a new conversation via Cmd+Enter keeps the image
   const probe = await stopImageVisibilityProbe(page, "new-flow-paste");
   expectZeroFlickerImageProbe(probe);
 });
+
+test("pause-saving a tail image+caption in an existing Flow clears the persisted draft and never remounts a duplicate gray skeleton block", async ({ page }) => {
+  const bytes = Buffer.from(imageData, "base64");
+  const contentHash = createHash("sha256").update(bytes).digest("hex");
+  const caption = "点完变成这样";
+  const priorMessage = {
+    messageId: "m-prior-1",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    entityVersion: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "Prior block",
+    reactions: [],
+    annotations: [],
+    attachments: [],
+  };
+  const sentMessage = {
+    messageId: "m-tail-image-1",
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    entityVersion: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: `![shot.png](attachment:1)\n\n${caption}`,
+    reactions: [],
+    annotations: [],
+    attachments: [{
+      id: "att-tail-1",
+      kind: "image",
+      name: "shot.png",
+      mimeType: "image/png",
+      url: `data:image/png;base64,${imageData}`,
+      size: bytes.length,
+      version: 1,
+      contentHash,
+      objectKey: `objects/${contentHash}`,
+    }],
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }],
+  });
+  await stubImageUpload(page);
+  await fixtureJson(
+    page,
+    "existing-history",
+    `**/api/xmatrix/channels/${E2E_CHANNEL.id}/history*`,
+    { messages: [priorMessage], hasMore: false },
+  );
+  await fixtureRule(page, {
+    id: "tail-image-send",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: { kind: "static", json: { message: sentMessage }, held: true },
+  });
+
+  await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(E2E_CHANNEL.id)}`, {
+    waitUntil: "domcontentloaded",
+  });
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("Prior block", { exact: true })).toBeVisible();
+
+  await timeline.getByTestId("document-tail-trigger").click();
+  const tailSlot = timeline.getByTestId("document-tail-slot");
+  await expect(tailSlot).toBeVisible();
+  await tailSlot.locator('input[type="file"]').setInputFiles({
+    name: "shot.png",
+    mimeType: "image/png",
+    buffer: bytes,
+  });
+  await expect(tailSlot.locator('[data-testid="live-block-inline-image"] img[alt="shot.png"]')).toBeVisible();
+
+  const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]');
+  await tailEditor.locator("p").last().click();
+  await page.keyboard.insertText(caption);
+
+  // Wait for the pause auto-commit POST to be dispatched while held in flight.
+  await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toEqual([
+    expect.objectContaining({
+      body: `![shot.png](attachment:1)\n\n${caption}`,
+      attachments: [expect.objectContaining({ mimeType: "image/png" })],
+    }),
+  ]);
+  // Phase 1 (persisting, editor mounted): exactly 1 rendered copy (editor owns it, timeline suppresses pending row).
+  await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
+
+  // Clicking the prior block unmounts the tail editor while the pause POST is still in flight.
+  await timeline.locator('[id="message:m-prior-1"]').getByText("Prior block", { exact: true }).click();
+  await expect(timeline.locator('[data-live-block-id="m-prior-1"]')).toBeVisible();
+
+  // Phase 1 -> 3 while POST is STILL held: pending row takes over immediately (never 0, never 2).
+  await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
+  await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
+  await expect(timeline.locator('img[alt="shot.png"]')).toHaveCount(1);
+  await expect(timeline.locator(".app-media-skeleton-image")).toHaveCount(0);
+
+  // Release the held POST and exit the prior block edit.
+  await releaseFixture(page, "tail-image-send");
+  await page.keyboard.press("Escape");
+
+  // Phase 3 settled: confirmed message renders once with its image, and NO duplicate tail block or gray skeleton appears below it.
+  await expect(timeline.locator('[id="message:m-tail-image-1"]').getByText(caption, { exact: true })).toBeVisible();
+  await expect(timeline.locator('[id="message:m-tail-image-1"] img[alt="shot.png"]')).toBeVisible();
+  await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
+  await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
+  await expect(timeline.locator(".app-media-skeleton-image")).toHaveCount(0);
+});

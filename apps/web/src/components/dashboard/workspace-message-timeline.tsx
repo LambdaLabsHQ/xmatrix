@@ -3314,7 +3314,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     resolveBoundTimelineItem(timelineRef.current, blockId, activeLiveInsert.anchorChannelId, currentUserIdentityId),
                   );
                 }}
-                onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId)}
+                onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId || undefined)}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
                   const target = isCoEditableRow && !isRowStreaming(message)
