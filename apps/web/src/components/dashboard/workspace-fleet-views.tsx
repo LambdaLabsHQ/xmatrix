@@ -194,6 +194,7 @@ export function MoreView({
         viewItem("activity", "Activity", "Recent events across this workspace", Radio),
         viewItem("team", "Team", "Workspaces, invitations, and roles", Users),
         viewItem("apps", "Apps", "Connected tools and scoped permissions", PlugZap),
+        viewItem("import", "Import", "Bring in pages from Notion, Obsidian, Slack, T3, and more", Download),
       ],
     },
   );

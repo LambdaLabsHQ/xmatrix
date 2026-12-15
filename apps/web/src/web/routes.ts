@@ -25,7 +25,7 @@ export const documents = {
 const publishedRedirects = new Map([
   ["/agents", "/app?view=agents"], ["/analytics", "/app"], ["/channels", "/app?view=messages"],
   ["/dashboard", "/app"], ["/logs", "/app?view=activity"], ["/security", "/app"],
-  ["/settings", "/app?view=settings"], ["/team", "/app?view=team"],
+  ["/settings", "/app?view=settings"], ["/team", "/app?view=team"], ["/import", "/app?view=import"],
 ]);
 
 /** Older native clients and bookmarks still open these addresses. */
