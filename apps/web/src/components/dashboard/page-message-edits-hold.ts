@@ -1,9 +1,49 @@
+import type { QueryClient } from "@tanstack/react-query";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { PageMessageEdit } from "@xmatrix/protocol";
 import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 
 export interface VersionedPageEditsResult {
   edits?: PageMessageEdit[];
   contentRevision: number | null;
+}
+
+export const PAGE_EDITS_STALE_MS = 60_000;
+
+export function pageEditsQueryKey(userId: string, channelId: string, revision: number | undefined, ids: readonly string[]) {
+  return xmatrixQueryKeys.domain({ userId }, "page-message-edits",
+    [channelId, revision === undefined ? "rev:unversioned" : `rev:${revision}`, ...ids]);
+}
+
+// Keep only the last request's IDs. The query itself owns the answer, its age
+// and invalidation. Looking it up by key avoids scanning every cached Flow.
+export function pageEditsScopeKey(userId: string, channelId: string) {
+  return xmatrixQueryKeys.domain({ userId }, "page-message-edits-scope", [channelId]);
+}
+
+/** A compacted history can ask for a subset of the last verified window.
+ * Never stitch answers together or treat the absence of a card as coverage. */
+export function initialPageEditsFromWiderScope(
+  client: QueryClient, userId: string, channelId: string, revision: number | undefined,
+  ids: readonly string[], now = Date.now(),
+) {
+  if (revision === undefined || !ids.length) return;
+  const scope = client.getQueryData<{ revision: number; messageIds: readonly string[] }>(pageEditsScopeKey(userId, channelId));
+  if (scope?.revision !== revision || scope.messageIds.length <= ids.length) return;
+  if (client.getQueryState(pageEditsQueryKey(userId, channelId, revision, ids))) return;
+  const prior = scope.messageIds;
+  const state = client.getQueryState<VersionedPageEditsResult>(pageEditsQueryKey(userId, channelId, revision, prior));
+  if (!state || state.status !== "success" || state.isInvalidated || state.fetchStatus !== "idle"
+    || now < state.dataUpdatedAt || now - state.dataUpdatedAt >= PAGE_EDITS_STALE_MS
+    || state.data?.contentRevision !== revision
+    || !Array.isArray(state.data.edits)) return;
+  const covered = new Set(prior);
+  if (!ids.every(id => covered.has(id))) return;
+  const requested = new Set(ids);
+  return {
+    initialData: { edits: state.data.edits.filter(edit => requested.has(edit.messageId)), contentRevision: revision },
+    initialDataUpdatedAt: state.dataUpdatedAt,
+  };
 }
 
 /**

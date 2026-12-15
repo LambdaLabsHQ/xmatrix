@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { createHistoryBook } = require("./channel-history-book.ts");
 const { startChannelHistoryRead } = require("./channel-history-read.ts");
@@ -85,7 +86,7 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, initialMessage
     preloadChannelHistory: () => {},
     productTailCacheGapRef: { current: new Map() },
     productTailCacheHydratedStampsRef: { current: new Map() },
-    queryClient: { removeQueries() {} },
+    queryClient: new QueryClient(),
     queueChannelTimelineScroll: () => {},
     relaySocketLive: () => false,
     selectedChannelCreating: false,

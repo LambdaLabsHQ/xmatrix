@@ -1,3 +1,4 @@
+import { pageEditsScopeKey } from "./page-message-edits-hold";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import type { QueryClient } from "@tanstack/react-query";
@@ -296,16 +297,9 @@ export function applyChannelOpenBundleToCaches(
     }, now, normalizedRevision);
     const covered = new Set(bundle.pageEdits.messageIds);
     const targetRevTag = normalizedRevision !== undefined ? `rev:${normalizedRevision}` : "rev:unversioned";
-    for (const query of queryClient.getQueryCache().findAll({
-      predicate: (q) =>
-        Array.isArray(q.queryKey)
-        && q.queryKey.includes("page-message-edits")
-        && q.queryKey.includes(channelId),
-    })) {
-      const idx = query.queryKey.indexOf(channelId);
-      const afterChannel = idx >= 0
-        ? query.queryKey.slice(idx + 1).filter((v): v is string => typeof v === "string")
-        : [];
+    const prefix = xmatrixQueryKeys.domain(identity, "page-message-edits", [channelId]);
+    for (const query of queryClient.getQueryCache().findAll({ queryKey: prefix })) {
+      const afterChannel = query.queryKey.slice(prefix.length).filter((v): v is string => typeof v === "string");
       const firstSegment = afterChannel[0];
       const hasRevTag = typeof firstSegment === "string" && firstSegment.startsWith("rev:");
       // Strict version isolation: only update queries belonging to the exact same revision
@@ -448,8 +442,17 @@ export function invalidateChannelOpenBundleSidecars(
   channelId: string,
 ): void {
   if (!userId || !channelId) return;
-  queryClient.removeQueries({ queryKey: bundledLaunchesKey(userId, channelId), exact: true });
-  queryClient.removeQueries({ queryKey: bundledPageEditsKey(userId, channelId), exact: true });
+  // removeQueries scans the whole cache even for an exact key. Live edits
+  // invalidate these three known entries on every push.
+  const cache = queryClient.getQueryCache();
+  for (const queryKey of [
+    bundledLaunchesKey(userId, channelId),
+    bundledPageEditsKey(userId, channelId),
+    pageEditsScopeKey(userId, channelId),
+  ]) {
+    const query = cache.get(queryClient.defaultQueryOptions({ queryKey }).queryHash);
+    if (query) cache.remove(query);
+  }
 }
 
 /**
@@ -465,6 +468,8 @@ export function purgeStaleChannelPageEdits(
   if (!channelId) return;
   if (userId) {
     invalidateChannelOpenBundleSidecars(queryClient, userId, channelId);
+    queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "page-message-edits", [channelId]) });
+    return;
   }
   queryClient.removeQueries({
     predicate: (query) =>
