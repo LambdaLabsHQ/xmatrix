@@ -42,7 +42,8 @@ import {
   UNIFIED_FLOW_ROW_CLASS_NAME,
   UNIFIED_FLOW_ROW_HEIGHT_PX,
 } from "./row-frames";
-import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
+import { DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX } from "./desktop-sidebar-width";
+import { channelRowIndentPx, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
 
 import {
   ChannelPinState,

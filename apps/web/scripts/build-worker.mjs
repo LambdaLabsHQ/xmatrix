@@ -33,7 +33,19 @@ function entry(key) {
 // static graph alongside the bootstrap instead of waiting for router startup.
 const layout = entry("src/app/(en)/workspace/layout.tsx");
 const workspace = entry("src/web/main.tsx");
+// Inline the same bounded device preference reader the live sidebar uses.
+// This runs before CSS paints, without importing the workspace into the head.
+const sidebar = await build({
+  stdin: {
+    resolveDir: root,
+    contents: `import { readStoredDesktopSidebarWidth } from "./src/components/dashboard/desktop-sidebar-width";
+      document.documentElement.style.setProperty("--app-launch-sidebar-width", readStoredDesktopSidebarWidth() + "px");`,
+  },
+  bundle: true, format: "iife", target: "es2022", minify: true, write: false,
+  tsconfig: root + "tsconfig.json",
+});
 const entries = {
+  sidebarScript: sidebar.outputFiles[0].text,
   workspace,
   appPreload: [layout.js, ...layout.preload].filter(file => !workspace.preload.includes(file)),
   reader: entry("src/web/reader-client.tsx"),
