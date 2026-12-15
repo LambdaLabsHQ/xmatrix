@@ -128,18 +128,7 @@ fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchCo
         );
     }
     if let Some(started_for) = context.started_for {
-        if started_for.recalled_at.is_none() && started_for.deleted_at.is_none() {
-            crate::runtime_marked_reply::remember_channel_block(
-                if started_for.channel_id.is_empty() {
-                    channel_id
-                } else {
-                    &started_for.channel_id
-                },
-                &started_for.message_id,
-                started_for.sequence,
-                Some(&started_for.body),
-            );
-        }
+        crate::runtime_marked_reply::remember_history_block(channel_id, &started_for);
         let _ = STARTED_FOR.set(started_for);
     }
     if let Some(prompt) = context.started_for_prompt {
@@ -493,18 +482,7 @@ pub(crate) fn render_channel_context_block_with_evictions(
             // Always index the full untruncated block body before building the
             // bounded 600-char context preview so `⟦doc patch:#seq⟧` never sees
             // a truncated snapshot in `BlockIndex`.
-            if message.recalled_at.is_none() && message.deleted_at.is_none() {
-                crate::runtime_marked_reply::remember_channel_block(
-                    if message.channel_id.is_empty() {
-                        channel_id
-                    } else {
-                        &message.channel_id
-                    },
-                    &message.message_id,
-                    message.sequence,
-                    Some(&message.body),
-                );
-            }
+            crate::runtime_marked_reply::remember_history_block(channel_id, message);
             let mut brief = (*message).clone();
             if brief.body.chars().count() > CONTEXT_ENTRY_MAX_CHARS {
                 brief.body = brief.body.chars().take(CONTEXT_ENTRY_MAX_CHARS).collect();

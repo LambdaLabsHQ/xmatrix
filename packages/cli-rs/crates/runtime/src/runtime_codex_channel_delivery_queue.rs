@@ -150,39 +150,6 @@ impl InboundChannelMessage {
             text.push_str("\n\n[Edit diff]\n");
             text.push_str(&diff);
         }
-        let downstream = if self.entity_version.is_some_and(|version| version > 1) {
-            crate::runtime_marked_reply::downstream_channel_blocks(
-                &self.channel_id,
-                &self.message_id,
-                12,
-            )
-        } else {
-            Vec::new()
-        };
-        if !downstream.is_empty() {
-            text.push_str("\n\n[xMatrix downstream blocks]");
-            for item in &downstream {
-                match item.sequence {
-                    Some(seq) => text.push_str(&format!(
-                        "\n- #{seq} [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                    None => text.push_str(&format!(
-                        "\n- [id={}]: {}",
-                        item.message_id, item.preview
-                    )),
-                }
-            }
-            let anchor = self.message_id.trim();
-            text.push_str(&format!(
-                "\n\n[xMatrix document placement] Block {anchor} was edited while downstream blocks exist below it. Do NOT insert mid-doc chronological prose via `under:{anchor}` / `after:{anchor}` above later blocks. Perform reactive minimal-impact propagation instead: (1) reconcile or absorb the edit on `{anchor}` via `⟦doc patch:{anchor}⟧` when needed; (2) inspect `[xMatrix downstream blocks]` below `{anchor}` — leave unaffected blocks untouched, minimally `⟦doc patch:<id>⟧` ONLY blocks made stale or contradictory by this change, and fold completely invalidated blocks by prepending a fenced ```` ```superseded\\nby: {anchor}\\nreason: <one-line reason>\\n``` ```` header (keeping the original body below); (3) put genuinely new forward progression at the tail via `⟦doc append⟧`."
-            ));
-        } else if let Some(anchor) = self.reply_anchor() {
-            let (placement, anchor) = anchor.marker();
-            text.push_str(&format!(
-                "\n\n[xMatrix document placement] When responding to block {anchor}, write with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
-            ));
-        }
         // Exclude the waking message itself when a prior `channel_message_updated`
         // for the same (or older) version landed right before this turn, while
         // preserving a strictly newer contextual edit (`entry.entity_version > self.entity_version`).
@@ -197,20 +164,74 @@ impl InboundChannelMessage {
             })
             .collect();
         let evicted = agent_instance_connection::take_context_evicted_count(&self.channel_id);
-        // What became of the replies the Agent marked comes first: its output is
-        // confirmed by its input.
-        let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
-            Some(receipts) => format!("{receipts}\n\n{text}"),
-            None => text,
-        };
-        match runtime_channel_history_bootstrap::render_channel_context_block_with_evictions(
+        // Index contextual edits and recalls before suggesting an answer target.
+        let context = runtime_channel_history_bootstrap::render_channel_context_block_with_evictions(
             &self.channel_id,
             &context,
             xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
             evicted,
-        ) {
+        );
+        self.append_placement_hint(&mut text);
+        let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
+            Some(receipts) => format!("{receipts}\n\n{text}"),
+            None => text,
+        };
+        match context {
             Some(context) => format!("{context}\n\n{text}"),
             None => text,
+        }
+    }
+
+    fn append_placement_hint(&self, text: &mut String) {
+        let Some(anchor) = self.reply_anchor() else { return };
+        let (placement, source) = anchor.marker();
+        let Some(version) = self.entity_version.filter(|&v| v > 1) else {
+            text.push_str(&format!(
+                "\n\n[xMatrix document placement] For a new answer to block {source}, use `⟦doc {placement}:{source}⟧`. Edit the passage itself only if requested."
+            ));
+            return;
+        };
+        let downstream = crate::runtime_marked_reply::downstream_channel_blocks(
+            &self.channel_id,
+            source,
+            12,
+        );
+        if !downstream.is_empty() {
+            text.push_str("\n\n[xMatrix downstream blocks]");
+            for item in &downstream {
+                match item.sequence {
+                    Some(seq) => text.push_str(&format!(
+                        "\n- #{seq} [id={}]: {}",
+                        item.message_id, item.preview
+                    )),
+                    None => text.push_str(&format!(
+                        "\n- [id={}]: {}",
+                        item.message_id, item.preview
+                    )),
+                }
+            }
+        }
+        text.push_str(&format!(
+            "\n\n[xMatrix document placement] Block {source} was revised (v{version}). Keep one answer to the evolving question. Leave the author's text intact unless asked to edit it."
+        ));
+        if let Some(id) = crate::runtime_marked_reply::unique_answer_to(&self.channel_id, source) {
+            text.push_str(&format!(
+                " Your earlier block here is {id}. If it answers this question, incorporate changes there with `⟦doc patch:{id}⟧` or `⟦doc edit:{id}⟧`. Stay silent if it already covers the revision."
+            ));
+        } else {
+            text.push_str(
+                " Continue any answer in progress. If already answered, update your answer by id (or `edit:self` for that answer in this turn). Check history if uncertain."
+            );
+            if downstream.is_empty() {
+                text.push_str(&format!(
+                    " Only for a first answer, use `⟦doc {placement}:{source}⟧`."
+                ));
+            }
+        }
+        if !downstream.is_empty() {
+            text.push_str(&format!(
+                " Leave unaffected blocks alone. Patch only stale passages. Fold fully superseded blocks with a fenced ```` ```superseded\\nby: {source}\\nreason: <one-line reason>\\n``` ```` header above the original. Use `append` only for independent new material."
+            ));
         }
     }
 }

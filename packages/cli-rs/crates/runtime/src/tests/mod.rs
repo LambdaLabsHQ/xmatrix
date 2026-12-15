@@ -107,7 +107,7 @@ fn test_empty_daemon_run_child() -> super::DaemonRunChild {
     super::DaemonRunChild::default()
 }
 
-fn test_inbound_message(
+pub(crate) fn test_inbound_message(
     message_id: &str,
     channel_id: &str,
     body: &str,
