@@ -184,6 +184,11 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-restore"));
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-save"));
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-save"));
+  assert.equal(
+    stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/setup-pnpm-node"),
+    undefined,
+    "rust-cli already runs actions/setup-node and never invokes pnpm",
+  );
 
   // Web cache key parity: same-lockfile React Compiler cache and Turbo scopes that
   // match fast-tier `ci.yml` (`product`, `web-check`, `web-unit`).

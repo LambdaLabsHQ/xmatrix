@@ -21,20 +21,20 @@ try {
     -HomeDir $testRoot `
     -GitHubRunnerName 'local-windows-x64-2' `
     -FallbackRunnerName 'runner-2' `
-    -Version '0.10.0'
+    -Version '2.5.1'
   Assert-Equal `
     -Actual $resolved `
-    -Expected (Join-Path $localAppData 'kache-runners\local-windows-x64-2\v0.10.0') `
+    -Expected (Join-Path $localAppData 'kache-runners\local-windows-x64-2\v2.5.1') `
     -Label 'explicit GitHub runner identity wins over host fallback'
 
   $sanitized = Resolve-KacheCacheDirectory `
     -LocalAppData $localAppData `
     -HomeDir $testRoot `
     -GitHubRunnerName 'runner name/unsafe' `
-    -Version '0.10.0'
+    -Version '2.5.1'
   Assert-Equal `
     -Actual $sanitized `
-    -Expected (Join-Path $localAppData 'kache-runners\runner_name_unsafe\v0.10.0') `
+    -Expected (Join-Path $localAppData 'kache-runners\runner_name_unsafe\v2.5.1') `
     -Label 'runner cache key sanitization'
 
   $override = Join-Path $testRoot 'explicit-cache'
@@ -43,7 +43,7 @@ try {
     -LocalAppData $localAppData `
     -HomeDir $testRoot `
     -GitHubRunnerName 'ignored' `
-    -Version '0.10.0'
+    -Version '2.5.1'
   Assert-Equal -Actual $resolvedOverride -Expected $override -Label 'explicit cache override'
 
   $blobDir = Join-Path $resolved 'store\blobs\aa'

@@ -14,7 +14,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 // Keep in sync with .github/scripts/setup-kache.sh and setup-kache.ps1.
-export const KACHE_VERSION = "0.10.0";
+export const KACHE_VERSION = "2.5.1";
 const KACHE_CONFIG_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "kache.toml",

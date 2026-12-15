@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 # Native Windows counterpart to setup-kache.sh. Keep this script free of
 # Git Bash/MSYS dependencies so Windows Rust validation uses the MSVC toolchain
 # and native PowerShell end to end.
-$version = '0.10.0'
+$version = '2.5.1'
 if ($env:KACHE_VERSION -and $env:KACHE_VERSION -ne $version) {
   throw "required Windows CI pins kache $version; refusing override $env:KACHE_VERSION"
 }
@@ -36,18 +36,22 @@ if ($target -notin @('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc')) {
 
 $installDir = Join-Path $homeDir ".local\accelerator-ci\kache\v$version"
 $kache = Join-Path $installDir 'kache.exe'
+$kacheEngine = Join-Path $installDir 'kache-engine.exe'
+$archiveDigestFile = Join-Path $installDir '.archive.sha256'
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $downloadRoot = Join-Path $tempRoot "xmatrix-kache-$([guid]::NewGuid())"
-$assetName = "kache-$target.exe"
+$extractDir = Join-Path $downloadRoot 'extract'
+$assetName = "kache-$target.zip"
 $asset = Join-Path $downloadRoot $assetName
 $checksum = "$asset.sha256"
 $baseUrl = "https://github.com/kunobi-ninja/kache/releases/download/v$version"
 New-Item -ItemType Directory -Force -Path $installDir, $downloadRoot | Out-Null
 try {
+  $installed = (Test-Path -LiteralPath $kache -PathType Leaf) -and (Test-Path -LiteralPath $kacheEngine -PathType Leaf)
   & $curl -fsSL --retry 5 --retry-delay 2 "$baseUrl/$assetName.sha256" -o $checksum
   $checksumOk = ($LASTEXITCODE -eq 0)
   if (-not $checksumOk) {
-    if (Test-Path -LiteralPath $kache -PathType Leaf) {
+    if ($installed) {
       Write-Host "kache checksum download failed; using already-installed $kache"
     } else {
       throw "failed to download $assetName.sha256"
@@ -58,20 +62,37 @@ try {
       throw "invalid release checksum for $assetName"
     }
 
-    if (Test-Path -LiteralPath $kache -PathType Leaf) {
-      $installedHash = (Get-FileHash -LiteralPath $kache -Algorithm SHA256).Hash.ToLowerInvariant()
-      if ($installedHash -ne $expected) {
-        Remove-Item -Force -LiteralPath $kache
+    $needsInstall = -not $installed
+    if (-not $needsInstall) {
+      $recordedDigest = if (Test-Path -LiteralPath $archiveDigestFile -PathType Leaf) {
+        (Get-Content -LiteralPath $archiveDigestFile -Raw).Trim().ToLowerInvariant()
+      } else { '' }
+      if ($recordedDigest -ne $expected) {
+        $needsInstall = $true
       }
     }
-    if (-not (Test-Path -LiteralPath $kache -PathType Leaf)) {
+    if ($needsInstall) {
       & $curl -fsSL --retry 5 --retry-delay 2 "$baseUrl/$assetName" -o $asset
       if ($LASTEXITCODE -ne 0) { throw "failed to download $assetName" }
       $actual = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($actual -ne $expected) {
         throw "kache checksum mismatch: expected=$expected actual=$actual"
       }
-      Move-Item -Force -LiteralPath $asset -Destination $kache
+      Expand-Archive -LiteralPath $asset -DestinationPath $extractDir -Force
+      foreach ($requiredBin in @('kache.exe', 'kache-engine.exe')) {
+        $found = Get-ChildItem -LiteralPath $extractDir -Filter $requiredBin -File -Recurse | Select-Object -First 1
+        if (-not $found) {
+          throw "$requiredBin was not found in release archive $assetName"
+        }
+        Move-Item -Force -LiteralPath $found.FullName -Destination (Join-Path $installDir $requiredBin)
+      }
+      foreach ($optionalBin in @('kache-cl.exe', 'kache-clang-cl.exe')) {
+        $found = Get-ChildItem -LiteralPath $extractDir -Filter $optionalBin -File -Recurse | Select-Object -First 1
+        if ($found) {
+          Move-Item -Force -LiteralPath $found.FullName -Destination (Join-Path $installDir $optionalBin)
+        }
+      }
+      Set-Content -LiteralPath $archiveDigestFile -Value $expected -NoNewline
     }
   }
 } finally {
