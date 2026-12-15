@@ -71,14 +71,7 @@ pub fn notion_migrated_page_id(space_id: &str, source_key: &str) -> String {
     digest.copy_from_slice(&hasher.finalize()[..16]);
     digest[6] = (digest[6] & 0x0f) | 0x50;
     digest[8] = (digest[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        digest[0], digest[1], digest[2], digest[3],
-        digest[4], digest[5],
-        digest[6], digest[7],
-        digest[8], digest[9],
-        digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
-    )
+    uuid::Uuid::from_bytes(digest).to_string()
 }
 
 /// A machine owner's harness environment: its launch and confirmed access.
@@ -2360,6 +2353,14 @@ pub fn deserialize_optional_message_source<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notion_page_id_matches_the_protocol_fixture() {
+        assert_eq!(
+            notion_migrated_page_id("space-1", "notion:11111111-1111-1111-1111-111111111111"),
+            "12386658-52f0-52c4-ae51-a37de3fef811"
+        );
+    }
 
     #[test]
     fn workspace_location_stays_flat_and_spawn_array_defaults_remain_distinct() {

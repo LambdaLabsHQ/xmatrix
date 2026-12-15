@@ -13,6 +13,7 @@
 //! Someone who starts watching in the middle of a reply gets a fresh segment
 //! that carries the reply so far, and so does a watcher who missed a frame.
 
+use crate::runtime_marked_reply::{SELF_BLOCK_REF, TurnWrites, active_turn, progress_size};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -123,6 +124,9 @@ pub(crate) struct ClosedReply {
     pub(crate) attachments: Vec<String>,
     pub(crate) edit: Option<String>,
     pub(crate) patch: Option<String>,
+    /// Bound at marker open. Queueing never resolves against the next turn.
+    pub(crate) target_block_id: Option<String>,
+    pub(crate) turn: TurnWrites,
     pub(crate) control: Option<Box<MarkedControl>>,
     pub(crate) body: String,
     /// Whether live streaming frames were eligible for this draft.
@@ -211,6 +215,8 @@ impl ActiveBlockStream {
 struct Draft {
     message_id: String,
     attrs: SayAttrs,
+    target_block_id: Option<String>,
+    progress_bytes: Option<usize>,
     /// The reply so far, without the whitespace it began with.
     text: String,
     /// Single resolved placement used by both live streaming and final commit.
@@ -299,12 +305,9 @@ pub(crate) struct Reporter {
     tool_diff: Option<String>,
     anchor_message_id: Option<String>,
     trigger_message_id: Option<String>,
-    /// Turn-scoped default `under:<id>` anchor when woken by a mid-channel edit
-    /// or mid-channel inserted block; `None` for normal tail conversation turns.
+    /// Determined by the source block's document level.
     default_reply_placement: Option<DraftPlacement>,
-    /// Latest local create until the send queue settles it (HTTP or block stream).
-    /// A follow-up edit must target it even before its receipt arrives.
-    pending_own_block_id: Option<String>,
+    turn: TurnWrites,
     /// Epoch ms when the current live phase (`Thinking`, `Writing`, or current `Tool`) began.
     phase_since_ms: Option<u64>,
     /// Ordered set of currently running tool calls so parallel fast tool completions
@@ -351,7 +354,7 @@ impl Reporter {
             anchor_message_id: None,
             trigger_message_id: trigger_message_for_channel(channel_id),
             default_reply_placement: default_reply_placement_for_channel(channel_id),
-            pending_own_block_id: None,
+            turn: active_turn(channel_id).unwrap_or_default(),
             phase_since_ms: None,
             active_tools: Vec::new(),
             work: None,
@@ -451,6 +454,8 @@ impl Reporter {
             attachments: Vec::new(),
             edit: None,
             patch: None,
+            target_block_id: self.turn.target(),
+            turn: self.turn.clone(),
             control,
             body,
             streamed: false,
@@ -779,7 +784,11 @@ impl Reporter {
         self.active_message_id = None;
         self.active_tools.clear();
         self.finish_work_span();
-        self.pending_own_block_id = None;
+        if let Some(turn) = active_turn(&self.channel_id) {
+            self.turn = turn;
+        } else if prior_channel_doc_at.is_none() || self.turn.execution_id.is_some() {
+            self.turn = TurnWrites::default();
+        }
         let now = std::time::Instant::now();
         if prior_channel_doc_at.is_some() {
             self.live_sync
@@ -967,7 +976,7 @@ impl Reporter {
                 &draft.message_id,
                 &draft.placement,
                 draft.attrs.reply_to.as_deref(),
-                self.pending_own_block_id.as_deref(),
+                &self.turn,
             )
         {
             draft.streamed = false;
@@ -1204,15 +1213,6 @@ impl Reporter {
         self.apply(events)
     }
 
-    fn local_self_target(&self) -> Option<String> {
-        self.pending_own_block_id.clone().or_else(|| {
-            crate::runtime_marked_reply::resolve_known_block_id(
-                &self.channel_id,
-                crate::runtime_marked_reply::SELF_BLOCK_REF,
-            )
-        })
-    }
-
     fn apply(&mut self, events: Vec<SayEvent>) -> Vec<ReplyEnd> {
         let mut ends = Vec::new();
         for event in events {
@@ -1226,43 +1226,46 @@ impl Reporter {
                 }
                 SayEvent::ReplyOpened(attrs) => {
                     let targets_local = attrs.targets_channel(&self.channel_id);
-                    let coalesced_target =
-                        crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
+                    let active = active_turn(&self.channel_id);
+                    if active.as_ref().and_then(|turn| turn.execution_id.as_ref()) != self.turn.execution_id.as_ref() {
+                        self.turn = active.unwrap_or_default();
+                    }
+                    let progress = self.turn.progress(&attrs);
+                    let previous = targets_local.then(|| self.turn.target()).flatten();
                     let explicit_placement =
                         attrs.after.is_some() || attrs.under.is_some() || attrs.explicit_append;
                     let resolve_local = |raw: &str| {
                         crate::runtime_marked_reply::resolve_known_block_id(&self.channel_id, raw)
                             .unwrap_or_else(|| raw.to_string())
                     };
-                    let placement = if let Some(edit_ref) = attrs.edit.as_deref() {
-                        if edit_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            let existing_self = self.local_self_target();
-                            if let Some(block_id) = existing_self {
-                                DraftPlacement::Edit {
-                                    block_id,
-                                    mode: "replace",
-                                }
-                            } else if targets_local {
-                                self.default_reply_placement
-                                    .clone()
-                                    .or_else(|| {
-                                        self.trigger_message_id.clone().map(DraftPlacement::Under)
-                                    })
-                                    .unwrap_or(DraftPlacement::Append)
-                            } else {
-                                DraftPlacement::Append
-                            }
-                        } else {
+                    let target_block_id = match attrs.edit.as_deref().or(attrs.patch.as_deref()) {
+                        Some(SELF_BLOCK_REF) => previous.clone(),
+                        Some(raw) if targets_local => Some(resolve_local(raw)),
+                        Some(raw) => Some(raw.to_string()),
+                        None if attrs.control.is_some() => previous,
+                        None => progress.as_ref().map(|(id, _)| id.clone()),
+                    };
+                    let placement = if attrs.edit.is_some() {
+                        if let Some(block_id) = target_block_id.clone() {
                             DraftPlacement::Edit {
-                                block_id: resolve_local(edit_ref),
+                                block_id,
                                 mode: "replace",
                             }
+                        } else if targets_local {
+                            self.default_reply_placement
+                                .clone()
+                                .or_else(|| {
+                                    self.trigger_message_id.clone().map(DraftPlacement::Under)
+                                })
+                                .unwrap_or(DraftPlacement::Append)
+                        } else {
+                            DraftPlacement::Append
                         }
                     } else if attrs.patch.is_some() {
                         DraftPlacement::Append
-                    } else if let Some(target) = coalesced_target {
+                    } else if let Some((ref target, _)) = progress {
                         DraftPlacement::Edit {
-                            block_id: target,
+                            block_id: target.clone(),
                             mode: "append",
                         }
                     } else if let Some(under) = attrs.under.as_deref() {
@@ -1284,12 +1287,8 @@ impl Reporter {
                         None
                     } else if let DraftPlacement::Edit { ref block_id, .. } = placement {
                         Some(block_id.clone())
-                    } else if let Some(patch_ref) = attrs.patch.as_deref() {
-                        if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            self.local_self_target()
-                        } else {
-                            Some(resolve_local(patch_ref))
-                        }
+                    } else if is_patch {
+                        target_block_id.clone()
                     } else {
                         Some(draft_message_id.clone())
                     };
@@ -1303,7 +1302,7 @@ impl Reporter {
                             &draft_message_id,
                             &placement,
                             attrs.reply_to.as_deref(),
-                            self.pending_own_block_id.as_deref(),
+                            &self.turn,
                         )
                     } else {
                         None
@@ -1335,6 +1334,8 @@ impl Reporter {
                     self.draft = Some(Draft {
                         message_id: draft_message_id,
                         attrs,
+                        target_block_id,
+                        progress_bytes: progress.map(|(_, bytes)| bytes),
                         text: String::new(),
                         placement,
                         streamed,
@@ -1462,11 +1463,33 @@ impl Reporter {
         draft.streamed
     }
 
-    fn close(&mut self, draft: Draft) -> ReplyEnd {
+    fn close(&mut self, mut draft: Draft) -> ReplyEnd {
+        let body = draft.text.trim_end();
+        let progress = self.turn.execution_id.as_ref()
+            .and_then(|_| progress_size(&draft.attrs, draft.progress_bytes, body));
+        // A mention or a full progress block needs a separate create. Retract
+        // its speculative append before committing the independent passage.
+        if draft.progress_bytes.is_some() && !body.is_empty()
+            && progress.is_none_or(|size| size == body.len())
+        {
+            if let Some(bs) = draft.block_stream.take() {
+                if bs.opened {
+                    self.block_stream_outbox.push_back(AgentInstanceClientMessage::BlockStreamAbort {
+                        request_id: None, channel_id: self.channel_id.clone(), block_id: bs.block_id,
+                        reason: Some("separate".into()),
+                    });
+                }
+            } else if draft.streamed_edit && let Some(id) = draft.target_block_id.as_deref() {
+                self.abandon_edit(id, &self.segment_id.clone());
+                self.end_reply_segment();
+            }
+            draft.target_block_id = None;
+            draft.streamed_edit = false;
+            draft.placement = self.default_reply_placement.clone().unwrap_or(DraftPlacement::Append);
+        }
         let is_streamed = self.is_streamed_draft(&draft);
         let is_streamed_edit = draft.streamed_edit;
         let reply = self.reply_ref(&draft);
-        let body = draft.text.trim_end();
         let (closed_after, closed_under) = match &draft.placement {
             DraftPlacement::After(id) => (Some(id.clone()), None),
             DraftPlacement::Under(id) => (None, Some(id.clone())),
@@ -1552,29 +1575,15 @@ impl Reporter {
             && draft.attrs.targets_channel(&self.channel_id)
             && draft.attrs.control.is_none()
         {
-            let resolved_anchor = match &draft.placement {
-                DraftPlacement::Edit { block_id, .. } => Some(block_id.clone()),
-                _ => {
-                    if let Some(patch_ref) = draft.attrs.patch.as_deref() {
-                        if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            self.local_self_target()
-                        } else {
-                            Some(
-                                crate::runtime_marked_reply::resolve_known_block_id(
-                                    &self.channel_id,
-                                    patch_ref,
-                                )
-                                .unwrap_or_else(|| patch_ref.to_string()),
-                            )
-                        }
-                    } else {
-                        self.pending_own_block_id = Some(draft.message_id.clone());
-                        Some(draft.message_id.clone())
-                    }
+            let creating = draft.target_block_id.is_none() && draft.attrs.patch.is_none();
+            let anchor = draft.target_block_id.as_ref().or(creating.then_some(&draft.message_id));
+            if let Some(id) = anchor {
+                self.anchor_message_id = Some(id.clone());
+                // The first explicit edit may establish self. Editing a different
+                // passage later must not move an existing write cursor.
+                if creating || self.turn.target().as_ref().is_none_or(|current| current == id) {
+                    self.turn.stage(&draft.message_id, id, progress);
                 }
-            };
-            if let Some(anchor) = resolved_anchor {
-                self.anchor_message_id = Some(anchor);
             }
         }
         if (closed_block_stream.is_some() || is_streamed || is_streamed_edit)
@@ -1608,6 +1617,8 @@ impl Reporter {
             attachments: draft.attrs.attachments,
             edit: draft.attrs.edit,
             patch: draft.attrs.patch,
+            target_block_id: draft.target_block_id,
+            turn: self.turn.clone(),
             control: draft.attrs.control,
             body: body.to_string(),
             streamed: is_streamed,
@@ -1829,7 +1840,7 @@ fn build_active_block_stream(
     draft_message_id: &str,
     placement: &DraftPlacement,
     reply_to: Option<&str>,
-    pending_create: Option<&str>,
+    turn: &TurnWrites,
 ) -> Option<ActiveBlockStream> {
     if reply_to.is_some_and(|id| id.starts_with('#')) {
         return None;
@@ -1838,7 +1849,7 @@ fn build_active_block_stream(
         DraftPlacement::Edit { block_id, mode } => {
             // A second open on an uncommitted create could overtake its close.
             // Keep the in-place preview and serialize the PATCH behind the create.
-            if block_id.starts_with('#') || pending_create == Some(block_id.as_str()) {
+            if block_id.starts_with('#') || turn.pending(block_id) {
                 return None;
             }
             Some(ActiveBlockStream {
@@ -2208,15 +2219,6 @@ static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::def
 static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 static DEFAULT_REPLY_PLACEMENTS: LazyLock<Mutex<HashMap<String, DraftPlacement>>> =
     LazyLock::new(Default::default);
-
-/// A refusal also settles the create. Never clear a newer in-flight answer.
-pub(crate) fn reply_settled(channel_id: &str, message_id: &str) {
-    if let Some(live) = locked(&LIVE).get_mut(channel_id)
-        && live.reporter.pending_own_block_id.as_deref() == Some(message_id)
-    {
-        live.reporter.pending_own_block_id = None;
-    }
-}
 
 fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()

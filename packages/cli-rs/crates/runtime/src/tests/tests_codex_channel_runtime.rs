@@ -97,6 +97,9 @@ fn the_hubs_rendering_is_the_turn_and_this_machine_adds_where_its_files_are() {
     let agent = test_agent_record();
     let hub = "xMatrix channel chan-hub-prompt messageId=m-hub from Yiming Hu [user]:look";
     assert_eq!(message(Some(hub)).prompt_text(&agent, None), hub);
+    let mut revised = message(Some(hub));
+    revised.entity_version = Some(2);
+    assert_eq!(revised.prompt_text(&agent, None), hub);
     let mut files = LocalImageFiles::empty();
     files.remember_path("att-1", PathBuf::from("/tmp/one.png"));
     let with_files = message(Some(hub)).prompt_text(&agent, Some(&files));
@@ -202,6 +205,26 @@ fn inbound_ready_drain_stops_at_lifecycle_boundary() {
         AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived { message, .. })
             if message.message_id == "m3"
     ));
+}
+
+#[test]
+fn inbound_drain_combines_tail_revisions_without_splitting_or_replaying_the_original() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut first = test_channel_message("tail", "chan-revise", "draft");
+    first.entity_version = Some(1);
+    let mut revised = first.clone();
+    revised.entity_version = Some(2);
+    revised.body = "updated".into();
+    tx.send(channel_live_event(first, None, None)).unwrap();
+    tx.send(channel_live_event(revised, None, None)).unwrap();
+    tx.send(channel_message_event("different", "chan-revise", "new")).unwrap();
+    let mut pending = VecDeque::new();
+    let mut batch = Vec::new();
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-revise", &mut batch, None);
+    assert_channel_message_ids(&batch, &["tail"]);
+    assert_eq!(batch[0].previous_body.as_deref(), Some("draft"));
+    assert_eq!(batch[0].body, "updated");
+    assert_eq!(pending.len(), 1);
 }
 
 #[test]

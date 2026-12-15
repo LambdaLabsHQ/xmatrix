@@ -2566,6 +2566,26 @@ fn print_channel_chat_messages(
     printed
 }
 
+/// Read the current full body for a document edit. A legacy Hub can ignore
+/// messageId, so accept only the requested Channel and immutable block handle.
+pub async fn fetch_channel_block(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    raw: &str,
+) -> error::Result<Option<protocol::ChannelMessage>> {
+    let sequence = raw.strip_prefix('#').and_then(|s| s.parse::<u64>().ok());
+    let query = match sequence {
+        Some(seq) => format!("afterSequence={}", seq.saturating_sub(1)),
+        None => format!("messageId={}", urlencoding::encode(raw)),
+    };
+    let rows = fetch_history_rows(hub_url, token, channel_id, 1, Some(&query)).await?;
+    Ok(rows.into_iter().find(|row| {
+        row.channel_id == channel_id
+            && sequence.map_or_else(|| row.message_id == raw, |seq| row.sequence == Some(seq))
+    }))
+}
+
 pub async fn fetch_recent_channel_messages(
     hub_url: &str,
     token: &str,
@@ -2583,6 +2603,17 @@ pub(crate) async fn fetch_channel_chat_history(
     limit: u32,
     after_sequence: Option<u64>,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
+    let query = after_sequence.map(|seq| format!("afterSequence={seq}"));
+    fetch_history_rows(hub_url, token, channel_id, limit, query.as_deref()).await
+}
+
+async fn fetch_history_rows(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    limit: u32,
+    query: Option<&str>,
+) -> error::Result<Vec<protocol::ChannelMessage>> {
     #[derive(Deserialize)]
     struct HistoryResponse {
         messages: Vec<serde_json::Value>,
@@ -2593,9 +2624,9 @@ pub(crate) async fn fetch_channel_chat_history(
         urlencoding::encode(channel_id),
         limit.clamp(1, 500)
     );
-    if let Some(sequence) = after_sequence {
-        route.push_str("&afterSequence=");
-        route.push_str(&sequence.to_string());
+    if let Some(query) = query {
+        route.push('&');
+        route.push_str(query);
     }
     let response: HistoryResponse =
         http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
