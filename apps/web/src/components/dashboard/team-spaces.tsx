@@ -112,14 +112,13 @@ export function TeamNewSpace({
         <div>
           <h3 className="text-sm font-semibold">Import from Notion</h3>
           <p className="text-xs text-muted-foreground">
-            Migrate an entire Notion workspace directly into a new xMatrix Space or merge into an existing Space.
+            Authorize Notion and choose your pages, then create a new Space or merge into an existing one.
           </p>
         </div>
         <NotionMigrationPanel
           token={token}
           userId={userId}
           spaces={spaces}
-          defaultTargetMode="new_space"
           onOpenSpacePages={onOpenSpacePages}
         />
       </div>

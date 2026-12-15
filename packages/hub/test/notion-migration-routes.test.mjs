@@ -89,6 +89,7 @@ test("Notion HTTP routes forward preserveExisting and repairUnmodified through /
       },
       body: JSON.stringify({
         targetSpaceId: "space-1",
+        importSession: "nis1.sealed-session",
         onDuplicate: "skip",
         items: [
           {
@@ -111,6 +112,7 @@ test("Notion HTTP routes forward preserveExisting and repairUnmodified through /
   );
   assert.equal(syncRes.status, 200);
   assert.equal(capturedSyncCalls.length, 1);
+  assert.equal(capturedSyncCalls[0].importSession, "nis1.sealed-session");
   assert.equal(capturedSyncCalls[0].items[0].repairUnmodified, true);
   assert.equal(capturedSyncCalls[0].items[1].repairUnmodified, undefined);
 });

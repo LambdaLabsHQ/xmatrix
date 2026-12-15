@@ -10,6 +10,7 @@ import {
   uploadNotionMigrationMedia,
 } from "./notion-migration";
 import { MAX_NOTION_MIGRATION_MEDIA_BYTES } from "./notion-migration-media";
+import { completeNotionImportOAuth, startNotionImportOAuth } from "./notion-migration-oauth";
 import { readBoundedRequestBody } from "./request-body";
 import { jsonBody, NO_STORE } from "./route-json";
 import { authorityFailure } from "./run-principal";
@@ -36,6 +37,8 @@ export interface NotionMigrationRouteHandlers {
   readonly syncPages?: typeof syncNotionPagesBatch;
   readonly importBatch?: typeof importNotionPagesBatch;
   readonly uploadMedia?: typeof uploadNotionMigrationMedia;
+  readonly oauthStart?: typeof startNotionImportOAuth;
+  readonly oauthComplete?: typeof completeNotionImportOAuth;
 }
 
 /**
@@ -52,6 +55,8 @@ export function registerNotionMigrationRoutes(
   const syncPages = handlers.syncPages ?? syncNotionPagesBatch;
   const importBatch = handlers.importBatch ?? importNotionPagesBatch;
   const uploadMedia = handlers.uploadMedia ?? uploadNotionMigrationMedia;
+  const oauthStart = handlers.oauthStart ?? startNotionImportOAuth;
+  const oauthComplete = handlers.oauthComplete ?? completeNotionImportOAuth;
   const postAuthed = (
     path: string,
     handler: (c: Context<{ Bindings: Env }>, user: Awaited<ReturnType<typeof requireHumanAuth>>, body: Record<string, unknown>) => Promise<unknown>,
@@ -66,6 +71,22 @@ export function registerNotionMigrationRoutes(
       }
     });
   };
+
+  postAuthed(HUB_ROUTES.migrations_notion_oauth_start, (c, user, body) =>
+    oauthStart(c.env, c.req.raw, user, {
+      returnOrigin: typeof body.returnOrigin === "string" ? body.returnOrigin : undefined,
+      returnPath: typeof body.returnPath === "string" ? body.returnPath : undefined,
+      desktop: body.returnTo === "desktop",
+    }),
+  );
+
+  postAuthed(HUB_ROUTES.migrations_notion_oauth_complete, (c, user, body) =>
+    oauthComplete(c.env, c.req.raw, user, {
+      state: typeof body.state === "string" ? body.state : undefined,
+      code: typeof body.code === "string" ? body.code : undefined,
+      error: typeof body.error === "string" ? body.error : undefined,
+    }),
+  );
 
   postAuthed(HUB_ROUTES.migrations_notion_prepare, (c, user, body) =>
     prepare(c.env, c.req.raw, user, {
@@ -86,6 +107,7 @@ export function registerNotionMigrationRoutes(
       const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
       const body = await jsonBody(c);
       const result = await discover(c.env, user, {
+        importSession: typeof body.importSession === "string" ? body.importSession : undefined,
         sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
         notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
         cursor: typeof body.cursor === "string" ? body.cursor : undefined,
@@ -106,6 +128,7 @@ export function registerNotionMigrationRoutes(
     }));
     return syncPages(c.env, user, {
       targetSpaceId: typeof body.targetSpaceId === "string" ? body.targetSpaceId : "",
+      importSession: typeof body.importSession === "string" ? body.importSession : undefined,
       sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
       notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
       ...parseSharedWriteOptions(body),
