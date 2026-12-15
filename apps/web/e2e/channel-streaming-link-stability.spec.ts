@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { channelHistory, openWorkingAgentsSpace, type workingAgentsSpace } from "./working-agents-fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, conversationOpened } from "./workspace-fixtures";
 
 function quietChannelSpace(messageCount: number): ReturnType<typeof workingAgentsSpace> {
   return {
@@ -197,6 +197,9 @@ async function verifyZeroDriftStreamingLinkClose(
   await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(0);
   await expect(page.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
+  // The virtual list can replace the opening tail and correct scrollTop
+  // even with no incoming text. Measure the link against the settled list.
+  await conversationOpened(page);
   await waitFrames(page, 6);
   await startFrameDriftMonitor(page, `message:${routeId}`, `message:${nextId}`);
 
