@@ -171,6 +171,7 @@ import {
   useMobileInspectedCaretHighlight,
   type MobileCursorRailItem,
 } from "./mobile-cursor-rail";
+import { buildMobileRailAnchorPoint } from "./mobile-cursor-rail-layout";
 import {
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
@@ -2915,42 +2916,32 @@ export const MessageTimeline = memo(function MessageTimeline({
     const byKey = new Map<string, MobileCursorRailItem>();
 
     // 1. Seed offscreen active cursors (may be virtualized out of the DOM).
-    for (const item of aboveOffscreenItems) {
-      if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
-      byKey.set(item.actorKey, {
-        actorKey: item.actorKey,
-        actorKind: item.actorKind,
-        actorId: item.actorId,
-        name: item.name,
-        face: item.face,
-        color: item.color,
-        active: item.active,
-        waitingOnViewer: item.waitingOnViewer,
-        statusText: item.action,
-        blockId: item.blockId,
-        direction: "above",
-        targetY: 0,
-        priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
-      });
-    }
-    for (const item of belowOffscreenItems) {
-      if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
-      byKey.set(item.actorKey, {
-        actorKey: item.actorKey,
-        actorKind: item.actorKind,
-        actorId: item.actorId,
-        name: item.name,
-        face: item.face,
-        color: item.color,
-        active: item.active,
-        waitingOnViewer: item.waitingOnViewer,
-        statusText: item.action,
-        blockId: item.blockId,
-        direction: "below",
-        targetY: 99_999,
-        priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
-      });
-    }
+    const seedOffscreen = (
+      list: readonly (typeof aboveOffscreenItems)[number][],
+      direction: "above" | "below",
+      targetY: number,
+    ) => {
+      for (const item of list) {
+        if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
+        byKey.set(item.actorKey, {
+          actorKey: item.actorKey,
+          actorKind: item.actorKind,
+          actorId: item.actorId,
+          name: item.name,
+          face: item.face,
+          color: item.color,
+          active: item.active,
+          waitingOnViewer: item.waitingOnViewer,
+          statusText: item.action,
+          blockId: item.blockId,
+          direction,
+          targetY,
+          priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
+        });
+      }
+    };
+    seedOffscreen(aboveOffscreenItems, "above", 0);
+    seedOffscreen(belowOffscreenItems, "below", 99_999);
 
     // 2. Place every mounted Agent cursor (active or parked) at its measured caret Y.
     const upsertPlacedAgent = (placed: {
@@ -3072,14 +3063,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       }
       const instance = cursorInstancesById.get(item.actorId);
       const persistedMeta = persistedWorkByInstance.get(item.actorId);
-      const rect = event.currentTarget.getBoundingClientRect();
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       setOpenCursorPopover({
-        point: { x: rect.left, y: rect.bottom },
-        mobileAnchor: {
-          centerX: rect.left + rect.width / 2,
-          centerY: rect.top + rect.height / 2,
-          actorKey: item.actorKey,
-        },
+        ...anchor,
         details: {
           instanceId: item.actorId,
           name: item.name,

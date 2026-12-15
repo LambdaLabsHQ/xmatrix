@@ -62,6 +62,7 @@ import {
   useMobileInspectedCaretHighlight,
   type MobileCursorRailItem,
 } from "@/components/dashboard/mobile-cursor-rail";
+import { buildMobileRailAnchorPoint } from "@/components/dashboard/mobile-cursor-rail-layout";
 import type { HandoffActionResult } from "@/components/dashboard/handoff-candidates";
 import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
@@ -1044,16 +1045,8 @@ function PagesView({
       if (item.actorKind !== "agent") return;
       const entry = mobilePageRailEntries.find((candidate) => candidate.item.actorKey === item.actorKey);
       if (!entry) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      inspectPageAgentCursor({
-        clientId: entry.clientId,
-        point: { x: rect.left, y: rect.bottom },
-        mobileAnchor: {
-          centerX: rect.left + rect.width / 2,
-          centerY: rect.top + rect.height / 2,
-          actorKey: item.actorKey,
-        },
-      });
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
+      inspectPageAgentCursor({ clientId: entry.clientId, ...anchor });
     },
     [inspectPageAgentCursor, inspectedMobilePageActorKey, mobilePageRailEntries],
   );

@@ -79,24 +79,16 @@ function caretPositionsEqual(
   return true;
 }
 
-const EMPTY_CARET_POSITIONS: ReadonlyMap<string, MeasuredMobileCaretPosition> = new Map();
-
-/**
- * Measures the viewport-relative center Y and visibility bucket of every mounted
- * collaborative caret (`[data-working-cursor-caret][data-cursor-actor-key]`) inside
- * `scrollRoot` while mobile cursor rail mode is enabled. Updates smoothly on scroll,
- * resize, and DOM cursor mutations with zero work on desktop (`enabled = false`).
- */
 export function useMobileCaretPositions(
   scrollRoot: HTMLElement | null,
   enabled: boolean,
   depsSignature?: string,
 ): ReadonlyMap<string, MeasuredMobileCaretPosition> {
-  const [positions, setPositions] = useState<ReadonlyMap<string, MeasuredMobileCaretPosition>>(EMPTY_CARET_POSITIONS);
+  const [positions, setPositions] = useState<ReadonlyMap<string, MeasuredMobileCaretPosition>>(() => new Map());
 
   useLayoutEffect(() => {
     if (!enabled || !scrollRoot) {
-      setPositions((prev) => (prev.size === 0 ? prev : EMPTY_CARET_POSITIONS));
+      setPositions((prev) => (prev.size === 0 ? prev : new Map()));
       return;
     }
 

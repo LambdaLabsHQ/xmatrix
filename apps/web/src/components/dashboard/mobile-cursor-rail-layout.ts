@@ -19,8 +19,6 @@ export const MOBILE_CURSOR_AVATAR_SIZE_PX = 24;
 export const MOBILE_CURSOR_AVATAR_GAP_PX = 6;
 export const MOBILE_CURSOR_RAIL_TOP_INSET_PX = 22;
 export const MOBILE_CURSOR_RAIL_BOTTOM_INSET_PX = 22;
-export const MOBILE_CURSOR_RAIL_RIGHT_PX = 8;
-export const MOBILE_CURSOR_RAIL_WIDTH_PX = 28;
 export const MOBILE_CURSOR_EAR_WIDTH_PX = 34;
 
 export type MobileCursorRailDirection = "above" | "in" | "below";
@@ -140,6 +138,30 @@ export function layoutMobileCursorRail(
   placements.push(...belowPlacements);
 
   return placements;
+}
+
+export interface MobileRailAnchorPoint {
+  readonly point: { readonly x: number; readonly y: number };
+  readonly mobileAnchor: {
+    readonly centerX: number;
+    readonly centerY: number;
+    readonly actorKey: string;
+  };
+}
+
+/** Builds `CursorInstancePopover` coordinates and mobile paper-ear anchor from a tapped rail button rect. */
+export function buildMobileRailAnchorPoint(
+  rect: Pick<DOMRect, "left" | "top" | "width" | "height" | "bottom">,
+  actorKey: string,
+): MobileRailAnchorPoint {
+  return {
+    point: { x: rect.left, y: rect.bottom },
+    mobileAnchor: {
+      centerX: rect.left + rect.width / 2,
+      centerY: rect.top + rect.height / 2,
+      actorKey,
+    },
+  };
 }
 
 export interface MobilePaperAnchorInput {
