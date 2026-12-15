@@ -206,9 +206,13 @@ pub fn cursor_fallback_block_choice(Bool, Int32, Bool, Int32, Bool) -> Int32
 
 pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
 
+pub fn cursor_intersect_span(Int32, Int32, Int32, Int32, Int32) -> CursorHorizontalSpan
+
 pub fn cursor_is_offscreen_notable(Int32) -> Bool
 
 pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
+
+pub fn cursor_row_flag_limit(Int32, Int32, Int32) -> Int32
 
 pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
@@ -828,6 +832,12 @@ pub(all) struct CommentVisualLineSlot {
 pub(all) struct CrossSpaceGrantDecision {
   outcome : Int32
   next_status : Int32
+}
+
+pub(all) struct CursorHorizontalSpan {
+  left : Int32
+  right : Int32
+  width : Int32
 }
 
 pub(all) struct DaemonSpawnOutcome {

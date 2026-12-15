@@ -136,6 +136,89 @@ pub fn cursor_clamp_anchor_x(
 }
 
 ///|
+pub(all) struct CursorHorizontalSpan {
+  left : Int
+  right : Int
+  width : Int
+}
+
+///|
+/// Intersects an outer visible horizontal span `[outer_left, outer_right]` with an
+/// enclosing display container `[inner_left, inner_right]` inset on both sides by
+/// `inset` px. Returns a non-negative clamped span `[left, right]` with `width = right - left`.
+#export_name("cursor_intersect_span")
+pub fn cursor_intersect_span(
+  outer_left : Int,
+  outer_right : Int,
+  inner_left : Int,
+  inner_right : Int,
+  inset : Int,
+) -> CursorHorizontalSpan where {
+  proof_require: inset >= 0,
+  proof_ensure: res => res.width >= 0 && res.right == res.left + res.width,
+  proof_ensure: res => res.left ==
+    (if inner_left + inset > outer_left {
+      inner_left + inset
+    } else {
+      outer_left
+    }),
+  proof_ensure: res => if (if inner_right - inset < outer_right {
+      inner_right - inset
+    } else {
+      outer_right
+    }) > res.left {
+    res.right ==
+      (if inner_right - inset < outer_right {
+        inner_right - inset
+      } else {
+        outer_right
+      }) &&
+    res.right <= outer_right &&
+    res.right <= inner_right - inset
+  } else {
+    res.width == 0
+  },
+} {
+  let inner_start = inner_left + inset
+  let inner_end = inner_right - inset
+  let left = if inner_start > outer_left { inner_start } else { outer_left }
+  let raw_right = if inner_end < outer_right { inner_end } else { outer_right }
+  if raw_right > left {
+    { left, right: raw_right, width: raw_right - left }
+  } else {
+    { left, right: left, width: 0 }
+  }
+}
+
+///|
+/// Computes the maximum per-flag width (in integer px) so `count` side-by-side
+/// cursor flags separated by `gap` px fit strictly within `avail_width` px.
+#export_name("cursor_row_flag_limit")
+pub fn cursor_row_flag_limit(
+  avail_width : Int,
+  count : Int,
+  gap : Int,
+) -> Int where {
+  proof_require: avail_width >= 0,
+  proof_require: count >= 1,
+  proof_require: gap >= 0,
+  proof_ensure: res => res >= 0 && res <= avail_width,
+  proof_ensure: res => if gap * (count - 1) >= avail_width {
+    res == 0
+  } else {
+    res * count + gap * (count - 1) <= avail_width &&
+    (res + 1) * count + gap * (count - 1) > avail_width
+  },
+} {
+  let total_gap = gap * (count - 1)
+  if total_gap >= avail_width {
+    0
+  } else {
+    (avail_width - total_gap) / count
+  }
+}
+
+///|
 /// Exact-1 Channel Agent cursor placement slot algebra:
 ///   0 = none                     (strictly when `!is_online` — stopped/offline Agents render 0 cursors)
 ///   1 = live_memory              (active Agent currently focused on a Memory page)

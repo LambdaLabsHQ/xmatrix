@@ -1,3 +1,4 @@
+import { cursorIntersectSpan, cursorRowFlagLimit } from "@xmatrix/core-mbt";
 import { readActiveGlideOffset } from "../dashboard/use-working-cursor";
 import { layoutOffscreenCursorOffsets } from "../dashboard/working-cursor-state";
 
@@ -8,21 +9,206 @@ interface FlagAnchor {
   readonly width: number;
 }
 
-const GAP = 6;
+export const FLOATING_CURSOR_GAP_PX = 6;
+const GAP = FLOATING_CURSOR_GAP_PX;
 
-/** Keep the caret at its text position. Only move the labels when they collide. */
+const SCROLL_CLIP_SELECTOR = ".message-table-scroll, .page-table-scroll, pre";
+const CARD_CLIP_SELECTOR =
+  "[data-reduction-request-card], .page-comment-card, .page-comment-box, .app-paper-card, [data-cursor-bounds='card']";
+const PROSE_CLIP_SELECTOR =
+  ".page-document, [data-message-row-content], [data-block-attached-cursors], [data-cursor-bounds='prose']";
+
+function parsePixelLimit(raw: string): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/**
+ * Computes per-flag horizontal width ceilings (px) for a single line of colliding
+ * cursor flags inside `availWidth` px. Short flags keep their natural width and
+ * donate unused budget to longer peers on the same line, while every combination
+ * is guaranteed to fit within `availWidth` without overflowing the container.
+ */
+export function computeFloatingFlagLimits(
+  items: readonly { readonly width: number; readonly prevLimit?: number | null }[],
+  availWidth: number,
+  gap = GAP,
+): readonly number[] {
+  const count = items.length;
+  if (count === 0) return [];
+  const avail = Math.max(0, Math.floor(availWidth));
+  const baseLimit = cursorRowFlagLimit(avail, count, gap);
+  if (count === 1) return [baseLimit];
+
+  const demands = items.map(({ width, prevLimit }) => {
+    const measured = Math.ceil(Math.max(0, width));
+    const wasClamped = prevLimit != null && Number.isFinite(prevLimit) && measured >= prevLimit - 1;
+    return wasClamped ? avail : measured;
+  });
+
+  const order = items.map((_, index) => index).sort((a, b) => demands[a]! - demands[b]! || a - b);
+  const limits = Array.from({ length: count }, () => baseLimit);
+  let remainingWidth = avail;
+  let remainingCount = count;
+
+  for (const index of order) {
+    const share = cursorRowFlagLimit(remainingWidth, remainingCount, gap);
+    const demand = demands[index]!;
+    if (demand <= share) {
+      // Keep `--cursor-flag-limit` at least `share` so internal label truncation ratios
+      // never squeeze short names, while lending unused pixels to longer peers.
+      limits[index] = Math.max(baseLimit, share);
+      remainingWidth = Math.max(0, remainingWidth - demand - gap);
+    } else {
+      limits[index] = share;
+      remainingWidth = Math.max(0, remainingWidth - share - gap);
+    }
+    remainingCount -= 1;
+  }
+
+  return limits;
+}
+
+export interface FloatingFlagRowInput {
+  readonly x: number;
+  readonly width: number;
+}
+
+/**
+ * Computes per-flag `--cursor-flag-left` offsets (px relative to each caret's X)
+ * given precomputed per-flag width ceilings and measured widths so colliding flags
+ * stay strictly inside `[left, left + availWidth]`.
+ */
+export function packFloatingFlagOffsets(
+  items: readonly FloatingFlagRowInput[],
+  limits: readonly number[],
+  left: number,
+  availWidth: number,
+  gap = GAP,
+): readonly number[] {
+  if (items.length === 0) return [];
+  const avail = Math.max(0, Math.floor(availWidth));
+  const { offsets } = layoutOffscreenCursorOffsets(
+    items.map(({ x, width: itemWidth }, index) => ({
+      key: String(index),
+      anchorX: x - left + 6.5,
+      width: Math.min(limits[index] ?? avail, Math.ceil(Math.max(0, itemWidth))),
+    })),
+    avail,
+    { gapPx: gap },
+  );
+  return items.map(({ x }, index) => (offsets.get(String(index)) ?? 0) + left - x);
+}
+
+export interface BoundingBoxCandidate {
+  readonly left: number;
+  readonly right: number;
+  readonly inset: number;
+}
+
+/**
+ * Intersects an outer visible span `[scopeLeft, scopeRight]` with zero or more
+ * enclosing container boxes (comment card, horizontal scrollport, paper card,
+ * prose column) using the Z3-verified `cursorIntersectSpan` core.
+ */
+export function resolveConstrainedRowSpan(
+  scopeLeft: number,
+  scopeRight: number,
+  containers: readonly BoundingBoxCandidate[],
+): { readonly left: number; readonly right: number; readonly width: number } {
+  let left = Math.ceil(scopeLeft);
+  let right = Math.floor(scopeRight);
+  for (const box of containers) {
+    const span = cursorIntersectSpan(
+      left,
+      right,
+      Math.ceil(box.left),
+      Math.floor(box.right),
+      box.inset,
+    );
+    left = span.left;
+    right = span.right;
+  }
+  return { left, right, width: Math.max(0, right - left) };
+}
+
+function resolveCaretBounds(
+  caret: Element,
+  scope: HTMLElement,
+  scopeLeft: number,
+  scopeRight: number,
+): {
+  readonly clip: Element | null;
+  readonly left: number;
+  readonly width: number;
+  readonly containers: readonly Element[];
+} {
+  let clip: Element | null = null;
+  const containers: Element[] = [];
+  const candidates: BoundingBoxCandidate[] = [];
+
+  let node: Element | null = caret.parentElement;
+  while (node && node !== scope && scope.contains(node)) {
+    const isScrollOrCard = node.matches(SCROLL_CLIP_SELECTOR) || node.matches(CARD_CLIP_SELECTOR);
+    const isProse = !isScrollOrCard && node.matches(PROSE_CLIP_SELECTOR);
+    if (isScrollOrCard || isProse) {
+      if (!clip) clip = node;
+      containers.push(node);
+      const rect = node.getBoundingClientRect();
+      candidates.push({
+        left: rect.left,
+        right: rect.right,
+        inset: isScrollOrCard ? GAP : 0,
+      });
+    }
+    node = node.parentElement;
+  }
+
+  const span = resolveConstrainedRowSpan(scopeLeft, scopeRight, candidates);
+  return { clip, left: span.left, width: span.width, containers };
+}
+
+/** Keep the caret at its text position. Only move and compress the labels inside their visible container. */
 function placeRow(row: FlagAnchor[], left: number, width: number) {
-  const limit = Math.max(0, Math.floor((width + GAP) / row.length) - GAP);
-  const { offsets } = layoutOffscreenCursorOffsets(row.map(({ x, width }, index) => ({
-    key: String(index),
-    anchorX: x - left + 6.5,
-    width: Math.min(limit, width),
-  })), width, { gapPx: GAP });
-  row.forEach(({ flag, x }, index) => {
-    const offset = (offsets.get(String(index)) ?? 0) + left - x;
-    for (const [key, value] of [["--cursor-flag-left", offset], ["--cursor-flag-limit", limit]] as const) {
-      const px = `${value}px`;
-      if (flag.style.getPropertyValue(key) !== px) flag.style.setProperty(key, px);
+  const avail = Math.max(0, Math.floor(width));
+  const prevLimits = row.map(({ flag }) => parsePixelLimit(flag.style.getPropertyValue("--cursor-flag-limit")));
+  const limits = computeFloatingFlagLimits(
+    row.map(({ width: itemWidth }, index) => ({ width: itemWidth, prevLimit: prevLimits[index] })),
+    avail,
+    GAP,
+  );
+
+  // Apply updated limits first; if any flag's limit grew (e.g. a peer left or shrank),
+  // re-read its post-expansion width before computing horizontal offsets so it never
+  // overshoots the container's right edge for a frame.
+  let anyLimitIncreased = false;
+  row.forEach(({ flag }, index) => {
+    const limit = limits[index]!;
+    const prev = prevLimits[index];
+    if (prev !== null && limit > prev) anyLimitIncreased = true;
+    const px = `${limit}px`;
+    if (flag.style.getPropertyValue("--cursor-flag-limit") !== px) {
+      flag.style.setProperty("--cursor-flag-limit", px);
+    }
+  });
+
+  const measuredWidths = anyLimitIncreased
+    ? row.map(({ flag }) => flag.getBoundingClientRect().width)
+    : row.map(({ width: itemWidth }) => itemWidth);
+
+  const leftOffsets = packFloatingFlagOffsets(
+    row.map(({ x }, index) => ({ x, width: measuredWidths[index]! })),
+    limits,
+    left,
+    avail,
+    GAP,
+  );
+
+  row.forEach(({ flag }, index) => {
+    const px = `${leftOffsets[index] ?? 0}px`;
+    if (flag.style.getPropertyValue("--cursor-flag-left") !== px) {
+      flag.style.setProperty("--cursor-flag-left", px);
     }
   });
 }
@@ -36,6 +222,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   const flags = scope.getElementsByClassName("ProseMirror-yjs-cursor-label");
   let frame = 0;
   const observed = new Set<HTMLElement>();
+  const observedContainers = new Set<Element>();
   const layout = () => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
@@ -44,12 +231,20 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       resize.unobserve(flag);
       observed.delete(flag);
     }
-    if (!flags.length) return;
+    if (!flags.length) {
+      for (const container of observedContainers) {
+        resize.unobserve(container);
+        observedContainers.delete(container);
+      }
+      return;
+    }
     const bounds = scope.getBoundingClientRect();
-    const left = bounds.left + scope.clientLeft + GAP;
-    const right = left + scope.clientWidth - 2 * GAP;
+    const scopeInset = scope.matches(PROSE_CLIP_SELECTOR) ? 0 : GAP;
+    const left = Math.ceil(bounds.left + scope.clientLeft + scopeInset);
+    const right = Math.floor(bounds.left + scope.clientLeft + scope.clientWidth - scopeInset);
     if (right <= left) return;
     const rows: { clip: Element | null; flags: FlagAnchor[]; left: number; width: number }[] = [];
+    const activeContainers = new Set<Element>();
     for (const flag of Array.from(flags)) {
       const caret = flag.parentElement;
       if (!(flag instanceof HTMLElement) || !caret?.hasAttribute("data-working-cursor-caret")) continue;
@@ -62,16 +257,24 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       const { dx, dy } = readActiveGlideOffset(caret);
       const y = rect.top - dy;
       const entry = { flag, x: rect.left - dx, y, width: flag.getBoundingClientRect().width };
-      const clip = caret.closest(".message-table-scroll, pre");
-      const row = rows.find(line => line.clip === clip && Math.abs(line.flags[0]!.y - y) < 4);
+      const resolved = resolveCaretBounds(caret, scope, left, right);
+      for (const container of resolved.containers) activeContainers.add(container);
+      const row = rows.find(line => line.clip === resolved.clip && Math.abs(line.flags[0]!.y - y) < 4);
       if (row) {
         row.flags.push(entry);
-      } else {
-        const port = clip?.getBoundingClientRect();
-        const start = port ? Math.max(left, port.left + GAP) : left;
-        const end = port ? Math.min(right, port.right - GAP) : right;
-        if (end > start) rows.push({ clip, flags: [entry], left: start, width: end - start });
+      } else if (resolved.width > 0) {
+        rows.push({ clip: resolved.clip, flags: [entry], left: resolved.left, width: resolved.width });
       }
+    }
+    for (const container of observedContainers) {
+      if (activeContainers.has(container)) continue;
+      resize.unobserve(container);
+      observedContainers.delete(container);
+    }
+    for (const container of activeContainers) {
+      if (observedContainers.has(container)) continue;
+      observedContainers.add(container);
+      resize.observe(container);
     }
     for (const row of rows) placeRow(row.flags, row.left, row.width);
   };
@@ -90,7 +293,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   });
   mutations.observe(scope, { childList: true, characterData: true, subtree: true });
   const onScroll = (event: Event) => {
-    if (event.target instanceof Element && event.target.matches(".message-table-scroll, pre")) schedule();
+    if (event.target instanceof Element && event.target.matches(SCROLL_CLIP_SELECTOR)) schedule();
   };
   scope.addEventListener("scroll", onScroll, { capture: true, passive: true });
   schedule();
