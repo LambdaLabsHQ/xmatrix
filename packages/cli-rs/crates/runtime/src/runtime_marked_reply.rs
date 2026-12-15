@@ -93,10 +93,17 @@ static RECOVERED_NON_FINAL_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
 const MAX_INDEXED_BLOCKS_PER_CHANNEL: usize = 256;
 pub(crate) const SELF_BLOCK_REF: &str = "self";
 
+struct IndexedBody {
+    text: String,
+    /// Placement of a confirmed local create. A prompt hint only, never a
+    /// write target inferred from a previous execution's `self`.
+    answer_to: Option<String>,
+}
+
 #[derive(Default)]
 struct ChannelBlockIndex {
     seq_to_id: HashMap<u64, String>,
-    bodies: HashMap<String, String>,
+    bodies: HashMap<String, IndexedBody>,
     order: VecDeque<String>,
     /// Latest non-control block authored by this Run in the active execution,
     /// targeted by `edit:self` / `patch:self` so an Agent can update its living
@@ -108,6 +115,16 @@ struct ChannelBlockIndex {
 static BLOCK_INDEX: LazyLock<Mutex<HashMap<String, ChannelBlockIndex>>> =
     LazyLock::new(Default::default);
 
+fn with_channel_block(
+    channel_id: &str,
+    message_id: &str,
+    record: impl FnOnce(&mut ChannelBlockIndex),
+) {
+    if !channel_id.is_empty() && !message_id.is_empty() {
+        record(locked(&BLOCK_INDEX).entry(channel_id.into()).or_default());
+    }
+}
+
 /// Records a Channel block's sequence -> messageId and latest body so short
 /// `#seq` references (`edit:#109`, `patch:#109`, `after:#109`) and `patch:`
 /// hunks resolve locally with zero extra Hub round-trips.
@@ -117,25 +134,42 @@ pub(crate) fn remember_channel_block(
     sequence: Option<u64>,
     body: Option<&str>,
 ) {
-    if channel_id.is_empty() || message_id.is_empty() {
-        return;
-    }
-    let mut index = locked(&BLOCK_INDEX);
-    let entry = index.entry(channel_id.to_string()).or_default();
-    if let Some(seq) = sequence {
-        entry.seq_to_id.insert(seq, message_id.to_string());
-    }
-    if let Some(body) = body {
-        let is_new = !entry.bodies.contains_key(message_id);
-        entry.bodies.insert(message_id.to_string(), body.to_string());
-        if is_new {
-            entry.order.push_back(message_id.to_string());
-            while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
-                if let Some(evicted) = entry.order.pop_front() {
-                    entry.bodies.remove(&evicted);
+    with_channel_block(channel_id, message_id, |entry| {
+        if let Some(seq) = sequence {
+            entry.seq_to_id.insert(seq, message_id.to_string());
+        }
+        if let Some(body) = body {
+            if let Some(indexed) = entry.bodies.get_mut(message_id) {
+                body.clone_into(&mut indexed.text);
+            } else {
+                entry.bodies.insert(
+                    message_id.into(),
+                    IndexedBody { text: body.into(), answer_to: None },
+                );
+                entry.order.push_back(message_id.to_string());
+                while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
+                    if let Some(evicted) = entry.order.pop_front() {
+                        entry.bodies.remove(&evicted);
+                    }
                 }
             }
         }
+    });
+}
+
+pub(crate) fn remember_history_block(
+    channel_id: &str,
+    message: &xmatrix_cli_core::protocol::ChannelMessage,
+) {
+    let key = if message.channel_id.is_empty() {
+        channel_id
+    } else {
+        &message.channel_id
+    };
+    if message.recalled_at.is_some() || message.deleted_at.is_some() {
+        forget_channel_block(key, &message.message_id);
+    } else {
+        remember_channel_block(key, &message.message_id, message.sequence, Some(&message.body));
     }
 }
 
@@ -145,23 +179,41 @@ pub(crate) fn remember_own_channel_block(
     channel_id: &str,
     execution_id: Option<&str>,
     message_id: &str,
+    source: Option<&str>,
 ) {
-    if channel_id.is_empty() || message_id.is_empty() {
-        return;
-    }
-    let mut index = locked(&BLOCK_INDEX);
-    let entry = index.entry(channel_id.to_string()).or_default();
-    entry.own_execution_id = execution_id.map(str::to_string);
-    entry.own_block_id = Some(message_id.to_string());
+    with_channel_block(channel_id, message_id, |entry| {
+        entry.own_execution_id = execution_id.map(str::to_string);
+        entry.own_block_id = Some(message_id.to_string());
+        if let Some(source) = source
+            && let Some(block) = entry.bodies.get_mut(message_id)
+        {
+            block.answer_to = Some(source.into());
+        }
+    });
 }
 
-fn clear_own_channel_block(channel_id: &str, only_if_id: Option<&str>) {
+/// Never infer a target from text similarity, proximity or the last turn's `self`.
+pub(crate) fn unique_answer_to(channel_id: &str, source: &str) -> Option<String> {
+    let index = locked(&BLOCK_INDEX);
+    let mut answers = index
+        .get(channel_id)?
+        .bodies
+        .iter()
+        .filter(|(_, block)| block.answer_to.as_deref() == Some(source));
+    let (id, _) = answers.next()?;
+    answers.next().is_none().then(|| id.clone())
+}
+
+fn forget_channel_block(channel_id: &str, id: &str) {
     let mut index = locked(&BLOCK_INDEX);
-    if let Some(entry) = index.get_mut(channel_id)
-        && only_if_id.is_none_or(|id| entry.own_block_id.as_deref() == Some(id))
-    {
-        entry.own_block_id = None;
-        entry.own_execution_id = None;
+    if let Some(entry) = index.get_mut(channel_id) {
+        if entry.bodies.remove(id).is_some() {
+            entry.order.retain(|key| key != id);
+        }
+        if entry.own_block_id.as_deref() == Some(id) {
+            entry.own_block_id = None;
+            entry.own_execution_id = None;
+        }
     }
 }
 
@@ -198,7 +250,7 @@ fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> 
 pub(crate) fn known_block_body(channel_id: &str, message_id: &str) -> Option<String> {
     locked(&BLOCK_INDEX)
         .get(channel_id)
-        .and_then(|entry| entry.bodies.get(message_id).cloned())
+        .and_then(|entry| entry.bodies.get(message_id).map(|body| body.text.clone()))
 }
 
 pub(crate) fn known_block_sequence(channel_id: &str, message_id: &str) -> Option<u64> {
@@ -256,7 +308,7 @@ pub(crate) fn downstream_channel_blocks(
         if id.starts_with("xmatrix-summon:") {
             continue;
         }
-        let Some(body) = entry.bodies.get(id) else {
+        let Some(IndexedBody { text: body, .. }) = entry.bodies.get(id) else {
             continue;
         };
         if body.trim().is_empty() {
@@ -957,7 +1009,7 @@ pub(crate) fn take_receipts_and_refusal(channel_id: &str) -> (Option<String>, bo
     if !replies.is_empty() {
         let (earlier, shown) = receipt_lines(&replies);
         receipt.push(format!(
-            "[Reply] Sent from your ⟦doc⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA reply you marked that is not listed was not sent: write it again."
+            "[Reply] Sent from your ⟦doc⟧ blocks since your last input{earlier}, by message id:\n{shown}\nReceipts can still be pending or omitted. Check the Channel before retrying a missing reply."
         ));
     }
     if !questions.is_empty() {
@@ -1003,7 +1055,12 @@ fn enqueue(job: Job) {
     tokio::spawn(async move {
         while let Some(job) = waiting.recv().await {
             match job {
-                Job::Send(send) => deliver(*send).await,
+                Job::Send(send) => {
+                    let channel = send.channel_id.clone();
+                    let id = send.reply.reply.message_id.clone();
+                    deliver(*send).await;
+                    crate::runtime_live_output::reply_settled(&channel, &id);
+                }
                 Job::Settled(done) => {
                     let _ = done.send(());
                 }
@@ -1234,14 +1291,7 @@ async fn refresh_channel_block_index(
     })
     .await?;
     for message in messages {
-        if message.recalled_at.is_none() && message.deleted_at.is_none() {
-            let key = if message.channel_id.is_empty() {
-                channel_id
-            } else {
-                &message.channel_id
-            };
-            remember_channel_block(key, &message.message_id, message.sequence, Some(&message.body));
-        }
+        remember_history_block(channel_id, &message);
     }
     Ok(())
 }
@@ -1400,7 +1450,7 @@ async fn deliver(send: Outgoing) {
                             {
                                 blocks.remove(target);
                             }
-                            clear_own_channel_block(target, Some(message_id));
+                            forget_channel_block(target, message_id);
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
                             let target = outcome.block_channel.as_deref().unwrap_or_else(|| {
@@ -1475,7 +1525,12 @@ async fn deliver(send: Outgoing) {
                 let targets_self = reply.edit.as_deref() == Some(SELF_BLOCK_REF);
                 let has_own = resolve_known_block_id(&channel_id, SELF_BLOCK_REF).is_some();
                 if bs.mode == BlockStreamMode::Create || targets_self || !has_own {
-                    remember_own_channel_block(&channel_id, execution_id.as_deref(), &bs.block_id);
+                    remember_own_channel_block(
+                        &channel_id,
+                        execution_id.as_deref(),
+                        &bs.block_id,
+                        reply.under.as_deref().or(reply.after.as_deref()),
+                    );
                 }
                 record_progress_block_commit(
                     &channel_id,
@@ -1502,10 +1557,8 @@ async fn deliver(send: Outgoing) {
                 } else if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
                     locked(&PROGRESS_BLOCKS).remove(&channel_id);
                 } else {
-                    if reply.edit.as_deref() == Some(SELF_BLOCK_REF)
-                        && is_missing_or_uneditable(&error)
-                    {
-                        clear_own_channel_block(&channel_id, Some(&bs.block_id));
+                    if bs.mode != BlockStreamMode::Create && is_missing_or_uneditable(&error) {
+                        forget_channel_block(&channel_id, &bs.block_id);
                     }
                     notify_refusal(&relay, &channel_id, &bs.block_id, &error);
                     return;
@@ -1588,6 +1641,17 @@ async fn deliver(send: Outgoing) {
         }
     }
     let resolved_edit_id = match reply.edit.as_deref() {
+        // Keep the preview's target through queueing, even if the first send
+        // failed or the turn ended. An edit must never fall through to a POST.
+        Some(SELF_BLOCK_REF) if target_channel == channel_id => reply
+            .streamed_edit
+            .clone()
+            .or_else(|| {
+                reply.block_stream.as_ref()
+                    .filter(|stream| stream.mode == BlockStreamMode::Replace)
+                    .map(|stream| stream.block_id.clone())
+            })
+            .or_else(|| resolve_known_block_id(target_channel, SELF_BLOCK_REF)),
         Some(SELF_BLOCK_REF) => resolve_known_block_id(target_channel, SELF_BLOCK_REF),
         Some(raw) => match resolve_block_ref_with_refresh(&relay, target_channel, raw).await {
             Ok(id) => Some(id),
@@ -1739,7 +1803,12 @@ async fn deliver(send: Outgoing) {
                     || reply.patch.as_deref() == Some(SELF_BLOCK_REF);
                 let has_own = resolve_known_block_id(target_channel, SELF_BLOCK_REF).is_some();
                 if effective_edit_id.is_none() || targets_self || !has_own {
-                    remember_own_channel_block(target_channel, execution_id.as_deref(), delivered_id);
+                    remember_own_channel_block(
+                        target_channel,
+                        execution_id.as_deref(),
+                        delivered_id,
+                        resolved_under.as_deref().or(resolved_after.as_deref()),
+                    );
                 }
             }
             if effective_edit_id.is_some() && local_streamed {
@@ -1760,11 +1829,10 @@ async fn deliver(send: Outgoing) {
             }
         }
         Err(reason) => {
-            if (reply.edit.as_deref() == Some(SELF_BLOCK_REF)
-                || reply.patch.as_deref() == Some(SELF_BLOCK_REF))
+            if let Some(id) = effective_edit_id
                 && is_missing_or_uneditable(&reason)
             {
-                clear_own_channel_block(target_channel, effective_edit_id);
+                forget_channel_block(target_channel, id);
             }
             abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
             notify_refusal(&relay, &channel_id, delivered_id, &reason);
@@ -1881,7 +1949,7 @@ mod tests {
             receipts.contains(&format!("- #6 (m-2): {}…", "长".repeat(60))),
             "{receipts}"
         );
-        assert!(receipts.ends_with("was not sent: write it again."));
+        assert!(receipts.contains("Check the Channel before retrying"));
         assert_eq!(take_receipts(channel), None, "a receipt is given once");
         for index in 0..12 {
             sent(channel, &format!("m-{index}"), None, "x");
@@ -2258,6 +2326,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_edit_points_back_to_the_answer_for_this_source_across_turns() {
+        let channel = "83333333-3333-4333-8333-333333333333";
+        let (relay, _, server) = spawn_mock_message_hub(2, channel).await;
+        let agent = mock_serialized_agent("live-edit:1");
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        remember_channel_block(channel, "question", Some(11), Some("Scroll?"));
+        remember_channel_block(channel, "other", Some(12), Some("Click?"));
+        let answer = parse_single_closed(&mut reporter, "⟦doc under:#11⟧Follow text.⟦/doc⟧");
+        let id = answer.reply.message_id.clone();
+        let other = parse_single_closed(&mut reporter, "⟦doc under:other⟧Dismiss.⟦/doc⟧");
+        let other_id = other.reply.message_id.clone();
+        deliver_test_replies(&relay, &agent, channel, "earlier-turn", [answer, other]).await;
+        server.await.unwrap();
+
+        let mut edited = crate::tests::test_inbound_message("question", channel, "Scroll off screen?");
+        edited.entity_version = Some(3);
+        let prompt = edited.prompt_text(&agent, None);
+        assert!(prompt.contains(&format!("patch:{id}")), "{prompt}");
+        assert!(!prompt.contains(&format!("patch:{other_id}")), "{prompt}");
+        assert!(!prompt.contains("patch:question"), "{prompt}");
+        assert!(!prompt.contains("write it again"), "{prompt}");
+
+        // A second intentional sibling makes the placement ambiguous. A
+        // recall removes just that candidate, including its old preview.
+        remember_channel_block(channel, "sibling", Some(18), Some("Extra detail"));
+        remember_own_channel_block(channel, None, "sibling", Some("question"));
+        let ambiguous = edited.prompt_text(&agent, None);
+        assert!(!ambiguous.contains(&format!("patch:{id}")), "{ambiguous}");
+        assert!(!ambiguous.contains("patch:sibling"), "{ambiguous}");
+        forget_channel_block(channel, "sibling");
+        let remaining = edited.prompt_text(&agent, None);
+        assert!(!remaining.contains("Extra detail"));
+        assert!(remaining.contains(&format!("patch:{id}")));
+        forget_channel_block(channel, &id);
+        assert!(!edited.prompt_text(&agent, None).contains(&id));
+    }
+
+    #[tokio::test]
+    async fn live_edit_fallback_keeps_the_original_target_after_turn_teardown() {
+        let channel = "82333333-3333-4333-8333-333333333333";
+        let (relay, requests, server) = spawn_mock_message_hub(2, channel).await;
+        let agent = mock_serialized_agent("fallback:1");
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        reporter.set_use_block_stream(true);
+        let first = parse_single_closed(&mut reporter, "⟦doc under:q⟧Partial⟦/doc⟧");
+        let id = first.reply.message_id.clone();
+        let revision = parse_single_closed(&mut reporter, "⟦doc edit:self final⟧Complete⟦/doc⟧");
+        reporter.turn_ended();
+        // No stream transport and no active execution when the queue drains.
+        deliver_test_replies(&relay, &agent, channel, "finished", [first, revision]).await;
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].0, "POST");
+        assert_eq!(requests[1].0, "PATCH");
+        assert!(requests[1].1.ends_with(&format!("/messages/{id}")));
+        assert_eq!(requests[1].2["body"], "Complete");
+    }
+
+    #[tokio::test]
     async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999999";
@@ -2393,7 +2521,7 @@ mod tests {
         let relay = Arc::new(client);
         locked(&RECOVERED_NON_FINAL_EXECUTIONS).clear();
         set_final_reference(Some((channel.into(), exec_id.into())));
-        remember_own_channel_block(channel, Some(exec_id), "msg-progress-6");
+        remember_own_channel_block(channel, Some(exec_id), "msg-progress-6", None);
         sent(channel, "msg-progress-6", Some(6), "Current step: creating branch.");
 
         maybe_notify_non_final_turn(&relay, channel);
@@ -2440,7 +2568,7 @@ mod tests {
             events.try_recv().is_err(),
             "refusal-only turn must not emit a duplicate non-final continuation notice"
         );
-        clear_own_channel_block(channel, Some("msg-progress-6"));
+        forget_channel_block(channel, "msg-progress-6");
         set_final_reference(None);
     }
 
@@ -2557,7 +2685,6 @@ Summary: new
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "chan-self-ref-test";
         set_final_reference(Some((channel.into(), "exec-1".into())));
-        clear_own_channel_block(channel, None);
 
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
         assert!(
@@ -2566,7 +2693,7 @@ Summary: new
                 .contains("No living block exists yet")
         );
 
-        remember_own_channel_block(channel, Some("exec-1"), "msg-progress-1");
+        remember_own_channel_block(channel, Some("exec-1"), "msg-progress-1", None);
         assert_eq!(
             resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
             Some("msg-progress-1")
@@ -2576,18 +2703,18 @@ Summary: new
         set_final_reference(Some((channel.into(), "exec-2".into())));
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
 
-        remember_own_channel_block(channel, Some("exec-2"), "msg-progress-2");
+        remember_own_channel_block(channel, Some("exec-2"), "msg-progress-2", None);
         assert_eq!(
             resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
             Some("msg-progress-2")
         );
 
-        clear_own_channel_block(channel, Some("msg-progress-2"));
+        forget_channel_block(channel, "msg-progress-2");
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
 
         // A block recorded with execution_id=None must never leak into a subsequent execution.
         set_final_reference(None);
-        remember_own_channel_block(channel, None, "msg-unscoped");
+        remember_own_channel_block(channel, None, "msg-unscoped", None);
         assert_eq!(
             resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
             Some("msg-unscoped")

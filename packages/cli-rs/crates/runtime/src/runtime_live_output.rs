@@ -302,8 +302,8 @@ pub(crate) struct Reporter {
     /// Turn-scoped default `under:<id>` anchor when woken by a mid-channel edit
     /// or mid-channel inserted block; `None` for normal tail conversation turns.
     default_reply_placement: Option<DraftPlacement>,
-    /// Optimistic id of the living block created during this turn so a second
-    /// `edit:self` before the first POST settles still streams in place.
+    /// Latest local create until the send queue settles it (HTTP or block stream).
+    /// A follow-up edit must target it even before its receipt arrives.
     pending_own_block_id: Option<String>,
     /// Epoch ms when the current live phase (`Thinking`, `Writing`, or current `Tool`) began.
     phase_since_ms: Option<u64>,
@@ -967,6 +967,7 @@ impl Reporter {
                 &draft.message_id,
                 &draft.placement,
                 draft.attrs.reply_to.as_deref(),
+                self.pending_own_block_id.as_deref(),
             )
         {
             draft.streamed = false;
@@ -1203,6 +1204,15 @@ impl Reporter {
         self.apply(events)
     }
 
+    fn local_self_target(&self) -> Option<String> {
+        self.pending_own_block_id.clone().or_else(|| {
+            crate::runtime_marked_reply::resolve_known_block_id(
+                &self.channel_id,
+                crate::runtime_marked_reply::SELF_BLOCK_REF,
+            )
+        })
+    }
+
     fn apply(&mut self, events: Vec<SayEvent>) -> Vec<ReplyEnd> {
         let mut ends = Vec::new();
         for event in events {
@@ -1226,11 +1236,7 @@ impl Reporter {
                     };
                     let placement = if let Some(edit_ref) = attrs.edit.as_deref() {
                         if edit_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            let existing_self = crate::runtime_marked_reply::resolve_known_block_id(
-                                &self.channel_id,
-                                edit_ref,
-                            )
-                            .or_else(|| self.pending_own_block_id.clone());
+                            let existing_self = self.local_self_target();
                             if let Some(block_id) = existing_self {
                                 DraftPlacement::Edit {
                                     block_id,
@@ -1280,11 +1286,7 @@ impl Reporter {
                         Some(block_id.clone())
                     } else if let Some(patch_ref) = attrs.patch.as_deref() {
                         if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            crate::runtime_marked_reply::resolve_known_block_id(
-                                &self.channel_id,
-                                patch_ref,
-                            )
-                            .or_else(|| self.pending_own_block_id.clone())
+                            self.local_self_target()
                         } else {
                             Some(resolve_local(patch_ref))
                         }
@@ -1301,6 +1303,7 @@ impl Reporter {
                             &draft_message_id,
                             &placement,
                             attrs.reply_to.as_deref(),
+                            self.pending_own_block_id.as_deref(),
                         )
                     } else {
                         None
@@ -1517,10 +1520,6 @@ impl Reporter {
                     block_id: bs.block_id,
                     mode: bs.mode,
                 });
-                if !draft.attrs.final_reply {
-                    self.ensure_work_span();
-                    self.set_state(LiveOutputState::Thinking, None, None, None);
-                }
             }
         } else if is_streamed || is_streamed_edit {
             if self.synced {
@@ -1548,6 +1547,7 @@ impl Reporter {
                 }
             }
             self.end_reply_segment();
+        }
         if !body.is_empty()
             && draft.attrs.targets_channel(&self.channel_id)
             && draft.attrs.control.is_none()
@@ -1557,11 +1557,7 @@ impl Reporter {
                 _ => {
                     if let Some(patch_ref) = draft.attrs.patch.as_deref() {
                         if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
-                            crate::runtime_marked_reply::resolve_known_block_id(
-                                &self.channel_id,
-                                patch_ref,
-                            )
-                            .or_else(|| self.pending_own_block_id.clone())
+                            self.local_self_target()
                         } else {
                             Some(
                                 crate::runtime_marked_reply::resolve_known_block_id(
@@ -1581,13 +1577,15 @@ impl Reporter {
                 self.anchor_message_id = Some(anchor);
             }
         }
-        if !draft.attrs.final_reply && !body.is_empty() {
+        if (closed_block_stream.is_some() || is_streamed || is_streamed_edit)
+            && !draft.attrs.final_reply
+            && !body.is_empty()
+        {
             // A non-final reply leaves the turn running: begin the next work
             // stretch and switch back to Thinking so watchers keep a live work
             // row even if local text or model thinking follows before any tool.
             self.ensure_work_span();
             self.set_state(LiveOutputState::Thinking, None, None, None);
-        }
         }
         if body.is_empty()
             && !draft
@@ -1831,13 +1829,16 @@ fn build_active_block_stream(
     draft_message_id: &str,
     placement: &DraftPlacement,
     reply_to: Option<&str>,
+    pending_create: Option<&str>,
 ) -> Option<ActiveBlockStream> {
     if reply_to.is_some_and(|id| id.starts_with('#')) {
         return None;
     }
     match placement {
         DraftPlacement::Edit { block_id, mode } => {
-            if block_id.starts_with('#') {
+            // A second open on an uncommitted create could overtake its close.
+            // Keep the in-place preview and serialize the PATCH behind the create.
+            if block_id.starts_with('#') || pending_create == Some(block_id.as_str()) {
                 return None;
             }
             Some(ActiveBlockStream {
@@ -2207,6 +2208,15 @@ static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::def
 static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 static DEFAULT_REPLY_PLACEMENTS: LazyLock<Mutex<HashMap<String, DraftPlacement>>> =
     LazyLock::new(Default::default);
+
+/// A refusal also settles the create. Never clear a newer in-flight answer.
+pub(crate) fn reply_settled(channel_id: &str, message_id: &str) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id)
+        && live.reporter.pending_own_block_id.as_deref() == Some(message_id)
+    {
+        live.reporter.pending_own_block_id = None;
+    }
+}
 
 fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
@@ -4554,6 +4564,36 @@ mod tests {
             [AgentInstanceClientMessage::BlockStreamDelta { block_id, seq: 2, append, .. }]
                 if block_id == &opened_block_id && append == "!"
         ));
+    }
+
+    #[test]
+    fn live_edit_before_create_receipt_keeps_one_block_across_assistant_messages() {
+        let mut reporter = Reporter::new("live-edit-before-receipt");
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+        let first = closed(reporter.text_for_message(
+            Some("answer"),
+            "⟦doc under:question⟧Scroll with the page.⟦/doc⟧",
+        ));
+        let id = first.reply.message_id;
+        assert!(matches!(
+            reporter.drain_block_stream_outbox().as_slice(),
+            [AgentInstanceClientMessage::BlockStreamOpen { mode: BlockStreamMode::Create, .. }]
+        ));
+
+        // A steer can start a second assistant message before the first close is acknowledged.
+        reporter.text_for_message(Some("revision"), "⟦doc edit:self final⟧Dock at the edge.");
+        reporter.set_use_block_stream(true);
+        let revision = closed(reporter.text("⟦/doc⟧"));
+        assert_eq!(revision.streamed_edit.as_deref(), Some(id.as_str()));
+        assert!(revision.block_stream.is_none());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+
+        reporter.turn_ended();
+        reporter.turn_started();
+        let next = closed(reporter.text("⟦doc edit:self⟧Independent answer.⟦/doc⟧"));
+        assert_eq!(next.block_stream.unwrap().mode, BlockStreamMode::Create);
+        assert_ne!(next.reply.message_id, id);
     }
 
     #[test]
