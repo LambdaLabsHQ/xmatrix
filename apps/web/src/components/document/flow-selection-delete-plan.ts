@@ -33,6 +33,8 @@ export interface FlowSelectionDeletePlan {
   readonly focusCaretOffset: number;
   readonly focusBodyOverride?: string;
   readonly focusBaselineBody?: string;
+  /** These unselected words move to the first edit. Preserve their source until that edit lands. */
+  readonly movedSuffixFrom?: string;
 }
 
 /**
@@ -181,6 +183,7 @@ export function planFlowSelectionDelete(
       cutMarkdown,
       focusBlockId: first.blockId,
       focusCaretOffset: plan.caretOffset,
+      ...(suffix.trim() ? { movedSuffixFrom: last.blockId } : {}),
       focusBodyOverride: mergedBody,
       focusBaselineBody: first.body,
     };

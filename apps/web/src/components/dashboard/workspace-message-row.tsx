@@ -2564,6 +2564,7 @@ export const MessageRow = memo(function MessageRow({
         {message.localSave === "failed" && !contextOnly && (
           <div role="alert" data-flow-save="failed" className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive">
             <span>{message.localFailure === "denied" ? "Not saved. Check access to this message."
+              : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
               : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
               : message.localFailure === "invalid" ? "Not saved. Review your changes."
               : message.conflictingBody !== undefined ? "Another edit needs review."
@@ -2574,7 +2575,7 @@ export const MessageRow = memo(function MessageRow({
                 <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
               </details>
             )}
-            {message.localFailure !== "files" && message.localFailure !== "invalid" && message.localFailure !== "denied" && (
+            {(message.localFailure === "temporary" || message.localFailure === "conflict") && (
               <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "retry")}>
                 {message.conflictingBody !== undefined && !recalled ? "Save my version" : "Retry"}
               </button>

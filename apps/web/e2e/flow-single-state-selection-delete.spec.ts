@@ -255,76 +255,98 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(row).not.toContainText(caption);
   });
 
-  test("cross-block drag-select + Backspace deletes across multiple Flow blocks and merges surviving ends", async ({ page }) => {
-    const messages = [
-      {
-        channelId: E2E_CHANNEL.id,
-        messageId: "cross-1",
-        sequence: 1,
-        entityVersion: 1,
-        from: E2E_USER_SENDER,
-        sentAt: E2E_NOW,
-        body: "Start keep drop-tail",
-      },
-      {
-        channelId: E2E_CHANNEL.id,
-        messageId: "cross-2",
-        sequence: 2,
-        entityVersion: 1,
-        from: E2E_USER_SENDER,
-        sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
-        body: "Middle block deleted completely",
-      },
-      {
-        channelId: E2E_CHANNEL.id,
-        messageId: "cross-3",
-        sequence: 3,
-        entityVersion: 1,
-        from: E2E_USER_SENDER,
-        sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
-        body: "drop-head End keep",
-      },
-    ];
-    await openFlow(page, messages);
-    await expect(page.locator('[id="message:cross-3"] [data-live-block-editor="edit"]')).toBeVisible();
+  for (const result of ["saved", "refused"]) {
+    test(`cross-block drag-select + Backspace protects the surviving end until the merge is ${result}`, async ({ page }) => {
+      const messages = [
+        {
+          channelId: E2E_CHANNEL.id,
+          messageId: "cross-1",
+          sequence: 1,
+          entityVersion: 1,
+          from: E2E_USER_SENDER,
+          sentAt: E2E_NOW,
+          body: "Start keep drop-tail",
+        },
+        {
+          channelId: E2E_CHANNEL.id,
+          messageId: "cross-2",
+          sequence: 2,
+          entityVersion: 1,
+          from: E2E_USER_SENDER,
+          sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+          body: "Middle block deleted completely",
+        },
+        {
+          channelId: E2E_CHANNEL.id,
+          messageId: "cross-3",
+          sequence: 3,
+          entityVersion: 1,
+          from: E2E_USER_SENDER,
+          sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
+          body: "drop-head End keep",
+        },
+      ];
+      await openFlow(page, messages);
+      await expect(page.locator('[id="message:cross-3"] [data-live-block-editor="edit"]')).toBeVisible();
 
-    // Real mouse drag from "drop-tail" in cross-1 across cross-2 to the end of "drop-head " in cross-3.
-    const coords = await page.evaluate(() => {
-      const locate = (rowId: string, needle: string, atEnd: boolean) => {
-        const root = document.querySelector(`[data-live-block-id="${rowId}"]`)!;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const idx = (node.textContent ?? "").indexOf(needle);
-          if (idx < 0) continue;
-          const r = document.createRange();
-          const pos = atEnd ? idx + needle.length : idx;
-          r.setStart(node, Math.max(0, pos - (atEnd ? 1 : 0)));
-          r.setEnd(node, Math.min((node.textContent ?? "").length, pos + (atEnd ? 0 : 1)));
-          const rect = r.getBoundingClientRect();
-          return { x: atEnd ? rect.right : rect.left + 1, y: rect.top + rect.height / 2 };
-        }
-        return null;
-      };
-      const start = locate("cross-1", "drop-tail", false);
-      const end = locate("cross-3", "drop-head ", true);
-      return start && end ? { start, end } : null;
+      await fixtureRule(page, {
+        id: "save-surviving-ends", method: "PATCH",
+        pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/cross-1**`,
+        responder: {
+          kind: "deferred", status: result === "saved" ? 200 : 403,
+          json: result === "saved"
+            ? { message: { ...messages[0], body: "Start keep End keep", entityVersion: 2 } }
+            : { error: "Edit refused" },
+        },
+      });
+      // Real mouse drag from "drop-tail" in cross-1 across cross-2 to the end of "drop-head " in cross-3.
+      const coords = await page.evaluate(() => {
+        const locate = (rowId: string, needle: string, atEnd: boolean) => {
+          const root = document.querySelector(`[data-live-block-id="${rowId}"]`)!;
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const idx = (node.textContent ?? "").indexOf(needle);
+            if (idx < 0) continue;
+            const r = document.createRange();
+            const pos = atEnd ? idx + needle.length : idx;
+            r.setStart(node, Math.max(0, pos - (atEnd ? 1 : 0)));
+            r.setEnd(node, Math.min((node.textContent ?? "").length, pos + (atEnd ? 0 : 1)));
+            const rect = r.getBoundingClientRect();
+            return { x: atEnd ? rect.right : rect.left + 1, y: rect.top + rect.height / 2 };
+          }
+          return null;
+        };
+        const start = locate("cross-1", "drop-tail", false);
+        const end = locate("cross-3", "drop-head ", true);
+        return start && end ? { start, end } : null;
+      });
+      expect(coords).not.toBeNull();
+
+      await page.mouse.move(coords!.start.x, coords!.start.y);
+      await page.mouse.down();
+      await page.mouse.move(coords!.end.x, coords!.end.y, { steps: 10 });
+      await page.mouse.up();
+
+      await page.keyboard.press("Backspace");
+
+      await expect(page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]')).toHaveText("Start keep End keep");
+      await expect.poll(async () => (await fixtureRequestBodies(page, "save-surviving-ends"))[0]?.body).toBe("Start keep End keep");
+      await expect.poll(async () => (await fixtureRequests(page, "delete-cross-2")).length).toBeGreaterThan(0);
+      expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
+      await releaseFixture(page, "save-surviving-ends");
+      if (result === "saved") {
+        await expect.poll(() => fixtureRequests(page, "delete-cross-3")).toHaveLength(1);
+        expect((await fixtureRequests(page, "delete-cross-3"))[0]).toContain("expectedEntityVersion=1");
+      } else {
+        const source = page.locator('[id="message:cross-3"]');
+        await expect(source.getByText("Original kept. Merge not confirmed.")).toBeVisible();
+        expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
+        await expect(source.getByRole("button", { name: "Retry" })).toHaveCount(0);
+        await source.getByRole("button", { name: "Undo removal" }).click();
+        await expect(source).toContainText("drop-head End keep");
+      }
     });
-    expect(coords).not.toBeNull();
-
-    await page.mouse.move(coords!.start.x, coords!.start.y);
-    await page.mouse.down();
-    await page.mouse.move(coords!.end.x, coords!.end.y, { steps: 10 });
-    await page.mouse.up();
-
-    await page.keyboard.press("Backspace");
-
-    await expect(page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]')).toHaveText("Start keep End keep");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-cross-1")).length).toBeGreaterThan(0);
-    await expect.poll(async () => (await fixtureRequests(page, "delete-cross-2")).length).toBeGreaterThan(0);
-    await expect.poll(async () => (await fixtureRequests(page, "delete-cross-3")).length).toBeGreaterThan(0);
-    const patchBody = (await fixtureRequestBodies(page, "patch-cross-1")).at(-1) as { body?: string };
-    expect(patchBody.body).toBe("Start keep End keep");
-  });
+  }
 
   test("embedded Memory window drag-select + Backspace deletes immediately in single-state live surface", async ({ page }) => {
     const messages = [
