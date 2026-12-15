@@ -1148,8 +1148,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     readonly draftId: string;
     readonly caret?: LiveBlockCaretTarget;
   } | null>(null);
+  // Once LiveBlockEditorActive mounts for a draftId (e.g. while an AI cursor or
+  // selection is present), never downgrade back to RestingLiveBlockSurface when
+  // that remote overlay clears — downgrading would unmount the live EditorView
+  // and destroy active focus, caret, and mobile voice dictation.
+  const latchedActiveDraftRef = useRef<string | null>(null);
   const promotedForDraft = promoted && promoted.draftId === props.draftId ? promoted : null;
-  if (!promotedForDraft && props.onTaskEdit && canUseRestingLiveBlockSurface(props)) {
+  const shouldRenderResting = !promotedForDraft
+    && latchedActiveDraftRef.current !== props.draftId
+    && Boolean(props.onTaskEdit)
+    && canUseRestingLiveBlockSurface(props);
+  useLayoutEffect(() => {
+    if (!shouldRenderResting) {
+      latchedActiveDraftRef.current = props.draftId;
+    }
+  }, [props.draftId, shouldRenderResting]);
+  if (shouldRenderResting && props.onTaskEdit) {
     return (
       <RestingLiveBlockSurface
         draftId={props.draftId}

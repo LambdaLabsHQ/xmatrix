@@ -67,9 +67,10 @@ function loadScrollRest(userAgent) {
   return { exports, clock };
 }
 
-function timeline({ userAgent = DESKTOP } = {}) {
+function timeline({ userAgent = DESKTOP, withLowerEditableRow = false } = {}) {
   const clock = testClock();
   let contentTop = 100;
+  let lowerRowExtraTop = 0;
   let rootTop = 0;
   const observers = [];
   const frames = new Set();
@@ -88,20 +89,41 @@ function timeline({ userAgent = DESKTOP } = {}) {
   };
   let querySelectorAllCount = 0;
   const row = { id: "message:reader", getBoundingClientRect: content.getBoundingClientRect, lastElementChild: content, children: [], hasAttribute: () => false };
+  const lowerContent = {
+    getBoundingClientRect: () => ({
+      top: rootTop + 260 + lowerRowExtraTop - root.scrollTop,
+      bottom: rootTop + 340 + lowerRowExtraTop - root.scrollTop,
+    }),
+  };
+  const lowerRow = {
+    id: "message:editing",
+    getBoundingClientRect: lowerContent.getBoundingClientRect,
+    lastElementChild: lowerContent,
+    children: [],
+    hasAttribute: () => false,
+    closest: (sel) => (sel === "[id^='message:']" ? lowerRow : null),
+  };
+  const allRows = withLowerEditableRow ? [row, lowerRow] : [row];
   let mounted = true;
+  const ownerDocument = {
+    activeElement: null,
+    getElementById: (id) => (mounted ? (allRows.find((r) => r.id === id) ?? null) : null),
+  };
   const { root, listeners } = listenedRoot({
     scrollTop: 0,
+    scrollHeight: 2000,
+    clientHeight: 600,
     scrollBy(arg0, arg1) {
       const dy = typeof arg0 === "number" ? (arg1 ?? 0) : (arg0?.top ?? 0);
       root.scrollTop += dy;
     },
-    children: [row],
-    ownerDocument: { getElementById: (id) => (mounted && id === row.id ? row : null) },
-    contains: (element) => mounted && element === row,
+    children: allRows,
+    ownerDocument,
+    contains: (element) => mounted && allRows.includes(element),
     getBoundingClientRect: () => ({ top: rootTop, bottom: rootTop + 600 }),
     querySelectorAll: () => {
       querySelectorAllCount += 1;
-      return mounted ? [row] : [];
+      return mounted ? allRows : [];
     },
   });
   const exports = {};
@@ -135,7 +157,15 @@ function timeline({ userAgent = DESKTOP } = {}) {
     setMounted(value) { mounted = value; },
     setRowId(nextId) { row.id = nextId; },
     input() { listeners.get("wheel")?.({ type: "wheel" }); flushInput(); },
-    resize() { for (const observer of observers) if (observer.connected) observer.callback(); },
+    resize() { for (const observer of observers.slice()) if (observer.connected) observer.callback(); },
+    focusLowerRow() {
+      const editorNode = { closest: (sel) => (sel === "[id^='message:']" ? lowerRow : null) };
+      ownerDocument.activeElement = editorNode;
+      listeners.get("focusin")?.({ target: editorNode });
+    },
+    pressKey() { listeners.get("keydown")?.({ type: "keydown" }); },
+    growBetweenRows(delta) { lowerRowExtraTop += delta; },
+    lowerRowTop: () => lowerContent.getBoundingClientRect().top - rootTop,
     scrollDrift() { contentTop += 1; listeners.get("scroll")?.(); },
     /** Someone else scrolls the timeline: the reader, or the virtualizer. */
     scrollBy(delta, { input = false, emit = true, deltaY } = {}) {
@@ -1079,4 +1109,18 @@ test("repro: up -> prepend -> down (wheel + momentum) -> above-viewport resize +
   view.resize();
   assert.equal(view.scrollTop(), 3_180);
   assert.equal(view.textTop(), -40);
+});
+
+test("focusin re-anchors reading mode onto a lower focused row so AI growth above never pushes it off-screen (including on iPhone keydown)", () => {
+  const view = timeline({ userAgent: IPHONE, withLowerEditableRow: true });
+  view.anchor.setReadingMode(true);
+  assert.equal(view.lowerRowTop(), 260);
+
+  view.focusLowerRow();
+  view.pressKey();
+  view.growBetweenRows(300);
+  view.resize();
+
+  assert.equal(view.scrollTop(), 300);
+  assert.equal(view.lowerRowTop(), 260);
 });

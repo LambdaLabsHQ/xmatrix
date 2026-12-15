@@ -449,3 +449,80 @@ test("reconnect gates SyncStep1 and buffers MESSAGE_SYNC behind docEpoch verific
     live.destroy();
   }
 });
+
+test("bindInboundDeferGate buffers remote AI sync and awareness updates during active input and merges cleanly on flush", async () => {
+  const Y = require("yjs");
+  const awarenessProtocol = require("y-protocols/awareness");
+  const syncProtocol = require("y-protocols/sync");
+  const { encodePageAwareness, encodePageSync } = require("./page-sync-codec.ts");
+  sockets.length = 0;
+
+  const live = new PageLiveSession({
+    spaceId: "s",
+    pageId: "p-inbound-defer",
+    token: "t",
+    user: { name: "Daniel", color: "#000" },
+  });
+  let docUpdateCount = 0;
+  let remoteAwarenessEvents = 0;
+  live.doc.on("update", (_u, origin) => {
+    if (origin === live) docUpdateCount += 1;
+  });
+  live.awareness.on("change", (_c, origin) => {
+    if (origin === live) remoteAwarenessEvents += 1;
+  });
+
+  try {
+    await settle();
+    const serverDoc = new Y.Doc();
+    serverDoc.getText("t").insert(0, "Base.");
+    sockets[0].open();
+    // Initial sync must apply even before user types.
+    for (const fn of sockets[0].handlers.get("message") ?? []) {
+      fn({ data: encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc)).buffer });
+    }
+    assert.equal(live.synced, true);
+    assert.equal(live.doc.getText("t").toString(), "Base.");
+
+    // User starts typing / voice dictation on mobile: arm inbound deferral gate.
+    let inputProtected = true;
+    live.bindInboundDeferGate(() => inputProtected);
+    const updatesBefore = docUpdateCount;
+    const awarenessBefore = remoteAwarenessEvents;
+
+    // Concurrent local user edit + concurrent remote AI edit + remote AI awareness tick.
+    live.doc.getText("t").insert(live.doc.getText("t").length, " Human.");
+    const aiUpdate = Y.encodeStateAsUpdate(serverDoc);
+    serverDoc.getText("t").insert(0, "AI: ");
+    const aiDelta = Y.encodeStateAsUpdate(serverDoc, Y.encodeStateVectorFromUpdate(aiUpdate));
+
+    const aiDoc = new Y.Doc();
+    const aiAwareness = new awarenessProtocol.Awareness(aiDoc);
+    aiAwareness.setLocalState({ user: { name: "codex:1", kind: "agent" } });
+    const awarenessBytes = awarenessProtocol.encodeAwarenessUpdate(aiAwareness, [aiDoc.clientID]);
+
+    for (const fn of sockets[0].handlers.get("message") ?? []) {
+      fn({ data: encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, aiDelta)).buffer });
+      fn({ data: encodePageAwareness(awarenessBytes).buffer });
+    }
+
+    // While user input is protected, remote AI frames must NOT mutate local Y.Doc or awareness.
+    assert.equal(docUpdateCount, updatesBefore, "inbound AI Yjs update must wait while user input is active");
+    assert.equal(remoteAwarenessEvents, awarenessBefore, "inbound AI awareness must wait while user input is active");
+    assert.equal(live.doc.getText("t").toString(), "Base. Human.");
+
+    // Once user pauses or blurs, flushDeferredInbound merges both AI + human edits losslessly.
+    inputProtected = false;
+    live.flushDeferredInbound();
+    assert.equal(live.doc.getText("t").toString(), "AI: Base. Human.");
+    assert.ok(docUpdateCount > updatesBefore);
+    assert.ok(remoteAwarenessEvents > awarenessBefore);
+    assert.ok(live.awareness.getStates().has(aiDoc.clientID));
+
+    aiAwareness.destroy();
+    aiDoc.destroy();
+    serverDoc.destroy();
+  } finally {
+    live.destroy();
+  }
+});

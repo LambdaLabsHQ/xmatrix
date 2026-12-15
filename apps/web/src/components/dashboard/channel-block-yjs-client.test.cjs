@@ -1162,3 +1162,62 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     multiDoc.destroy();
   }
 });
+
+test("ChannelBlockYjsSession.bindInboundDeferGate defers remote AI sync and awareness during active input and merges cleanly on flush", async () => {
+  const awarenessProtocol = require("y-protocols/awareness");
+  const { encodePageAwareness, encodePageSync } = require("../../lib/pages/page-sync-codec.ts");
+  const { serverDoc, socket, session } = await openSyncedBlockSession("blk-inbound-defer", "原文");
+  let remoteDocUpdates = 0;
+  let remoteAwarenessEvents = 0;
+  session.doc.on("update", (_u, origin) => {
+    if (origin === session) remoteDocUpdates += 1;
+  });
+  session.awareness.on("change", (_c, origin) => {
+    if (origin === session) remoteAwarenessEvents += 1;
+  });
+
+  const aiAwarenessDoc = new Y.Doc();
+  const aiAwareness = new awarenessProtocol.Awareness(aiAwarenessDoc);
+  aiAwareness.setLocalState({ user: { name: "codex:1", kind: "agent" } });
+
+  try {
+    let inputProtected = true;
+    session.bindInboundDeferGate(() => inputProtected);
+    const docUpdatesBefore = remoteDocUpdates;
+    const awarenessBefore = remoteAwarenessEvents;
+
+    // User types/dictates locally while AI concurrently edits the same block on Hub.
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "，人类输入");
+    }, ySyncPluginKey);
+
+    const beforeAiSv = Y.encodeStateVector(serverDoc);
+    serverDoc.transact(() => {
+      const text = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT).get(0).get(0);
+      text.insert(0, "AI前缀：");
+    });
+    const aiUpdate = Y.encodeStateAsUpdate(serverDoc, beforeAiSv);
+    socket.receiveBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, aiUpdate)));
+    socket.receiveBinary(
+      encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(aiAwareness, [aiAwarenessDoc.clientID])),
+    );
+
+    assert.equal(remoteDocUpdates, docUpdatesBefore, "must not apply remote AI Yjs update during active input");
+    assert.equal(remoteAwarenessEvents, awarenessBefore, "must not apply remote AI awareness during active input");
+    assert.equal(fragmentToMarkdown(session.fragment), "原文，人类输入");
+
+    // Once user pauses or blurs, flushDeferredInbound merges both AI + human edits without loss.
+    inputProtected = false;
+    session.flushDeferredInbound();
+    assert.equal(fragmentToMarkdown(session.fragment), "AI前缀：原文，人类输入");
+    assert.ok(remoteDocUpdates > docUpdatesBefore);
+    assert.ok(remoteAwarenessEvents > awarenessBefore);
+    assert.ok(session.awareness.getStates().has(aiAwarenessDoc.clientID));
+  } finally {
+    aiAwareness.destroy();
+    aiAwarenessDoc.destroy();
+    session.destroy({ drainFlush: false });
+    serverDoc.destroy();
+  }
+});
