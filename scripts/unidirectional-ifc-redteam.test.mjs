@@ -2103,41 +2103,55 @@ test("Android Process/229 Backspace keeps the DOM, document and focus together t
       doc: text, dom: text, rejected: [], tampers: [],
     });
 
-    await page.keyboard.insertText("@codex:1@@那你好");
-    await backspace();
-    await page.waitForTimeout(80);
-    await check("prefix@codex:1@@那你");
-
     // Pin timers so a round trip to the driver can't let a delayed flush win the race.
-    await page.clock.install();
-    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:00:10Z"));
+    await page.keyboard.insertText("@helper:2@@输入法");
+    await backspace();
+    await page.clock.runFor(300);
+    await check("prefix@helper:2@@输入");
+
     await backspace();
     await backspace();
     await backspace();
     await page.keyboard.insertText("👩‍💻");
     await backspace();
-    await check("prefix@codex:1@");
+    await check("prefix@helper:2@");
     await page.clock.runFor(300);
-    await check("prefix@codex:1@");
+    await check("prefix@helper:2@");
 
     for (const text of ["pin", "pi"]) {
       await client.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-      await check("prefix@codex:1@" + text);
+      await check("prefix@helper:2@" + text);
     }
     await client.send("Input.insertText", { text: "皮" });
     await page.clock.runFor(100);
-    await check("prefix@codex:1@皮");
+    await check("prefix@helper:2@皮");
     await backspace();
-    await check("prefix@codex:1@");
+    await check("prefix@helper:2@");
+
+    await page.clock.runFor(300);
+
+    // A canceled edit must not be retried at a different caret position.
+    await page.evaluate(() => {
+      window.__pmView.dom.addEventListener("beforeinput", (event) => event.preventDefault(), { once: true });
+    });
+    await backspace();
+    await page.keyboard.press("ArrowLeft");
+    await page.clock.runFor(300);
+    await check("prefix@helper:2@");
 
     // At the beginning of the document there is nothing to delete. No later
-    // retry may refocus the editor or delete from the user's new selection.
-    await page.keyboard.press("Home");
+    // retry may refocus the editor after the user picks another input.
+    await page.evaluate(() => {
+      const view = window.__pmView;
+      view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.atStart(view.state.doc)));
+    });
     await backspace();
     await page.locator("#other").focus();
     await page.clock.runFor(300);
     assert.equal(await page.evaluate(() => document.activeElement.id), "other");
-    await check("prefix@codex:1@");
+    await check("prefix@helper:2@");
   } finally {
     await browser.close();
   }
