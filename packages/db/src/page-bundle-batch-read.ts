@@ -2,13 +2,17 @@ import type { QueryResultRow } from "pg";
 import type {
   PageAuthor,
   PageDocument,
+  PageLink,
+  PageLinkAnchor,
   PageMessageEdit,
   PageResultKind,
   PageRevision,
   PageSummary,
 } from "@xmatrix/protocol";
+import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import { assemblePageHeadBodies, assemblePageRevisionTargetsBatch } from "./page-block-storage.js";
+import type { DatabasePlacementContext } from "./context.js";
 
 export interface BundleBatchPageRow {
   readonly page_id: string;
@@ -67,8 +71,194 @@ export interface ReadOpenBundleEditsAndPagesInput extends OpenBundlePageTargetOp
   readonly requestId: string;
   readonly spaceId: string;
   readonly conversationId: string;
+  readonly resolvedPlacement?: DatabasePlacementContext;
   readonly agentMessageIds: readonly string[];
   readonly expectedContentRevision: number | null;
+}
+
+export interface HumanMemoryContextSeedLinkRow {
+  readonly link_id: string;
+  readonly conversation_id: string;
+  readonly page_id: string;
+  readonly block_id: string;
+  readonly source: PageLink["source"];
+  readonly created_at: Date | string;
+  readonly last_seen_at: Date | string;
+  readonly anchor_json: PageLinkAnchor | null;
+  readonly resolved_at: Date | string | null;
+}
+
+export interface HumanMemoryContextSeed {
+  readonly role: string | null;
+  readonly channelAuthorized: boolean;
+  readonly links: HumanMemoryContextSeedLinkRow[];
+  readonly trailPageIds: string[];
+}
+
+export interface HumanOpenBundleGate {
+  readonly role: string | null;
+  readonly channelAuthorized: boolean;
+  readonly contentRevision: number | null;
+  readonly editedIds: string[];
+}
+
+const HUMAN_READ_CAPABILITY_SQL = channelCapabilityPredicate({
+  capability: "message_content_read",
+  channelAlias: "c",
+  principalKindSql: "'user'",
+  principalIdSql: "$3",
+});
+
+/**
+ * Combines `pageActor` (`space_members`), `requireChannelCapability`,
+ * `linkRows`, and `listConversationCursorTrailCandidatePageIdsInTx` into ONE
+ * single PostgreSQL round-trip for human Wave-1 `ChannelOpenBundle` reads.
+ */
+export async function readHumanMemoryContextSeedInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly conversationId: string;
+    readonly userId: string;
+    readonly maxLinks: number;
+    readonly maxTrailCandidatePages: number;
+  },
+): Promise<HumanMemoryContextSeed> {
+  const [row] = await tx.query<QueryResultRow & {
+    role: string | null;
+    channel_authorized: boolean;
+    links_json: HumanMemoryContextSeedLinkRow[] | null;
+    trail_page_ids: string[] | null;
+  }>({
+    name: "page_conversation_memory_context_seed_v1",
+    text: `WITH member AS (
+        SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
+      ),
+      auth_channel AS (
+        SELECT EXISTS (
+          SELECT 1 FROM data.channels c
+          WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
+        ) AS ok
+      )
+      SELECT
+        (SELECT role FROM member) AS role,
+        (SELECT ok FROM auth_channel) AS channel_authorized,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT json_agg(row_to_json(l)) FROM (
+            SELECT link_id, conversation_id, page_id, block_id, source, created_at, last_seen_at, anchor_json, resolved_at
+            FROM data.page_links
+            WHERE space_id = $1 AND conversation_id = $2
+            ORDER BY last_seen_at DESC, link_id
+            LIMIT $4
+          ) l
+        ), '[]'::json) ELSE '[]'::json END AS links_json,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN ARRAY(
+          SELECT DISTINCT t.page_id
+          FROM data.page_cursor_trail t
+          WHERE t.space_id = $1 AND t.conversation_id = $2
+            AND NOT EXISTS (
+              SELECT 1 FROM data.page_unlinks u
+              WHERE u.space_id = t.space_id AND u.conversation_id = t.conversation_id AND u.page_id = t.page_id
+            )
+          LIMIT $5
+        ) ELSE ARRAY[]::text[] END AS trail_page_ids`,
+    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, input.maxTrailCandidatePages],
+    maxRows: 1,
+  });
+  return {
+    role: row?.role ?? null,
+    channelAuthorized: row?.channel_authorized === true,
+    links: Array.isArray(row?.links_json) ? row.links_json : [],
+    trailPageIds: Array.isArray(row?.trail_page_ids) ? row.trail_page_ids : [],
+  };
+}
+
+/**
+ * Combines `pageActor` (`space_members`), `requireChannelCapability`, and
+ * `readPageEditWindow` into ONE single PostgreSQL round-trip for human Wave-2
+ * `ChannelOpenBundle` reads.
+ */
+export async function readHumanOpenBundleGateInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly conversationId: string;
+    readonly userId: string;
+    readonly maxLinks: number;
+  },
+): Promise<HumanOpenBundleGate> {
+  const [row] = await tx.query<QueryResultRow & {
+    role: string | null;
+    channel_authorized: boolean;
+    content_revision: string | number | null;
+    edited_ids: string[] | null;
+  }>({
+    name: "page_open_bundle_human_gate_v1",
+    text: `WITH member AS (
+        SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
+      ),
+      auth_channel AS (
+        SELECT EXISTS (
+          SELECT 1 FROM data.channels c
+          WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
+        ) AS ok
+      )
+      SELECT
+        (SELECT role FROM member) AS role,
+        (SELECT ok FROM auth_channel) AS channel_authorized,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT content_revision FROM data.channel_content_counters
+          WHERE space_id = $1 AND channel_id = $2
+        ), 0) ELSE NULL END AS content_revision,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN ARRAY(
+          SELECT DISTINCT page_id FROM (
+            SELECT page_id, source FROM data.page_links
+            WHERE space_id = $1 AND conversation_id = $2
+            ORDER BY last_seen_at DESC, link_id LIMIT $4
+          ) links WHERE source = 'edit' ORDER BY page_id
+        ) ELSE ARRAY[]::text[] END AS edited_ids`,
+    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks],
+    maxRows: 1,
+  });
+  const parsedRev = row?.content_revision == null ? null : Number(row.content_revision);
+  return {
+    role: row?.role ?? null,
+    channelAuthorized: row?.channel_authorized === true,
+    contentRevision: parsedRev !== null && Number.isSafeInteger(parsedRev) && parsedRev >= 0 ? parsedRev : null,
+    editedIds: Array.isArray(row?.edited_ids) ? row.edited_ids : [],
+  };
+}
+
+export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageRow, LinkOut, TrailEntry>(input: {
+  readonly tx: DatabaseTransaction;
+  readonly spaceId: string;
+  readonly conversationId: string;
+  readonly userId: string;
+  readonly maxLinks: number;
+  readonly maxTrailCandidatePages: number;
+  readonly onRole: (role: string | null, channelAuthorized: boolean) => void;
+  readonly loadTree: (candidateIds: readonly string[]) => Promise<Row[]>;
+  readonly pageMetaOf: (row: Row) => { title: string; headRevision: number };
+  readonly loadTrail: (accessiblePages: ReadonlyMap<string, { title: string; headRevision: number }>) => Promise<TrailEntry[]>;
+  readonly mapLink: (row: HumanMemoryContextSeedLinkRow) => LinkOut;
+}): Promise<{ spaceId: string; entries: TrailEntry[]; links: LinkOut[] }> {
+  const seed = await readHumanMemoryContextSeedInTx(input.tx, {
+    spaceId: input.spaceId,
+    conversationId: input.conversationId,
+    userId: input.userId,
+    maxLinks: input.maxLinks,
+    maxTrailCandidatePages: input.maxTrailCandidatePages,
+  });
+  input.onRole(seed.role, seed.channelAuthorized);
+  const candidateIds = [...new Set([...seed.trailPageIds, ...seed.links.map((row) => row.page_id)])];
+  if (candidateIds.length === 0) return { spaceId: input.spaceId, entries: [], links: [] };
+  const tree = await input.loadTree(candidateIds);
+  const accessiblePages = new Map(tree.map((row) => [row.page_id, input.pageMetaOf(row)]));
+  const entries = seed.trailPageIds.some((id) => accessiblePages.has(id))
+    ? await input.loadTrail(accessiblePages)
+    : [];
+  const links = seed.links.filter((row) => accessiblePages.has(row.page_id)).map(input.mapLink);
+  return { spaceId: input.spaceId, entries, links };
 }
 
 export interface ReadOpenBundleEditsAndPagesResult extends ReadBundlePagesBatchResult {

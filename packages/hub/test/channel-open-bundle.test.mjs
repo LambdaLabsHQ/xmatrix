@@ -713,6 +713,9 @@ test("finishChannelOpenBundle executes edits, page docs, revisions, and summarie
   }, { pageRepo: fakePageRepo });
 
   assert.equal(combinedCalls.length, 1);
+  assert.equal(combinedCalls[0].resolvedPlacement?.spaceId, "sp-1");
+  assert.equal(combinedCalls[0].resolvedPlacement?.shardId, "shard-0");
+  assert.equal(combinedCalls[0].resolvedPlacement?.placementEpoch, 1);
   assert.equal(combinedCalls[0].expectedContentRevision, 7);
   assert.equal(combinedCalls[0].messageOrderIds.at(-1), "ffff-newest-msg");
   assert.deepEqual(combinedCalls[0].inlineChipOnlyPageIds, [chipPageId]);

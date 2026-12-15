@@ -37,7 +37,7 @@ import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
 import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { requireAuth, requireHumanAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
+import { requireAuth, requireSignedAuthWithRevocation, requireHumanAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
 import { spaceInviteAuthorityScope } from "./space-invite-token";
 import {
   acknowledgeChannelMessage,
@@ -489,27 +489,40 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       code: "channel_create_result_invalid",
     }, 502);
   }));
+  const parseHumanChannelPost = async (c: Context<{ Bindings: Env }>) => {
+    const startedAt = performance.now();
+    const auth = await requireSignedAuthWithRevocation(c.req.raw, c.env);
+    const authUser = requireHumanAuth(auth.user);
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    return { startedAt, auth, authUser, body };
+  };
   registerChannelMetadataRoutes(app);
   app.post("/api/channels/open", (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    const { startedAt, auth, authUser, body } = await parseHumanChannelPost(c);
     const channelId = typeof body?.channelId === "string" ? body.channelId.trim() : "";
     if (!channelId || channelId.length > 180) {
+      await auth.assertNotRevoked();
       return c.json({ error: "channelId is required" }, 400);
     }
     const historyLimit = body?.historyLimit === undefined ? undefined : Number(body.historyLimit);
     if (historyLimit !== undefined && (!Number.isSafeInteger(historyLimit) || historyLimit < 1 || historyLimit > 50)) {
+      await auth.assertNotRevoked();
       return c.json({ error: "historyLimit must be between 1 and 50" }, 400);
     }
     const order = body?.order === undefined ? undefined
       : body.order === "sequence" || body.order === "position" ? body.order : null;
-    if (order === null) return c.json({ error: "order must be sequence or position" }, 400);
+    if (order === null) {
+      await auth.assertNotRevoked();
+      return c.json({ error: "order must be sequence or position" }, 400);
+    }
     const afterSequence = body?.afterSequence === undefined ? undefined : Number(body.afterSequence);
     if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
+      await auth.assertNotRevoked();
       return c.json({ error: "afterSequence must be a non-negative integer" }, 400);
     }
     const ifContentRevision = body?.ifContentRevision === undefined ? undefined : Number(body.ifContentRevision);
     if (ifContentRevision !== undefined && (!Number.isSafeInteger(ifContentRevision) || ifContentRevision < 0)) {
+      await auth.assertNotRevoked();
       return c.json({ error: "ifContentRevision must be a non-negative integer" }, 400);
     }
     const beforePosition = typeof body?.beforePosition === "string" && body.beforePosition.trim()
@@ -528,21 +541,27 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       includeOpenBundle: body?.includeOpenBundle !== false,
       includeOutline: body?.includeOutline === true,
     });
-    return c.json(result, 200, { "cache-control": "private, no-store" });
+    await auth.assertNotRevoked();
+    return c.json(result, 200, {
+      "cache-control": "private, no-store",
+      "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}`,
+    });
   }));
   app.post("/api/channels/tails", (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    const { startedAt, auth, authUser, body } = await parseHumanChannelPost(c);
     const spaceId = typeof body?.spaceId === "string" ? body.spaceId.trim() : "";
     if (!spaceId || spaceId.length > 180) {
+      await auth.assertNotRevoked();
       return c.json({ error: "spaceId is required" }, 400);
     }
     if (!Array.isArray(body?.channelIds) || body.channelIds.length === 0 || body.channelIds.length > 32 ||
         body.channelIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 180)) {
+      await auth.assertNotRevoked();
       return c.json({ error: "channelIds must contain between 1 and 32 channel ids" }, 400);
     }
     const limit = body?.limit === undefined ? undefined : Number(body.limit);
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 40)) {
+      await auth.assertNotRevoked();
       return c.json({ error: "limit must be between 1 and 40" }, 400);
     }
     const result = await postgresBatchChannelHistoryTails(c.env, {
@@ -556,10 +575,14 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       tails: result.tails,
       actorUserId: authUser.id,
     });
+    await auth.assertNotRevoked();
     return c.json(
       pageSummaries ? { ...result, pageSummaries } : result,
       200,
-      { "cache-control": "private, no-store" },
+      {
+        "cache-control": "private, no-store",
+        "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}`,
+      },
     );
   }));
   app.patch("/api/channels/:channelId", (c) => jsonErrors(c, async () => {
@@ -628,11 +651,20 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     return c.json({ channel: await channelWithLiveHumanPresence(current, sessions), ignored: true });
   }));
   app.get("/api/channels/:channelId/history", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+    const startedAt = performance.now();
+    const auth = await requireSignedAuthWithRevocation(c.req.raw, c.env);
+    const authUser = auth.user;
     const channelId = c.req.param("channelId");
     const principal = authUser.agentRun;
+    if (c.req.query("before")) {
+      await auth.assertNotRevoked();
+      return c.json({
+        error: "Channel family history pages by sequence; use beforeSequence",
+        code: "invalid_request",
+      }, 400);
+    }
     // The authoritative Channel-family query checks access and reads the
-    // bounded window in one Durable Object turn.
+    // bounded window in one PostgreSQL query, overlapped with account revocation.
     const input: Record<string, unknown> = {
       channelId,
       principal: principal
@@ -647,8 +679,6 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     if (queryMessageId !== undefined) input.messageId = queryMessageId;
     const queryLimit = c.req.query("limit");
     if (queryLimit) input.limit = Number(queryLimit);
-    const queryBefore = c.req.query("before");
-    if (queryBefore) input.before = queryBefore;
     const queryBeforeSequence = c.req.query("beforeSequence");
     if (queryBeforeSequence) input.beforeSequence = Number(queryBeforeSequence);
     const queryAfterSequence = c.req.query("afterSequence");
@@ -681,25 +711,35 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       senderKind?: "user" | "agent" | "app";
       principal: { kind: "user" | "agent"; id: string };
     };
-    let familyHistory = await channelMessageResponse(() => channelMessageHistory(c.env, input as HistoryInput));
-    if (principal) {
-      // Outside its own Space an Agent reads only through its owner's grant, as its owner.
-      const denied = familyHistory;
-      familyHistory = await retryDeniedAgentReadAcrossSpaces(c.env, principal, { channelId }, denied,
-        (owner) => channelMessageResponse(() => channelMessageHistory(c.env, { ...input, principal: owner } as HistoryInput)));
+    let historyResult = await channelMessageResult(() => channelMessageHistory(c.env, input as HistoryInput));
+    let familyHistory: Response;
+    let parsedMessages: Array<{ messageId?: unknown }> | undefined;
+    if (historyResult.ok) {
+      parsedMessages = Array.isArray(historyResult.payload.messages)
+        ? historyResult.payload.messages as Array<{ messageId?: unknown }>
+        : [];
+      familyHistory = Response.json(historyResult.payload, { status: 200 });
+    } else {
+      familyHistory = historyResult.response;
+      if (principal) {
+        // Outside its own Space an Agent reads only through its owner's grant, as its owner.
+        const denied = familyHistory;
+        familyHistory = await retryDeniedAgentReadAcrossSpaces(c.env, principal, { channelId }, denied, async (owner) => {
+          const retried = await channelMessageResult(() => channelMessageHistory(c.env, { ...input, principal: owner } as HistoryInput));
+          if (retried.ok) {
+            parsedMessages = Array.isArray(retried.payload.messages)
+              ? retried.payload.messages as Array<{ messageId?: unknown }>
+              : [];
+            return Response.json(retried.payload, { status: 200 });
+          }
+          return retried.response;
+        });
+      }
     }
-    if (c.req.query("before")) {
-      return c.json({
-        error: "Channel family history pages by sequence; use beforeSequence",
-        code: "invalid_request",
-      }, 400);
-    }
+    await auth.assertNotRevoked();
     if (principal && familyHistory.ok) {
       // Empty polls (no messages returned) never emit cursor trace to avoid idle flicker.
-      const parsed = await familyHistory.clone().json().catch(() => null) as {
-        messages?: Array<{ messageId?: unknown }>;
-      } | null;
-      const list = Array.isArray(parsed?.messages) ? parsed.messages : [];
+      const list = parsedMessages ?? [];
       if (list.length > 0) {
         const explicitAnchor = queryBeforeMessageId?.trim() || queryAfterMessageId?.trim() || "";
         const tail = list[list.length - 1];
@@ -714,7 +754,9 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
         }
       }
     }
-    return privateResponse(familyHistory);
+    const response = privateResponse(familyHistory);
+    response.headers.set("server-timing", `hub;dur=${(performance.now() - startedAt).toFixed(1)}`);
+    return response;
   }));
   // What a newly launched Run reads before its first turn (agent-launch-context.ts), read with the
   // same access and cross-Space grant as `/history`.

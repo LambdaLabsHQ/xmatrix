@@ -114,7 +114,10 @@ export function registerIndexRoutesPostgresReadiness(
         status: "ready",
         service: "xmatrix-postgres",
         cacheMode: fleet.database.cacheMode,
-      }, 200, { "cache-control": "no-store" });
+      }, 200, {
+        "cache-control": "no-store",
+        "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}`,
+      });
     } catch (error) {
       if (!(error && typeof error === "object" && "shardId" in error)) {
         recordPostgresReadinessSummary({
