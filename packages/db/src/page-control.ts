@@ -15,6 +15,7 @@ import {
   splitAndVerifyPageBlocks,
   type StoredPageBlock,
 } from "./page-block-storage.js";
+import { readBundlePagesInTx, type ReadBundlePagesBatchResult } from "./page-bundle-batch-read.js";
 import { spaceBilling } from "@xmatrix/billing";
 import { readsOnly } from "./space-roles.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -1053,6 +1054,32 @@ export class PostgresPageRepository {
     return [...edits.values()];
   }
 
+  private async readConversationTrailInTx(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    conversationId: string,
+    actor: Actor,
+    limit?: number,
+  ): Promise<{
+    accessiblePages: Map<string, { title: string; headRevision: number }>;
+    entries: PageCursorTrailEntry[];
+  }> {
+    const tree = await this.accessibleTree(tx, spaceId, actor);
+    const accessiblePages = new Map(
+      tree.map((row) => [
+        row.page_id,
+        { title: this.summary(row).title, headRevision: Number(row.head_revision) },
+      ]),
+    );
+    const entries = await listConversationCursorTrailInTx(tx, {
+      spaceId,
+      conversationId,
+      accessiblePages,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return { accessiblePages, entries };
+  }
+
   /**
    * Lists authorized Memory cursor trail events recorded for a conversation: every page/section
    * read, search hit, diff check, block read, launch injection, and edit visited by an Agent
@@ -1067,19 +1094,13 @@ export class PostgresPageRepository {
     limit?: number;
   }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[] }> {
     return this.readInConversation(input, "page.conversation.cursor_trail", async (tx, spaceId, actor) => {
-      const tree = await this.accessibleTree(tx, spaceId, actor);
-      const accessiblePages = new Map(
-        tree.map((row) => [
-          row.page_id,
-          { title: this.summary(row).title, headRevision: Number(row.head_revision) },
-        ]),
-      );
-      const entries = await listConversationCursorTrailInTx(tx, {
+      const { entries } = await this.readConversationTrailInTx(
+        tx,
         spaceId,
-        conversationId: bounded(input.conversationId, "conversationId"),
-        accessiblePages,
-        ...(input.limit !== undefined ? { limit: input.limit } : {}),
-      });
+        bounded(input.conversationId, "conversationId"),
+        actor,
+        input.limit,
+      );
       return { spaceId, entries };
     });
   }
@@ -1429,6 +1450,79 @@ export class PostgresPageRepository {
       const actor = await pageActor(tx, spaceId, input.principal, input.write ?? false);
       const row = await this.page(tx, spaceId, actor, pageId, input.write ? "edit" : "read");
       return { canEdit: row.canEdit, agentSuggestOnly: row.agent_suggest_only, headRevision: Number(row.head_revision) };
+    });
+  }
+
+  /**
+   * Reads a conversation's authorized Memory cursor trail and linked pages in
+   * ONE `readInSpace` session (one actor check, one channel read capability
+   * check, one accessible page-tree walk) for `ChannelOpenBundle` Wave 1.
+   */
+  async readConversationMemoryContext(input: {
+    requestId: string;
+    spaceId: string;
+    conversationId: string;
+    principal: PagePrincipal;
+    trailLimit?: number;
+  }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[]; links: PageLink[] }> {
+    const conversationId = bounded(input.conversationId, "conversationId");
+    return this.readInConversation(input, "page.conversation.memory_context", async (tx, spaceId, actor) => {
+      const { accessiblePages, entries } = await this.readConversationTrailInTx(
+        tx,
+        spaceId,
+        conversationId,
+        actor,
+        input.trailLimit,
+      );
+      const rows = await linkRows(tx, spaceId, null, conversationId);
+      const links: PageLink[] = rows
+        .filter((row) => accessiblePages.has(row.page_id))
+        .map(linkOf);
+      return { spaceId, entries, links };
+    });
+  }
+
+  /**
+   * Batch-reads all open-bundle head PageDocuments, historical revisions, and
+   * chip-only summaries in ONE `readInSpace` session (fail-closed per page via
+   * `accessibleTree`), eliminating per-page/per-revision N+1 DB sessions.
+   */
+  async readBundlePagesBatch(input: {
+    requestId: string;
+    spaceId: string;
+    principal: PagePrincipal;
+    documentPageIds: readonly string[];
+    summaryPageIds?: readonly string[];
+    revisions: ReadonlyArray<{ readonly pageId: string; readonly revision: number }>;
+    alwaysPrevRevisionPageIds?: readonly string[];
+    autoDiffConversationId?: string;
+    maxRevisions: number;
+  }): Promise<ReadBundlePagesBatchResult> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const requestId = bounded(input.requestId, "requestId");
+    const docIds = [...new Set(input.documentPageIds.map((id) => bounded(id, "pageId")))];
+    const summaryIds = [...new Set((input.summaryPageIds ?? []).map((id) => bounded(id, "pageId")))];
+    const revisions = input.revisions.map((r) => ({ pageId: bounded(r.pageId, "pageId"), revision: r.revision }));
+    const alwaysPrevSet = new Set((input.alwaysPrevRevisionPageIds ?? []).map((id) => bounded(id, "pageId")));
+    const allIds = [...new Set([...docIds, ...summaryIds, ...revisions.map((r) => r.pageId)])];
+    if (allIds.length === 0) return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
+    return this.readInSpace(requestId, "page.read_bundle_batch", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const treeRows = await this.accessibleTree(tx, spaceId, actor, allIds, allIds);
+      const treeById = new Map(treeRows.map((row) => [row.page_id, row]));
+      return readBundlePagesInTx({
+        tx,
+        spaceId,
+        treeById,
+        documentPageIds: docIds,
+        summaryPageIds: summaryIds,
+        revisions,
+        alwaysPrevRevisionPageIds: alwaysPrevSet,
+        ...(input.autoDiffConversationId ? { autoDiffConversationId: bounded(input.autoDiffConversationId, "conversationId") } : {}),
+        maxRevisions: input.maxRevisions,
+        summaryOf: (row) => this.summary(row),
+        revisionInfoOf: revisionOf,
+      });
     });
   }
 
