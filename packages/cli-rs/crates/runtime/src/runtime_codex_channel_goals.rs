@@ -444,7 +444,7 @@ fn steered_turn_input(
 ) -> String {
     let mut input = if let Some((message_id, version)) = edited_spec {
         format!(
-            "[xMatrix edit v{version}] Block {message_id} changed during this turn. Incorporate the revision into the same answer, even if its receipt is still pending.\n\n{message_text}"
+            "[xMatrix edit v{version}] Block {message_id} changed during this turn. Continue in the affected passage. A pending receipt is no reason to repeat a write.\n\n{message_text}"
         )
     } else {
         format!(

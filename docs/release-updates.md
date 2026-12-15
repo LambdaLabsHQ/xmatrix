@@ -13,11 +13,12 @@ zero stale frames whenever the catalog `contentRevision` or head advances
 offline. Core-MBT and Web. To roll back, revert this change and ship a
 verified Web beta.
 
-## Unreleased — keep replies in place when a live question changes
+## Unreleased — keep live document revisions in place
 
-The CLI points an Agent back to its own answer when a writer revises the
-same question. It suggests a specific block only when the Run has one
-matching placement. The hint grants no write access. A rapid `edit:self`
+When a passage changes, the CLI shows nearby excerpts and marks the blocks
+the Run placed there. Several passages can share a location. The Agent can
+revise just the affected text without a preselected edit target. These
+placement hints grant no write access. A rapid `edit:self`
 can now follow a streamed first answer before its receipt arrives without
 opening a second block. The queued edit retains the first block's ID if
 delivery falls back to HTTP. Existing Runs pick up the change on restart.

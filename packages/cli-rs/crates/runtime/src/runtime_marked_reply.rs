@@ -97,7 +97,7 @@ struct IndexedBody {
     text: String,
     /// Placement of a confirmed local create. A prompt hint only, never a
     /// write target inferred from a previous execution's `self`.
-    answer_to: Option<String>,
+    local_placement_anchor: Option<String>,
 }
 
 #[derive(Default)]
@@ -144,7 +144,7 @@ pub(crate) fn remember_channel_block(
             } else {
                 entry.bodies.insert(
                     message_id.into(),
-                    IndexedBody { text: body.into(), answer_to: None },
+                    IndexedBody { text: body.into(), local_placement_anchor: None },
                 );
                 entry.order.push_back(message_id.to_string());
                 while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
@@ -187,21 +187,9 @@ pub(crate) fn remember_own_channel_block(
         if let Some(source) = source
             && let Some(block) = entry.bodies.get_mut(message_id)
         {
-            block.answer_to = Some(source.into());
+            block.local_placement_anchor = Some(source.into());
         }
     });
-}
-
-/// Never infer a target from text similarity, proximity or the last turn's `self`.
-pub(crate) fn unique_answer_to(channel_id: &str, source: &str) -> Option<String> {
-    let index = locked(&BLOCK_INDEX);
-    let mut answers = index
-        .get(channel_id)?
-        .bodies
-        .iter()
-        .filter(|(_, block)| block.answer_to.as_deref() == Some(source));
-    let (id, _) = answers.next()?;
-    answers.next().is_none().then(|| id.clone())
 }
 
 fn forget_channel_block(channel_id: &str, id: &str) {
@@ -263,10 +251,11 @@ pub(crate) fn known_block_sequence(channel_id: &str, message_id: &str) -> Option
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IndexedDownstreamBlock {
+pub(crate) struct EditContextBlock {
     pub(crate) sequence: Option<u64>,
     pub(crate) message_id: String,
     pub(crate) preview: String,
+    pub(crate) placed_here: bool,
 }
 
 fn compact_block_preview(body: &str, max_chars: usize) -> String {
@@ -281,14 +270,14 @@ fn compact_block_preview(body: &str, max_chars: usize) -> String {
     format!("{truncated}…")
 }
 
-/// Lists indexed blocks that appear strictly after `anchor_message_id` in
-/// `channel_id` so reactive downstream propagation sees what lies below an
-/// edited block without extra Hub round-trips.
-pub(crate) fn downstream_channel_blocks(
+/// Include the Run's placements at this anchor even when other activity
+/// fills the preview window. Index order is observation order, so these
+/// excerpts provide context only. The Channel owns current document order.
+pub(crate) fn edit_context_blocks(
     channel_id: &str,
     anchor_message_id: &str,
     max_blocks: usize,
-) -> Vec<IndexedDownstreamBlock> {
+) -> Vec<EditContextBlock> {
     if channel_id.is_empty() || anchor_message_id.is_empty() || max_blocks == 0 {
         return Vec::new();
     }
@@ -296,34 +285,41 @@ pub(crate) fn downstream_channel_blocks(
     let Some(entry) = index.get(channel_id) else {
         return Vec::new();
     };
-    let Some(anchor_pos) = entry.order.iter().position(|id| id == anchor_message_id) else {
-        return Vec::new();
-    };
-    let mut id_to_seq: HashMap<&str, u64> = HashMap::with_capacity(entry.seq_to_id.len());
-    for (seq, id) in &entry.seq_to_id {
-        id_to_seq.insert(id.as_str(), *seq);
+    let anchor_pos = entry.order.iter().position(|id| id == anchor_message_id);
+    let mut excerpts = Vec::new();
+    for (pos, id) in entry.order.iter().enumerate() {
+        if id.starts_with("xmatrix-summon:") || id == anchor_message_id {
+            continue;
+        }
+        let Some(block) = entry.bodies.get(id) else { continue };
+        let placed_here = block.local_placement_anchor.as_deref() == Some(anchor_message_id);
+        if (placed_here || anchor_pos.is_some_and(|anchor| pos > anchor))
+            && !block.text.trim().is_empty()
+        {
+            excerpts.push((id, block, placed_here));
+        }
     }
-    let mut out = Vec::new();
-    for id in entry.order.iter().skip(anchor_pos + 1) {
-        if id.starts_with("xmatrix-summon:") {
-            continue;
-        }
-        let Some(IndexedBody { text: body, .. }) = entry.bodies.get(id) else {
-            continue;
-        };
-        if body.trim().is_empty() {
-            continue;
-        }
-        out.push(IndexedDownstreamBlock {
+    // Reserve space for anchored passages, then retain the other excerpts
+    // in their original order. Each block occurs at most once.
+    let mut spare = max_blocks.saturating_sub(excerpts.iter().filter(|item| item.2).count());
+    let id_to_seq: HashMap<&str, u64> = entry.seq_to_id.iter()
+        .map(|(seq, id)| (id.as_str(), *seq))
+        .collect();
+    excerpts.into_iter()
+        .filter(|(_, _, here)| {
+            if *here { return true; }
+            if spare == 0 { return false; }
+            spare -= 1;
+            true
+        })
+        .take(max_blocks)
+        .map(|(id, block, placed_here)| EditContextBlock {
             sequence: id_to_seq.get(id.as_str()).copied(),
             message_id: id.clone(),
-            preview: compact_block_preview(body, 160),
-        });
-        if out.len() >= max_blocks {
-            break;
-        }
-    }
-    out
+            preview: compact_block_preview(&block.text, 160),
+            placed_here,
+        })
+        .collect()
 }
 
 fn is_patch_open(line: &str) -> bool {
@@ -2326,39 +2322,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_edit_points_back_to_the_answer_for_this_source_across_turns() {
+    async fn live_edit_keeps_each_local_placement_distinct_across_turns() {
         let channel = "83333333-3333-4333-8333-333333333333";
         let (relay, _, server) = spawn_mock_message_hub(2, channel).await;
         let agent = mock_serialized_agent("live-edit:1");
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        remember_channel_block(channel, "question", Some(11), Some("Scroll?"));
-        remember_channel_block(channel, "other", Some(12), Some("Click?"));
-        let answer = parse_single_closed(&mut reporter, "⟦doc under:#11⟧Follow text.⟦/doc⟧");
-        let id = answer.reply.message_id.clone();
-        let other = parse_single_closed(&mut reporter, "⟦doc under:other⟧Dismiss.⟦/doc⟧");
+        remember_channel_block(channel, "section", Some(11), Some("Navigation"));
+        remember_channel_block(channel, "other", Some(12), Some("Appearance"));
+        let scroll = parse_single_closed(&mut reporter, "⟦doc under:#11⟧Follow text.⟦/doc⟧");
+        let id = scroll.reply.message_id.clone();
+        let other = parse_single_closed(&mut reporter, "⟦doc under:other⟧Dark mode.⟦/doc⟧");
         let other_id = other.reply.message_id.clone();
-        deliver_test_replies(&relay, &agent, channel, "earlier-turn", [answer, other]).await;
+        deliver_test_replies(&relay, &agent, channel, "earlier-turn", [scroll, other]).await;
         server.await.unwrap();
 
-        let mut edited = crate::tests::test_inbound_message("question", channel, "Scroll off screen?");
+        let mut edited = crate::tests::test_inbound_message("section", channel, "Page navigation");
         edited.entity_version = Some(3);
         let prompt = edited.prompt_text(&agent, None);
-        assert!(prompt.contains(&format!("patch:{id}")), "{prompt}");
-        assert!(!prompt.contains(&format!("patch:{other_id}")), "{prompt}");
-        assert!(!prompt.contains("patch:question"), "{prompt}");
+        let local = format!("[id={id}] [placed here by you]");
+        assert!(prompt.contains(&local), "{prompt}");
+        assert!(!prompt.contains(&format!("[id={other_id}] [placed here by you]")));
+        assert!(!prompt.contains("patch:section"), "{prompt}");
         assert!(!prompt.contains("write it again"), "{prompt}");
 
-        // A second intentional sibling makes the placement ambiguous. A
-        // recall removes just that candidate, including its old preview.
-        remember_channel_block(channel, "sibling", Some(18), Some("Extra detail"));
-        remember_own_channel_block(channel, None, "sibling", Some("question"));
-        let ambiguous = edited.prompt_text(&agent, None);
-        assert!(!ambiguous.contains(&format!("patch:{id}")), "{ambiguous}");
-        assert!(!ambiguous.contains("patch:sibling"), "{ambiguous}");
+        // A second passage placed here still belongs in the bounded context,
+        // even after more than a preview window of intervening activity.
+        for i in 0..15 {
+            remember_channel_block(channel, &format!("update-{i}"), None, Some("Activity"));
+        }
+        remember_channel_block(channel, "sibling", Some(28), Some("Keyboard shortcuts"));
+        remember_own_channel_block(channel, None, "sibling", Some("section"));
+        let multiple = edited.prompt_text(&agent, None);
+        assert!(multiple.contains(&local), "{multiple}");
+        assert!(multiple.contains("[id=sibling] [placed here by you]: Keyboard shortcuts"));
+        assert_eq!(multiple.matches("[id=").count(), 12);
+        assert_eq!(multiple.matches("Follow text.").count(), 1);
+        assert!(!multiple.contains(&format!("patch:{id}")));
+        assert!(!multiple.contains("patch:sibling"));
         forget_channel_block(channel, "sibling");
         let remaining = edited.prompt_text(&agent, None);
-        assert!(!remaining.contains("Extra detail"));
-        assert!(remaining.contains(&format!("patch:{id}")));
+        assert!(!remaining.contains("Keyboard shortcuts"));
+        assert!(remaining.contains(&local));
         forget_channel_block(channel, &id);
         assert!(!edited.prompt_text(&agent, None).contains(&id));
     }
@@ -2733,14 +2737,14 @@ Summary: new
     }
 
     #[test]
-    fn downstream_channel_blocks_lists_only_blocks_strictly_after_anchor() {
+    fn edit_context_without_local_placements_shows_only_later_blocks() {
         let channel = "ch-downstream-test";
         remember_channel_block(channel, "msg-1", Some(1), Some("Initial goal"));
         remember_channel_block(channel, "xmatrix-summon:msg-1", Some(2), Some("@agent"));
         remember_channel_block(channel, "msg-2", Some(3), Some("Plan A\nwith details"));
         remember_channel_block(channel, "msg-3", Some(4), Some("Schedule depends on Plan A"));
 
-        let downstream = downstream_channel_blocks(channel, "msg-1", 12);
+        let downstream = edit_context_blocks(channel, "msg-1", 12);
         assert_eq!(downstream.len(), 2);
         assert_eq!(downstream[0].message_id, "msg-2");
         assert_eq!(downstream[0].sequence, Some(3));
@@ -2748,7 +2752,7 @@ Summary: new
         assert_eq!(downstream[1].message_id, "msg-3");
         assert_eq!(downstream[1].sequence, Some(4));
 
-        assert!(downstream_channel_blocks(channel, "msg-3", 12).is_empty());
-        assert!(downstream_channel_blocks(channel, "unknown", 12).is_empty());
+        assert!(edit_context_blocks(channel, "msg-3", 12).is_empty());
+        assert!(edit_context_blocks(channel, "unknown", 12).is_empty());
     }
 }
