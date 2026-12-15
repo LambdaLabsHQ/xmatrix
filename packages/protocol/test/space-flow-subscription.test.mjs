@@ -99,6 +99,7 @@ test("mergeSpaceFlowFeedFact seeds quietly, wakes on real delta, deduplicates id
   assert.equal(seeded.terminal, false);
   assert.equal(seeded.unchanged, false);
   assert.equal(seeded.fact.items.length, 1);
+  assert.notEqual(seeded.fact.latest, seeded.fact.items[0], "latest and items[0] must not share object identity (CanonicalCloneCborV1)");
 
   // Pushing the exact same content is a no-op (no wake)
   const dup = mergeSpaceFlowFeedFact(seeded.appMetadata, {
@@ -118,9 +119,12 @@ test("mergeSpaceFlowFeedFact seeds quietly, wakes on real delta, deduplicates id
   assert.equal(updated.unchanged, false);
   assert.equal(updated.terminal, true);
   assert.equal(updated.fact.latest?.channelId, "ch-b");
+  assert.notEqual(updated.fact.latest, updated.fact.items[0], "merged latest and items[0] must be distinct objects");
   assert.deepEqual(updated.fact.items.map((item) => item.channelId), ["ch-b", "ch-a"]);
   assert.match(updated.body, /channel:ch-b（Beta） — Shipped PR #1/u);
-  assert.deepEqual(spaceFlowFeedFactOf(updated.appMetadata), updated.fact);
+  const parsed = spaceFlowFeedFactOf(updated.appMetadata);
+  assert.deepEqual(parsed, updated.fact);
+  assert.notEqual(parsed?.latest, parsed?.items[0], "parsed latest and items[0] must be distinct objects");
   assert.ok(updated.appMetadata[SPACE_FLOW_FEED_METADATA_KEY]);
 
   // Rolling cap stays bounded at SPACE_FLOW_FEED_MAX_ITEMS
