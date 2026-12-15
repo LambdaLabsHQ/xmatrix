@@ -14,6 +14,7 @@ import {
   safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { siteHref } from "@/lib/site-url";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 export function UpgradeRequiredScreen() {
@@ -123,7 +124,7 @@ export function UpgradeRequiredScreen() {
     : null;
   const summary = needsManualReinstall
     ? DESKTOP_BROKEN_UPDATER_DESCRIPTION
-    : required?.decision.error || unavailable || "Checking this app before opening your workspace.";
+    : required?.decision.error || (unavailable ? "We couldn't verify whether this app is up to date." : "Checking this app before opening your workspace.");
   const installedVersion = required?.identity.version || desktopVersion;
   const minimumVersion = required?.decision.minimumVersion || (needsManualReinstall ? desktopVersion : undefined);
 
@@ -135,6 +136,14 @@ export function UpgradeRequiredScreen() {
         <p className="mt-4 text-sm leading-6 text-[#675c50]">
           {summary}
         </p>
+        {unavailable ? (
+          <ErrorSlip
+            className="mt-4"
+            density="compact"
+            message={unavailable}
+            onRetry={() => void compatibility.refetch()}
+          />
+        ) : null}
         {required || needsManualReinstall ? (
           <dl className="mt-6 grid grid-cols-2 gap-3 rounded-xl bg-[#f7f3ed] p-4 text-sm">
             <div>

@@ -18,10 +18,11 @@
   </section>
 
   <section id="view-signing-in" class="view center" hidden>
-    <h1 class="display">Approve in the tab</h1>
-    <p class="lede">Check that xMatrix shows the same code, then approve it there.</p>
-    <div class="request"><p id="user-code" class="code"></p></div>
+    <h1 id="signing-in-title" class="display">Approve in the tab</h1>
+    <p id="signing-in-lede" class="lede">Check that xMatrix shows the same code, then approve it there.</p>
+    <div id="user-code-box" class="request"><p id="user-code" class="code"></p></div>
     <p id="sign-in-error" class="error" role="alert" hidden></p>
+    <button id="retry-sign-in" type="button" class="pill wood" hidden>Start again</button>
     <button id="cancel-sign-in" type="button" class="pill white">Cancel</button>
   </section>
 
@@ -41,13 +42,30 @@
   </section>
 
   <section id="view-app" class="app" hidden>
-    <div id="outbox-failure-bar" class="play-bar" role="alert" hidden>
+    <div id="session-expired-bar" class="play-bar alert" role="alert" hidden>
+      <div class="play-bar-row">
+        <div class="play-bar-copy">
+          <span id="session-expired-title" class="play-bar-title danger">Your session has ended</span>
+          <span id="session-expired-detail" class="play-bar-detail">Sign in in a new tab to keep working — your draft stays here.</span>
+        </div>
+        <div class="play-bar-actions">
+          <button id="session-expired-action" type="button" class="play-bar-btn primary">Sign in</button>
+          <button id="session-expired-cancel" type="button" class="play-bar-btn" hidden>Cancel</button>
+        </div>
+      </div>
+      <div id="session-expired-code-row" class="play-bar-code-row" hidden>
+        <span class="play-bar-code-label">Confirm code in the new tab:</span>
+        <code id="session-expired-code" class="play-bar-code"></code>
+      </div>
+    </div>
+    <div id="outbox-failure-bar" class="play-bar alert" role="alert" hidden>
       <div class="play-bar-row">
         <div class="play-bar-copy">
           <span id="outbox-failure-title" class="play-bar-title danger">A question could not be sent</span>
           <span id="outbox-failure-detail" class="play-bar-detail"></span>
         </div>
         <div class="play-bar-actions">
+          <button id="outbox-failure-action" type="button" class="play-bar-btn alert" hidden></button>
           <button id="outbox-failure-dismiss" type="button" class="play-bar-close" aria-label="Dismiss">&times;</button>
         </div>
       </div>
@@ -65,7 +83,10 @@
           <button id="play-bucket-dismiss" type="button" class="play-bar-close" aria-label="Dismiss">&times;</button>
         </div>
       </div>
-      <p id="play-bucket-error" class="play-bar-error" role="alert" hidden></p>
+      <div id="play-bucket-error-row" class="play-bar-error-row" role="alert" hidden>
+        <p id="play-bucket-error" class="play-bar-error"></p>
+        <button id="play-bucket-error-action" type="button" class="play-bar-btn alert" hidden></button>
+      </div>
     </div>
     <iframe id="app" title="xMatrix" allow="clipboard-write; microphone"></iframe>
   </section>

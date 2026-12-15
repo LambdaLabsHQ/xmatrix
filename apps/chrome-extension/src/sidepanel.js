@@ -11,6 +11,11 @@
 import { capturableUrl, pageTitle } from "./passage.js";
 import { pageKey, readTabSnapshot, tabPageThread } from "./page-tab.js";
 import { isPlayConsoleUrl } from "./play-reports-bucket.js";
+import {
+  classifySessionResult,
+  decideSignedOutPresentation,
+  isAuthErrorLike,
+} from "./sidepanel-error-state.js";
 
 const PROTOCOL = "xmatrix-embed/1";
 const APP_ORIGIN = window.location.origin;
@@ -149,11 +154,29 @@ window.addEventListener("message", async (event) => {
   const data = event.data;
   if (!data || data.protocol !== PROTOCOL) return;
   if (data.type === "session-request" && typeof data.id === "string") {
-    const session = await ask("session", { renew: data.renew === true }).catch(() => null);
-    postToApp(session
-      ? { type: "session", id: data.id, token: session.token, ...(session.user ? { user: session.user } : {}) }
-      : { type: "signed-out", id: data.id });
-    if (!session) await render();
+    let outcome;
+    try {
+      const session = await ask("session", { renew: data.renew === true });
+      outcome = classifySessionResult({ session });
+    } catch (error) {
+      outcome = classifySessionResult({ error });
+    }
+    if (outcome.kind === "session") {
+      postToApp({
+        type: "session",
+        id: data.id,
+        token: outcome.session.token,
+        ...(outcome.session.user ? { user: outcome.session.user } : {}),
+      });
+    } else if (outcome.kind === "signed-out") {
+      postToApp({ type: "signed-out", id: data.id });
+      await render();
+    } else {
+      // Transient IPC/network failure: do not spoof `signed-out` or unmount the editor.
+      postToApp({ type: "session-unavailable", id: data.id });
+    }
+  } else if (data.type === "sign-in-request") {
+    await startInAppSignIn();
   } else if (data.type === "space" && data.space && typeof data.space === "object") {
     await ask("rememberSpace", { space: data.space }).catch(() => undefined);
     await refreshPlayBucket().catch(() => undefined);
@@ -233,6 +256,7 @@ window.addEventListener("message", async (event) => {
   } else if (data.type === "browser-read-approval" && typeof data.requestId === "string") {
     approvals.get(data.requestId)?.(data.allow === true);
   } else if (data.type === "signed-out") {
+    explicitSignOut = true;
     await ask("signOut");
     await render();
   }
@@ -252,7 +276,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
     dismissedPlayPage = "";
     refreshPlayBucket({ force: true }).catch(() => undefined);
   }
-  if ((area === "local" && changes.session) || (area === "session" && changes.signIn)) render().catch(() => undefined);
+  if (area === "local" && changes.session) {
+    const nextSession = changes.session.newValue;
+    if (nextSession && appReady && $("app").getAttribute("src")) {
+      postToApp({
+        type: "session",
+        token: nextSession.token,
+        ...(nextSession.user ? { user: nextSession.user } : {}),
+      });
+    }
+    render().catch(() => undefined);
+  } else if (area === "session" && changes.signIn) {
+    render().catch(() => undefined);
+  }
 });
 
 // ---- The page beside the panel. The panel is its companion: the conversation started from it, or one about it.
@@ -314,6 +350,7 @@ async function showBoundTabs() {
 // ---- Undelivered background outbox notices (when a send could not reach the Hub after leaving a page).
 
 let outboxFailureList = [];
+let outboxActionMode = "";
 
 function renderOutboxFailureBar() {
   const bar = $("outbox-failure-bar");
@@ -323,10 +360,30 @@ function renderOutboxFailureBar() {
   }
   const latest = outboxFailureList[outboxFailureList.length - 1];
   const count = outboxFailureList.length;
-  $("outbox-failure-title").textContent = count === 1
-    ? "A question could not be sent"
-    : `${count} questions could not be sent`;
-  $("outbox-failure-detail").textContent = latest?.preview || latest?.title || latest?.error || "Try asking again.";
+  const needsSignIn = isAuthErrorLike(latest);
+  const actionBtn = $("outbox-failure-action");
+  $("outbox-failure-title").textContent = needsSignIn
+    ? "Sign in to send your question"
+    : count === 1
+      ? "A question could not be sent"
+      : `${count} questions could not be sent`;
+  $("outbox-failure-detail").textContent = needsSignIn
+    ? (latest?.error || "Your session has ended. Sign in again.")
+    : (latest?.preview || latest?.title || latest?.error || "Try asking again.");
+  if (actionBtn) {
+    if (needsSignIn) {
+      outboxActionMode = "signin";
+      actionBtn.textContent = "Sign in";
+      actionBtn.hidden = false;
+    } else if (latest?.preview) {
+      outboxActionMode = "copy";
+      actionBtn.textContent = "Copy text";
+      actionBtn.hidden = false;
+    } else {
+      outboxActionMode = "";
+      actionBtn.hidden = true;
+    }
+  }
   bar.hidden = false;
 }
 
@@ -340,6 +397,34 @@ async function refreshOutboxFailures() {
   outboxFailureList = Array.isArray(list) ? list : [];
   renderOutboxFailureBar();
 }
+
+$("outbox-failure-action")?.addEventListener("click", async () => {
+  const actionBtn = $("outbox-failure-action");
+  if (outboxActionMode === "signin") {
+    if (actionBtn) actionBtn.disabled = true;
+    try {
+      await ask("signIn");
+      await render();
+    } catch {
+      // Keep banner visible if sign-in could not start.
+    } finally {
+      if (actionBtn) actionBtn.disabled = false;
+    }
+    return;
+  }
+  if (outboxActionMode === "copy") {
+    const latest = outboxFailureList[outboxFailureList.length - 1];
+    if (latest?.preview && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(latest.preview).catch(() => undefined);
+      if (actionBtn) {
+        actionBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (outboxActionMode === "copy") actionBtn.textContent = "Copy text";
+        }, 1500);
+      }
+    }
+  }
+});
 
 $("outbox-failure-dismiss")?.addEventListener("click", async () => {
   outboxFailureList = [];
@@ -370,10 +455,19 @@ function renderPlayBucketBar() {
   const select = $("play-bucket-select");
   const action = $("play-bucket-action");
   const secondary = $("play-bucket-secondary");
+  const errorRow = $("play-bucket-error-row");
   const error = $("play-bucket-error");
+  const errorAction = $("play-bucket-error-action");
 
-  error.hidden = !playState.error;
+  const hasError = Boolean(playState.error);
+  const errorNeedsSignIn = hasError && isAuthErrorLike(playState.error);
+  if (errorRow) errorRow.hidden = !hasError;
   error.textContent = playState.error ?? "";
+  if (errorAction) {
+    errorAction.hidden = !hasError;
+    errorAction.textContent = errorNeedsSignIn ? "Sign in" : "Try again";
+    errorAction.disabled = syncingPlayBucket;
+  }
   select.hidden = true;
   secondary.hidden = true;
   detail.classList.remove("mono");
@@ -457,6 +551,24 @@ $("play-bucket-secondary").addEventListener("click", async () => {
   if (tab?.id !== undefined && playState?.downloadReportsUrl) {
     await chrome.tabs.update(tab.id, { url: playState.downloadReportsUrl }).catch(() => undefined);
   }
+});
+
+$("play-bucket-error-action")?.addEventListener("click", async () => {
+  if (!playState?.error || syncingPlayBucket) return;
+  if (isAuthErrorLike(playState.error)) {
+    const btn = $("play-bucket-error-action");
+    if (btn) btn.disabled = true;
+    try {
+      await ask("signIn");
+      await render();
+    } catch {
+      // Keep error visible if sign-in could not start.
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+  $("play-bucket-action")?.click();
 });
 
 $("play-bucket-action").addEventListener("click", async () => {
@@ -589,9 +701,56 @@ if (!PANEL_TAB) chrome.tabs.onActivated.addListener(() => showPage().catch(() =>
 // ---- Signing in.
 
 let updateRequired = false;
+let explicitSignOut = false;
+
+function hideSessionExpiredBar() {
+  const bar = $("session-expired-bar");
+  if (bar) bar.hidden = true;
+}
+
+function showSessionExpiredBar(presentation) {
+  const bar = $("session-expired-bar");
+  if (!bar) return;
+  $("session-expired-title").textContent = presentation.barTitle;
+  $("session-expired-detail").textContent = presentation.barDetail;
+  const actionBtn = $("session-expired-action");
+  actionBtn.textContent = presentation.actionLabel;
+  actionBtn.disabled = presentation.actionDisabled;
+  $("session-expired-cancel").hidden = !presentation.showCancel;
+  const codeRow = $("session-expired-code-row");
+  if (presentation.userCode) {
+    $("session-expired-code").textContent = presentation.userCode;
+    codeRow.hidden = false;
+  } else {
+    codeRow.hidden = true;
+  }
+  bar.hidden = false;
+}
+
+async function startInAppSignIn() {
+  const btn = $("session-expired-action");
+  if (btn) btn.disabled = true;
+  try {
+    await ask("signIn");
+    await render();
+  } catch (error) {
+    showSessionExpiredBar({
+      barTitle: "Sign-in didn’t start",
+      barDetail: error instanceof Error ? error.message : String(error),
+      actionLabel: "Try again",
+      actionDisabled: false,
+      showCancel: false,
+      userCode: "",
+    });
+  } finally {
+    if (btn && !$("session-expired-cancel")?.hidden) btn.disabled = true;
+    else if (btn) btn.disabled = false;
+  }
+}
 
 async function render() {
   if (updateRequired) {
+    hideSessionExpiredBar();
     closeApp();
     show("view-update");
     return;
@@ -601,6 +760,8 @@ async function render() {
     ask("quickSelectState").catch(() => ({ granted: true, asked: true })),
   ]);
   if (state.signedIn) {
+    explicitSignOut = false;
+    hideSessionExpiredBar();
     // Once, right after signing in: the one choice the panel needs, before the app.
     if (!quickSelect.granted && !quickSelect.asked) {
       closeApp();
@@ -615,29 +776,58 @@ async function render() {
     ]);
     return;
   }
+  const appLoaded = Boolean($("app").getAttribute("src"));
+  const presentation = decideSignedOutPresentation({
+    appLoaded,
+    explicitSignOut,
+    signIn: state.signIn ?? null,
+  });
+  if (presentation.keepAppMounted) {
+    show("view-app");
+    showSessionExpiredBar(presentation);
+    return;
+  }
+  explicitSignOut = false;
+  hideSessionExpiredBar();
   closeApp();
-  if (state.signIn) {
+  if (presentation.view === "view-signing-in") {
     show("view-signing-in");
+    const hasError = Boolean(state.signIn.error);
+    $("signing-in-title").textContent = hasError ? "Sign-in didn’t finish" : "Approve in the tab";
+    $("signing-in-lede").textContent = hasError
+      ? "Start a new sign-in request to keep using xMatrix beside this page."
+      : "Check that xMatrix shows the same code, then approve it there.";
+    $("user-code-box").hidden = hasError;
     $("user-code").textContent = state.signIn.userCode ?? "";
-    $("sign-in-error").hidden = !state.signIn.error;
+    $("sign-in-error").hidden = !hasError;
     $("sign-in-error").textContent = state.signIn.error ?? "";
+    $("retry-sign-in").hidden = !hasError;
     return;
   }
   show("view-signed-out");
 }
 
-$("sign-in").addEventListener("click", async () => {
-  $("sign-in").disabled = true;
-  $("signed-out-error").hidden = true;
+$("session-expired-action")?.addEventListener("click", () => void startInAppSignIn());
+$("session-expired-cancel")?.addEventListener("click", async () => {
+  await ask("cancelSignIn").catch(() => undefined);
+  await render();
+});
+
+async function startSignInFrom(button, errorElement) {
+  button.disabled = true;
+  errorElement.hidden = true;
   try {
     await ask("signIn");
     await render();
   } catch (error) {
-    fail($("signed-out-error"), error);
+    fail(errorElement, error);
   } finally {
-    $("sign-in").disabled = false;
+    button.disabled = false;
   }
-});
+}
+
+$("sign-in").addEventListener("click", () => void startSignInFrom($("sign-in"), $("signed-out-error")));
+$("retry-sign-in")?.addEventListener("click", () => void startSignInFrom($("retry-sign-in"), $("sign-in-error")));
 
 $("cancel-sign-in").addEventListener("click", async () => {
   await ask("cancelSignIn");
