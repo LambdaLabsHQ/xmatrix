@@ -17,6 +17,8 @@ export interface UserFacingError {
   message: string;
   /** Whether trying the same thing again can succeed. */
   retryable: boolean;
+  /** Whether the person needs to sign in again before trying again. */
+  requiresSignIn?: boolean;
   /** The Hub's error code, for a person reporting the problem. */
   reference?: string;
   /** The Hub's report of this failure, which finds its log. */
@@ -29,7 +31,11 @@ export interface UserFacingError {
  * Any other Error is a defect, and its text stays in the console.
  */
 export class UserFacingProblem extends Error {
-  constructor(message: string, readonly retryable = false) {
+  constructor(
+    message: string,
+    readonly retryable = false,
+    readonly requiresSignIn = false,
+  ) {
     super(message);
     this.name = "UserFacingProblem";
   }
@@ -76,7 +82,14 @@ function sentence(text: string): string {
   return /[.!?。！？]$/u.test(capital) ? capital : `${capital}.`;
 }
 
-function apiReason(error: XMatrixApiError): { reason: string; retryable: boolean } {
+export const SESSION_ENDED_REASON = "Your session has ended. Sign in again.";
+
+/** Whether a rendered user-facing error message indicates the session ended and needs sign-in. */
+export function isSessionEndedMessage(message: unknown): boolean {
+  return typeof message === "string" && message.includes(SESSION_ENDED_REASON);
+}
+
+function apiReason(error: XMatrixApiError): { reason: string; retryable: boolean; requiresSignIn?: boolean } {
   if (error.persistent && isTransientFailure(error)) {
     return { reason: error.status === 0 ? STILL_OFFLINE : STILL_UNAVAILABLE, retryable: true };
   }
@@ -84,7 +97,7 @@ function apiReason(error: XMatrixApiError): { reason: string; retryable: boolean
   if (error.status === 504) return { reason: "xMatrix took too long to answer. Try again.", retryable: true };
   if (isTransientFailure(error)) return { reason: BUSY, retryable: true };
   if (error.status >= 500) return { reason: DEFECT, retryable: true };
-  if (error.status === 401) return { reason: "Your session has ended. Sign in again.", retryable: false };
+  if (error.status === 401) return { reason: SESSION_ENDED_REASON, retryable: false, requiresSignIn: true };
   if (!GENERIC_CODES.has(error.code) && readable(error)) return { reason: sentence(error.message), retryable: error.status === 409 };
   if (error.status === 403) return { reason: "You don't have permission to do this.", retryable: false };
   if (error.status === 404) return { reason: "It may have been deleted, or you no longer have access.", retryable: false };
@@ -111,13 +124,24 @@ export function describeError(error: unknown, action: ClientDefectAction,
   if (error === null || error === undefined || isAbort(error)) return null;
   const headline = sentence(specific);
   if (error instanceof XMatrixApiError) {
-    const { reason, retryable } = apiReason(error);
+    const { reason, retryable, requiresSignIn } = apiReason(error);
     const reference = error.code !== "request_failed" ? error.code : error.status ? `HTTP ${error.status}` : undefined;
-    return { message: `${headline} ${reason}`, retryable, ...(reference ? { reference } : {}),
-      ...(error.reference ? { report: error.reference } : {}) };
+    return {
+      message: `${headline} ${reason}`,
+      retryable,
+      ...(requiresSignIn ? { requiresSignIn: true } : {}),
+      ...(reference ? { reference } : {}),
+      ...(error.reference ? { report: error.reference } : {}),
+    };
   }
   if (error instanceof UserFacingProblem) {
-    return { message: `${headline} ${sentence(error.message)}`, retryable: error.retryable };
+    const body = sentence(error.message);
+    const message = body.startsWith(headline) ? body : `${headline} ${body}`;
+    return {
+      message,
+      retryable: error.retryable,
+      ...(error.requiresSignIn ? { requiresSignIn: true } : {}),
+    };
   }
   if (action === "Couldn't complete the purchase" && getDesktopBridge()?.client === "ios" &&
       error instanceof Error && IOS_PURCHASE_BINDING_REFUSALS.has(error.message)) {

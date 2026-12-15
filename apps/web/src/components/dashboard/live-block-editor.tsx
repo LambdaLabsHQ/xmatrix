@@ -25,9 +25,11 @@ import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-u
 import { type DocumentImeGuard } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar, type DocumentSelectionAnchor } from "@/components/document/document-selection-toolbar";
 import { DocumentTableToolbar, measureTableToolbarPosition, type TableToolbarCoords } from "@/components/document/document-table-toolbar";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
+import { isSessionEndedMessage } from "@/lib/user-facing-error";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
@@ -339,16 +341,38 @@ export interface PendingLiveUpload {
   request: XMLHttpRequest | null;
 }
 
+export interface LiveBlockCommitError {
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly requiresSignIn: boolean;
+  readonly reference?: string;
+  readonly report?: string;
+  readonly canRetryCommit?: boolean;
+  readonly failedAccountId?: string | null;
+  readonly failedAccessToken?: string | null;
+}
+
+export function plainLiveBlockCommitError(message: string | null): LiveBlockCommitError | null {
+  if (!message) return null;
+  return {
+    message,
+    retryable: false,
+    requiresSignIn: isSessionEndedMessage(message),
+  };
+}
+
 function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
 
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const documentSessionPool = useDocumentSessionPool();
   const docCacheRef = useRef(documentSessionPool?.pool ?? null);
   docCacheRef.current = documentSessionPool?.pool ?? null;
   const authUserRef = useRef(user);
   authUserRef.current = user;
+  const authAccessTokenRef = useRef<string | null>(session?.access_token ?? null);
+  authAccessTokenRef.current = session?.access_token ?? null;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const editorHostWrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -515,7 +539,30 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const openDraftImageIdRef = useRef<string | null>(null);
   openDraftImageIdRef.current = openDraftImageId;
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !initialOpenMarkdown.trim());
-  const [commitError, setCommitError] = useState<string | null>(null);
+  const [commitError, setCommitError] = useState<LiveBlockCommitError | null>(null);
+  const retryCommitRef = useRef<(() => void) | null>(null);
+  const currentAccessToken = session?.access_token ?? null;
+  const currentUserId = user?.id ?? null;
+
+  useEffect(() => {
+    if (!commitError?.requiresSignIn || !currentAccessToken) return;
+    if (commitError.failedAccessToken && currentAccessToken === commitError.failedAccessToken) return;
+    if (commitError.failedAccountId && currentUserId && currentUserId !== commitError.failedAccountId) {
+      setCommitError({
+        message: "You signed in with a different account. Copy your text before posting it here.",
+        retryable: false,
+        requiresSignIn: false,
+        canRetryCommit: false,
+      });
+      return;
+    }
+    setCommitError({
+      message: "Signed back in. Click Try again or press ⌘/Ctrl+Enter to send your message.",
+      retryable: true,
+      requiresSignIn: false,
+      canRetryCommit: commitError.canRetryCommit ?? true,
+    });
+  }, [commitError, currentAccessToken, currentUserId]);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
@@ -1034,7 +1081,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const applyMentionRef = useRef<(candidate: InlineMentionCandidate) => void>(() => {});
 
   return {
-    completion, user, propsRef, docCacheRef, authUserRef, wrapRef, editorHostWrapRef, hostRef,
+    completion, user, propsRef, docCacheRef, authUserRef, authAccessTokenRef, wrapRef, editorHostWrapRef, hostRef,
     menuRef, viewRef, editorView, setEditorView, setEditorFocused, editorActive, syncedProgramsRef,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef,
     syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
@@ -1048,7 +1095,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     mentionIndex, setMentionIndex, attachedFiles, setAttachedFiles, inlineImageIds,
     setInlineImageIds, pendingUploads, setPendingUploads, pendingUploadsRef, openDraftImage,
     setOpenDraftImageId, openDraftImageIdRef, isEmptyDoc, setIsEmptyDoc, commitError,
-    setCommitError, attachMenuOpen, attachMenuRef, attachOwnerId, referenceTargets,
+    setCommitError, retryCommitRef, attachMenuOpen, attachMenuRef, attachOwnerId, referenceTargets,
     referenceTargetsRef, removeInlineImageBySrcRef, imageViewsRef, attachmentPortals,
     attachmentPortalEntries, invocationPortals, mentionFacePortals, mentionFacePortalEntries,
     readerLocaleRef, armedDelete, armedDeleteRef, setArmedDeleteState, invocationSpanActionsRef,
@@ -1124,7 +1171,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     filteredMentions, user, wrapRef, fileInputRef, uploadFilesRef, editorHostWrapRef,
     isEmptyDoc, hostRef, commentPortals, tableToolbarPos, syncSelectionBarRef, linkDraft, selectionBar,
     setLinkDraft, setSelectionBar, editorActive, localCursorSyncRef, attachedFiles, inlineImageIds,
-    pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, attachMenuRef, attachMenuOpen,
+    pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, setCommitError, retryCommitRef, attachMenuRef, attachMenuOpen,
     handleAttachButtonClick, attachOwnerId, pickNativeAttachment, completionEnabled, menuRef,
     caretPopoverPos, openDraftImage, draftGalleryImages, setOpenDraftImageId, attachmentPortalEntries,
     mentionFacePortalEntries, invocationCandidates, invocationScope, armedDelete, invocationSpanActionsRef,
@@ -1475,9 +1522,22 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
         </div>
       )}
       {commitError && (
-        <div className="mt-1 text-xs font-medium text-destructive" role="alert">
-          {commitError}
-        </div>
+        <ErrorSlip
+          className="mt-2"
+          density="compact"
+          testId="live-block-commit-error"
+          message={commitError.message}
+          requiresSignIn={commitError.requiresSignIn}
+          preserveDraftOnSignIn
+          onRetry={commitError.retryable && commitError.canRetryCommit ? () => retryCommitRef.current?.() : undefined}
+          onDismiss={() => setCommitError(null)}
+          meta={(commitError.reference || commitError.report) ? (
+            <>
+              {commitError.reference ? <span className="text-[11px] text-muted-foreground">Error code: {commitError.reference}</span> : null}
+              {commitError.report ? <span className="select-all text-[11px] text-muted-foreground">Report: {commitError.report}</span> : null}
+            </>
+          ) : null}
+        />
       )}
       {(props.showAttachButton ?? props.mode === "insert") && (props.onUploadFile || props.onUploadImage) && (
         <div
