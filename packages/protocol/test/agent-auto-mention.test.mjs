@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { hasRetiredAgentLaunchMention, parseAutoLaunchMentions, formatAutoLaunchMention } from "../dist/agent-auto-mention.js";
 import {
+  addressesInstance,
   deriveHarnessInvocationSelections,
+  parseMessageInteraction,
   diffBirthplaceSummonDelta,
   digestCanonicalCloneCborV1,
   parseBoundCollaboratorDeclarations,
@@ -379,4 +381,20 @@ test("emphasis removes only Markdown delimiters from condition values", () => {
   assert.deepEqual(parseAutoLaunchMentions("_@codex model:local__"), []);
   assert.equal(parseAutoLaunchMentions("__@codex model:local_v2__")[0].tags.model, "local_v2");
   assert.equal(parseAutoLaunchMentions("_@machine:main_")[0].tags.machine, "main");
+});
+
+test("quoted values cannot address or reconfigure an existing instance", () => {
+  const target = { names: ["claude"], ordinal: 7 };
+  for (const body of [
+    '@auto goal:"请 @claude:7 看看"',
+    '@codex goal:"请 @claude:7 machine:Other 看看"？',
+    '@machine:"请 @claude:7 查看"',
+    '@codex:1 goal:"请 @claude:7 看看"',
+  ]) {
+    assert.equal(addressesInstance(body, target), false, body);
+    assert.equal(parseBoundCollaboratorDeclarations(body).some(d => d.agent === "claude"), false, body);
+    assert.equal(addressesInstance(body + "，@claude:7", target), true, body);
+  }
+  assert.equal(parseMessageInteraction('@codex goal:"示例 @claude:7:reborn"').refused, undefined);
+  assert.equal(addressesInstance('“@claude:7”', target), true);
 });

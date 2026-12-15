@@ -1,3 +1,4 @@
+import { launchValueRanges } from "./launch-condition-syntax.js";
 import { parseMarkdown } from "./markdown.js";
 import { decodeString } from "micromark-util-decode-string";
 import { AGENT_NAME_SOURCE, createInstanceMentionScanner, existingInstanceMentionScanner, handoffInstanceMentionScanner, rebornInstanceMentionScanner } from "./agent-mention.js";
@@ -148,6 +149,7 @@ export function operationalMentionContext(body: string): OperationalMentionConte
       }
     }
   }
+  for (const range of launchValueRanges(body)) ranges.push(range);
   // Recovered occurrences can overlap positioned literals. Union them so the
   // last-starting range cannot expose the remainder of a longer exclusion.
   const merged: NonOperationalMentionRange[] = [];

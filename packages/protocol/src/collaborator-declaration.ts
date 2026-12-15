@@ -41,6 +41,7 @@ import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
+import { BOUND_DECLARATION_HEAD_RE } from "./launch-condition-syntax.js";
 import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 import {
   filterOperationalMentions,
@@ -989,8 +990,6 @@ export interface BoundCollaboratorDeclaration {
   readonly ordinal: number;
   readonly parsed: ReturnType<typeof parseLaunchConditions>;
 }
-
-const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})/u;
 
 /**
  * Parses operational bound collaborator declarations (`@agent:N [k:v ...]`)
