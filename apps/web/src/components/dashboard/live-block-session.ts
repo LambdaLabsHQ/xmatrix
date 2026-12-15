@@ -196,13 +196,21 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return Boolean(el?.closest('[data-live-block-attach-trigger="true"]'));
   };
 
+  const isOwnHostNode = (node: Node): boolean => {
+    if (!host.contains(node)) return false;
+    const editorRoot = view && !view.isDestroyed ? view.dom : null;
+    return editorRoot && editorRoot.contains(node)
+      ? !isNodeInsideForeignEditorUi(editorRoot, node)
+      : !isNodeInsideForeignEditorUi(host, node);
+  };
+
   const isInsideEditorSurface = (node: Node | null): boolean => {
     if (!node) return false;
-    // Interactive widgets and nested editors mounted inside `host` (inline comments,
+    // Interactive widgets and nested editors mounted inside `view.dom` (inline comments,
     // embedded Memory windows, Norn open cards, GitHub file embeds) belong to their
     // own surface — never treat moving focus into them as staying inside this editor.
     if (host.contains(node)) {
-      return !isNodeInsideForeignEditorUi(host, node);
+      return isOwnHostNode(node);
     }
     return Boolean(
       wrapRef.current?.contains(node)
@@ -278,7 +286,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       !active
       || active === document.body
       || active === document.documentElement
-      || (host.contains(active) && !isNodeInsideForeignEditorUi(host, active))
+      || isOwnHostNode(active)
     ) {
       view.dom.focus({ preventScroll: true });
       view.focus();

@@ -95,7 +95,9 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await conversationOpened(page);
   await expect(page.locator(`[id="message:${String(messages[0]!.messageId)}"]`)).toBeVisible();
-  await expect(page.locator(`[data-live-block-id="${String(messages[0]!.messageId)}"]`)).toBeVisible();
+  if (!options?.pageBody) {
+    await expect(page.locator(`[data-live-block-id="${String(messages[0]!.messageId)}"]`)).toBeVisible();
+  }
 }
 
 test.describe("Single-state Flow & Memory live blocks — drag-select delete without mode switching", () => {

@@ -212,6 +212,7 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
   }, [actorKind, cursorState, portalHost, resolvedActorKey, resolvedAriaLabel, resolvedRole, rootClassName, typing]);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
+  const hasStatus = Boolean((live && liveInstanceId) || ((live || parked) && statusText));
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (
     <>
@@ -225,7 +226,16 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
           className="size-5! shrink-0 rounded-full bg-white ring-1 ring-white/85 [&_.identity-avatar-face]:!size-5"
         />
       )}
-      <span className="max-w-[min(10rem,calc(var(--cursor-flag-limit,100vw)*0.4))] shrink-0 truncate">{label}</span>
+      <span
+        className={cn(
+          "truncate",
+          hasStatus
+            ? "max-w-[min(10rem,max(0px,calc((var(--cursor-flag-limit,100vw)-48px)*0.45)))] shrink-0"
+            : "max-w-[10rem] min-w-0",
+        )}
+      >
+        {label}
+      </span>
       {live && liveInstanceId ? (
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}

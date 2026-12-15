@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — keep focused Flow tail editors open on canvas clicks and preserve mobile cursor status
+
+Web Flow and Memory editors now pass their own ProseMirror root (`view.dom`) instead
+of the outer wrapper host to `isNodeInsideForeignEditorUi`, preventing canvas refocus
+from misclassifying the focused editor as foreign UI and dismissing a bound tail block.
+Narrow-viewport collaborative cursor flags also deduct fixed avatar and padding width
+when capping the collaborator label so live elapsed status stays visible alongside
+multiple concurrent Agent cursors. Web only; no schema or protocol change. To roll
+back, revert this change and publish a verified Web beta.
+
 ## Unreleased — eliminate full-Space page scan and merge Wave 2+3 in Flow open bundles
 
 Hub Flow open-bundle reads (`POST /api/channels/open` and `user_focus_channel`) now
