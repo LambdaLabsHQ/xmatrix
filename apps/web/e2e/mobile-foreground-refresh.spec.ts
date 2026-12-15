@@ -1,8 +1,9 @@
 import { expect, test } from "./fixtures";
 import fs from "node:fs";
+import { videoFixture } from "./recorded-video";
 import {
   E2E_CHANNEL, E2E_SPACE, E2E_USER_SENDER, E2E_MOBILE_CONTEXT,
-  installWorkspaceStubs, fixtureJson, fixtureChannelCatalog, fixtureRequests, routeHumanSocket,
+  installWorkspaceStubs, fixtureJson, fixtureChannelCatalog, fixtureRequests, fixtureRule, releaseFixture, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use(E2E_MOBILE_CONTEXT);
@@ -41,6 +42,55 @@ test("mobile resume catches up history while an OPEN socket stops delivering", a
   });
   await expect(page.getByText("Foreground message 2", { exact: true })).toBeVisible({ timeout: 5_000 });
   expect(await fixtureRequests(page, "resumed-history")).toHaveLength(1);
+});
+
+test("a delayed resume page removes a missed deletion but keeps text sent after the uploads", async ({ page }) => {
+  const clip = videoFixture();
+  await page.route("**/e2e-media/*.webm", route => route.fulfill({ contentType: "video/webm", body: clip }));
+  const upload = {
+    ...message(1), entityVersion: 1, body: "![left.webm](attachment:1) ![right.webm](attachment:2)",
+    attachments: ["left", "right"].map(id => ({
+      id, kind: "video", name: id + ".webm", mimeType: "video/webm", size: clip.length,
+      url: "/e2e-media/" + id + ".webm", width: 32, height: 32,
+    })),
+  };
+  const initial = { messages: [upload, message(2)], hasMore: false, historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 } };
+  const socket = await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "user_focus_channel") {
+      reply({ type: "channel_history", channelId: frame.channelId, requestId: frame.requestId, ...initial });
+    }
+  });
+  const history = "**/api/xmatrix/channels/channel-general/history**";
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureJson(page, "opening", history, initial);
+  await page.goto("/app/personal-sspaceperso/channels/general--channel-general");
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText(message(2).body)).toBeVisible();
+  await expect(timeline.locator("video")).toHaveCount(2);
+  // The incremental read detects a missed change and requests a full window.
+  const changed = { hasMore: false, historyHeadSequence: 2, contentAuthority: { protocolVersion: 1, contentRevision: 2 } };
+  await fixtureRule(page, { id: "resume-page", pattern: history,
+    responder: { kind: "deferred", json: { ...changed, messages: [upload] } } });
+  await fixtureJson(page, "resume-delta", /channel-general\/history.*afterSequence=/, { ...changed, messages: [] });
+  await page.waitForTimeout(1_100);
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await expect.poll(async () => (await fixtureRequests(page, "resume-page")).length).toBeGreaterThan(0);
+  const caption = "The new caption";
+  socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
+    contentAuthority: { protocolVersion: 1, contentRevision: 3 },
+    message: { ...upload, body: upload.body + "\n\n" + caption, editedAt: message(3).sentAt, entityVersion: 2 } });
+  await expect(timeline).toContainText(caption);
+  for (const sequence of [3, 4]) {
+    socket.send({ type: "channel_message_received", message: message(sequence) });
+    await expect(timeline).toContainText(message(sequence).body);
+  }
+  await releaseFixture(page, "resume-page");
+  await expect(timeline).not.toContainText(message(2).body);
+  await expect(timeline.locator("video")).toHaveCount(2);
+  await expect(timeline).toContainText(message(3).body);
+  await expect(timeline).toContainText(message(4).body);
+  await expect(timeline).toContainText(caption);
 });
 
 test("mobile list refreshes on foreground without waiting for a socket reconnect", async ({ page }) => {

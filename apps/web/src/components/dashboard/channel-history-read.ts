@@ -246,6 +246,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // of querying past an unretrieved mid-document insert.
         const sparseTail = isSparseTail();
         const heldWindow = historyBook.get(channelId);
+        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
         const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
         const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
         // The address may have started a complete authorized open while IDB
@@ -325,13 +326,18 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
-        const catalogHeadAtFetchStart = channelCatalogHeadSequence(getCatalogChannel?.(channelId));
         const onlinePage = replacement?.page ?? await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        const resolvedHeadSequence = onlinePage.historyHeadSequence
-          ?? Math.max(newestSequence(onlinePage.messages), catalogHeadAtFetchStart);
+        // A legacy response may omit its head. Use the window captured
+        // before either read, so a deleted tail is not mistaken for a live
+        // append and appends during a conditional read still survive.
+        const resolvedHeadSequence = onlinePage.historyHeadSequence ?? Math.max(
+          newestSequence(onlinePage.messages),
+          catalogHeadAtFetchStart,
+          rebuildAuthoritativeWindow && heldWindow ? newestSequence(heldWindow.messages) : 0,
+        );
         if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,

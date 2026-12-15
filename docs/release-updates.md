@@ -8,6 +8,15 @@ key. A canceled edit or Backspace at the start of a document leaves the next
 input focused. This Web change requires no migration. To roll back, revert the
 change and deploy a verified Web beta.
 
+## Unreleased — preserve live messages during Flow refresh
+
+A delayed Web history page could hide text that arrived after the page was
+read. Full refreshes now retain those messages and newer edits, honor recalls
+and drop deleted rows within the server snapshot. The mobile foreground
+regression covers two video attachments and two new messages during a delayed
+refresh. No storage or wire format changed. To roll back, revert the Web
+change and deploy a CI-verified beta.
+
 ## Unreleased — keep completed uploads when returning to a Flow draft
 
 When a second upload is interrupted, the Web editor restores the completed

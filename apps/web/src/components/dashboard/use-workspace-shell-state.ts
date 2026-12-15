@@ -1749,15 +1749,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       void queryClient.invalidateQueries({
         queryKey: xmatrixQueryKeys.domain({ userId: authenticatedUserId || "anonymous" }, "message-history", [channelId]),
       });
-      const arrived = historyHeadSequence === undefined ? [] : historyBook.messages(channelId)
-        .filter((row) => row.sequence !== undefined && row.sequence > historyHeadSequence);
-      replaceChannelHistoryWindow(channelId, [...messages, ...arrived], hasMore, earliestPositionCursor(messages), contentRevision ?? null, historyHeadSequence);
+      replaceChannelHistoryWindow(channelId, messages, hasMore, earliestPositionCursor(messages), contentRevision ?? null, historyHeadSequence);
     } else {
       applyChannelHistory(channelId, messages, hasMore, earliestPositionCursor(messages), contentRevision ?? null, historyHeadSequence);
     }
     productTailCacheGapRef.current.delete(channelId);
     productTailCacheHydratedStampsRef.current.delete(channelId);
-  }, [applyChannelHistory, authenticatedUserId, historyBook, productTailCacheGapRef, productTailCacheHydratedStampsRef,
+  }, [applyChannelHistory, authenticatedUserId, productTailCacheGapRef, productTailCacheHydratedStampsRef,
     queryClient, replaceChannelHistoryWindow]);
 
   const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
@@ -2253,6 +2251,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           latestPage.hasMore,
           earliestPositionCursor(latestPage.messages),
           latestPage.contentRevision ?? null,
+          latestPage.historyHeadSequence,
         );
       } else {
         applyChannelHistory(channelId, collected, false);
