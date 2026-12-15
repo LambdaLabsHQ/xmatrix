@@ -39,17 +39,23 @@ const require = createRequire(import.meta.url);
 const webRequire = createRequire(path.join(rootDir, "apps/web/package.json"));
 const ts = require(path.join(rootDir, "node_modules/typescript"));
 
+const transpiledTsCache = new Map();
+
 function loadTsModule(relPath) {
   const abs = path.join(rootDir, relPath);
-  const src = fs.readFileSync(abs, "utf8");
-  const { outputText } = ts.transpileModule(src, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-    },
-    fileName: abs,
-  });
+  let outputText = transpiledTsCache.get(abs);
+  if (outputText === undefined) {
+    const src = fs.readFileSync(abs, "utf8");
+    outputText = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+      fileName: abs,
+    }).outputText;
+    transpiledTsCache.set(abs, outputText);
+  }
   const mod = { exports: {} };
   const localRequire = (spec) => {
     if (spec === "@xmatrix/core-mbt") {
@@ -782,14 +788,19 @@ test("OpId ledger: FIFO gap blocking, PG crash retry idempotency, post-Undo perm
 // 18. Real Chromium Browser Suite (IME 5-Case + DOM Tamper + filterTransaction)
 // ============================================================================
 
+let cachedPlaywrightProbe;
+
 function getPlaywrightIfChromiumAvailable(t) {
-  const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
-  const exe = pw.chromium.executablePath();
-  if (!exe || !fs.existsSync(exe)) {
+  if (cachedPlaywrightProbe === undefined) {
+    const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+    const exe = pw.chromium.executablePath();
+    cachedPlaywrightProbe = exe && fs.existsSync(exe) ? pw : null;
+  }
+  if (!cachedPlaywrightProbe) {
     t.skip("Playwright Chromium binary not installed in lightweight node-tests runner");
     return null;
   }
-  return pw;
+  return cachedPlaywrightProbe;
 }
 
 test("Chromium real browser: IME 5-case (pre-saved dispatchEvent, iframe, programmatic blur, same-value update, confirm once) + mid-input DOM tamper", async (t) => {
