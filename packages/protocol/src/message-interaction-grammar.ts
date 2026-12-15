@@ -1,6 +1,7 @@
 import grammar from "./message-interaction-grammar.json" with { type: "json" };
 import {
   MENTION_BASE_OPEN_CHAR_SOURCE,
+  MENTION_BASE_CLOSE_CHAR_SOURCE,
   isMentionCloseBoundary,
   isMentionOpenBoundary,
 } from "./mention-boundary.js";
@@ -17,7 +18,7 @@ export interface InteractionGrammarRule {
   operation: string;
   mode: "line" | "message" | "mention";
   terms: readonly InteractionGrammarTerm[];
-  boundary?: "space";
+  boundary?: "mention";
   retired?: boolean;
 }
 
@@ -108,5 +109,5 @@ export function interactionMentionScanner(id: string): RegExp {
   const rule = COMPILED.get(id)?.rule;
   if (!rule || rule.mode !== "mention") throw new Error("Not a mention grammar");
   const source = compileTerms(rule.terms.slice(1), new Set());
-  return new RegExp(`(?:^|[${MENTION_BASE_OPEN_CHAR_SOURCE}*_])[@＠](${source})(?=[\\s\\]})*_,;!、，。；：！\\p{Pe}\\p{Pi}\\p{Pf}"']|$)`, "giu");
+  return new RegExp(`(?:^|[${MENTION_BASE_OPEN_CHAR_SOURCE}*_])[@＠](${source})(?=[${MENTION_BASE_CLOSE_CHAR_SOURCE}*_]|$)`, "giu");
 }

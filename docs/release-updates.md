@@ -14,6 +14,14 @@ Markdown decoding no longer shows a pending summon or borrows another
 paragraph’s receipt. No data migration is required. To roll back, revert
 this Web change and deploy a verified beta.
 
+## Unreleased — formatted Agent mentions
+
+Hub, Web and CLI recognize names in emphasis, brackets and lists, including
+`**@cursor**、（@grok）`. A full-width question mark still prevents a summon.
+Quote machine names containing punctuation. No migration is required.
+To roll back, revert the shared grammar and its consumers and redeploy the
+verified Hub, Web and CLI builds.
+
 ## Unreleased — faster returns to long Flows
 
 When a Flow keeps a shorter history after you leave, Web can reopen it

@@ -9,14 +9,10 @@
  * Every surface that reads or writes this grammar imports from here.
  */
 
-import { interactionMentionScanner } from "./message-interaction-grammar.js";
+import { interactionMentionScanner, matchInteractionGrammar } from "./message-interaction-grammar.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { trimEnd } from "./field-validation.js";
-import {
-  MENTION_BASE_OPEN_CHAR_SOURCE,
-  isMentionCloseBoundary,
-  isMentionOpenBoundary,
-} from "./mention-boundary.js";
+import { MENTION_BASE_OPEN_CHAR_SOURCE } from "./mention-boundary.js";
 /** Raw fragment so surfaces that embed the name in a larger pattern share this definition. */
 export const AGENT_NAME_SOURCE = "[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}";
 export const AGENT_NAME_PATTERN = new RegExp(`^${AGENT_NAME_SOURCE}$`, "u");
@@ -104,24 +100,15 @@ export function parseHarnessCapabilityMentions(body: string): Array<{
   harness: string; start: number; end: number; text: string; reuse?: "idle";
 }> {
   const mentions: Array<{ harness: string; start: number; end: number; text: string; reuse?: "idle" }> = [];
-  const scanner = /([@＠])([a-zA-Z](?:[a-zA-Z0-9_-]{0,78}[a-zA-Z0-9-])?)(\?)?/gu;
-  for (const match of body.matchAll(scanner)) {
-    const at = match[1]!;
-    const name = match[2]!;
-    const reuseSuffix = match[3] ?? "";
-    const start = match.index ?? 0;
-    const end = start + at.length + name.length + reuseSuffix.length;
-    if (!isMentionOpenBoundary(body, start) || !isMentionCloseBoundary(body, end)) continue;
-    const tail = body.slice(end);
-    if (!reuseSuffix && /^:(?:[1-9]\d*|new|once|handoff|reborn)\b/iu.test(tail)) continue;
-    const preset = agentPresetForLauncher(name);
+  for (const { start, end, arguments: args } of matchInteractionGrammar("launch.address.v1", body)) {
+    const preset = agentPresetForLauncher(args.name!);
     if (!preset) continue;
     mentions.push({
       harness: preset.id,
       start,
       end,
-      text: `${at}${name}${reuseSuffix}`,
-      ...(reuseSuffix ? { reuse: "idle" as const } : {}),
+      text: body.slice(start, end),
+      ...(args.reuse ? { reuse: "idle" as const } : {}),
     });
   }
   return mentions;

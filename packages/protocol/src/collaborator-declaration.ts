@@ -990,7 +990,7 @@ export interface BoundCollaboratorDeclaration {
   readonly parsed: ReturnType<typeof parseLaunchConditions>;
 }
 
-const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})(?![A-Za-z0-9.:-])/u;
+const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})/u;
 
 /**
  * Parses operational bound collaborator declarations (`@agent:N [k:v ...]`)
@@ -1014,8 +1014,7 @@ export function parseBoundCollaboratorDeclarations(
     if (!Number.isSafeInteger(ordinal) || ordinal < 1) continue;
     const headEnd = i + match[0].length;
     if (!isMentionCloseBoundary(body, headEnd)) continue;
-    const openedByUnderscore = i > 0 && body[i - 1] === "_";
-    const parsed = parseLaunchConditions(body, headEnd, openedByUnderscore);
+    const parsed = parseLaunchConditions(body, headEnd, i);
     if (!isMentionCloseBoundary(body, parsed.end)) continue;
     found.push({
       start: i,

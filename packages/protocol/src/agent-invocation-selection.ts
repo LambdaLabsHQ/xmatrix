@@ -9,8 +9,8 @@ import { hasReuseSugarSuffix, isAutoLaunchSummonText, isConditionSummonText, par
 
 function summonHeadEnd(mention: { start: number; end: number; text: string; conditions: readonly { end: number }[] }): number {
   if (isConditionSummonText(mention.text)) return mention.conditions[0]?.end ?? mention.end;
-  const match = /^[@＠][a-zA-Z](?:[a-zA-Z0-9_-]{0,78}[a-zA-Z0-9-])?\??/u.exec(mention.text);
-  return match ? mention.start + match[0].length : mention.end;
+  const separator = mention.text.search(/\s/u);
+  return separator < 0 ? mention.end : mention.start + separator;
 }
 
 /** A capability invocation and an explicitly selected location are different
@@ -91,7 +91,7 @@ export function isOperationalInvocationSpan(body: string, start: number, end: nu
 export function agentInvocationSelectionWireOk(body: string, selection: {
   start: number; end: number; text: string;
 }, ranges?: readonly NonOperationalMentionRange[],
-context?: OperationalMentionContext): boolean {
+  context?: OperationalMentionContext): boolean {
   return Number.isSafeInteger(selection.start) && Number.isSafeInteger(selection.end) &&
     selection.start >= 0 && selection.end > selection.start && selection.end <= body.length &&
     selectionText(selection.text) && body.slice(selection.start, selection.end) === selection.text &&
@@ -112,7 +112,7 @@ export function parseAgentInvocationSelections(value: unknown, source: {
       row.selections.length > 32 || utf8ByteLength(source.body) > 64 * 1024) {
     throw new Error("Invalid or stale invocation selections");
   }
-  const context = operationalMentionContext(source.body);
+  const context = row.selections.length ? operationalMentionContext(source.body) : undefined;
   let previousEnd = 0;
   const selections = row.selections.map(value => {
     const item = record(value, ["start", "end", "text", "target"]);
@@ -168,13 +168,13 @@ export function deriveHarnessInvocationSelections(source: {
     return target ? [{ start: mention.start, end: mention.end, target }] : [];
   });
   const selections = [...launchSelections, ...creates]
-    .filter(mention => isOperationalMentionSpan(source.body, mention.start, mention.end, context ??= operationalMentionContext(source.body)))
     .sort((left, right) => left.start - right.start)
     .map(mention => ({ start: mention.start, end: mention.end, text: source.body.slice(mention.start, mention.end),
       target: mention.target }))
     // A shout the composer could not have bound (odd delimiters) stays text.
     .filter(selection => {
-      try { parseAgentInvocationSelections(envelope([selection]), source); return true; }
+      if (!agentInvocationSelectionWireOk(source.body, selection, undefined, context ??= operationalMentionContext(source.body))) return false;
+      try { target(selection.target, source.spaceId); return true; }
       catch { return false; }
     })
     .slice(0, 32);
@@ -213,7 +213,7 @@ export function selectionLaunchConditions(body: string, selection: { start: numb
   ReturnType<typeof parseLaunchConditions> {
   // `@machine:Laptop`'s selection is its first condition; the rest follow it.
   const options = (isConditionSummonText(selection.text) ? parseConditionSummon(body, selection.start) : undefined) ??
-    parseLaunchConditions(body, selection.end);
+    parseLaunchConditions(body, selection.end, selection.start);
   const withSugar = (() => {
     if (!hasReuseSugarSuffix(selection.text)) return options;
     if (options.tags.reuse !== undefined) {

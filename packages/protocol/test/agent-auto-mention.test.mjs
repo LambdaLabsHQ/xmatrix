@@ -3,8 +3,10 @@ import test from "node:test";
 import { hasRetiredAgentLaunchMention, parseAutoLaunchMentions, formatAutoLaunchMention } from "../dist/agent-auto-mention.js";
 import {
   deriveHarnessInvocationSelections,
+  diffBirthplaceSummonDelta,
   digestCanonicalCloneCborV1,
   parseBoundCollaboratorDeclarations,
+  selectionLaunchConditions,
   summonMentions,
 } from "../dist/index.js";
 
@@ -332,4 +334,49 @@ test("parseBoundCollaboratorDeclarations honors unified emphasis, CJK brackets, 
   ]) {
     assert.deepEqual(parseBoundCollaboratorDeclarations(body), [], `must ignore: ${body}`);
   }
+});
+
+test("quoted conditions stay opaque even when their outer invocation is declined", () => {
+  for (const body of ['@codex goal:"先请 @claude 看看"？', '**@machine:"请 @claude 查看"**？']) {
+    assert.deepEqual(summonMentions(body), [], body);
+    assert.deepEqual(deriveHarnessInvocationSelections({
+      spaceId: "space-1", body, bodyHash: "0".repeat(64), revision: 1,
+    }).selections, [], body);
+  }
+});
+
+test("condition delimiters round trip for generated fields and harness parameters", () => {
+  for (const value of ["工作（主）", "Mac,Book", "a;b", "x*y", "«local»", "O'Brien", "host[2]"]) {
+    const tags = { machine: value, parameters: JSON.stringify({ profile: value }) };
+    const body = formatAutoLaunchMention(tags);
+    assert.deepEqual(parseAutoLaunchMentions(body).map(m => m.tags), [tags], body);
+  }
+});
+
+test("derived launch conditions stop at the same delimiters as the written invocation", () => {
+  for (const body of ["_@claude model:opus_", "«@claude model:opus»", "「@model:opus」",
+    "@claude model:opus,@grok", "@claude model:opus;@grok"]) {
+    const selections = deriveHarnessInvocationSelections({
+      spaceId: "space-1", body, bodyHash: "0".repeat(64), revision: 1,
+    }).selections;
+    assert.equal(selections.length, body.includes("@grok") ? 2 : 1, body);
+    assert.equal(selectionLaunchConditions(body, selections[0]).tags.model, "opus", body);
+    assert.equal(parseAutoLaunchMentions(body)[0].tags.model, "opus", body);
+  }
+});
+
+test("formatting a bound address preserves the running collaborator", () => {
+  const instances = [{ instanceId: "ch:7", agent: "codex", ordinal: 7, machine: "Laptop" }];
+  const before = "@codex:7 machine:Laptop";
+  for (const after of ["**" + before + "**", "（" + before + "）", "请" + before + "，继续"]) {
+    assert.deepEqual(diffBirthplaceSummonDelta(before, after, instances).actions, [], after);
+  }
+  assert.equal(parseBoundCollaboratorDeclarations("Ask @codex:7.")[0].ordinal, 7);
+  assert.deepEqual(parseBoundCollaboratorDeclarations("@codex:7.dev"), []);
+});
+
+test("emphasis removes only Markdown delimiters from condition values", () => {
+  assert.deepEqual(parseAutoLaunchMentions("_@codex model:local__"), []);
+  assert.equal(parseAutoLaunchMentions("__@codex model:local_v2__")[0].tags.model, "local_v2");
+  assert.equal(parseAutoLaunchMentions("_@machine:main_")[0].tags.machine, "main");
 });

@@ -1,52 +1,13 @@
-/**
- * Shared Unicode-aware mention and summon boundary rules.
- *
- * Every parser and renderer (mention addressing, harness capability shouts,
- * Auto/condition summons, launch-condition tails, invocation-span validation,
- * and Rust CLI grammar parity) derives its open/close boundary checks from
- * this single definition so chips, notifications, and Agent launches agree.
- */
+import grammar from "./message-interaction-grammar.json" with { type: "json" };
 
-/**
- * Scripts written without inter-word spaces (scriptio continua):
- * Chinese (Han), Japanese (Hiragana/Katakana), Thai, Lao, Khmer, and Myanmar.
- *
- * Space-delimited scripts (Latin, Cyrillic, Greek, Arabic, Hebrew, Hangul,
- * Devanagari, etc.) are intentionally excluded so internationalized emails
- * (`müller@x.de`, `иван@x.ru`), SSH remotes (`git@host`), and package versions
- * (`pkg@1.0`) never trigger mentions or summons.
- */
-const SPACELESS_SCRIPT_SOURCE =
-  "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}";
-
-/**
- * Pause / list / sentence punctuation allowed immediately before `@`.
- *
- * Deliberately excludes ASCII `:` (so `:handoff:@claude` and `user:@host`
- * never open a mention), technical connectors (`. _ - + / \ @ ＠ %`),
- * ellipsis (`…`), and ASCII `?`/`!`.
- */
-const MENTION_OPEN_PUNCT_SOURCE = ",;、，。；：！？";
-
-/**
- * Pause / list / sentence punctuation allowed immediately after a mention.
- *
- * Deliberately excludes:
- * - fullwidth `？` and ASCII `?` (preserves natural questions like `要不要叫 @claude？`)
- * - `/` (prevents scoped packages like `@scope/pkg`)
- * - ellipsis `…` (preserves vector `@codex…` rejection)
- * - `.` and ASCII `:` (handled contextually in `isMentionBaseCloseBoundary`)
- */
-const MENTION_CLOSE_PUNCT_SOURCE = ",;!、，。；：！";
-
-/** Base opener characters before `@` (excluding Markdown emphasis `*`/`_`). */
-export const MENTION_BASE_OPEN_CHAR_SOURCE =
-  `\\s\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}"'${MENTION_OPEN_PUNCT_SOURCE}${SPACELESS_SCRIPT_SOURCE}`;
-
-/** Base closer characters after a mention (excluding contextual `.` / `:` and Markdown emphasis `*`/`_`). */
-const MENTION_BASE_CLOSE_CHAR_SOURCE =
-  `\\s\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}"'${MENTION_CLOSE_PUNCT_SOURCE}${SPACELESS_SCRIPT_SOURCE}`;
-
+// Both the CLI and this parser consume these sets. Script properties also
+// include digits, which cannot by themselves open or close a mention.
+const { bracketsAndQuotes, scripts, openPunctuation, closePunctuation } = grammar.mentionBoundary;
+const COMMON = `\\s${bracketsAndQuotes}${scripts}`;
+export const MENTION_BASE_OPEN_CHAR_SOURCE = COMMON + openPunctuation;
+export const MENTION_BASE_CLOSE_CHAR_SOURCE = COMMON + closePunctuation;
+export const CONDITION_DELIMITER_SOURCE = `\\s*${bracketsAndQuotes}${closePunctuation}？`;
+const NUMBER_RE = /^\p{N}$/u;
 const MENTION_BASE_OPEN_CHAR_RE = new RegExp(`^[${MENTION_BASE_OPEN_CHAR_SOURCE}]$`, "u");
 const MENTION_BASE_CLOSE_CHAR_RE = new RegExp(`^[${MENTION_BASE_CLOSE_CHAR_SOURCE}]$`, "u");
 const DOMAIN_OR_IDENTIFIER_CONTINUATION_RE = /^[\p{L}\p{N}_]$/u;
@@ -103,14 +64,14 @@ function peelTrailingEmphasis(body: string, end: number): number {
 
 /** Whether a single Unicode code point is a valid base opener before `@`. */
 export function isMentionBaseOpenChar(ch: string): boolean {
-  return ch.length > 0 && MENTION_BASE_OPEN_CHAR_RE.test(ch);
+  return !NUMBER_RE.test(ch) && MENTION_BASE_OPEN_CHAR_RE.test(ch);
 }
 
 /** Whether a single Unicode code point is a valid base closer after a mention. */
 function isMentionBaseCloseChar(ch: string): boolean {
   // Keep ASCII `[` and `{` excluded so retired `@auto[…]` syntax stays prose.
   if (!ch || ch === "[" || ch === "{") return false;
-  return MENTION_BASE_CLOSE_CHAR_RE.test(ch);
+  return !NUMBER_RE.test(ch) && MENTION_BASE_CLOSE_CHAR_RE.test(ch);
 }
 
 /**

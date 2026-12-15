@@ -564,5 +564,15 @@
         }
       }
     ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "๑@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "@claude၁",
+    "matches": []
   }
 ]

@@ -14,11 +14,22 @@ struct Grammar {
     #[serde(rename = "schemaVersion")]
     version: u8,
     limits: Limits,
+    #[serde(rename = "mentionBoundary")]
+    mention_boundary: MentionBoundary,
     rules: Vec<Rule>,
     #[serde(rename = "argumentFormats")]
     argument_formats: HashMap<String, String>,
     #[serde(rename = "launchFields")]
     launch_fields: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MentionBoundary {
+    brackets_and_quotes: String,
+    scripts: String,
+    open_punctuation: String,
+    close_punctuation: String,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +67,8 @@ struct CompiledRule {
 
 struct CompiledGrammar {
     body_length_limit: usize,
+    open_char: Regex,
+    close_char: Regex,
     launch_fields: Vec<String>,
     rules: Vec<CompiledRule>,
     by_id: HashMap<String, usize>,
@@ -75,20 +88,14 @@ const JS_WS_CLASS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2
 fn is_js_whitespace(ch: char) -> bool {
     matches!(
         ch,
-        '\t' | '\n'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -189,7 +196,17 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
         });
     }
 
+    let boundary = grammar.mention_boundary;
+    let char_class = |punctuation: &str| {
+        Regex::new(&format!(
+            r"^[{JS_WS_CLASS}{}{}{}&&[^\p{{N}}]]$",
+            boundary.brackets_and_quotes, boundary.scripts, punctuation
+        ))
+        .expect("valid mention boundary character class")
+    };
     CompiledGrammar {
+        open_char: char_class(&boundary.open_punctuation),
+        close_char: char_class(&boundary.close_punctuation),
         body_length_limit: grammar.limits.body_length,
         launch_fields: grammar.launch_fields,
         rules,
@@ -201,23 +218,8 @@ fn utf16_offset(s: &str, byte_idx: usize) -> usize {
     s[..byte_idx].encode_utf16().count()
 }
 
-static BASE_OPEN_CHAR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"^[{JS_WS_CLASS}\p{{Ps}}\p{{Pe}}\p{{Pi}}\p{{Pf}}\x22',;、，。；：！？\p{{Han}}\p{{Hiragana}}\p{{Katakana}}\p{{Thai}}\p{{Lao}}\p{{Khmer}}\p{{Myanmar}}]$"
-    ))
-    .expect("valid mention open boundary regex")
-});
-
-static BASE_CLOSE_CHAR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"^[{JS_WS_CLASS}\p{{Ps}}\p{{Pe}}\p{{Pi}}\p{{Pf}}\x22',;!、，。；：！\p{{Han}}\p{{Hiragana}}\p{{Katakana}}\p{{Thai}}\p{{Lao}}\p{{Khmer}}\p{{Myanmar}}]$"
-    ))
-    .expect("valid mention close boundary regex")
-});
-
-static DOMAIN_OR_ID_CONT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[\p{L}\p{N}_]$").expect("valid domain continuation regex")
-});
+static DOMAIN_OR_ID_CONT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_]$").expect("valid domain continuation regex"));
 
 fn open_boundary_ok(prefix: &str) -> bool {
     let trimmed = prefix.trim_end_matches(['*', '_']);
@@ -225,7 +227,7 @@ fn open_boundary_ok(prefix: &str) -> bool {
         return true;
     };
     let mut buf = [0u8; 4];
-    BASE_OPEN_CHAR_RE.is_match(prev.encode_utf8(&mut buf))
+    GRAMMAR.open_char.is_match(prev.encode_utf8(&mut buf))
 }
 
 fn close_boundary_ok(tail: &str) -> bool {
@@ -253,7 +255,7 @@ fn close_boundary_ok(tail: &str) -> bool {
         };
     }
     let mut buf = [0u8; 4];
-    BASE_CLOSE_CHAR_RE.is_match(next.encode_utf8(&mut buf))
+    GRAMMAR.close_char.is_match(next.encode_utf8(&mut buf))
 }
 
 fn build_match(
