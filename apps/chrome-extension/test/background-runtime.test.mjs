@@ -149,6 +149,10 @@ function createChromeHarness({
         Object.assign(found, patch);
         return found;
       },
+      async remove(id) {
+        const idx = tabs.findIndex((t) => t.id === id);
+        if (idx >= 0) tabs.splice(idx, 1);
+      },
       async sendMessage(tabId, msg) {
         sentTabMessages.push({ tabId, msg });
         return { ok: true };
@@ -158,6 +162,11 @@ function createChromeHarness({
       onUpdated: events.onTabUpdated,
     },
     windows: {
+      async create({ url }) {
+        const created = { id: nextTabId++, url, title: "", active: true, windowId: 2 };
+        tabs.push(created);
+        return { id: 2, tabs: [created] };
+      },
       async update() {
         return {};
       },
@@ -476,31 +485,27 @@ test("a late renewal cannot restore a signed-out session or clear a subsequent s
   }
 });
 
-test("session renewal serializes concurrent refreshes, pins account identity, and drives device sign-in/out", async () => {
+test("session renewal serializes concurrent refreshes, pins account identity, and drives silent cookie & PKCE sign-in/out", async () => {
   const clock = Date.now();
   const expiringToken = makeJwt(Math.floor(clock / 1000) + 60);
   const renewedToken = makeJwt(Math.floor(clock / 1000) + 7200);
   let refreshCalls = 0;
-  let pollStep = 0;
+  let cookieSignedIn = false;
+  let redeemedBody = null;
   const { fetchFn, requests } = createHubFetch({
     "POST /api/auth/refresh": async () => {
       refreshCalls += 1;
       return { body: { token: renewedToken, refreshToken: "refresh-2", user: { id: "u1", name: "Alice" } } };
     },
-    "POST /api/auth/cli/device/start": async () => ({
-      body: {
-        deviceCode: "dev-code-1",
-        userCode: "ABCD-1234",
-        verificationUriComplete: "https://xmatrix.sh/verify",
-        interval: 1,
-        expiresIn: 300,
-      },
-    }),
-    "POST /api/auth/cli/device/token": async () => {
-      pollStep += 1;
-      if (pollStep === 1) return { status: 429, body: { error: "slow down" } };
-      if (pollStep === 2) return { body: { status: "pending", interval: 1 } };
-      return { body: { status: "approved", token: renewedToken, refreshToken: "refresh-3", user: { id: "u1", name: "Alice" } } };
+    "POST /api/auth/extension/session": async (req) => {
+      if (req.body?.silent === false || !cookieSignedIn) {
+        return { body: { signedIn: false, loginUrl: "https://xmatrix.sh/login" } };
+      }
+      return { body: { signedIn: true, token: renewedToken, refreshToken: "refresh-cookie", user: { id: "u1", name: "Alice" } } };
+    },
+    "POST /api/auth/app/token": async (req) => {
+      redeemedBody = req.body;
+      return { body: { token: renewedToken, refreshToken: "refresh-pkce", user: { id: "u1", name: "Alice" } } };
     },
     "POST /api/auth/cli/sign-out": async () => ({ body: { ok: true } }),
   });
@@ -529,26 +534,62 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
   await h.sendRuntime({ type: "rememberAccount", args: { user: { id: "u2", name: "Mallory" } } }, h.extSender());
   assert.equal(h.storageLocal.data.session.user.id, "u1");
 
-  // Sign out clears session & calls Hub sign-out.
+  // Sign out clears session, records explicit sign-out so silent cookie login does not loop, & calls Hub sign-out.
   const out = await h.sendRuntime({ type: "signOut" }, h.extSender());
   assert.equal(out.response.ok, true);
   assert.equal(h.storageLocal.data.session, undefined);
+  assert.equal(h.storageLocal.data.signedOutExplicitly, true);
   assert.ok(requests.some((r) => r.path === "/api/auth/cli/sign-out"));
 
-  // Device sign-in opens verification tab, polls through 429 + pending -> approved, and stores session.
-  const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
-  assert.deepEqual(started.response, { ok: true, value: { userCode: "ABCD-1234" } });
-  await waitUntil(() => Boolean(h.storageLocal.data.session?.token === renewedToken), "device sign-in session stored");
-  const state = await h.sendRuntime({ type: "state" }, h.extSender());
-  assert.deepEqual(state.response, { ok: true, value: { signedIn: true, signIn: null } });
+  cookieSignedIn = true;
+  const skippedSilent = await h.sendRuntime({ type: "trySilentSignIn" }, h.extSender());
+  assert.deepEqual(skippedSilent.response, { ok: true, value: { signedIn: false } });
 
-  // Cancel sign-in clears pending sign-in state and alarm.
-  await h.storageSession.set({ signIn: { deviceCode: "d2", userCode: "WXYZ", expiresAt: clock - 1 } });
-  h.events.onAlarm.fire({ name: "sign-in" });
-  await waitUntil(() => Boolean(h.storageSession.data.signIn?.error), "expired sign-in error recorded");
-  assert.match(h.storageSession.data.signIn.error, /expired/i);
-  await h.sendRuntime({ type: "cancelSignIn" }, h.extSender());
+  // Interactive sign-in after explicit sign-out opens Web /login with PKCE + switch_account=1.
+  const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
+  assert.deepEqual(started.response, { ok: true, value: { pending: true } });
+  const signInTab = h.tabs.find((t) => t.url.startsWith("https://xmatrix.sh/login"));
+  assert.ok(signInTab, "opened Web /login popup tab");
+  const loginUrl = new URL(signInTab.url);
+  assert.equal(loginUrl.searchParams.get("extension_auth"), "1");
+  assert.equal(loginUrl.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(loginUrl.searchParams.get("switch_account"), "1");
+  const stateParam = loginUrl.searchParams.get("state");
+  assert.ok(stateParam);
+
+  // Mismatched state over externally_connectable is rejected.
+  const badState = await h.sendExternal(
+    { protocol: "xmatrix-embed/1", type: "auth-code", code: "c1", state: "wrong-state-value-0000" },
+    { origin: "https://xmatrix.sh", tab: { id: signInTab.id } },
+  );
+  assert.equal(badState.response.ok, false);
+
+  // Matching state redeems PKCE code, stores session, clears signedOutExplicitly, and closes the popup tab.
+  const completed = await h.sendExternal(
+    { protocol: "xmatrix-embed/1", type: "auth-code", code: "pkce-code-1", state: stateParam },
+    { origin: "https://xmatrix.sh", tab: { id: signInTab.id } },
+  );
+  assert.deepEqual(completed.response, { ok: true });
+  assert.equal(redeemedBody.code, "pkce-code-1");
+  assert.ok(typeof redeemedBody.codeVerifier === "string" && redeemedBody.codeVerifier.length >= 43);
+  assert.equal(h.storageLocal.data.session.refreshToken, "refresh-pkce");
+  assert.equal(h.storageLocal.data.signedOutExplicitly, undefined);
   assert.equal(h.storageSession.data.signIn, undefined);
+  assert.equal(h.tabs.some((t) => t.id === signInTab.id), false, "closed the sign-in popup tab");
+
+  // Silent cookie sign-in works automatically when not explicitly signed out.
+  await h.storageLocal.remove("session");
+  const silent = await h.sendRuntime({ type: "trySilentSignIn" }, h.extSender());
+  assert.deepEqual(silent.response, { ok: true, value: { signedIn: true } });
+  assert.equal(h.storageLocal.data.session.refreshToken, "refresh-cookie");
+
+  // Closing an abandoned sign-in tab clears pending signIn state.
+  cookieSignedIn = false;
+  await h.storageLocal.remove("session");
+  await h.sendRuntime({ type: "signIn" }, h.extSender());
+  const abandonedTabId = h.storageSession.data.signIn.tabId;
+  h.events.onTabRemoved.fire(abandonedTabId);
+  await waitUntil(() => h.storageSession.data.signIn === undefined, "abandoned sign-in cleared on tab close");
 });
 
 test("single-arbiter xmatrix browse enforces single claim, joined-tab direct reads, approval forwarding, and fail-closed refusals", async () => {

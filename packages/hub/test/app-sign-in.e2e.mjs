@@ -158,4 +158,128 @@ test("an app's sign-in refused at the provider, or with a foreign callback, give
   assert.equal(refused.headers.get("location"),
     `http://127.0.0.1:53682/callback?error=access_denied&state=${state}`);
 });
+
+test("Chrome extension silently exchanges a web session cookie and refuses non-extension origins", async () => {
+  const worker = await sharedAppSignInWorker.get();
+  const extOrigin = "chrome-extension://kaickfjmldmlelnfijaahialjpnebnak";
+  const extHeaders = {
+    origin: extOrigin,
+    "content-type": "application/json",
+    "x-xmatrix-client-platform": "chrome-extension",
+  };
+
+  // Non-extension origins or missing platform header are refused (CSRF lock).
+  assert.equal((await worker.fetch("/api/auth/extension/session", {
+    method: "POST",
+    headers: { origin: "https://evil.example", "content-type": "application/json", "x-xmatrix-client-platform": "chrome-extension" },
+    body: JSON.stringify({ silent: true }),
+  })).status, 403);
+  assert.equal((await worker.fetch("/api/auth/extension/session", {
+    method: "POST",
+    headers: { origin: extOrigin, "content-type": "application/json" },
+    body: JSON.stringify({ silent: true }),
+  })).status, 403);
+
+  // Without a web cookie, Hub reports signedIn: false and provides its canonical Web /login URL.
+  const unsigned = await worker.fetch("/api/auth/extension/session", {
+    method: "POST",
+    headers: extHeaders,
+    body: JSON.stringify({ silent: true }),
+  });
+  assert.equal(unsigned.status, 200);
+  assert.equal(unsigned.headers.get("access-control-allow-origin"), extOrigin);
+  assert.equal(unsigned.headers.get("access-control-allow-credentials"), "true");
+  const unsignedJson = await unsigned.json();
+  assert.equal(unsignedJson.signedIn, false);
+  assert.ok(unsignedJson.loginUrl.endsWith("/login"));
+
+  // With a web session cookie, silent: false still skips minting (used after explicit sign-out).
+  const email = `ext-cookie-${randomUUID()}@example.test`;
+  const cookie = await signedInCookie(worker, email);
+  const skipped = await worker.fetch("/api/auth/extension/session", {
+    method: "POST",
+    headers: { ...extHeaders, cookie },
+    body: JSON.stringify({ silent: false }),
+  });
+  assert.equal(skipped.status, 200);
+  assert.equal((await skipped.json()).signedIn, false);
+
+  // With a web session cookie and silent: true, Hub mints an extension session labeled "xMatrix Chrome extension".
+  const signed = await worker.fetch("/api/auth/extension/session", {
+    method: "POST",
+    headers: { ...extHeaders, cookie },
+    body: JSON.stringify({ silent: true }),
+  });
+  assert.equal(signed.status, 200);
+  const signedJson = await signed.json();
+  assert.equal(signedJson.signedIn, true);
+  assert.equal(signedJson.user.email, email);
+  assert.ok(signedJson.token && signedJson.refreshToken && signedJson.hubUrl && signedJson.relayUrl);
+
+  const sessions = await worker.fetch("/api/me/sessions", {
+    headers: { authorization: `Bearer ${signedJson.token}` },
+  });
+  assert.equal(sessions.status, 200);
+  const listed = (await sessions.json()).sessions;
+  assert.ok(listed.some((row) => row.current && row.userAgent === "xMatrix Chrome extension"));
+});
+
+test("Web /login authorizes a one-time PKCE code for the Chrome extension redeemed at /api/auth/app/token", async () => {
+  const worker = await sharedAppSignInWorker.get();
+  const email = `ext-pkce-${randomUUID()}@example.test`;
+  const cookie = await signedInCookie(worker, email);
+  const { verifier, challenge } = pkce();
+  const state = base64url(randomBytes(16));
+
+  // Get a human Bearer token via the existing web session.
+  const tokenResp = await worker.fetch("/api/auth/token", { headers: { cookie } });
+  assert.equal(tokenResp.status, 200);
+  const { token: bearer } = await tokenResp.json();
+
+  // Unauthenticated or invalid PKCE requests are refused.
+  assert.equal((await worker.fetch("/api/auth/extension/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ codeChallenge: challenge, codeChallengeMethod: "S256", state }),
+  })).status, 401);
+  assert.equal((await worker.fetch("/api/auth/extension/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+    body: JSON.stringify({ codeChallenge: "short", codeChallengeMethod: "S256", state }),
+  })).status, 400);
+
+  // Valid request mints a one-time code bound to challenge + state.
+  const authResp = await worker.fetch("/api/auth/extension/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+    body: JSON.stringify({ codeChallenge: challenge, codeChallengeMethod: "S256", state }),
+  });
+  assert.equal(authResp.status, 200);
+  const { code, state: returnedState } = await authResp.json();
+  assert.equal(returnedState, state);
+  assert.match(code, /^[a-f0-9]{64}$/u);
+
+  // Wrong verifier is rejected; matching verifier yields a session labeled "xMatrix Chrome extension".
+  assert.equal((await worker.fetch("/api/auth/app/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, codeVerifier: pkce().verifier }),
+  })).status, 400);
+
+  const redeemed = await worker.fetch("/api/auth/app/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, codeVerifier: verifier }),
+  });
+  assert.equal(redeemed.status, 200);
+  const extSession = await redeemed.json();
+  assert.equal(extSession.user.email, email);
+  assert.ok(extSession.token && extSession.refreshToken);
+
+  const sessions = await worker.fetch("/api/me/sessions", {
+    headers: { authorization: `Bearer ${extSession.token}` },
+  });
+  assert.equal(sessions.status, 200);
+  assert.ok((await sessions.json()).sessions.some((row) => row.current && row.userAgent === "xMatrix Chrome extension"));
+});
 });

@@ -702,6 +702,7 @@ if (!PANEL_TAB) chrome.tabs.onActivated.addListener(() => showPage().catch(() =>
 
 let updateRequired = false;
 let explicitSignOut = false;
+let silentSignInAttempted = false;
 
 function hideSessionExpiredBar() {
   const bar = $("session-expired-bar");
@@ -717,13 +718,6 @@ function showSessionExpiredBar(presentation) {
   actionBtn.textContent = presentation.actionLabel;
   actionBtn.disabled = presentation.actionDisabled;
   $("session-expired-cancel").hidden = !presentation.showCancel;
-  const codeRow = $("session-expired-code-row");
-  if (presentation.userCode) {
-    $("session-expired-code").textContent = presentation.userCode;
-    codeRow.hidden = false;
-  } else {
-    codeRow.hidden = true;
-  }
   bar.hidden = false;
 }
 
@@ -740,7 +734,6 @@ async function startInAppSignIn() {
       actionLabel: "Try again",
       actionDisabled: false,
       showCancel: false,
-      userCode: "",
     });
   } finally {
     if (btn && !$("session-expired-cancel")?.hidden) btn.disabled = true;
@@ -755,12 +748,21 @@ async function render() {
     show("view-update");
     return;
   }
-  const [state, quickSelect] = await Promise.all([
+  let [state, quickSelect] = await Promise.all([
     ask("state"),
     ask("quickSelectState").catch(() => ({ granted: true, asked: true })),
   ]);
+  const appLoadedBeforeSilent = Boolean($("app").getAttribute("src"));
+  if (!state.signedIn && !state.signIn && !appLoadedBeforeSilent && !explicitSignOut && !silentSignInAttempted) {
+    silentSignInAttempted = true;
+    const silent = await ask("trySilentSignIn").catch(() => ({ signedIn: false }));
+    if (silent?.signedIn) {
+      state = await ask("state");
+    }
+  }
   if (state.signedIn) {
     explicitSignOut = false;
+    silentSignInAttempted = false;
     hideSessionExpiredBar();
     // Once, right after signing in: the one choice the panel needs, before the app.
     if (!quickSelect.granted && !quickSelect.asked) {
@@ -793,12 +795,10 @@ async function render() {
   if (presentation.view === "view-signing-in") {
     show("view-signing-in");
     const hasError = Boolean(state.signIn.error);
-    $("signing-in-title").textContent = hasError ? "Sign-in didn’t finish" : "Approve in the tab";
+    $("signing-in-title").textContent = hasError ? "Sign-in didn’t finish" : "Finish signing in";
     $("signing-in-lede").textContent = hasError
-      ? "Start a new sign-in request to keep using xMatrix beside this page."
-      : "Check that xMatrix shows the same code, then approve it there.";
-    $("user-code-box").hidden = hasError;
-    $("user-code").textContent = state.signIn.userCode ?? "";
+      ? "Start a new sign-in to keep using xMatrix beside this page."
+      : "Complete sign-in in the xMatrix window — this panel updates automatically.";
     $("sign-in-error").hidden = !hasError;
     $("sign-in-error").textContent = state.signIn.error ?? "";
     $("retry-sign-in").hidden = !hasError;

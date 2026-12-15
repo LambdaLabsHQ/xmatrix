@@ -285,6 +285,48 @@ test("a web page the person wrote from is brought back in its own tab, and only 
   assert.equal(prevented, 1);
 });
 
+test("deliverExtensionSignInCode hands PKCE code + state over externally_connectable and reports failures", async (t) => {
+  const { embed } = load(t, EXTENSION);
+  const sent = [];
+  let replyWith = { ok: true };
+  let lastError;
+  const webWin = {
+    parent: null,
+    location: { origin: "https://xmatrix.sh", ancestorOrigins: [] },
+    chrome: {
+      runtime: {
+        get lastError() { return lastError; },
+        sendMessage(extensionId, message, callback) {
+          sent.push({ extensionId, message });
+          callback(replyWith);
+        },
+      },
+    },
+  };
+  webWin.parent = webWin;
+  globalThis.window = webWin;
+
+  const ok = await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" });
+  assert.deepEqual(ok, { ok: true });
+  assert.deepEqual(sent.at(-1), {
+    extensionId: "kaickfjmldmlelnfijaahialjpnebnak",
+    message: { protocol: "xmatrix-embed/1", type: "auth-code", code: "abc123", state: "state-0123456789ab" },
+  });
+
+  replyWith = { ok: false, error: "State mismatch" };
+  assert.deepEqual(
+    await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" }),
+    { ok: false, error: "State mismatch" },
+  );
+
+  lastError = { message: "Could not establish connection." };
+  replyWith = undefined;
+  assert.deepEqual(
+    await embed.deliverExtensionSignInCode({ code: "abc123", state: "state-0123456789ab" }),
+    { ok: false, error: "Could not establish connection." },
+  );
+});
+
 // Each message written in the side panel carries the page beside it (browser-page.ts).
 test("the side panel knows the page beside it, and messages carry only a web page", (t) => {
   const { win, embed } = load(t, EXTENSION);

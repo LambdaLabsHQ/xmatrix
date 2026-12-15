@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appSignInCallback, appSignInRedirectUri, isPkceChallenge, pkceVerifierMatches } from "../src/app-sign-in.ts";
+import {
+  appSignInCallback,
+  appSignInRedirectUri,
+  CHROME_EXTENSION_ORIGIN,
+  isChromeExtensionOrigin,
+  isPkceChallenge,
+  pkceVerifierMatches,
+} from "../src/app-sign-in.ts";
+
+test("only the xMatrix Chrome extension's exact origin is accepted for extension cookie exchange", () => {
+  assert.equal(isChromeExtensionOrigin(CHROME_EXTENSION_ORIGIN), true);
+  for (const refused of [undefined, null, "", "https://xmatrix.sh", "chrome-extension://otherextensionid", `${CHROME_EXTENSION_ORIGIN}/`]) {
+    assert.equal(isChromeExtensionOrigin(refused), false, String(refused));
+  }
+});
 
 test("an app's code goes back only to its own scheme or a loopback port", () => {
   for (const accepted of ["xmatrix://auth", "http://127.0.0.1:53682/callback", "http://[::1]:5000/callback"]) {
