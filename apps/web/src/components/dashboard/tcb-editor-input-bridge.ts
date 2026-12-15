@@ -501,7 +501,6 @@ function mapCaretAcrossWholeDocDiff(
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
   let pendingTrusted: PendingTrustedNativeInput | null = null;
   let pendingClearTimer: ReturnType<typeof setTimeout> | null = null;
-  let trustedSyncEventDepth = 0;
   let beforeInputConsumedInTurn = false;
   let activeView: EditorView | null = null;
   // Tracks the contiguous flat text span written during an ongoing non-keydown
@@ -516,7 +515,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     relEnd?: unknown;
   } | null = null;
   let endDictationOnTurnComplete = false;
-  let sawPlainKeydownInTurn = false;
+  let keydownInTurn: "backspace" | "other" | null = null;
 
   const captureDictationRelativePositions = (view: EditorView | null) => {
     if (!view || view.isDestroyed || !activeDictationSpan) return;
@@ -552,7 +551,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
   // trusted browser envelope stays alive through DOM mutation and ProseMirror's
   // `MutationObserver` (`DOMObserver.flush`) microtask — including CJK `Input.insertText`
   // turns that fire `beforeinput` -> DOM mutate -> `input` without a preceding `keydown`.
-  const schedulePendingClear = (captured: PendingTrustedNativeInput) => {
+  const schedulePendingClear = () => {
     if (pendingClearTimer !== null) {
       clearTimeout(pendingClearTimer);
     }
@@ -563,10 +562,10 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         endDictationOnTurnComplete = false;
         activeDictationSpan = null;
       }
-      if (pendingTrusted === captured && trustedSyncEventDepth === 0) {
-        pendingTrusted = null;
-        sawPlainKeydownInTurn = false;
-      }
+      // The latest native event owns the only timer, including for a key
+      // that made no change or a selection remapped by a remote transaction.
+      pendingTrusted = null;
+      keydownInTurn = null;
     }, 0);
   };
 
@@ -581,15 +580,17 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       ? resolveBeforeInputProseMirrorRange(liveView, ie)
       : { from: 1, to: 1, hasExplicitRange: false };
     const inputType = ie.inputType ?? "insertText";
-    const fromKeydown = sawPlainKeydownInTurn || trustedSyncEventDepth > 0;
-    sawPlainKeydownInTurn = false;
+    const fromKeydown = inputType === "deleteContentBackward"
+      ? keydownInTurn === "backspace"
+      : keydownInTurn !== null;
+    keydownInTurn = null;
     if (
       fromKeydown
       || (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText")
     ) {
       activeDictationSpan = null;
     }
-    const captured: PendingTrustedNativeInput = {
+    pendingTrusted = {
       inputType,
       data: ie.data ?? null,
       isComposing: Boolean(ie.isComposing),
@@ -599,8 +600,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       selFrom: range.from,
       selTo: range.to,
     };
-    pendingTrusted = captured;
-    schedulePendingClear(captured);
+    schedulePendingClear();
   };
 
   const onBlurResetDictation = (event: Event) => {
@@ -626,12 +626,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     }
     if (event.type === "keydown") {
       const ke = event as KeyboardEvent;
-      if (!ke.isComposing && ke.key !== "Process") {
-        sawPlainKeydownInTurn = true;
-        setTimeout(() => {
-          sawPlainKeydownInTurn = false;
-        }, 0);
-      }
+      keydownInTurn = ke.key === "Backspace" && ke.keyCode !== 229 ? "backspace" : "other";
     }
     if (event.type === "compositionend") {
       endDictationOnTurnComplete = true;
@@ -655,7 +650,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     if (!pendingTrusted) {
       beforeInputConsumedInTurn = false;
       const view = activeView;
-      const captured: PendingTrustedNativeInput = {
+      pendingTrusted = {
         inputType: event.type,
         data: "data" in event && typeof (event as InputEvent).data === "string"
           ? (event as InputEvent).data
@@ -664,16 +659,13 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           ? Boolean((event as InputEvent).isComposing)
           : event.type === "compositionupdate",
         hasExplicitRange: false,
-        fromKeydown: event.type === "keydown" || trustedSyncEventDepth > 0,
+        fromKeydown: event.type === "keydown",
         preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
       };
-      pendingTrusted = captured;
-      schedulePendingClear(captured);
-    } else {
-      schedulePendingClear(pendingTrusted);
     }
+    schedulePendingClear();
   };
 
   return new Plugin({
@@ -711,8 +703,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           pendingTrusted = null;
           activeDictationSpan = null;
           endDictationOnTurnComplete = false;
-          sawPlainKeydownInTurn = false;
-          trustedSyncEventDepth = 0;
+          keydownInTurn = null;
           beforeInputConsumedInTurn = false;
           dom.removeEventListener("beforeinput", onBeforeInput, true);
           dom.removeEventListener("blur", onBlurResetDictation, true);
@@ -724,14 +715,25 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     },
     props: {
       handleDOMEvents: {
-        keydown(view, event) {
-          if (event.isTrusted && isTargetOwnedByEditorDom(view.dom, event.target)) {
-            trustedSyncEventDepth += 1;
-            setTimeout(() => {
-              trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
-            }, 0);
+        beforeinput(view, event) {
+          if (event.inputType !== "deleteContentBackward"
+            || !/Android \d/u.test(view.dom.ownerDocument.defaultView?.navigator.userAgent ?? "")) return false;
+
+          // Claim only ProseMirror's Android workaround. Its delayed observer
+          // outlives this input turn and its retry can steal focus from the
+          // next editor. Returning true here leaves native deletion enabled.
+          if (!event.isTrusted || !view.editable || !isTargetOwnedByEditorDom(view.dom, event.target)) return true;
+          if (!event.cancelable || event.isComposing || view.composing || pendingTrusted?.fromKeydown) return true;
+
+          // A virtual keyboard may send only Process/229 or no keydown. Give
+          // the normal Backspace bindings (chips, joins, lists) the same first
+          // refusal they get for hardware keys, before the DOM can change.
+          const key = new KeyboardEvent("keydown", { key: "Backspace", code: "Backspace", keyCode: 8 });
+          if (view.someProp("handleKeyDown", (handle) => handle(view, key))) {
+            event.preventDefault();
+            pendingTrusted = null;
           }
-          return false;
+          return true;
         },
       },
     },
@@ -837,7 +839,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       //    ONLY while a real `isTrusted === true` native browser event was captured on `view.dom`.
       //    Forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)` without a real
       //    trusted browser event has `pendingTrusted === null` and is REJECTED!
-      if (pendingTrusted !== null || trustedSyncEventDepth > 0) {
+      if (pendingTrusted !== null) {
         const trusted = pendingTrusted;
         const tracker = activeView ? domInputTrackers.get(activeView.dom) : undefined;
         const isInputRuleTr = state.plugins.some(
@@ -898,7 +900,6 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
             const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
             pendingTrusted = null;
-            trustedSyncEventDepth = 0;
             activeDictationSpan = null;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
@@ -989,7 +990,6 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
         }
         pendingTrusted = null;
-        trustedSyncEventDepth = 0;
         beforeInputConsumedInTurn = true;
         return true;
       }

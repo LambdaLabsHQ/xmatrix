@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import type { Page } from "@playwright/test";
+import { devices, type Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
   fixtureJson, fixtureRequestBodies, fixtureRequests, installWorkspaceStubs, routeInvocationPush } from "./workspace-fixtures";
 
@@ -1258,6 +1258,11 @@ test("multi-paragraph split blocks preserve summon highlights and document-absol
 });
 
 test("typing @agent in LiveBlockEditor and pressing Enter shows unified live startup/connection status in place", async ({ page }) => {
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
+  const softBackspace = () => client.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["DeleteBackward"],
+  });
   const push = await routeInvocationPush(page);
   const committedId = "message-live-enter-summon";
   const nowIso = new Date().toISOString();
@@ -1411,10 +1416,10 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await expect(tailEditor.locator('[data-testid="live-block-chip-delete-confirm"]')).toHaveCount(0);
   await expect(liveChip).toContainText("@codex");
 
-  // Pressing Backspace twice confirms atomic deletion and commits cleanly.
-  await page.keyboard.press("Backspace");
+  // The Android soft keyboard must get the same confirmation as the hardware key.
+  await softBackspace();
   await expect(tailEditor.locator('[data-testid="live-block-chip-delete-confirm"]')).toBeVisible();
-  await page.keyboard.press("Backspace");
+  await softBackspace();
   await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
   await expect.poll(async () => (await fixtureRequestBodies(page, "live-enter-patch")).length).toBeGreaterThanOrEqual(1);
 });

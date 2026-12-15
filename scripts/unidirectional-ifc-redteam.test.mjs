@@ -1964,9 +1964,7 @@ test("TCB DOM envelope & input guard isolate nested inline comment textareas and
   ctrl.destroy();
 });
 
-test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
-  const pw = getPlaywrightIfChromiumAvailable(t);
-  if (!pw) return;
+async function buildGuardedEditorBundle() {
   const esbuild = require(path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild"));
 
   const built = await esbuild.build({
@@ -2079,7 +2077,90 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
       "@xmatrix/core-mbt": path.join(rootDir, "packages/core-mbt/dist/index.js"),
     },
   });
-  const bundleJs = built.outputFiles[0].text;
+  return built.outputFiles[0].text;
+}
+
+test("Android Process/229 Backspace keeps the DOM, document and focus together through rapid edits", async (t) => {
+  const pw = getPlaywrightIfChromiumAvailable(t);
+  if (!pw) return;
+  const browser = await pw.chromium.launch();
+  try {
+    const page = await browser.newPage(pw.devices["Pixel 7"]);
+    await page.setContent('<div id="pm-host"></div><textarea id="other"></textarea>');
+    await page.addScriptTag({ content: await buildGuardedEditorBundle() });
+    const client = await page.context().newCDPSession(page);
+    // Request Blink's actual editing command without a hardware Backspace keydown.
+    const backspace = () => client.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["DeleteBackward"],
+    });
+    const read = () => page.evaluate(() => ({
+      doc: window.__pmView.state.doc.textContent,
+      dom: window.__pmView.dom.textContent,
+      rejected: window.__rejected,
+      tampers: window.__tampers,
+    }));
+    const check = async (text) => assert.deepEqual(await read(), {
+      doc: text, dom: text, rejected: [], tampers: [],
+    });
+
+    // Pin timers so a round trip to the driver can't let a delayed flush win the race.
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:00:10Z"));
+    await page.keyboard.insertText("@helper:2@@输入法");
+    await backspace();
+    await page.clock.runFor(300);
+    await check("prefix@helper:2@@输入");
+
+    await backspace();
+    await backspace();
+    await backspace();
+    await page.keyboard.insertText("👩‍💻");
+    await backspace();
+    await check("prefix@helper:2@");
+    await page.clock.runFor(300);
+    await check("prefix@helper:2@");
+
+    for (const text of ["pin", "pi"]) {
+      await client.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await check("prefix@helper:2@" + text);
+    }
+    await client.send("Input.insertText", { text: "皮" });
+    await page.clock.runFor(100);
+    await check("prefix@helper:2@皮");
+    await backspace();
+    await check("prefix@helper:2@");
+
+    await page.clock.runFor(300);
+
+    // A canceled edit must not be retried at a different caret position.
+    await page.evaluate(() => {
+      window.__pmView.dom.addEventListener("beforeinput", (event) => event.preventDefault(), { once: true });
+    });
+    await backspace();
+    await page.keyboard.press("ArrowLeft");
+    await page.clock.runFor(300);
+    await check("prefix@helper:2@");
+
+    // At the beginning of the document there is nothing to delete. No later
+    // retry may refocus the editor after the user picks another input.
+    await page.evaluate(() => {
+      const view = window.__pmView;
+      view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.atStart(view.state.doc)));
+    });
+    await backspace();
+    await page.locator("#other").focus();
+    await page.clock.runFor(300);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "other");
+    await check("prefix@helper:2@");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
+  const pw = getPlaywrightIfChromiumAvailable(t);
+  if (!pw) return;
+  const bundleJs = await buildGuardedEditorBundle();
 
   const browser = await pw.chromium.launch();
   try {

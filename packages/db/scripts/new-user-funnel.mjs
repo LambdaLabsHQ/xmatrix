@@ -10,15 +10,42 @@ import { withReadOnlyShards } from "./read-only-shards.mjs";
  */
 
 const STAGES = ["registered", "space", "machine", "agents", "message", "reply", "page"];
+const APP_HANDOFF_WINDOW_MS = 60_000;
 
-/** What the first browser or client a person signed in with was. */
+/** What a browser or client session user-agent represents. */
 export function deviceOf(userAgent) {
   const ua = String(userAgent ?? "");
   if (/xMatrix\/\d|Electron\//u.test(ua)) return "desktop_app";
   if (/iPhone|Android.+Mobile|iPad/u.test(ua)) return "phone";
-  if (/^xMatrix (CLI|device sign-in|app)/u.test(ua)) return "cli";
+  if (/^xMatrix app(?:\b| ·|$)/u.test(ua)) return "desktop_app";
+  if (/^xMatrix (?:CLI|device sign-in)/u.test(ua)) return "cli";
   if (/Mozilla\//u.test(ua)) return "desktop_web";
   return "unknown";
+}
+
+/**
+ * The device and OS platform an account started on from its earliest sessions.
+ * Desktop App browser OAuth creates a system-browser session first and the
+ * `xMatrix app` session seconds later; treat that handoff as `desktop_app`
+ * while keeping the browser's OS platform.
+ */
+export function initialDeviceOf(sessions) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return { device: "unknown", platform: "unknown" };
+  const first = sessions[0];
+  const firstDevice = deviceOf(first?.userAgent);
+  const firstPlatform = platformOf(first?.userAgent);
+  const firstAt = Date.parse(first?.createdAt);
+  if (firstDevice === "desktop_web" && Number.isFinite(firstAt)) {
+    const handedOffToApp = sessions.slice(1).some((session) => {
+      const at = Date.parse(session?.createdAt);
+      return Number.isFinite(at)
+        && at >= firstAt
+        && at - firstAt <= APP_HANDOFF_WINDOW_MS
+        && deviceOf(session?.userAgent) === "desktop_app";
+    });
+    if (handedOffToApp) return { device: "desktop_app", platform: firstPlatform };
+  }
+  return { device: firstDevice, platform: firstPlatform };
 }
 
 export function platformOf(userAgent) {
@@ -73,8 +100,11 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
   return withReadOnlyShards(shardUrlEnvs, env, "20s", async (clients) => {
     const control = clients[0];
     const users = (await control.query(`SELECT u.id, u.created_at, u.signup_source_host, u.signup_source_ref,
-        (SELECT s.user_agent FROM control.auth_sessions s WHERE s.user_id=u.id AND s.user_agent IS NOT NULL
-          AND s.user_agent<>'' ORDER BY s.created_at LIMIT 1) AS first_agent
+        (SELECT coalesce(json_agg(json_build_object('userAgent', s.user_agent, 'createdAt', s.created_at)
+          ORDER BY s.created_at), '[]')
+         FROM (SELECT s.user_agent, s.created_at FROM control.auth_sessions s
+           WHERE s.user_id=u.id AND s.user_agent IS NOT NULL AND s.user_agent<>''
+           ORDER BY s.created_at LIMIT 3) s) AS initial_sessions
       FROM control.auth_users u WHERE u.created_at >= $1 AND u.created_at < $2
       ORDER BY u.created_at, u.id LIMIT 2001`, [from, to])).rows;
     if (users.length > 2000) throw new Error("More than 2000 registrations; narrow the window");
@@ -126,11 +156,12 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
     const people = users.map((user) => {
       const fact = facts.get(user.id);
       const replyAfter = fact.firstReplyAt ? Math.round((Date.parse(fact.firstReplyAt) - Date.parse(user.created_at)) / 60000) : null;
+      const { device, platform } = initialDeviceOf(user.initial_sessions);
       return {
         person: personKey(user.id),
         registeredAt: new Date(user.created_at).toISOString(),
-        device: deviceOf(user.first_agent),
-        platform: platformOf(user.first_agent),
+        device,
+        platform,
         // Where the account came from: the referring domain (or "direct") and the
         // link's ref tag; null for an account that carried none (migration 0277).
         source: user.signup_source_host ? { host: user.signup_source_host, ref: user.signup_source_ref } : null,
@@ -182,7 +213,7 @@ export async function readActivePeople(to, shardUrlEnvs = [], internalSpaceIds =
              AND x.channel_id=l.channel_id AND x.message_id=l.trigger_id
            WHERE x.author_id=o.author_id AND l.first_reply_at IS NOT NULL) AS replied_tasks28,
           (SELECT coalesce(array_agg(DISTINCT e.agent_name), '{}') FROM data.agent_message_executions e
-             JOIN own x ON x.space_id=e.space_id AND x.message_id=e.source_message_id
+             JOIN own x ON x.space_id=e.space_id AND x.channel_id=e.channel_id AND x.message_id=e.source_message_id
            WHERE x.author_id=o.author_id) AS agents28,
           EXISTS(SELECT 1 FROM data.space_members s WHERE s.user_id=o.author_id AND s.space_id=ANY($4::text[])) AS team
         FROM own o GROUP BY o.author_id`, [since28, to, since7, internalSpaceIds])).rows;
