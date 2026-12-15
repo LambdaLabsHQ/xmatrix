@@ -575,6 +575,15 @@ export function buildSpaceDreamFlowPrompt(input: {
   ].join("\n");
 }
 
+/**
+ * True for expected 4xx registration launch refusals (offline machines, exhausted quotas,
+ * missing registrations) that should defer a scheduled Memory Dream rather than fail the
+ * hourly cron pass. 5xx routing/configuration errors still surface.
+ */
+export function isScheduledDreamDeferrableRegistrationError(error: unknown): error is RegistrationAccessError {
+  return error instanceof RegistrationAccessError && error.status < 500;
+}
+
 /** Maps a registration launch refusal during manual Memory Dream into an actionable HTTP error. */
 export function mapDreamRegistrationError(error: RegistrationAccessError): PageControlError {
   if (error.status < 500) {

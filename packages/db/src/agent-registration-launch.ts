@@ -1345,6 +1345,44 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
     }
 
+    // Only resting candidates whose machine daemon is currently online can wake
+    // immediately; skipping offline resting instances prevents waking offline
+    // machines (and recording stale wake targets) while letting callers fall
+    // back cleanly to online environments or defer scheduled passes.
+    let onlineRestingMachines: Set<string> | undefined;
+    const hasRestingCandidates = rows.some(row => row.isRestingEligible && !row.isLiveEligible);
+    if (hasRestingCandidates) {
+      onlineRestingMachines = new Set<string>();
+      const restingMachines = new Map<string, { ownerUserId: string; machineId: string }>();
+      for (const row of rows) {
+        if (!row.isRestingEligible || row.isLiveEligible || !row.machineId) continue;
+        restingMachines.set(`${row.ownerUserId}\n${row.machineId}`, {
+          ownerUserId: row.ownerUserId,
+          machineId: row.machineId,
+        });
+      }
+      if (restingMachines.size > 0) {
+        const entries = [...restingMachines.values()];
+        const onlineRows = await this.directory.transaction({
+          requestId: `${commandId}:reuse-daemons`.slice(0, 200),
+          operation: "registration.launch.reuse-daemons",
+          statement: "single_read",
+        }, tx => tx.query({
+          name: "registration_launch_reusable_resting_daemons_v1",
+          text: `SELECT DISTINCT d.owner_user_id, d.machine_id
+            FROM data.machine_daemons d
+            JOIN unnest($1::text[], $2::text[]) AS k(owner_user_id, machine_id)
+              ON d.owner_user_id = k.owner_user_id AND d.machine_id = k.machine_id
+            WHERE d.status = 'online'`,
+          values: [entries.map(entry => entry.ownerUserId), entries.map(entry => entry.machineId)],
+          maxRows: entries.length,
+        }));
+        for (const onlineRow of onlineRows) {
+          onlineRestingMachines.add(`${String(onlineRow.owner_user_id)}\n${String(onlineRow.machine_id)}`);
+        }
+      }
+    }
+
     return selectReusableChannelInstance(rows, {
       policy: input.policy,
       spaceId: this.placement.spaceId,
@@ -1352,6 +1390,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(input.tags ? { tags: input.tags } : {}),
       ...(input.excludeInstanceIds ? { excludeInstanceIds: input.excludeInstanceIds } : {}),
       ...(machineMatchSet ? { machineMatches: (owner, machine) => machineMatchSet!.has(`${owner}\n${machine}`) } : {}),
+      ...(onlineRestingMachines ? { restingMachineOnline: (owner, machine) => onlineRestingMachines!.has(`${owner}\n${machine}`) } : {}),
     });
   }
 

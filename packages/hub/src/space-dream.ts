@@ -46,6 +46,7 @@ import {
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
+  isScheduledDreamDeferrableRegistrationError,
   isTrulyEmptyPageBody,
   mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
@@ -436,10 +437,10 @@ export async function triggerSpaceDream(
         body: flowPrompt,
       });
     } catch (error) {
-      if (error instanceof RegistrationAccessError) {
-        if (input.triggerKind === "manual") {
-          throw mapDreamRegistrationError(error);
-        }
+      if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
+        throw mapDreamRegistrationError(error);
+      }
+      if (input.triggerKind === "scheduled" && isScheduledDreamDeferrableRegistrationError(error)) {
         return {
           started: false,
           read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
@@ -616,6 +617,12 @@ export async function triggerSpaceDream(
     }).catch(() => undefined);
     if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
       throw mapDreamRegistrationError(error);
+    }
+    if (input.triggerKind === "scheduled" && isScheduledDreamDeferrableRegistrationError(error)) {
+      return {
+        started: false,
+        read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+      };
     }
     throw error;
   }
