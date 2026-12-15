@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — keep Flow edits and removals on save failure
+
+Web Flow keeps unsaved text and removals visible with retry and discard controls. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
+
 ## Unreleased — enforce unidirectional IFC & boundary gates across Flow document, CRDT rejections, and Hub DO
 
 Web `ChannelBlockYjsPool` and `useChannelBlockYjsPool` now forward all late CRDT flush rejection notices and clear stale optimistic `localCommit` overlays in `ChannelBlockStreamStore`. The static unidirectional IFC gate (`scripts/check-unidirectional-ifc.mjs`) now also scans `apps/web/src/components/document` and enforces five AST structural boundaries across Web and Hub: Flow DOM selection containment, `useChannelBlockYjsPool` rejection wiring, Hub `ChannelBlockDoHost` routing every `ensureLoaded` through `loadPersistedAndReconcile`, Hub `ChannelBlockSession` persisting 0-client stream closes and guarding empty tombstones on `hasAttachments`, and `planChannelDocumentPatch` guarding every chunk `recall` on `hasAttachments`. Web and CI gate only; no schema or wire change. Verify with `pnpm check:unidirectional-ifc`, `scripts/unidirectional-ifc-redteam.test.mjs`, and `channel-block-yjs-client.test.cjs`. To roll back, revert this change and deploy a verified Web beta.

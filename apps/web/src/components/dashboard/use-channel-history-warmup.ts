@@ -62,7 +62,7 @@ export function useChannelHistoryWarmup(input: {
   channels: readonly ChannelSnapshot[];
   selectedChannelId: string | null;
   selectedChannelIdRef: RefObject<string | null>;
-  historyBook: HistoryBook;
+  historyBook: Pick<HistoryBook, "get" | "warmPage">;
   /** Changes each time the live socket connects; a new connection may leave windows behind. */
   socketConnection: object | null;
   /** The live socket is up; while it is down no window can be shown current. */
@@ -134,7 +134,7 @@ export function useChannelHistoryWarmup(input: {
     const hasCurrentHistory = (id: string, head: number, contentRevision?: number) => {
       const cached = historyBook.get(id);
       if (!cached || newestSequence(cached.messages) < head) return false;
-      if (contentRevision !== undefined && typeof cached.contentRevision === "number" && cached.contentRevision < contentRevision) {
+      if (contentRevision !== undefined && (cached.contentRevision ?? 0) < contentRevision) {
         return false;
       }
       return !socketLive() || historyTailContiguous(id);
@@ -194,10 +194,14 @@ export function useChannelHistoryWarmup(input: {
       if (isCachedHistoryStaleForChannel(page, catalogChannel)) {
         return;
       }
-      const incomingRev = page.contentRevision;
-      const heldRev = heldWindow?.contentRevision;
-      const hasNewerRevision = incomingRev !== undefined && (heldRev === undefined || incomingRev > heldRev);
-      if (!hasNewerRevision && newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId)) return;
+      if (!page.openBundle && heldWindow && page.contentRevision === heldWindow.contentRevision
+        && page.messages.length <= held.length && newestSequence(held) >= newestSequence(page.messages)
+        && historyTailContiguous(channelId)) return;
+      if (!historyBook.warmPage(channelId, page.messages, page.hasMore, {
+        olderPositionCursor: earliestPositionCursor(page.messages),
+        contentRevision: page.contentRevision ?? null,
+        ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
+      })) return;
       const pageMaxSequence = newestSequence(page.messages);
       if (
         typeof page.historyHeadSequence === "number"
@@ -208,11 +212,6 @@ export function useChannelHistoryWarmup(input: {
       } else if (!page.hasMore && pageMaxSequence > 0) {
         noteAuthoritativeHistoryHead(channelId, pageMaxSequence);
       }
-      historyBook.replacePage(channelId, page.messages, page.hasMore, {
-        olderPositionCursor: earliestPositionCursor(page.messages),
-        contentRevision: page.contentRevision ?? null,
-        ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
-      });
       if (userId && page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, userId, page.openBundle, page.contentRevision);
       }
@@ -224,6 +223,7 @@ export function useChannelHistoryWarmup(input: {
       }
       markRead(channelId);
       onWarmed(channelId);
+      return true;
     };
     const topPrimaryChannelIds = new Set(
       spaceId
@@ -272,27 +272,7 @@ export function useChannelHistoryWarmup(input: {
               signal,
             });
             if (signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
-            const catalogChannel = getCatalogChannel(task.channelId) ?? channelById.get(task.channelId);
-            if (isCachedHistoryStaleForChannel(bundlePage, catalogChannel)) continue;
-            commitWarmedPage(task.channelId, bundlePage, markRead);
-            const currentHeld = historyBook.get(task.channelId);
-            if (bundlePage.messages.length > (currentHeld?.messages.length ?? 0)) {
-              historyBook.replacePage(
-                task.channelId,
-                bundlePage.messages,
-                bundlePage.hasMore,
-                {
-                  olderPositionCursor: earliestPositionCursor(bundlePage.messages),
-                  contentRevision: bundlePage.contentRevision ?? null,
-                  ...(typeof bundlePage.historyHeadSequence === "number"
-                    ? { historyHeadSequence: bundlePage.historyHeadSequence }
-                    : {}),
-                },
-              );
-            }
-            if (userId && bundlePage.openBundle) {
-              applyChannelOpenBundleToCaches(queryClient, userId, bundlePage.openBundle, bundlePage.contentRevision);
-            }
+            if (!commitWarmedPage(task.channelId, bundlePage, markRead)) continue;
             if (userId && bundlePage.messages.length > 0) {
               await hydrateMissingWindowLayoutDeps({
                 queryClient,

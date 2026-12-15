@@ -6,8 +6,8 @@ import type {
   BlockStreamEntry,
   BlockStreamNewRowRef,
   ChannelBlockStreamStore,
-  LocalBlockCommitEntry,
 } from "./channel-block-stream-store";
+import type { HistoryBook } from "./channel-history-book";
 import type { ChannelLive } from "./channel-live";
 import type { InstanceLiveProgress } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
@@ -18,6 +18,9 @@ export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null)
 
 /** Unified single-writer `block_stream_v1` lattice store for the open Channel. Absent outside the workspace shell. */
 export const ChannelBlockStreamContext = createContext<ChannelBlockStreamStore | null>(null);
+
+/** The shared edit owner outlives both the row and its pooled Yjs session. */
+export const FlowSyncContext = createContext<Pick<HistoryBook, "recordFlush" | "settleFlush"> | null>(null);
 
 const noSubscription = () => () => {};
 
@@ -92,13 +95,5 @@ export function useBlockStreamEntry(blockId: string | undefined): BlockStreamEnt
   const store = useContext(ChannelBlockStreamContext);
   const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
   const snapshot = useCallback(() => (store && blockId ? store.entry(blockId) : undefined), [store, blockId]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-/** Channel-scoped local commit checkpoint for one block (survives `<Virtuoso>` unmount/remount). */
-export function useBlockLocalCommit(blockId: string | undefined): LocalBlockCommitEntry | undefined {
-  const store = useContext(ChannelBlockStreamContext);
-  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
-  const snapshot = useCallback(() => (store && blockId ? store.localCommit(blockId) : undefined), [store, blockId]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

@@ -188,23 +188,25 @@ test("eviction, invalidation and account switches leave no free-floating applied
   assert.equal(book.set, undefined);
 });
 
-test("a failed optimistic edit or recall can only roll back its own pending row", () => {
+const edit = (row, body, extra = {}) => ({
+  channelId: row.channelId, messageId: row.messageId, baseBody: row.body, body, ...extra,
+});
+
+test("a failed recall stays removed until the reader undoes it, revealing the latest remote edit", () => {
   const book = createHistoryBook(limits, () => 0);
   const original = { ...row("a", 1), entityVersion: 1 };
   book.replacePage("a", [original], false, { contentRevision: 10 });
-  const rollback = book.optimistic("a", original, { body: "caption" });
-  assert.equal(book.snapshot("a"), undefined);
-  book.applySocketUpdate("a", {
-    ...original, body: "caption", entityVersion: 2, editedAt: "2026-07-02T02:00:00Z",
-  }, 11);
-  rollback();
-  const confirmed = book.snapshot("a").messages[0];
-  assert.equal(confirmed.body, "caption");
-  assert.equal(confirmed.entityVersion, 2);
-  const undoRecall = book.optimistic("a", confirmed, { body: "", recalledAt: "2026-07-02T03:00:00Z" });
+  const recall = book.beginChange(edit(original, "", { recalledAt: "2026-07-02T03:00:00Z" }));
+  const updated = { ...original, entityVersion: 2, body: "remote", editedAt: "2026-07-02T03:01:00Z" };
+  book.applySocketUpdate("a", updated, 11);
   book.merge("a", rows("a", 2));
-  undoRecall();
-  assert.deepEqual(book.snapshot("a").messages, [confirmed, row("a", 2)]);
+  recall.fail();
+  const change = book.localChange("a", original.messageId);
+  assert.equal(change.status, "failed");
+  assert.equal(book.document("a").messages[0].body, "");
+  assert.equal(book.document("a").messages[0].recalledAt, change.recalledAt);
+  book.discardChange(change);
+  assert.deepEqual(book.document("a").messages.map(m => [m.body, m.previousBody]), [["remote", "m1"], ["m2", undefined]]);
   assert.equal(book.get("a").contentRevision, 11);
 });
 
@@ -248,4 +250,178 @@ test("confirming an unchanged focus head does not repaint or recreate an evicted
   book.delete("a");
   book.confirmHead("a", 3);
   assert.equal(book.has("a"), false);
+});
+
+test("a command answer during an edit preserves the words and files without publishing them to peers", () => {
+  const { commandResultHistoryMessage } = require("./channel-history.ts");
+  const book = createHistoryBook(limits, () => 0);
+  const base = { ...row("a", 1), entityVersion: 1, attachments: [{ id: "saved" }] };
+  book.replacePage("a", [base], false, { contentRevision: 7 });
+  const saving = book.beginChange(edit(base, "draft", { addedFiles: [{ id: "pending" }] }));
+  const controls = [{ kind: "effort", target: "agent", status: "switched", selected: "max" }];
+  book.merge("a", [commandResultHistoryMessage(book.messages("a"), {
+    messageId: base.messageId, annotationId: "control", payload: { controls },
+  })]);
+  saving.fail();
+  const annotated = { ...base, commandResult: { controls } };
+  assert.deepEqual(book.snapshot("a").messages, [annotated]);
+  assert.deepEqual(book.document("a").messages, [{
+    ...annotated, body: "draft", attachments: [{ id: "saved" }, { id: "pending" }],
+  }]);
+});
+
+test("neither delivery order, background reads nor a failed retry can undo a newer user intent", () => {
+  for (const lateFirst of [true, false]) {
+    for (const read of ["replacePage", "mergePage", "mergePeer", "merge"]) {
+      const book = createHistoryBook(limits, () => 0);
+      const base = { ...row("a", 1), entityVersion: 2 };
+      const held = book.replacePage("a", [base], false, { contentRevision: 7 });
+      const first = book.beginChange(edit(base, "first"));
+      const second = book.beginChange(edit(base, "latest"));
+      const observed = [];
+      book.subscribe(() => observed.push(book.document("a").messages[0].body));
+      if (!lateFirst) first.fail();
+      book[read]("a", [base], false, { contentRevision: 7 });
+      second.fail();
+      if (lateFirst) first.acknowledge();
+      assert.equal(book.snapshot("a"), held);
+      const failed = book.localChange("a", base.messageId);
+      assert.equal(failed.status, "failed");
+      const retry = book.beginChange(failed);
+      book.discardChange(failed);
+      second.fail();
+      assert.equal(retry.current(), true);
+      book.merge("a", [{ ...base, entityVersion: 3, body: "latest" }]);
+      retry.acknowledge();
+      assert.equal(book.hasLocalChanges(), false);
+      assert.equal(book.document("a"), book.snapshot("a"));
+      assert.ok(observed.length >= 3 && observed.every(body => body === "latest"), read);
+    }
+  }
+});
+
+test("a deliberate empty caption survives tail replacement, eviction and tab reload, isolated by account", () => {
+  const data = new Map();
+  const storage = { getItem: k => data.get(k), setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+  const open = accountId => createHistoryBook({ ...limits, maxChannels: 1, accountId, storage }, () => 0);
+  const book = open("me");
+  const base = { ...row("a", 1), attachments: [{ id: "clip" }] };
+  book.replacePage("a", [base], false, { contentRevision: 7 });
+  book.beginChange(edit(base, "")).fail();
+  book.replacePage("a", rows("a", 2, 3), true, { contentRevision: 8 });
+  assert.equal(book.document("a").messages[0].body, "");
+  book.pin("b");
+  book.merge("b", rows("b", 1));
+  assert.equal(book.has("a"), false);
+  for (const [opened, body] of [[book, ""], [open("me"), ""], [open("someone-else"), "m1"]]) {
+    opened.pin("a");
+    assert.equal(opened.document("a"), undefined, "no document without a readable base");
+    opened.hydrate("a", [base], false, 0, { contentRevision: 8 });
+    const current = opened.document("a");
+    assert.equal(opened.document("a"), current);
+    assert.deepEqual(current.messages, [{ ...base, body }]);
+    assert.equal(opened.snapshot("a").messages[0].body, "m1");
+  }
+  assert.equal(open("me").localChange("a", base.messageId).status, "failed");
+  assert.equal(open("someone-else").hasLocalChanges(), false);
+});
+
+test("background bundles only fill gaps at an identical revision and never certify another head", () => {
+  const book = createHistoryBook(limits);
+  const current = { ...row("a", 3), body: "live" };
+  assert.equal(book.warmPage("a", [current], true, { contentRevision: 5, historyHeadSequence: 3 }), true);
+  const before = book.get("a");
+  for (const contentRevision of [undefined, null, 4, 6]) {
+    assert.equal(book.warmPage("a", rows("a", 1, 2, 3), false, { contentRevision }), false);
+    assert.equal(book.get("a"), before);
+  }
+  assert.equal(book.warmPage("a", rows("a", 1, 2), false, { contentRevision: 5 }), false);
+  assert.equal(book.warmPage("a", rows("a", 1, 2, 3), false, { contentRevision: 5 }), true);
+  assert.deepEqual(book.messages("a"), [...rows("a", 1, 2), current]);
+  assert.equal(book.get("a").hasOlderMessages, false);
+});
+
+test("a pooled editor's late rejection cannot displace the next flush, retry or deliberate caption clear", () => {
+  const book = createHistoryBook(limits);
+  const base = { ...row("a", 1), entityVersion: 1 };
+  book.replacePage("a", [base], false, { contentRevision: 5 });
+  book.recordFlush("a", base.messageId, "older", base.body);
+  book.recordFlush("a", base.messageId, "", base.body);
+  book.settleFlush("a", base.messageId, "older");
+  book.settleFlush("a", base.messageId, "older", 2);
+  assert.equal(book.localChange("a", base.messageId).status, "saving");
+  book.settleFlush("a", base.messageId, "");
+  assert.equal(book.localChange("a", base.messageId).status, "failed");
+  assert.equal(book.document("a").messages[0].body, "");
+  const retry = book.beginChange(edit(base, "replacement"));
+  book.settleFlush("a", base.messageId, "");
+  assert.equal(retry.current(), true);
+  book.recordFlush("a", base.messageId, "final", base.body);
+  book.settleFlush("a", base.messageId, "final", 3);
+  assert.equal(book.hasLocalChanges(), false);
+  assert.equal(book.document("a").messages[0].body, "final");
+  assert.equal(book.snapshot("a").contentRevision, 5);
+});
+
+test("a committed collaboration update has a single channel-scoped owner across unmount and history catchup", () => {
+  const book = createHistoryBook(limits);
+  const base = { ...row("a", 1), entityVersion: 1 };
+  book.merge("a", [base]);
+  book.settleFlush("b", base.messageId, "other channel", 8);
+  assert.equal(book.has("b"), false);
+  book.settleFlush("a", base.messageId, "new words", 3);
+  book.settleFlush("a", base.messageId, "delayed", 2);
+  book.merge("a", [base]);
+  assert.equal(book.document("a").messages[0].body, "new words");
+  book.merge("a", [{ ...base, entityVersion: 4, body: "next edit" }]);
+  assert.equal(book.document("a").messages[0].body, "next edit");
+});
+
+test("disjoint remote changes appear alongside local words, and a merged receipt covers the local intent", () => {
+  const book = createHistoryBook(limits);
+  const base = { ...row("a", 1), entityVersion: 1, body: "Heading\nMiddle\nEnd" };
+  book.merge("a", [base]);
+  const saving = book.beginChange(edit(base, "Local heading\nMiddle\nEnd"));
+  const remote = { ...base, entityVersion: 2, editedAt: "2026-07-01T02:00:00Z", body: "Heading\nMiddle\nRemote end" };
+  book.applySocketUpdate("a", remote);
+  const combined = "Local heading\nMiddle\nRemote end";
+  assert.equal(book.document("a").messages[0].body, combined);
+  assert.equal(book.snapshot("a").messages[0].body, remote.body);
+  book.merge("a", [{ ...base, entityVersion: 3, body: combined }]);
+  saving.acknowledge();
+  assert.equal(book.hasLocalChanges(), false);
+  assert.equal(book.document("a").messages[0].body, combined);
+});
+
+test("a blocked write never blocks another row and an overlapping edit requires review", () => {
+  const { flowFailure, rebaseFlowBody } = require("./flow-edit-memory.ts");
+  for (const [status, failure] of [[403, "denied"], [422, "invalid"], [409, "conflict"], [503, "temporary"], [429, "temporary"]]) {
+    assert.equal(flowFailure(status), failure);
+  }
+  const book = createHistoryBook(limits);
+  const [first, second] = rows("a", 1, 2);
+  book.merge("a", [first, second]);
+  book.beginChange(edit(first, "mine")).fail(flowFailure(403));
+  const saving = book.beginChange(edit(second, "done"));
+  book.merge("a", [{ ...first, body: "theirs" }, { ...second, body: "done" }]);
+  saving.acknowledge();
+  const unsaved = book.localChange("a", first.messageId);
+  assert.equal(unsaved.failure, "denied");
+  assert.equal(book.localChange("a", second.messageId), undefined);
+  assert.deepEqual(rebaseFlowBody(unsaved, "theirs"), { body: "mine", conflict: true });
+  assert.deepEqual(book.document("a").messages.map(row => row.body), ["mine", "done"]);
+});
+
+test("a late disk read cannot restore an edit over a newer, already settled intent", async () => {
+  const { createFlowEditMemory } = require("./flow-edit-memory.ts");
+  let resolve;
+  const outbox = { read: () => new Promise(done => { resolve = done; }), put: async () => {}, remove: async () => {} };
+  const memory = createFlowEditMemory("me", null, outbox);
+  const loaded = memory.recover();
+  const base = row("a", 1);
+  memory.publish(edit(base, "newer"));
+  memory.forget("a", base.messageId);
+  resolve([{ ...edit(base, "older"), op: "previous" }]);
+  assert.deepEqual(await loaded, []);
+  assert.equal(memory.hasChanges(), false);
 });
