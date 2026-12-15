@@ -22,16 +22,7 @@ runs:
         $ErrorActionPreference = 'Stop'
         & $env:RUSTC_WRAPPER gc
         if ($LASTEXITCODE -ne 0) { throw 'kache gc failed' }
-        $statePath = Join-Path $env:KACHE_CACHE_DIR 'daemon.state.json'
-        if (Test-Path -LiteralPath $statePath) {
-          $daemonState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-          $cacheWriter = Get-Process -Id $daemonState.pid -ErrorAction SilentlyContinue
-          & $env:RUSTC_WRAPPER daemon stop
-          if ($LASTEXITCODE -ne 0) { throw 'kache daemon stop failed' }
-          if ($cacheWriter) {
-            if (-not $cacheWriter.WaitForExit(45000)) { throw 'kache cache writer did not exit within 45 seconds' }
-          }
-        }
+        & "${{ github.action_path }}\..\..\scripts\stop-kache-daemon.ps1"
 
     - name: Trim and stop the kache cache writer (Unix)
       if: runner.environment == 'github-hosted' && runner.os != 'Windows'
@@ -51,7 +42,7 @@ runs:
         path: |
           ${{ runner.temp }}\kache\store
           ${{ runner.temp }}\kache\index.db*
-        key: kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+        key: kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
 
     - name: Save the CLI release kache store (Unix)
       if: runner.environment == 'github-hosted' && runner.os != 'Windows'
@@ -60,4 +51,4 @@ runs:
         path: |
           ~/.cache/kache/store
           ~/.cache/kache/index.db*
-        key: kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+        key: kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}

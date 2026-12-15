@@ -31,10 +31,10 @@ runs:
         path: |
           ${{ runner.temp }}\kache\store
           ${{ runner.temp }}\kache\index.db*
-        key: kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+        key: kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
-          kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
-          kache-cli-release-v1-${{ inputs.part }}-
+          kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
+          kache-cli-release-v2-${{ inputs.part }}-
 
     - name: Restore the CLI release kache store (Unix)
       id: restore-unix
@@ -44,7 +44,7 @@ runs:
         path: |
           ~/.cache/kache/store
           ~/.cache/kache/index.db*
-        key: kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+        key: kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
-          kache-cli-release-v1-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
-          kache-cli-release-v1-${{ inputs.part }}-
+          kache-cli-release-v2-${{ inputs.part }}-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
+          kache-cli-release-v2-${{ inputs.part }}-

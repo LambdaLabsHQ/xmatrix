@@ -1,0 +1,11 @@
+name: Cache pinned kache binary
+description: Cache the pinned kache v2.5.1 binaries on GitHub-hosted runners.
+runs:
+  using: composite
+  steps:
+    - name: Cache pinned kache binary on GitHub-hosted runners
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/accelerator-ci/kache/v2.5.1
+        key: kache-bin-${{ runner.os }}-${{ runner.arch }}-v2.5.1

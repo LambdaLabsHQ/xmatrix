@@ -141,3 +141,72 @@ test("reset-kache-store stops the active daemon before recreating the cache dire
   assert.equal(isAlive(sleeper.pid), false);
   assert.deepEqual(fs.readdirSync(cacheDir), []);
 });
+
+test("stop-kache-daemon stops kache v2+ daemons via daemon status --json and IPC d.state.json", { skip: isWindows }, async (t) => {
+  let ipcDir = "";
+  let logFile = "";
+  const fixture = makeFixture(
+    t,
+    [
+      'printf "%s\\n" "$*" >> "$KACHE_CACHE_DIR/calls.log"',
+      'if [ "$1" = "daemon" ] && [ "$2" = "status" ]; then',
+      '  if kill -0 "$TARGET_PID" 2>/dev/null; then',
+      '    printf \'{"daemon_running":true,"socket":"%s/d.sock"}\\n\' "$IPC_DIR"',
+      "  else",
+      '    printf \'{"daemon_running":false,"socket":"%s/d.sock"}\\n\' "$IPC_DIR"',
+      "  fi",
+      "  exit 0",
+      "fi",
+      'if [ "$1" = "daemon" ] && [ "$2" = "stop" ]; then',
+      '  (sleep 0.15; kill "$TARGET_PID" 2>/dev/null || true) &',
+      "  exit 0",
+      "fi",
+    ].join("\n"),
+  );
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
+  fixture.children.push(sleeper);
+  ipcDir = path.join(fixture.dir, "ipc");
+  fs.mkdirSync(ipcDir, { recursive: true });
+  fs.writeFileSync(path.join(ipcDir, "d.state.json"), JSON.stringify({ pid: sleeper.pid }));
+  logFile = path.join(fixture.cacheDir, "calls.log");
+
+  const result = await runBash(stopScript, {
+    ...process.env,
+    RUSTC_WRAPPER: fixture.wrapper,
+    KACHE_CACHE_DIR: fixture.cacheDir,
+    KACHE_DAEMON_STOP_TIMEOUT_SECONDS: "5",
+    KACHE_DAEMON_STOP_POLL_INTERVAL_SECONDS: "0.05",
+    TARGET_PID: String(sleeper.pid),
+    IPC_DIR: ipcDir,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readFileSync(logFile, "utf8").trim().split("\n"), [
+    "daemon status --json",
+    "daemon stop",
+  ]);
+  assert.equal(isAlive(sleeper.pid), false, "kache v2+ daemon process must exit before returning");
+});
+
+test("stop-kache-daemon skips stopping when kache v2+ daemon status reports not running", { skip: isWindows }, async (t) => {
+  const fixture = makeFixture(
+    t,
+    [
+      'printf "%s\\n" "$*" >> "$KACHE_CACHE_DIR/calls.log"',
+      'if [ "$1" = "daemon" ] && [ "$2" = "status" ]; then',
+      '  printf \'{"daemon_running":false}\\n\'',
+      "  exit 0",
+      "fi",
+      "exit 9",
+    ].join("\n"),
+  );
+
+  const result = await runBash(stopScript, {
+    ...process.env,
+    RUSTC_WRAPPER: fixture.wrapper,
+    KACHE_CACHE_DIR: fixture.cacheDir,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(fixture.cacheDir, "calls.log"), "utf8").trim(), "daemon status --json");
+});

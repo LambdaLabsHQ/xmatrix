@@ -16,8 +16,12 @@ const deleted = (caches, openPullRequests = new Set()) =>
 test("a cache family strips commit SHA, lockfile digest on commit-keyed caches, and CodeQL CLI version", () => {
   assert.equal(cacheFamily(`kache-Linux-rust-cli-${digest("f")}-${sha("a")}`), "kache-Linux-rust-cli");
   assert.equal(cacheFamily(`kache-Linux-rust-cli-v2-${digest("f")}-${sha("a")}`), "kache-Linux-rust-cli-v2");
+  assert.equal(cacheFamily(`kache-Linux-rust-cli-v3-${digest("f")}-${sha("a")}`), "kache-Linux-rust-cli-v3");
   assert.equal(cacheFamily(`kache-cli-release-v1-macos-x64-${digest("1")}-${sha("a")}`), "kache-cli-release-v1-macos-x64");
+  assert.equal(cacheFamily(`kache-cli-release-v2-macos-x64-${digest("1")}-${sha("a")}`), "kache-cli-release-v2-macos-x64");
   assert.equal(cacheFamily(`kache-Windows-test-v2-${digest("2")}-${sha("b")}`), "kache-Windows-test-v2");
+  assert.equal(cacheFamily(`kache-Windows-test-v3-${digest("2")}-${sha("b")}`), "kache-Windows-test-v3");
+  assert.equal(cacheFamily("kache-bin-Linux-X64-v2.5.1"), "kache-bin-Linux-X64-v2.5.1");
   assert.equal(cacheFamily(`web-compiler-cache-${digest("3")}-${sha("c")}`), "web-compiler-cache");
   assert.equal(cacheFamily(`web-compiler-cache-prod-${digest("3")}-${sha("c")}`), "web-compiler-cache-prod");
   assert.equal(cacheFamily(`chrome-extension-build-app-${digest("3")}-${sha("c")}`), "chrome-extension-build-app");

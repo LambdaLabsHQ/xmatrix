@@ -13,6 +13,7 @@ on:
       - packages/cli-rs/**
       - .github/workflows/cli-build.yml
       - .github/workflows/cli-release-cache.yml
+      - .github/actions/cache-kache-bin/**
       - .github/actions/cli-release-kache-restore/**
       - .github/actions/cli-release-kache-save/**
       - .github/actions/disable-windows-defender/**
@@ -22,6 +23,7 @@ on:
       - .github/actions/setup-rust-kache/**
       - .github/scripts/reset-kache-store.sh
       - .github/scripts/stop-kache-daemon.sh
+      - .github/scripts/stop-kache-daemon.ps1
       - .github/scripts/setup-kache.sh
       - .github/scripts/setup-kache.ps1
       - scripts/kache.toml
