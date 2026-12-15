@@ -20,16 +20,28 @@ export function boundIdleFlowLayout(cache: QueryCache) {
   const idle = new Set<Query>();
   return cache.subscribe((event) => {
     const { type, query } = event;
-    if (type === "observerAdded" && event.observer.options.meta?.flowLayout) viewed.add(query);
+    // A background refresh of the last visited Flow can finish before
+    // its next observer mounts. It counts against the same idle limit.
+    if ((type === "observerAdded" && event.observer.options.meta?.flowLayout)
+      || (type === "updated" && query.meta?.flowLayout)) viewed.add(query);
     if (type === "removed" || type === "observerAdded") {
       idle.delete(query);
+      // Query.fetch schedules a GC timer in its finally block, even if
+      // removal just aborted it. Release that timer on the detached query.
+      if (type === "removed" && viewed.has(query) && query.promise) {
+        const release = () => query.destroy();
+        void query.promise.then(release, release);
+      }
       return;
     }
     if (type !== "observerRemoved" && type !== "updated") return;
-    if (!viewed.has(query) || query.getObserversCount() || query.state.fetchStatus !== "idle") return;
+    if (!viewed.has(query) || query.getObserversCount()) return;
     if (cache.get(query.queryHash) !== query) return;
     // An explicit invalidation is stronger than time-based staleness.
     // No mounted reader needs the old data while the replacement loads.
+    // Cancel a speculative read overtaken by a new push as well. Let
+    // a read *started* on invalidated data finish normally.
+    if (query.state.fetchStatus !== "idle" && !(type === "updated" && event.action.type === "invalidate")) return;
     if (query.state.isInvalidated || query.state.status === "error") {
       cache.remove(query);
       return;

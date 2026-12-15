@@ -1,6 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import type { PageMessageEdit } from "@xmatrix/protocol";
+import { withAttemptTimeout } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { WEB_PROXY_ROUTES, HUB_ROUTES, type PageMessageEdit } from "@xmatrix/protocol";
 import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 
 export interface VersionedPageEditsResult {
@@ -9,6 +11,20 @@ export interface VersionedPageEditsResult {
 }
 
 export const PAGE_EDITS_STALE_MS = 60_000;
+
+export function readMessagePageEdits(
+  channelId: string, messageIds: readonly string[], token: string, signal: AbortSignal,
+) {
+  return withAttemptTimeout(15_000, signal, (attempt) =>
+    xmatrixHubRead<{ edits?: PageMessageEdit[]; contentAuthority?: unknown }>({
+      method: "POST",
+      hubPath: HUB_ROUTES.channel_page_edits(channelId),
+      webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId),
+      body: { messageIds },
+      token,
+      signal: attempt,
+    }));
+}
 
 export function pageEditsQueryKey(userId: string, channelId: string, revision: number | undefined, ids: readonly string[]) {
   return xmatrixQueryKeys.domain({ userId }, "page-message-edits",

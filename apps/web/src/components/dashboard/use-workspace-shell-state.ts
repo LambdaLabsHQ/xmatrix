@@ -15,6 +15,7 @@ import {
   channelFrameRequiredVersion,
   isCachedHistoryStaleForChannel,
 } from "./channel-history-warmup";
+import { watchDepartedFlowEdits } from "./departed-flow-edits";
 import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
@@ -1478,6 +1479,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   // The window being read is kept whole and never evicted.
   useLayoutEffect(() => historyBook.pin(selectedChannelId), [historyBook, selectedChannelId]);
+
+  const previousFlow = useRef<{ book: typeof historyBook; id: string | null } | null>(null);
+  useEffect(() => {
+    const prior = previousFlow.current;
+    previousFlow.current = { book: historyBook, id: selectedChannelId };
+    if (!authenticatedUserId || prior?.book !== historyBook || !prior.id || prior.id === selectedChannelId) return;
+    return watchDepartedFlowEdits(historyBook, queryClient, authenticatedUserId, prior.id, () => tokenRef.current);
+  }, [authenticatedUserId, historyBook, queryClient, selectedChannelId]);
 
   useEffect(() => {
     if (view === "activity" && eventsRef.current !== events) {
