@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — faster returns to long Flows
+
+When a Flow keeps a shorter history after you leave, Web can reopen it
+without fetching the same Memory edit cards again. The previous query
+must still be fresh and cover every requested Agent message for this
+reader, Flow and content revision. Live changes clear the lookup.
+Revert the Web change and deploy a verified beta to roll back.
+
 ## Unreleased — zero-flash cold-start Flow list, pin stability, and reopen cache freshness
 
 Cold-starting the app hydrates the active Space's cached Flow list and

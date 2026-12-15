@@ -12,7 +12,9 @@ import {
   fixtureChannelCatalog,
   fixtureJson,
   fixtureRequestBodies,
+  fixtureRule,
   installWorkspaceStubs,
+  releaseFixture,
   routeHumanSocket,
 } from "./workspace-fixtures";
 
@@ -66,7 +68,7 @@ function catalogWithGeneralAt(messages: number) {
   ];
 }
 
-async function openWorkspace(page: Page, path: string, history = channelHistoryFixture(HISTORY_LENGTH, "first-frame")) {
+async function openWorkspace(page: Page, path: string, history: readonly unknown[] = channelHistoryFixture(HISTORY_LENGTH, "first-frame")) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: catalogWithGeneralAt(history.length) });
   await fixtureJson(page, "first-frame-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: history,
@@ -129,6 +131,55 @@ test("a conversation slides in over the list with its newest message already in 
   await expectNewestMessageInEveryOpenFrame(page);
 });
 
+async function reopenCompactedFlow(page: Page, mobile: boolean) {
+  // The first Agent row falls out of the retained tail while the reader
+  // visits #quiet. The last row must stay visible without a second read.
+  const history = channelHistoryFixture(124, "compact").map((row, index, rows) =>
+    index === 0 || index === rows.length - 1 ? {
+      ...row,
+      from: {
+        kind: "agent", identityId: "agent:codex", label: "codex", userId: "e2e-user",
+        instanceId: "ins-1", channelInstanceId: "1", instanceLabel: "codex:1", email: "",
+      },
+    } : row);
+  const newest = `message:${history.at(-1)!.messageId}`;
+  await routeHumanSocket(page, () => {});
+  await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen", history);
+  await expect(page.locator(`[id="${newest}"]`)).toBeVisible();
+  await conversationOpened(page);
+  expect(await fixtureRequestBodies(page, "channel-page-edits-channel-general")).toEqual([
+    { messageIds: [history[0]!.messageId, history.at(-1)!.messageId] },
+  ]);
+  await fixtureRule(page, {
+    id: "reopen-edits", pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
+    responder: { kind: "deferred", json: { edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
+  });
+  if (mobile) {
+    const back = page.getByRole("button", { name: "Back to channels" });
+    await back.tap();
+    await page.locator('[data-mobile-channel-row-id="channel-quiet"]').tap();
+    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await back.tap();
+    const general = page.locator('[data-mobile-channel-row-id="channel-general"]');
+    await expect(general).toBeVisible();
+    await expect(page.locator(".app-mobile-channel-detail-bar")).toHaveCount(0);
+    await recordPaintedTimelineFrames(page, ".app-mobile-channel-detail-bar");
+    await general.tap();
+  } else {
+    await openQuietConversation(page);
+    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+    await clickConversationRow(page, "channel-general");
+  }
+  await expectNewestMessageInEveryOpenFrame(page, newest);
+  expect(await fixtureRequestBodies(page, "reopen-edits")).toEqual([]);
+  await releaseFixture(page, "reopen-edits");
+}
+
+test("reopening a compacted Flow from the mobile list reuses verified Agent edits", async ({ page }) => {
+  await reopenCompactedFlow(page, true);
+});
+
 test.describe("desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
@@ -149,6 +200,10 @@ test.describe("desktop", () => {
     await expect(page.locator(`[id="${NEWEST_ROW_ID}"]`)).toBeVisible();
     await recordReopeningGeneral(page);
     await expectNewestMessageInEveryOpenFrame(page);
+  });
+
+  test("reopening a compacted Flow in the sidebar reuses verified Agent edits", async ({ page }) => {
+    await reopenCompactedFlow(page, false);
   });
 
   test("a pending question in the middle of a conversation stays in view from the first frame", async ({ page }) => {

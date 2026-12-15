@@ -4,9 +4,66 @@ const path = require("node:path");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { fetchVersionedMessagePageEdits, heldPageMessageEdits } = require("./page-message-edits-hold.ts");
+const { QueryClient } = require("@tanstack/react-query");
+const { invalidateChannelOpenBundleSidecars, purgeStaleChannelPageEdits, applyChannelOpenBundleToCaches } = require("./channel-open-bundle-cache.ts");
+const { fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
+  pageEditsQueryKey, pageEditsScopeKey, PAGE_EDITS_STALE_MS } = require("./page-message-edits-hold.ts");
 
 const edit = (messageId, pageId = "page:one") => ({ messageId, pageId, title: "Page", revisions: [{ revision: 2 }] });
+
+test("a narrower scope inherits the verified cards and original age, including verified absence", async () => {
+  const client = new QueryClient();
+  const messageIds = ["old", "empty", "shown"];
+  const key = pageEditsQueryKey("u", "c", 7, messageIds);
+  const updatedAt = Date.now();
+  const read = (ids, revision = 7, at = updatedAt) => initialPageEditsFromWiderScope(client, "u", "c", revision, ids, at);
+  const put = (data) => client.setQueryData(key, data, { updatedAt });
+  client.setQueryData(pageEditsScopeKey("u", "c"), { messageIds, revision: 7 });
+  const cards = [edit("shown"), edit("shown", "page:two")];
+  put({ contentRevision: 7, edits: [edit("old"), ...cards] });
+  assert.deepEqual(read(["shown"], 7, updatedAt + PAGE_EDITS_STALE_MS - 1), {
+    initialData: { contentRevision: 7, edits: cards }, initialDataUpdatedAt: updatedAt,
+  });
+  assert.deepEqual(read(["empty"]).initialData.edits, []);
+  assert.equal(read(["empty", "missing"]), undefined);
+  assert.equal(read(["shown"], 8), undefined);
+  assert.equal(read(["shown"], 7, updatedAt + PAGE_EDITS_STALE_MS), undefined);
+  assert.equal(initialPageEditsFromWiderScope(client, "u", "c", undefined, ["shown"]), undefined);
+  assert.equal(initialPageEditsFromWiderScope(client, "other", "c", 7, ["shown"]), undefined);
+  assert.equal(initialPageEditsFromWiderScope(client, "u", "other", 7, ["shown"]), undefined);
+  for (const revision of [null, 6, 8]) {
+    put({ contentRevision: revision, edits: [] });
+    assert.equal(read(["shown"]), undefined);
+  }
+  put({ contentRevision: 7 });
+  assert.equal(read(["shown"]), undefined);
+  put({ contentRevision: 7, edits: [] });
+  await client.invalidateQueries({ queryKey: key });
+  assert.equal(read(["shown"]), undefined);
+  put({ contentRevision: 7, edits: [] });
+  invalidateChannelOpenBundleSidecars(client, "u", "c");
+  assert.equal(read(["shown"]), undefined);
+  client.clear();
+});
+
+test("refreshing or dropping one reader's edit window leaves another reader's lookup intact", () => {
+  const client = new QueryClient();
+  const messageIds = ["first", "last"];
+  for (const user of ["reader", "other"]) {
+    client.setQueryData(pageEditsScopeKey(user, "c"), { messageIds, revision: 7 });
+    client.setQueryData(pageEditsQueryKey(user, "c", 7, messageIds), { contentRevision: 7, edits: [] });
+  }
+  const read = user => initialPageEditsFromWiderScope(client, user, "c", 7, ["last"]);
+  applyChannelOpenBundleToCaches(client, "reader", {
+    channelId: "c", spaceId: "s", pageEdits: { spaceId: "s", messageIds, edits: [edit("last")] },
+  }, 7);
+  assert.deepEqual(read("reader").initialData.edits, [edit("last")]);
+  assert.deepEqual(read("other").initialData.edits, []);
+  purgeStaleChannelPageEdits(client, "reader", "c");
+  assert.equal(read("reader"), undefined);
+  assert.deepEqual(read("other").initialData.edits, []);
+  client.clear();
+});
 
 test("a new read keeps the cards of messages still on screen", () => {
   const previous = { edits: [edit("m1"), edit("m2"), edit("m3", "page:two")] };
