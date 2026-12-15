@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
@@ -8,9 +10,22 @@ import { fileURLToPath } from "node:url";
 import { runIfInvoked } from "./cli.mjs";
 import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
-const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const scriptPath = fileURLToPath(import.meta.url);
+const packageRoot = dirname(dirname(scriptPath));
 const repositoryRoot = dirname(dirname(packageRoot));
 const testDirectory = join(packageRoot, "test");
+
+// Heavier SQL-parsing unit files are scheduled across distinct shared workers
+// first so no single worker holds the tail of a full or partial db-unit run.
+const HEAVY_UNIT_FILES = new Set([
+  "test/channel-capability-sql.test.mjs",
+  "test/contract-readers.test.mjs",
+  "test/channel-create-hotpath.test.mjs",
+  "test/sql-parameter-contract.test.mjs",
+  "test/message-agent-targets.test.mjs",
+  "test/migrations.test.mjs",
+  "test/runtime-control.test.mjs",
+]);
 
 // These fixtures wipe shared tables on the shared integration database, so they
 // must run one file at a time after the parallel PostgreSQL files.
@@ -117,24 +132,114 @@ function commandChunks(files) {
   return chunks;
 }
 
-async function runSharedUnitFiles(files) {
-  let failed = false;
+function spawnWorker(files) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath, "--worker", ...files], {
+      cwd: packageRoot,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      resolve({ code: code ?? 1, signal, stdout, stderr });
+    });
+  });
+}
+
+async function runSharedUnitFilesInProcess(files, { quiet = false } = {}) {
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+  const failures = [];
   const stream = run({
     files: files.map((file) => join(packageRoot, file)),
     isolation: "none",
     concurrency: 1,
   });
+  if (quiet) {
+    for await (const event of stream) {
+      if (event.type === "test:pass") {
+        if (event.data.skip) skipped += 1;
+        else passed += 1;
+      } else if (event.type === "test:fail") {
+        failed += 1;
+        const cause = event.data.details?.error;
+        failures.push({
+          file: event.data.file ?? "",
+          name: event.data.name,
+          message: cause?.stack ?? cause?.message ?? String(cause ?? "test failed"),
+        });
+      }
+    }
+    for (const failure of failures) {
+      console.error(`FAIL ${failure.file} :: ${failure.name}\n${failure.message}`);
+    }
+    process.stdout.write(
+      `[db-unit-batch] files=${files.length} pass=${passed} fail=${failed} skip=${skipped}\n`,
+    );
+    if (failed > 0) process.exit(1);
+    return;
+  }
   stream.on("test:fail", () => {
-    failed = true;
+    failed += 1;
   });
   const reported = stream.compose(new spec());
   for await (const chunk of reported) {
     process.stdout.write(chunk);
   }
-  if (failed) process.exit(1);
+  if (failed > 0) process.exit(1);
+}
+
+async function runSharedUnitFiles(files) {
+  const maxWorkers = Math.max(1, Math.min(3, os.availableParallelism?.() || os.cpus().length || 2));
+  if (files.length < 16 || maxWorkers <= 1) {
+    await runSharedUnitFilesInProcess(files);
+    return;
+  }
+  const startedAt = Date.now();
+  const workerCount = Math.min(maxWorkers, files.length);
+  const buckets = Array.from({ length: workerCount }, () => []);
+  const ordered = [...files].sort((left, right) => {
+    const heavyLeft = HEAVY_UNIT_FILES.has(left) ? 0 : 1;
+    const heavyRight = HEAVY_UNIT_FILES.has(right) ? 0 : 1;
+    if (heavyLeft !== heavyRight) return heavyLeft - heavyRight;
+    return left.localeCompare(right);
+  });
+  for (let index = 0; index < ordered.length; index += 1) {
+    buckets[index % workerCount].push(ordered[index]);
+  }
+  const results = await Promise.all(
+    buckets.filter((bucket) => bucket.length > 0).map((bucket) => spawnWorker(bucket)),
+  );
+  let hasFailure = false;
+  for (const result of results) {
+    if (result.code !== 0) {
+      hasFailure = true;
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+    }
+  }
+  const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+  console.log(
+    `[db-unit] ${files.length} files (${results.length} shared workers) ${hasFailure ? "FAILED" : "PASSED"} in ${seconds}s`,
+  );
+  if (hasFailure) process.exit(1);
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === "--worker") {
+    await runSharedUnitFilesInProcess(args.slice(1), { quiet: true });
+    return;
+  }
   const files = packageTestFiles();
   if (files.length === 0) throw new Error("No package tests selected");
   if (!postgresConfigured() && process.env.XMATRIX_DB_TEST_ISOLATION !== "process") {
