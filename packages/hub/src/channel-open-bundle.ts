@@ -62,11 +62,11 @@ export interface ChannelOpenParallelReads {
   readonly evaluationTraces: Promise<BlockEvaluationTraceRecord[] | undefined>;
   readonly pendingCrossSpaceReads: Promise<unknown[] | undefined>;
   readonly connectorActionRequests: Promise<unknown[] | undefined>;
-  readonly memoryCursorTrail: Promise<readonly PageCursorTrailEntry[] | undefined>;
-  readonly linkedPages: Promise<readonly PageLink[] | undefined>;
+  readonly memoryContext: Promise<{
+    readonly entries: readonly PageCursorTrailEntry[];
+    readonly links: readonly PageLink[];
+  } | undefined>;
   readonly outline?: Promise<{ entries: unknown[] } | undefined>;
-  readonly requestPageDoc: (pageId: string) => Promise<PageDocument | null>;
-  readonly requestPageRevision: (pageId: string, revision: number) => Promise<PageDocument | null>;
 }
 
 function createPageRepository(env: Env): PostgresPageRepository {
@@ -96,30 +96,6 @@ export function startChannelOpenParallelReads(
   const principal = { kind: "user" as const, id: actorUserId };
   const route = postgresCachedMessageRoute(env, channelId, `channel-open-route:${crypto.randomUUID()}`)
     .catch(() => null);
-  let cachedPageRepo: PostgresPageRepository | null = null;
-  const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
-  const inFlightPages = new Map<string, Promise<PageDocument | null>>();
-  const requestPage = (pageId: string, revision?: number): Promise<PageDocument | null> => {
-    const key = revision === undefined ? pageId : `${pageId}:${revision}`;
-    let existing = inFlightPages.get(key);
-    if (!existing) {
-      existing = route.then((resolved) => {
-        if (!resolved) return null;
-        return pageRepo().read({
-          requestId: crypto.randomUUID(),
-          spaceId: resolved.placement.spaceId,
-          pageId,
-          principal,
-          ...(revision !== undefined ? { revision } : {}),
-        }).then((res) => res.page).catch(() => null);
-      });
-      inFlightPages.set(key, existing);
-    }
-    return existing;
-  };
-  const requestPageDoc = (pageId: string): Promise<PageDocument | null> => requestPage(pageId);
-  const requestPageRevision = (pageId: string, revision: number): Promise<PageDocument | null> =>
-    requestPage(pageId, revision);
   if (regionOnly) {
     return {
       route,
@@ -127,12 +103,11 @@ export function startChannelOpenParallelReads(
       evaluationTraces: Promise.resolve(undefined),
       pendingCrossSpaceReads: Promise.resolve(undefined),
       connectorActionRequests: Promise.resolve(undefined),
-      memoryCursorTrail: Promise.resolve(undefined),
-      linkedPages: Promise.resolve(undefined),
-      requestPageDoc,
-      requestPageRevision,
+      memoryContext: Promise.resolve(undefined),
     };
   }
+  let cachedPageRepo: PostgresPageRepository | null = null;
+  const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
   const evaluationTraces = postgresListChannelEvaluationTraces(env, { channelId, principal })
     .catch(() => undefined);
   const pendingCrossSpaceReads = pendingCrossSpaceReadsForChannel(env, channelId, actorUserId)
@@ -165,66 +140,19 @@ export function startChannelOpenParallelReads(
       return undefined;
     }
   });
-  const memoryCursorTrail = route.then(async (resolved) => {
+  // Read both cursor trail and conversation links in ONE single `readInSpace` session
+  // instead of two separate sessions + speculative N+1 per-page reads.
+  const memoryContext = route.then(async (resolved) => {
     if (!resolved) return undefined;
-    const entries = await pageRepo()
-      .conversationCursorTrail({
-        requestId: crypto.randomUUID(),
-        conversationId: channelId,
-        spaceId: resolved.placement.spaceId,
-        principal,
-      })
-      .then((res) => res.entries)
-      .catch(() => undefined);
-    // Pipeline: immediately pre-fetch full documents and auto-diff baselines for
-    // active Memory cursor trail blocks in parallel with history instead of
-    // waiting for Wave 2/3 barriers.
-    if (entries) {
-      const started = new Set<string>();
-      for (const entry of entries) {
-        if (!entry.blockId.trim() || started.has(entry.pageId)) continue;
-        if (started.size >= MAX_BUNDLE_PAGE_DOCUMENTS) break;
-        started.add(entry.pageId);
-        void requestPageDoc(entry.pageId).then((doc) => {
-          if (doc && doc.headRevision > 1 && (entry.verb === "editing" || doc.revisionInfo?.conversationIds?.includes(channelId))) {
-            void requestPageRevision(entry.pageId, doc.headRevision - 1);
-          }
-        });
-      }
-    }
-    return entries;
-  });
-  const linkedPages = route.then(async (resolved) => {
-    if (!resolved) return undefined;
-    const links = await pageRepo()
-      .links({
+    return pageRepo()
+      .readConversationMemoryContext({
         requestId: crypto.randomUUID(),
         spaceId: resolved.placement.spaceId,
         conversationId: channelId,
         principal,
       })
-      .then((res) => res.links)
+      .then((res) => ({ entries: res.entries, links: res.links }))
       .catch(() => undefined);
-    // Pipeline: start reading linked PageDocuments and their auto-diff baselines
-    // as soon as Wave 1 links resolve, overlapping with history and Wave 2.
-    if (links) {
-      let linkedCount = 0;
-      const started = new Set<string>();
-      for (const link of links) {
-        if (linkedCount >= MAX_BUNDLE_LINKED_PAGES) break;
-        if (link.source !== "read" || link.anchor?.quote) {
-          linkedCount += 1;
-          if (started.has(link.pageId)) continue;
-          started.add(link.pageId);
-          void requestPageDoc(link.pageId).then((doc) => {
-            if (doc && doc.headRevision > 1 && doc.revisionInfo?.conversationIds?.includes(channelId)) {
-              void requestPageRevision(link.pageId, doc.headRevision - 1);
-            }
-          });
-        }
-      }
-    }
-    return links;
   });
   const outline = input.includeOutline
     ? channelMessageOutline(env, { channelId, principal })
@@ -237,11 +165,8 @@ export function startChannelOpenParallelReads(
     evaluationTraces,
     pendingCrossSpaceReads,
     connectorActionRequests,
-    memoryCursorTrail,
-    linkedPages,
+    memoryContext,
     ...(outline ? { outline } : {}),
-    requestPageDoc,
-    requestPageRevision,
   };
 }
 
@@ -397,12 +322,15 @@ export async function finishChannelOpenBundle(
     readonly historyContentRevision: number | null;
     readonly parallelReads: ChannelOpenParallelReads;
   },
+  options?: {
+    readonly pageRepo?: Pick<PostgresPageRepository, "conversationPageEdits" | "readBundlePagesBatch">;
+  },
 ): Promise<ChannelOpenBundle | null> {
   const resolvedRoute = await input.parallelReads.route;
   if (!resolvedRoute) return null;
   const { placement } = resolvedRoute;
   const principal = { kind: "user" as const, id: input.actorUserId };
-  const pageRepo = createPageRepository(env);
+  const pageRepo = options?.pageRepo ?? createPageRepository(env);
   const {
     launchSourceMessageIds,
     launchQueryMessageIds,
@@ -425,8 +353,6 @@ export async function finishChannelOpenBundle(
       ? Promise.resolve(emptyLaunchesPage)
       : Promise.resolve(undefined);
 
-  const { requestPageDoc, requestPageRevision } = input.parallelReads;
-
   const pageEditsPromise = agentMessageIds.length > 0
     ? pageRepo.conversationPageEdits({
       requestId: crypto.randomUUID(),
@@ -434,29 +360,9 @@ export async function finishChannelOpenBundle(
       spaceId: placement.spaceId,
       messageIds: agentMessageIds,
       principal,
-    }).then((result) => {
-      if (!editsMatchOpeningHistory(input.historyContentRevision, result.contentAuthority)) return undefined;
-      // Pipeline: kick off edited page docs and exact diff revisions the instant
-      // pageEdits resolves instead of waiting for unrelated Wave 1/2 reads.
-      let startedRevs = 0;
-      const startedDocs = new Set<string>();
-      for (const edit of result.edits ?? []) {
-        if (!startedDocs.has(edit.pageId) && startedDocs.size < MAX_BUNDLE_PAGE_DOCUMENTS) {
-          startedDocs.add(edit.pageId);
-          void requestPageDoc(edit.pageId).then((doc) => {
-            if (doc && doc.headRevision > 1) {
-              void requestPageRevision(edit.pageId, doc.headRevision - 1);
-            }
-          });
-        }
-        for (const rev of collectEditRunRevisions(edit)) {
-          if (rev <= 0 || startedRevs >= MAX_BUNDLE_PAGE_REVISIONS) break;
-          startedRevs += 1;
-          void requestPageRevision(edit.pageId, rev);
-        }
-      }
-      return result;
-    }).catch(() => undefined)
+    }).then((result) => (
+      editsMatchOpeningHistory(input.historyContentRevision, result.contentAuthority) ? result : undefined
+    )).catch(() => undefined)
     : Promise.resolve(undefined);
 
   const privateConnectorResultsPromise: Promise<Record<string, ChannelOpenBundlePrivateConnectorResult> | undefined> =
@@ -477,50 +383,38 @@ export async function finishChannelOpenBundle(
       }).catch(() => undefined)
       : Promise.resolve(undefined);
 
-  // Start reading inline `page:<id>#<block>` documents (and their auto-diff baselines)
-  // immediately in parallel with Wave 2.
-  for (const pageId of inlineEmbedPageIds.slice(0, MAX_BUNDLE_PAGE_DOCUMENTS)) {
-    void requestPageDoc(pageId).then((doc) => {
-      if (doc && doc.headRevision > 1 && doc.revisionInfo?.conversationIds?.includes(input.channelId)) {
-        void requestPageRevision(pageId, doc.headRevision - 1);
-      }
-    });
-  }
-  // Batch-read lightweight chip-only page summaries in one DB session instead
-  // of N full-body `pageRepo.read()` roundtrips.
-  const chipSummaryIds = inlineChipOnlyPageIds.slice(0, MAX_BUNDLE_PAGE_SUMMARIES);
-  const chipSummariesPromise = chipSummaryIds.length > 0
-    ? pageRepo.readSummaries({
-      requestId: crypto.randomUUID(),
-      spaceId: placement.spaceId,
-      pageIds: chipSummaryIds,
-      principal,
-    }).then((res) => res.summaries).catch(() => [])
-    : Promise.resolve([]);
-
   const [
     evaluationTraces,
     pendingCrossSpaceReads,
     connectorActionRequests,
-    memoryCursorTrail,
-    linkedPages,
+    memoryContext,
     launchesPage,
     pageEditsResult,
     privateConnectorResults,
     outline,
-    chipSummaries,
   ] = await Promise.all([
     input.parallelReads.evaluationTraces,
     input.parallelReads.pendingCrossSpaceReads,
     input.parallelReads.connectorActionRequests,
-    input.parallelReads.memoryCursorTrail,
-    input.parallelReads.linkedPages,
+    input.parallelReads.memoryContext,
     launchesPromise,
     pageEditsPromise,
     privateConnectorResultsPromise,
     input.parallelReads.outline ?? Promise.resolve(undefined),
-    chipSummariesPromise,
   ]);
+  const memoryCursorTrail = memoryContext?.entries;
+  const linkedPages = memoryContext?.links;
+
+  // Sort page edits newest-message-first (DB returns rows ordered by UUID `message_id`),
+  // so Frame-0 visible tail PageEditCards always win the document/revision cap.
+  const messageOrderById = new Map<string, number>();
+  for (let i = 0; i < input.historyMessages.length; i += 1) {
+    const id = input.historyMessages[i]?.messageId;
+    if (typeof id === "string" && id.length > 0) messageOrderById.set(id, i);
+  }
+  const prioritizedEdits = [...(pageEditsResult?.edits ?? [])].sort((a, b) => (
+    (messageOrderById.get(b.messageId) ?? -1) - (messageOrderById.get(a.messageId) ?? -1)
+  ));
 
   // Collect full PageDocument targets strictly needed for layout in this window.
   const fullDocIds = new Set<string>();
@@ -528,7 +422,7 @@ export async function finishChannelOpenBundle(
     if (fullDocIds.size < MAX_BUNDLE_PAGE_DOCUMENTS) fullDocIds.add(pageId);
   };
   const editedPageIds = new Set<string>();
-  for (const edit of pageEditsResult?.edits ?? []) {
+  for (const edit of prioritizedEdits) {
     editedPageIds.add(edit.pageId);
     addFullDoc(edit.pageId);
   }
@@ -549,51 +443,50 @@ export async function finishChannelOpenBundle(
     }
   }
 
-  const resolvedDocs = await Promise.all(
-    [...fullDocIds].map(async (pageId) => [pageId, await requestPageDoc(pageId)] as const),
-  );
+  // Collect exact historical revisions needed for PageEditCard diffs (newest tail first).
+  // Allow headroom for head revisions skipped by `readBundlePagesBatch` so non-head
+  // revisions still fill up to `MAX_BUNDLE_PAGE_REVISIONS`.
+  const explicitRevisions: Array<{ pageId: string; revision: number }> = [];
+  const seenExplicitRevs = new Set<string>();
+  const maxRevisionCandidates = MAX_BUNDLE_PAGE_REVISIONS + fullDocIds.size;
+  for (const edit of prioritizedEdits) {
+    for (const rev of collectEditRunRevisions(edit)) {
+      if (rev <= 0 || explicitRevisions.length >= maxRevisionCandidates) break;
+      const key = `${edit.pageId}:${rev}`;
+      if (seenExplicitRevs.has(key)) continue;
+      seenExplicitRevs.add(key);
+      explicitRevisions.push({ pageId: edit.pageId, revision: rev });
+    }
+  }
+  const chipSummaryIds = inlineChipOnlyPageIds
+    .filter((pageId) => !fullDocIds.has(pageId))
+    .slice(0, MAX_BUNDLE_PAGE_SUMMARIES);
 
-  const pageDocuments: Record<string, PageDocument> = {};
+  // Batch-read ALL required PageDocuments, historical revisions (including
+  // auto-diff `headRevision - 1` baselines), and chip-only summaries in ONE
+  // single Postgres `readInSpace` session instead of up to 40+ N+1 sessions.
+  const batchResult = (fullDocIds.size > 0 || explicitRevisions.length > 0 || chipSummaryIds.length > 0)
+    ? await pageRepo.readBundlePagesBatch({
+      requestId: crypto.randomUUID(),
+      spaceId: placement.spaceId,
+      principal,
+      documentPageIds: [...fullDocIds],
+      summaryPageIds: chipSummaryIds,
+      revisions: explicitRevisions,
+      alwaysPrevRevisionPageIds: [...new Set([...editedPageIds, ...trailEditedPageIds])],
+      autoDiffConversationId: input.channelId,
+      maxRevisions: MAX_BUNDLE_PAGE_REVISIONS,
+    }).catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [] }))
+    : { pageDocuments: {}, pageRevisions: {}, summaries: [] };
+
+  const pageDocuments: Record<string, PageDocument> = batchResult.pageDocuments;
+  const pageRevisions: Record<string, PageDocument> = batchResult.pageRevisions;
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
-  for (const summary of chipSummaries) {
+  for (const summary of batchResult.summaries) {
     pageSummaries[summary.pageId] = summary;
   }
-  for (const [pageId, doc] of resolvedDocs) {
-    if (!doc) continue;
-    pageSummaries[pageId] = pageSummaryOf(doc);
-    pageDocuments[pageId] = doc;
-  }
-
-  // Collect exact historical revisions needed for PageEditCard diffs and MemoryLiveBlockWindow auto-diffs.
-  const revisionTargets = new Map<string, { pageId: string; revision: number }>();
-  const addRevision = (pageId: string, revision: number) => {
-    if (revision <= 0 || revisionTargets.size >= MAX_BUNDLE_PAGE_REVISIONS) return;
-    const loadedCurrent = pageDocuments[pageId];
-    if (loadedCurrent && loadedCurrent.headRevision === revision) return;
-    const key = `${pageId}:${revision}`;
-    if (!revisionTargets.has(key)) revisionTargets.set(key, { pageId, revision });
-  };
-  for (const edit of pageEditsResult?.edits ?? []) {
-    for (const rev of collectEditRunRevisions(edit)) {
-      addRevision(edit.pageId, rev);
-    }
-  }
   for (const [pageId, doc] of Object.entries(pageDocuments)) {
-    if (doc.headRevision <= 1) continue;
-    const latestInFlow = Boolean(doc.revisionInfo?.conversationIds?.includes(input.channelId));
-    if (latestInFlow || editedPageIds.has(pageId) || trailEditedPageIds.has(pageId)) {
-      addRevision(pageId, doc.headRevision - 1);
-    }
-  }
-
-  const pageRevisions: Record<string, PageDocument> = {};
-  if (revisionTargets.size > 0) {
-    const revEntries = await Promise.all(
-      [...revisionTargets.entries()].map(async ([key, target]) => [key, await requestPageRevision(target.pageId, target.revision)] as const),
-    );
-    for (const [key, revDoc] of revEntries) {
-      if (revDoc) pageRevisions[key] = revDoc;
-    }
+    pageSummaries[pageId] = pageSummaryOf(doc);
   }
 
   return {

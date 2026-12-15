@@ -28,6 +28,7 @@ import {
   slugifyChannelDocumentHeading,
   stripNotionIdSuffix,
 } from "../dist/index.js";
+import { launchConditionWords } from "../dist/launch-condition-syntax.js";
 import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -89,6 +90,10 @@ const BANNED_REDOS_PATTERNS = [
   {
     name: "Unanchored trailing URL regex `/https?:\\/\\/\\S+$/` (scan last whitespace-separated token linearly)",
     pattern: /(?<![^(\s,=:;])\/https\?:\\\/\\\/\\S[+*]\$\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Unanchored trailing single-char/digit strip regex `/_+$/`, `/\\*+$/`, `/\\.+$/`, `/\\d+$/` (use trimTrailingChar or a linear tail scan)",
+    pattern: /(?<![^(\s,=:;])\/(?:\\?[_\-/*.\\]|\\d)[+*]\$\/[dgimsuvy]*/u,
   },
 ];
 
@@ -165,6 +170,15 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
 
   const sanitized = sanitizeMachineFailureDetail(`${"a".repeat(25_000)}token${spaces}x`, 200);
   assert.ok(sanitized.endsWith("..."));
+
+  const underscores = "_".repeat(25_000);
+  const underscorePrefix = [...launchConditionWords(`_@codex model:${underscores}x_`, 7, 1)];
+  assert.equal(underscorePrefix.length, 1);
+  assert.equal(underscorePrefix[0]?.rawValue, `${underscores}x`);
+  const underscoreSuffix = [...launchConditionWords(`_@codex model:opus${underscores}`, 7, 1)];
+  assert.equal(underscoreSuffix.length, 1);
+  assert.equal(underscoreSuffix[0]?.rawValue, "opus");
+  assert.equal(underscoreSuffix[0]?.itemEnd, 18);
 
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 500, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
