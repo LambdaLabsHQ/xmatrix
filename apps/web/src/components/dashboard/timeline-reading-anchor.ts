@@ -723,6 +723,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const onFocusIn = (event: FocusEvent) => {
       if (isPrepend || activeModeRef.current !== "reading") return;
       const target = event.target as HTMLElement | null;
+      // Only text editing needs a new anchor. Focusing a fold button would
+      // pin the top of a long reply off screen just as the reply shrinks.
+      if (!target?.isContentEditable && target?.tagName !== "TEXTAREA" && target?.tagName !== "INPUT") return;
       const focusedRow = target && typeof target.closest === "function"
         ? target.closest<HTMLElement>("[id^='message:']")
         : null;
