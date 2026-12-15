@@ -8059,7 +8059,11 @@ All releases form one ascending SemVer line:
   candidate's `X.Y.Z` and exceed every release. The intent and the train check
   that the candidate is an immutable beta tag whose Production Release
   succeeded and shipped every component asked for, and that its source contains
-  the last stable's source, so no stable moves back. The train then rebuilds
+  the last stable's source, so no stable moves back. New stable intents also
+  pin the highest stable tag including its wave. If that tag changes before
+  planning, the train refuses the stale request. Review the new baseline and
+  submit a fresh intent. See the [branch migration checks](operations/release-branches.md)
+  for compatibility, recovery and offline rehearsal. The train then rebuilds
   exactly that source at the stable version, deploys the stable Web
   (`xmatrix.sh`) when it names `web`, and publishes the named clients to their
   stable channel; iOS is also submitted to App Review. The Hub is not part of a

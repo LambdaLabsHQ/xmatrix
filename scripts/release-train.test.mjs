@@ -194,6 +194,18 @@ test("intent refs round-trip and reject anything else", () => {
   assert.throws(() => intentRef("1", ["cli"], { bump: "patch", candidate: "xmatrix-v1.0.6" }), /verified beta tag/u);
 });
 
+test("queued promotions and recovery refs preserve the reviewed stable wave, including manual iOS", () => {
+  const candidate = "xmatrix-v5.1.15-beta.1";
+  const stable = { bump: "same", candidate, iosReleaseType: "MANUAL", baseline: "xmatrix-v5.1.14+wave.2" };
+  const open = intentRef("81", ["ios"], stable);
+  assert.deepEqual(parseIntentRef(open, MAIN).stable, stable);
+  const flight = inflightRef("xmatrix-v5.1.14+wave.3", "81", ["ios"], stable);
+  assert.deepEqual(parseIntentRef(flight, MAIN).stable, stable);
+  assert.equal(parseIntentRef(open.replace(stable.baseline, candidate), MAIN), null);
+  assert.equal(parseIntentRef("refs/release-intents/81/ios/base-none", MAIN), null);
+  assert.throws(() => intentRef("81", ["ios"], { ...stable, baseline: candidate }), /baseline/u);
+});
+
 test("a train ships the union of every open beta its revision contains, never a stable with them", () => {
   const result = train({ refs: [
     { ref: "refs/release-intents/20/web", sha: OLD },
@@ -402,11 +414,11 @@ function releaseRepository() {
   };
   // The real planner CLI, from the train's revision, with only GitHub's HTTP
   // transport (and whatever else `preload` sets) replaced.
-  const plan = (source, preload) => {
+  const plan = (source, preload, args = ["plan"]) => {
     const file = path.join(directory, "github.mjs");
     writeFileSync(file, preload);
     return spawnSync(process.execPath,
-      ["--import", pathToFileURL(file).href, fileURLToPath(new URL("./release-train.mjs", import.meta.url)), "plan"], {
+      ["--import", pathToFileURL(file).href, fileURLToPath(new URL("./release-train.mjs", import.meta.url)), ...args], {
         cwd: root, encoding: "utf8", timeout: 15_000,
         env: { ...process.env, GITHUB_REPOSITORY: "test/repo", GITHUB_TOKEN: "test-token",
           GITHUB_SHA: source, GITHUB_RUN_ID: "1234", GITHUB_OUTPUT: "" },
@@ -605,6 +617,42 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   repo.release(second, "1.1.0", { scope: "cli", source: second, channel: "stable" });
   await assert.rejects(checkStable(repo.root, { candidate: "xmatrix-v1.0.606-beta.1", bump: "major", scope: ["cli"] },
     { ...context, tagNames: [...tagNames, "xmatrix-v1.1.0"] }), /does not contain .*the source of stable 1\.1\.0; a stable never moves back/u);
+});
+
+test("a queued decision cannot silently move to a different stable version or wave", async (t) => {
+  const repo = releaseRepository();
+  t.after(() => rmSync(repo.directory, { recursive: true, force: true }));
+  for (const version of ["1.0.1", "1.0.2"]) {
+    const dir = path.join(repo.root, "docs/releases", version);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "web.md"), "- Updated editor.\n");
+  }
+  const source = repo.commitMain("same source before and after an independent release");
+  const candidate = "xmatrix-v1.0.2-beta.1";
+  const baseline = "xmatrix-v1.0.1";
+  repo.release(source, "1.0.1", { scope: "cli", source, channel: "stable" });
+  const beta = repo.release(source, "1.0.2-beta.1", { scope: "web", source, channel: "beta" });
+  repo.push();
+  const evidence = `
+    globalThis.fetch = async () => new Response(JSON.stringify({ workflow_runs:
+      ["${candidate}", "${baseline}"].map((head_branch, id) => ({
+        head_branch, id, event: "workflow_dispatch", status: "completed", conclusion: "success",
+      }))
+    }));`;
+  const intent = repo.plan(source, evidence, ["intent", "81", "stable", "web", candidate, "same"]);
+  assert.equal(intent.status, 0, intent.stderr);
+  const ref = /^ref=(.+)$/mu.exec(intent.stdout)[1];
+  assert.equal(parseIntentRef(ref, beta).stable.baseline, baseline);
+  repo.pushRefs(`${beta}:${ref}`);
+  repo.release(source, "1.0.1", { scope: "android", source, channel: "stable", wave: 2 });
+  const stale = repo.plan(source, evidence);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /stable baseline changed from xmatrix-v1\.0\.1 to xmatrix-v1\.0\.1\+wave\.2/u);
+  assert.equal(repo.remoteIntents(), "", "a stale decision cannot claim the next wave");
+  repo.release(source, "1.0.2", { scope: "android", source, channel: "stable" });
+  await assert.rejects(checkStable(repo.root, { candidate, bump: "same", scope: ["web"], baseline }, {
+    tagNames: [baseline, candidate, "xmatrix-v1.0.2"], mainSha: source, productionState: async () => "success",
+  }), /stable baseline changed/u);
 });
 
 test("multi-wave stable ships disjoint components under the same X.Y.Z, allows later betas, and forbids component reuse", async (t) => {
