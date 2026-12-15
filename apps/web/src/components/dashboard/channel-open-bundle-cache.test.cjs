@@ -495,3 +495,118 @@ test("snapshotPersistedOpenBundleFromCaches and buildAdmittedOpenBundleFromDisk 
   assert.equal(buildAdmittedOpenBundleFromDisk({ ...exactArgs, spaceId: "sp-other" }), null);
   queryClient.clear();
 });
+
+test("applyChannelOpenBundleToCaches guards all channel-scoped sidecars monotonically by contentRevision while still hydrating immutable page revisions", () => {
+  const queryClient = new QueryClient();
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const pageDocV5 = { pageId, spaceId: "sp-1", title: "Spec v5", headRevision: 5, body: "# Spec v5", canEdit: true };
+  const pageDocV7 = { pageId, spaceId: "sp-1", title: "Spec v7", headRevision: 7, body: "# Spec v7", canEdit: true };
+  const pageRevV2 = { pageId, spaceId: "sp-1", title: "Spec v2", headRevision: 5, body: "# Spec v2", canEdit: true };
+
+  // 1. Authoritative bundle at contentRevision=5 hydrates every channel-scoped sidecar.
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    evaluationTraces: [{ id: "tr-v5", messageId: "m5" }],
+    pendingCrossSpaceReads: [{ id: "grant-v5", spaceId: "sp-2", ownerUserId: "user-1", agentName: "helper" }],
+    connectorActionRequests: [{ requestId: "req-v5", providerId: "github", actionId: "pr.merge" }],
+    outline: { entries: [{ messageId: "m5", sequence: 5, title: "Heading v5" }] },
+    linkedPages: [{ pageId, source: "edit", title: "Spec v5" }],
+    memoryCursorTrail: [{ pageId, blockId: "sec", verb: "editing" }],
+    privateConnectorResults: { m5: { status: "ok", detail: "v5 secret" } },
+    agentLaunches: { sourceMessageIds: ["m5"], page: { launches: [{ launchId: "l-v5", sourceMessageId: "m5" }], hasMore: false } },
+    pageEdits: { spaceId: "sp-1", messageIds: ["m5"], edits: [{ messageId: "m5", pageId, title: "Spec v5" }] },
+    pageDocuments: { [pageId]: pageDocV5 },
+  }, 5);
+
+  // 2. Late prewarm / fallback bundle at stale contentRevision=3 MUST NOT regress any channel-scoped sidecar,
+  //    but MAY still hydrate immutable historical pageRevisions and newer Page headRevisions via olderPageHead.
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    evaluationTraces: [{ id: "tr-v3", messageId: "m3" }],
+    pendingCrossSpaceReads: [],
+    connectorActionRequests: [],
+    outline: { entries: [{ messageId: "m3", sequence: 3, title: "Heading v3" }] },
+    linkedPages: [],
+    memoryCursorTrail: [],
+    privateConnectorResults: { m5: { status: "unavailable" } },
+    agentLaunches: { sourceMessageIds: ["m3"], page: { launches: [{ launchId: "l-v3", sourceMessageId: "m3" }], hasMore: false } },
+    pageEdits: { spaceId: "sp-1", messageIds: ["m3"], edits: [] },
+    pageDocuments: { [pageId]: pageDocV7 },
+    pageRevisions: { [`${pageId}:2`]: pageRevV2 },
+  }, 3);
+
+  // 3. Late unversioned bundle MUST ALSO NOT regress rev=5 channel-scoped sidecars.
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    evaluationTraces: [],
+    pendingCrossSpaceReads: [],
+    connectorActionRequests: [],
+    outline: { entries: [] },
+    linkedPages: [],
+    memoryCursorTrail: [],
+    privateConnectorResults: { m5: { status: "unavailable" } },
+    agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [], hasMore: false } },
+  });
+
+  assert.deepEqual(queryClient.getQueryData(["channel-evaluation-traces", "ch-1"]), [{ id: "tr-v5", messageId: "m5" }]);
+  assert.deepEqual(queryClient.getQueryData(["channel-pending-cross-space-reads", "user-1", "ch-1"]), [
+    { grantId: "grant-v5", spaceId: "sp-2", ownerUserId: "user-1", agentName: "helper" },
+  ]);
+  assert.deepEqual(queryClient.getQueryData(["connector-action-approvals", "user-1", "ch-1"]), [
+    { requestId: "req-v5", providerId: "github", actionId: "pr.merge" },
+  ]);
+  assert.deepEqual(queryClient.getQueryData(["channel-outline", "ch-1"]), [
+    { messageId: "m5", sequence: 5, title: "Heading v5" },
+  ]);
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-page-links", ["sp-1", "ch-1"])),
+    [{ pageId, source: "edit", title: "Spec v5" }],
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-memory-cursor-trail", ["ch-1"])),
+    { spaceId: "sp-1", entries: [{ pageId, blockId: "sec", verb: "editing" }] },
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(privateConnectorResultQueryKey("user-1", "ch-1", "m5")),
+    { status: "ok", detail: "v5 secret" },
+  );
+  assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m5"])?.launches[0]?.launchId, "l-v5");
+  assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m3"]), undefined);
+  // Page-level immutable revision and higher headRevision still hydrated cleanly:
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document", ["sp-1", pageId])),
+    pageDocV7,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData(xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document-revision", ["sp-1", pageId, 2])),
+    pageRevV2,
+  );
+
+  // 4. Even after invalidating message-scoped sidecars, an in-flight stale rev=4 bundle is still blocked; rev=6 advances.
+  invalidateChannelOpenBundleSidecars(queryClient, "user-1", "ch-1");
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    outline: { entries: [{ messageId: "m4", sequence: 4, title: "Stale v4" }] },
+    agentLaunches: { sourceMessageIds: ["m4"], page: { launches: [{ launchId: "l-v4", sourceMessageId: "m4" }], hasMore: false } },
+  }, 4);
+  assert.deepEqual(queryClient.getQueryData(["channel-outline", "ch-1"]), [
+    { messageId: "m5", sequence: 5, title: "Heading v5" },
+  ]);
+  assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m4"]), undefined);
+
+  applyChannelOpenBundleToCaches(queryClient, "user-1", {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    outline: { entries: [{ messageId: "m6", sequence: 6, title: "Heading v6" }] },
+    agentLaunches: { sourceMessageIds: ["m6"], page: { launches: [{ launchId: "l-v6", sourceMessageId: "m6" }], hasMore: false } },
+  }, 6);
+  assert.deepEqual(queryClient.getQueryData(["channel-outline", "ch-1"]), [
+    { messageId: "m6", sequence: 6, title: "Heading v6" },
+  ]);
+  assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m6"])?.launches[0]?.launchId, "l-v6");
+  queryClient.clear();
+});

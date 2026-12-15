@@ -44,7 +44,12 @@ import {
 } from "./workspace-shell-helpers-extra";
 
 import { decodeHistorySnapshot, type HistorySnapshot } from "./channel-history-input";
-import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import {
+  isPeerChannelSnapshotStale,
+  mergeMonotonicChannelAuthority,
+  mergeMonotonicSequence,
+  parseChannelContentRevision,
+} from "@/lib/relay-v2/channel-content-revision";
 import {
 } from "@/components/dashboard/human-profile-editor";
 import {
@@ -921,6 +926,20 @@ export function replaceChannel(channels: readonly ChannelSnapshot[], channel: Li
   return placeChannel(channels, index, merged);
 }
 
+/**
+ * Monotonic cross-tab peer merger for `BroadcastChannel` `channel-upsert` frames:
+ * drops strictly stale peer snapshots so a lagging tab cannot rewind the local
+ * tab's `contentRevision`, `historyHeadSequence`, or hydrated channel metadata.
+ */
+export function mergePeerBroadcastChannel(
+  channels: readonly ChannelSnapshot[],
+  incoming: LiveChannel | SerializedChannel,
+): ChannelSnapshot[] {
+  const prior = channels.find((current) => current.id === incoming.id);
+  if (prior && isPeerChannelSnapshotStale(prior, incoming)) return channels as ChannelSnapshot[];
+  return replaceChannel(channels, incoming);
+}
+
 /** `channels` with the one at `index` replaced, and moved to where it now sorts when it left its place. */
 export function placeChannel<C extends ChannelSnapshot>(channels: readonly C[], index: number, channel: C): C[] {
   const next = channels.slice();
@@ -973,10 +992,13 @@ export function mergeChannelListHydratedFields(
   const channel = decodeChannelSnapshot(incoming);
   if (!prior) return channel;
   /* partial and realtime payloads omit list-hydrated fields — keep what we knew */
+  const mergedAuthority = mergeMonotonicChannelAuthority(prior.contentAuthority, channel.contentAuthority);
+  const mergedHistoryHead = mergeMonotonicSequence(prior.historyHeadSequence, channel.historyHeadSequence);
   return {
     ...channel,
     messageCount: channel.messageCount ?? prior.messageCount,
-    historyHeadSequence: channel.historyHeadSequence ?? prior.historyHeadSequence,
+    historyHeadSequence: mergedHistoryHead,
+    ...(mergedAuthority !== undefined ? { contentAuthority: mergedAuthority } : {}),
     ...mergeChannelViewerState(prior, channel, viewerStateAuthority),
     // Member read cursors only ever advance, so a payload that omits them (or
     // arrives behind a live cursor push) must not roll mention read state back.
