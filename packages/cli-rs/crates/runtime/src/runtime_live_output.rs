@@ -2303,8 +2303,7 @@ fn enqueue_block_stream_frames(
 ) -> bool {
     let mut sent_any = false;
     let generation = relay.connection_generation();
-    let mut iter = frames.into_iter();
-    while let Some(frame) = iter.next() {
+    for frame in frames {
         let (is_open, is_abort, stream_block_id) = match &frame {
             AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
                 (true, false, Some(block_id.clone()))
