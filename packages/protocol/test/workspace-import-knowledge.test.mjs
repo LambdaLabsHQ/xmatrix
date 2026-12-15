@@ -112,6 +112,23 @@ test("outer folder links stay relative and evernote hashes do not collide", () =
   assert.equal(homePage.title, "首页");
   assert.match(homePage.rawBody, /^## Home\n\n正文/u);
   assert.doesNotMatch(homePage.rawBody, /^# Home/u);
+  const siblings = parseObsidianExport([
+    { path: "one/Contents.md", text: "![[photo.png]]\n![[data.csv]]\n[[Notes.txt]]" },
+    { path: "one/photo.png", bytes: Uint8Array.from([1]) },
+    { path: "one/data.csv", text: "a" },
+    { path: "one/Notes.txt", text: "one" },
+    { path: "two/Contents.md", text: "![[photo.png]]\n![[data.csv]]\n[[Notes.txt]]" },
+    { path: "two/photo.png", bytes: Uint8Array.from([2]) },
+    { path: "two/data.csv", text: "b" },
+    { path: "two/Notes.txt", text: "two" },
+  ]);
+  const one = siblings.pages.find((page) => page.exportPath === "one/Contents.md");
+  const two = siblings.pages.find((page) => page.exportPath === "two/Contents.md");
+  assert.match(one.rawBody, /!\[photo\.png\]\(photo\.png\)/u);
+  assert.match(one.rawBody, /\[data\.csv\]\(data\.csv\)/u);
+  assert.match(one.rawBody, /\[Notes\.txt\]\(Notes\.txt\)/u);
+  assert.match(two.rawBody, /!\[photo\.png\]\(photo\.png\)/u);
+  assert.doesNotMatch(`${one.rawBody}\n${two.rawBody}`, /one\/photo|two\/photo/u);
 
   const pngA = Uint8Array.from([1, 2, 3]);
   const pngB = Uint8Array.from([4, 5, 6]);

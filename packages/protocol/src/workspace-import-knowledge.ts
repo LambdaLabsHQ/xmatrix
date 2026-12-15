@@ -258,6 +258,12 @@ function relativeTo(fromDir: string, targetPath: string): string {
   return rel || ".";
 }
 
+function lookupNear(index: ReadonlyMap<string, string>, key: string, fromDir: string): string | undefined {
+  if (!fromDir) return undefined;
+  const local = posix(`${fromDir}/${key}`);
+  return index.get(local.toLowerCase()) ?? index.get(local.replace(/\.[^.]+$/u, "").toLowerCase());
+}
+
 function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>, fromFile: string): string {
   const fromDir = dirnameOf(fromFile);
   return body.replace(/!?\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/gu, (full, target: string, heading?: string, alias?: string) => {
@@ -267,7 +273,8 @@ function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>,
     const fileLabel = raw.split("/").at(-1) ?? raw;
     const label = (sized ? fileLabel : alias?.trim() || fileLabel).trim();
     const key = raw.toLowerCase();
-    const absolute = noteByStem.get(key)
+    const absolute = lookupNear(noteByStem, key, fromDir)
+      ?? noteByStem.get(key)
       ?? resolveBySuffix(noteByStem, key)
       ?? (raw.includes("/") ? undefined : noteByStem.get(stemTitle(key).toLowerCase()));
     const path = absolute ? relativeTo(fromDir, absolute) : raw;
