@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { draftPictures, sentPictures } = require("./inline-attachments.ts");
+const { draftPictures, sentPictures, withoutPendingPictures } = require("./inline-attachments.ts");
 
 test("a sent draft names each picture by its place among the message's files, a row a paragraph of its own", () => {
   const places = new Map([["r1", 1], ["r2", 2]]);
@@ -54,4 +54,15 @@ test("inline code and HTML retain attachment-looking source when sending, with o
   const sent = sentPictures({ body, selections: [{ start, end: start + 4 }] }, () => 1);
   assert.equal(sent.body, "`example\n![example.png](attachment:r1)\nend`\n\n![real.png](attachment:1)\n\nwhy?");
   assert.deepEqual(sent.selections.map(({ start, end }) => sent.body.slice(start, end)), ["why?"]);
+});
+
+test("unmount removes pending images, preserving uploaded pictures and literal examples with the same ID", () => {
+  const pending = new Map([["tmp1", {}], ["tmp2", {}]]);
+  const literal = "`![demo](attachment:tmp1)`";
+  const done = "![saved](attachment:1)";
+  const body = "📷 ![a\\[1\\].png](attachment:tmp1)" + done + "\n\n![](attachment:tmp2)\n\n" + literal;
+  assert.equal(withoutPendingPictures(body, pending), "📷 " + done + "\n\n" + literal);
+  assert.equal(withoutPendingPictures(body, new Map()), body);
+  const plain = "  [link](attachment:tmp1)\n\n\n" + done + "  ";
+  assert.equal(withoutPendingPictures(plain, pending), plain);
 });
