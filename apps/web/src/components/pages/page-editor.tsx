@@ -414,8 +414,14 @@ function matchingItems(query: string, canUploadMedia: boolean): InsertItem[] {
 
 const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 
+/** Structural session contract required by `PageEditor`, satisfied by `PageLiveSession` and local preview stages. */
+export type PageEditorSession = Pick<
+  PageLiveSession,
+  "doc" | "awareness" | "fragment" | "synced" | "on" | "bindComposingGate" | "flushComposingUpdates"
+>;
+
 export interface PageEditorProps {
-  session: PageLiveSession;
+  session: PageEditorSession;
   /** Who wrote what, revealed on hover in the left margin gutter. */
   blame?: PageBlameSource;
   /** What an empty page asks for instead of its title: someone co-writing it asks for its first line. */

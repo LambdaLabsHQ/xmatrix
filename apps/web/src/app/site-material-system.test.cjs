@@ -38,6 +38,12 @@ test("the homepage shows the product live instead of a screenshot", () => {
   // The matrix and the live page are the app's own table and editor, fed a sample Space.
   assert.match(source("../components/landing/fleet-preview.tsx"), /from "@\/components\/dashboard\/fleet-matrix"/);
   assert.match(source("../components/landing/live-page-preview.tsx"), /from "@\/components\/pages\/page-editor"/);
+  // Landing page preview must satisfy PageEditorSession structurally without unsafe casts.
+  const livePreviewSource = source("../components/landing/live-page-preview.tsx");
+  assert.doesNotMatch(livePreviewSource, /as unknown as PageLiveSession/);
+  assert.match(livePreviewSource, /:\s*PageEditorSession\b/);
+  assert.match(livePreviewSource, /bindComposingGate\s*:/);
+  assert.match(livePreviewSource, /flushComposingUpdates\s*:/);
 });
 
 test("public site labels carry no decorative eyebrow bar", () => {
