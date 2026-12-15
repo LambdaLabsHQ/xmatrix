@@ -398,7 +398,14 @@ export async function openGeneralChannelWithHistory(
     page,
     "channel-general-history",
     "**/api/xmatrix/channels/channel-general/history**",
-    { messages, hasMore: false }
+    {
+      messages,
+      hasMore: false,
+      // One snapshot backs the catalog, history and page edits. A versioned
+      // channel cannot admit an opening frame from unversioned history.
+      ...(channel && typeof channel === "object" && "contentAuthority" in channel
+        ? { contentAuthority: channel.contentAuthority } : {}),
+    }
   );
   // One navigation: the fixtures are already in place, so there is nothing to
   // gain from loading /app first and immediately leaving it.

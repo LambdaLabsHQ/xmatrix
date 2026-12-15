@@ -1483,6 +1483,9 @@ export const MessageRow = memo(function MessageRow({
           liveCursors: activeCardCursors,
           renderAttachedCursors: (remaining) => (
             <BlockAttachedCursors
+              // The 24px floating label rises half its height above the caret.
+              // Clear the card without inserting a line or moving its options.
+              className="top-3"
               blockId={cursorBlockId}
               cursors={remaining.map((cursor) => ({
                 actorKind: cursor.actorKind,
