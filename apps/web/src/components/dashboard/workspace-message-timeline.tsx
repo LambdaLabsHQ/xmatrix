@@ -3290,7 +3290,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
             )}
           >
-            <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            <div data-cursor-bounds="prose" className={MESSAGE_COLUMN_CLASS_NAME}>
               {activeLiveInsert.showPlacementToggle && (
                 <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground" role="group" aria-label="Block placement">
                   <button
@@ -4117,7 +4117,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
         )}
         {tailAgentCursors.length > 0 && (
-          <div className="relative h-0">
+          <div data-cursor-bounds="prose" className="relative h-0">
             {tailAgentCursors.map((placed) => (
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}

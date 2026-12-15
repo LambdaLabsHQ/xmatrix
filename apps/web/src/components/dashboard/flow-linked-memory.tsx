@@ -428,6 +428,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
       data-page-id={item.pageId}
       data-memory-activity={item.activity}
       data-memory-live-cursor={item.activeCursors.length > 0 ? "true" : undefined}
+      data-cursor-bounds="card"
       onClick={(event) => event.stopPropagation()}
       className="group/ref flex w-full min-w-0 items-center justify-between gap-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
     >

@@ -666,8 +666,9 @@ export function analyzeContractCompleteness(parsedPkg, testSource) {
  * Analyze production wiring of all `#export_name` symbols in `packages/core-mbt/mbt`.
  */
 function analyzeProductionWiring(repoRoot, parsedPkg) {
-  const indexPath = path.join(repoRoot, "packages/core-mbt/src/index.ts");
-  const indexSrc = fs.readFileSync(indexPath, "utf8");
+  const bridgeDir = path.join(repoRoot, "packages/core-mbt/src");
+  const bridgeFiles = walkFiles(bridgeDir, (name) => name.endsWith(".ts") && !name.endsWith(".d.ts"), SKIP_DIRS);
+  const indexSrc = bridgeFiles.map((file) => fs.readFileSync(file, "utf8")).join("\n");
   const allMbtClean = [...parsedPkg.fileSources.values()]
     .map((src) => stripComments(src).replace(/#export_name\("[^"]+"\)/gu, ""))
     .join("\n");
