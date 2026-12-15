@@ -11,7 +11,7 @@ import {
   resolveIncrementalCatchUpWatermark,
 } from "./channel-history";
 import { requireSnapshot, type HistorySnapshot } from "./channel-history-input";
-import type { HistoryBook } from "./channel-history-book";
+import { historyRevisionFloor, type HistoryBook } from "./channel-history-book";
 import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
 import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
@@ -314,6 +314,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
+        // A rejected response cannot certify a contiguous tail or release the disk barrier.
+        const floor = historyRevisionFloor(historyBook.get(channelId));
+        if (floor !== undefined && (onlinePage.contentRevision === undefined || onlinePage.contentRevision < floor)) return false;
         if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
           adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
         }

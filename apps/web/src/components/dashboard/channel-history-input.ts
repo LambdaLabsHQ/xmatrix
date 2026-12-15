@@ -11,7 +11,8 @@ type PageFields = Readonly<{
 type EditFields = Readonly<{ channelId: string; message: ChannelMessage; contentRevision?: number }>;
 
 type HeadFields = Readonly<{ channelId: string; historyHeadSequence: number; contentRevision: number }>;
-type Inputs = { page: PageFields; edit: EditFields; head: HeadFields };
+type RemovalFields = Readonly<{ channelId: string; messageId: string; contentRevision?: number }>;
+type Inputs = { page: PageFields; edit: EditFields; head: HeadFields; removal: RemovalFields };
 
 // The transport decoders own construction. A private slot survives neither
 // object spread nor JSON serialization. Check the slot again at runtime for
@@ -38,6 +39,8 @@ class Received<K extends keyof Inputs> {
 
 export type HistorySnapshot = Received<"page">;
 export type HistoryEdit = Received<"edit">;
+export type HistoryRemoval = Received<"removal">;
+export const removalFields = (input: HistoryRemoval): RemovalFields => Received.read(input, "removal");
 export type HistoryHead = Received<"head">;
 export const headFields = (input: HistoryHead): HeadFields => Received.read(input, "head");
 export const snapshotFields = (input: HistorySnapshot): PageFields => Received.read(input, "page");
@@ -82,8 +85,17 @@ export function decodeHistoryHead(frame: Extract<HumanServerMessage, { type: "ch
   return new Received(ingress, "head", { channelId: frame.channelId, historyHeadSequence: head, contentRevision });
 }
 
+export function decodeHistoryRemoval(frame: Extract<HumanServerMessage, { type: "channel_message_updated" }>): HistoryRemoval {
+  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId
+    || !frame.message.deletedAt || !frame.message.messageId) throw new TypeError("Invalid history removal");
+  return new Received(ingress, "removal", {
+    channelId: frame.channelId, messageId: frame.message.messageId,
+    contentRevision: parseChannelContentRevision(frame.contentAuthority),
+  });
+}
+
 export function decodeHistoryEdit(frame: Extract<HumanServerMessage, { type: "channel_message_updated" }>): HistoryEdit {
-  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId) {
+  if (frame.type !== "channel_message_updated" || frame.message.channelId !== frame.channelId || frame.message.deletedAt) {
     throw new TypeError("Invalid history edit");
   }
   return new Received(ingress, "edit", {
