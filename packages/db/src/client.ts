@@ -1076,7 +1076,7 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
   async health(context: DatabaseRequestContext): Promise<DatabaseHealth> {
     const normalizedContext = databaseRequestContext(context);
     const startedAt = performance.now();
-    await this.transaction(normalizedContext, async (transaction) => {
+    await this.transaction({ ...normalizedContext, statement: "single_read" }, async (transaction) => {
       await transaction.query({
         name: "postgres_health_v1",
         text: "SELECT 1 AS healthy",
