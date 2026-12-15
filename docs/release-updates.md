@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Flow collaborator previews
+
+When a collaborator edits a paragraph, Web displays their temporary text and
+selection on the reading surface. The local editor keeps its saved baseline
+and retains focus while typing. No protocol or storage changes are required.
+To roll back, revert the Web change and deploy a verified Web Beta.
+
 ## Unreleased — enforce monotonic Hub DO tombstone retries, sidecar bundle revisions, and cross-tab catalog watermarks
 
 Hub `ChannelBlockSession` now preserves an emptied in-memory `Y.Doc` (`dirty = true` + persisted snapshot) when `tombstoneBlock` fails with a transient error (such as 503/network outage) so alarm/disconnect retries settle cleanly instead of bouncing old `committedBody` back onto screen; permanent rejections (such as 403/409) continue restoring the committed body to prevent head-of-line split-brain. Web `applyChannelOpenBundleToCaches` now gates all channel-scoped sidecars (`evaluationTraces`, `pendingCrossSpaceReads`, `connectorActionRequests`, `outline`, `linkedPages`, `memoryCursorTrail`, `privateConnectorResults`, `agentLaunches`, `pageEdits`) monotonically by `contentRevision` while still allowing immutable historical `pageRevisions` and higher-`headRevision` page snapshots. Web catalog merges (`mergeChannelListHydratedFields`) and cross-tab `BroadcastChannel` `channel-upsert` updates (`mergePeerBroadcastChannel`) now enforce monotonic `contentAuthority.contentRevision` and `historyHeadSequence` high-water marks. `scripts/check-unidirectional-ifc.mjs` now enforces all three boundaries via TypeScript AST rules in CI. Hub, Web, and CI gate only; no schema or protocol migration. Verify with `channel-block-yjs-session.test.mjs`, `channel-open-bundle-cache.test.cjs`, `channel-content-revision.test.cjs`, `unidirectional-ifc-redteam.test.mjs`, and `pnpm check:unidirectional-ifc`. To roll back, revert this change and deploy verified Hub and Web betas.

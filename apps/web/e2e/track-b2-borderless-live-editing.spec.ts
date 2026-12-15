@@ -160,11 +160,11 @@ test.describe("Track B2 desktop borderless live editing", () => {
         active: true,
         actor: { kind: "user", id: "user-bob", name: "Bob" },
         updatedAt: Date.now(),
-        expiresAt: Date.now() + 15_000,
+        ...(draft.active === false ? {} : { expiresAt: Date.now() + 15_000 }),
         ...draft,
       },
     });
-    sendBobDraft({
+    const peerEdit = {
       draftId: "bob-edit-1",
       mode: "edit",
       blockId: secondBlockId,
@@ -172,7 +172,8 @@ test.describe("Track B2 desktop borderless live editing", () => {
       caretOffset: selEnd,
       selectionStart: selStart,
       selectionEnd: selEnd,
-    });
+    };
+    sendBobDraft(peerEdit);
     const remoteInsertText = "Bob 正在块间隙实时插入的新段落…";
     sendBobDraft({
       draftId: "bob-insert-1",
@@ -195,6 +196,18 @@ test.describe("Track B2 desktop borderless live editing", () => {
     if (process.env.TRACK_B2_SCREENSHOT_DIR) {
       await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/track-b2-desktop-1280.png` });
     }
+
+    // Prose shown only for a remote draft must disappear with the preview.
+    // A concurrent preview on the focused row cannot take the local editor.
+    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    sendBobDraft({ ...peerEdit, draftId: "bob-edit-focused", blockId: "b2-agent-block" });
+    sendBobDraft({ ...peerEdit, active: false });
+    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toContainText(history[1]!.body);
+    await expect(liveEditor).toBeFocused();
+    expect(await draftValue(liveEditor)).toContain("人已直接补充");
+    expect(await draftValue(liveEditor)).not.toContain(remoteBody);
+    expect(sent.some(({ draft }) => draft?.blockId === secondBlockId && draft.active)).toBe(false);
+    sendBobDraft({ ...peerEdit, draftId: "bob-edit-focused", blockId: "b2-agent-block", active: false });
 
     // 5. Zero Notion-style `+ ────` gap divider triggers and zero double-Enter split: pressing Enter twice
     //    stays a normal document paragraph break inside the live editor (never spawns an insert block).
@@ -235,6 +248,51 @@ test.describe("Track B2 desktop borderless live editing", () => {
       && frame.draft.blockId === "b2-inserted-1"
       && frame.draft.active === true
       && frame.draft.body?.includes(" continued"))).toBe(true);
+  });
+
+  test("clicking a peer preview leaves the peer text out of local edits", async ({ page }) => {
+    const history = channelHistory(2, "preview", (row) => row === 1 ? "Saved text" : "Another block");
+    const first = history[0]!;
+    const send = await openWorkingAgentsSpace(page, workingAgentsSpace(1, "live"), history, history[1]!.body, {
+      fixtures: () => fixtureRule(page, {
+        id: "preview-patch", method: "PATCH",
+        pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${first.messageId}**`,
+        responder: { kind: "messageEdit", message: first },
+      }),
+    });
+    const row = page.locator(`[id="message:${first.messageId}"]`);
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await expect(editor).toBeVisible();
+    const body = "Unpublished text from another person";
+    send({
+      type: "channel_live_block_draft", channelId: E2E_CHANNEL.id,
+      draft: {
+        actor: { kind: "user", id: "peer", name: "Peer" }, active: true,
+        mode: "edit", draftId: "peer-edit", blockId: first.messageId,
+        body, caretOffset: body.length, updatedAt: Date.now(), expiresAt: Date.now() + 15_000,
+      },
+    });
+    await expect(row).toContainText(body);
+    const clickText = () => row.locator(".rich-message").click({ position: { x: 9, y: 15 } });
+    await clickText();
+    await expect(editor).toBeFocused();
+    expect(await draftValue(editor)).toBe(first.body);
+    const other = page.locator('[id="message:preview-2"]');
+    await other.locator(".rich-message").click();
+    await expect(other.locator('[data-live-block-editor="edit"]')).toBeFocused();
+    await expect(row).toContainText(body);
+    expect(await fixtureRequestRecords(page, "preview-patch")).toEqual([]);
+    await clickText();
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" local");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(() => fixtureRequestBodies(page, "preview-patch")).toContainEqual(
+      expect.objectContaining({ body: "Saved text local", baseBody: first.body }),
+    );
+    for (const patch of await fixtureRequestBodies(page, "preview-patch")) {
+      expect(patch.body).toBe("Saved text local");
+    }
   });
 
   test("click-in/blur with non-canonical Markdown sends zero PATCH, boundary ArrowUp/ArrowDown/Backspace never zombies editor, and own-block Backspace merges without duplicate or stale overwrite", async ({ page }) => {
