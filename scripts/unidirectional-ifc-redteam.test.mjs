@@ -2801,6 +2801,94 @@ test("only transport adapters can issue history receipts, including through rena
   ]);
 });
 
+test("large-program demand-driven IFC worklist still catches cross-file string laundering, callback taint, helper write-caps, and unrelated stream hook cutoffs", () => {
+  const files = new Map();
+  // Add >20 clean filler modules so `analyzeUnidirectionalIfc` enters its
+  // large-program demand-driven worklist mode (>20 target files).
+  for (let i = 0; i < 22; i += 1) {
+    files.set(`filler-${i}.ts`, `export const filler${i} = ${i};\nexport function noop${i}() { return ${i}; }\n`);
+  }
+  files.set("seed.ts", `
+    export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; readonly hasText: boolean; }
+    export declare function getProj(): ReadOnlyProjection;
+  `);
+  // 1. Exported primitive-return launderer (return type is plain `string`, not `ReadOnlyProjection`)
+  files.set("launder.ts", `
+    import { getProj } from "./seed";
+    export function launder(): string {
+      const p = getProj();
+      return p.text;
+    }
+  `);
+  files.set("launder-consumer.ts", `
+    import { launder } from "./launder";
+    declare function writeBody(s: string): void;
+    export function bad() {
+      writeBody(launder());
+    }
+  `);
+  // 2. Exported callback-invoker passing tainted text to caller-supplied callback
+  files.set("cb-host.ts", `
+    import { getProj } from "./seed";
+    export function runWithProj(cb: (s: string) => void) {
+      cb(getProj().text);
+    }
+  `);
+  files.set("cb-consumer.ts", `
+    import { runWithProj } from "./cb-host";
+    declare function writeBody(s: string): void;
+    export function badCb() {
+      runWithProj((s) => {
+        writeBody(s);
+      });
+    }
+  `);
+  // 3. Unrelated write-capability helper (does NOT import seed.ts) selected under downstream condition
+  files.set("write-helper.ts", `
+    declare function writeBody(s: string): void;
+    export function doWrite() {
+      writeBody("constant");
+    }
+    export function doNothing() {}
+  `);
+  files.set("select-consumer.ts", `
+    import { getProj } from "./seed";
+    import { doWrite, doNothing } from "./write-helper";
+    export function badSelect() {
+      const p = getProj();
+      const cb = p.hasText ? doWrite : doNothing;
+      cb();
+    }
+  `);
+  // 4. Stream hook cutoff in a module completely outside the downstream import graph
+  files.set("clean-stream-hook.ts", `
+    declare function useBlockStreamEntry(id: string | undefined): unknown;
+    export function BadRow(editing: boolean, id: string) {
+      return useBlockStreamEntry(editing ? undefined : id);
+    }
+  `);
+
+  const { ifcViolations } = analyzeInMemoryTs(files, { checkPurity: false });
+  const byFile = (name) => ifcViolations.filter((v) => path.basename(v.file) === name);
+
+  assert.ok(
+    byFile("launder-consumer.ts").some((v) => v.code === "EXPLICIT_REVERSE_FLOW"),
+    `expected cross-file string laundering violation in launder-consumer.ts, got ${JSON.stringify(ifcViolations, null, 2)}`,
+  );
+  assert.ok(
+    byFile("cb-consumer.ts").some((v) => v.code === "EXPLICIT_REVERSE_FLOW"),
+    `expected cross-file callback taint violation in cb-consumer.ts, got ${JSON.stringify(ifcViolations, null, 2)}`,
+  );
+  assert.ok(
+    byFile("select-consumer.ts").some((v) => v.code === "IMPLICIT_REVERSE_FLOW"),
+    `expected cross-file helper write-cap selection violation in select-consumer.ts, got ${JSON.stringify(ifcViolations, null, 2)}`,
+  );
+  assert.ok(
+    byFile("clean-stream-hook.ts").some((v) => v.code === "STREAM_PROJECTION_GATED"),
+    `expected STREAM_PROJECTION_GATED in clean-stream-hook.ts, got ${JSON.stringify(ifcViolations, null, 2)}`,
+  );
+});
+
 test("IFC gate blocks (view as any).dispatch bypass, barrel re-export purity laundering, EphemeralRemoteEditDraft reverse flow, and unauthorized StreamStore writes", () => {
   const files = new Map([
     ["dashboard/channel-block-stream-store.ts", `

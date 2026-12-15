@@ -17,7 +17,7 @@
   "queueP90NoticeSec": 180,
   "fastTier": {
     "withoutHubActiveP50Sec": 80,
-    "withHubActiveP50Sec": 115,
+    "withHubActiveP50Sec": 105,
     "jobsP50Sec": {
       "node-tests": 60,
       "node-tests (static)": 65,
@@ -27,7 +27,7 @@
       "rust-clippy": 105,
       "hub (static)": 60,
       "hub (packages)": 90,
-      "hub (tests)": 95
+      "hub (tests)": 85
     }
   },
   "hubTestFileBudget": {
