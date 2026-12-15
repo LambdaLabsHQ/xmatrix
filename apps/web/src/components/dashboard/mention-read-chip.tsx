@@ -30,9 +30,6 @@ import {
   mentionChipLabel,
   mentionInterruptMatches,
   mentionReadResolution,
-  splitMentionSegments,
-  withInvocationMentionTargets,
-  withWrittenInvocationTargets,
   type MentionReadIndex,
   type MentionReadTarget,
 } from "./mention-read-state";
@@ -42,9 +39,9 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
   MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
-import { addressedAgentFace, handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
+import { addressedAgentFace, handoffSuccessorLaunch, type InteractionSegment } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
-import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
+import { type AutoLaunchMention, isLaunchHintRejection, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { PageReferenceRichText } from "./page-reference-chip";
@@ -52,14 +49,13 @@ import { NornInstanceInvocationChip } from "./norn-instance-invocation-chip";
 import { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
 import {
   buildMentionReadMessageScope,
-  buildMessageInteractionRecords,
   type MentionReadMessageScope,
 } from "./mention-invocation-scope";
 import {
   LiveBlockChipActionsProvider,
   useLiveBlockChipActions,
 } from "./invocation-inspector-context";
-import { invocationSpanTargetSummary } from "./live-block-invocation-spans";
+import { indexMentionInteractions, invocationSpanTargetSummary, projectMentionInteractions, segmentMentionBody } from "./live-block-invocation-spans";
 export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
 export {
   buildMentionReadMessageScope,
@@ -171,7 +167,7 @@ function RecordedRejectionChip({ rejection, labelContent, announcement, scope }:
 const MentionIndexContext = createContext<MentionReadIndex | null>(null);
 const MentionReceiptContext = createContext<Omit<MentionReadChannelScope, "index"> | null>(null);
 type ResolvedMentionReadMessageScope = MentionReadMessageScope & {
-  launchMatches?: MessageLaunchMatches;
+  interactionsByStart?: ReadonlyMap<number, InteractionSegment<MentionReadTarget>>;
 };
 
 const MessageScopeContext = createContext<ResolvedMentionReadMessageScope | null>(null);
@@ -209,29 +205,20 @@ export function MentionReadChannelScopeProvider({
 export function MentionReadMessageScopeProvider({
   scope,
   children,
+  presegmented = false,
 }: {
   scope: MentionReadMessageScope;
   children: ReactNode;
+  /** Editor portals already have the resolved segments for this body. */
+  presegmented?: boolean;
 }) {
-  const launchMatches = useMemo(() => {
-    const source = scope.sourceBody;
-    const launches = scope.launches ?? [];
-    const rejections = scope.rejections ?? [];
-    if (!source || (!launches.length && !rejections.length) || !/[@＠]/u.test(source)) {
-      return undefined;
-    }
-    const ranges = scope.nonOperationalRanges ?? nonOperationalMentionRanges(source);
-    return matchMessageLaunches(
-      source,
-      launches,
-      rejections,
-      (start) => isMentionAddressStart(source, start) && isOperationalMentionStart(start, ranges),
-    );
-  }, [scope.sourceBody, scope.launches, scope.rejections, scope.nonOperationalRanges]);
-  const value = useMemo<ResolvedMentionReadMessageScope>(
-    () => (launchMatches ? { ...scope, launchMatches } : scope),
-    [scope, launchMatches],
-  );
+  const source = !presegmented && scope.sourceBody && /[@＠]/u.test(scope.sourceBody) ? scope.sourceBody : undefined;
+  const index = useMentionReadIndex(Boolean(source));
+  const value = useMemo(() => {
+    if (!source) return scope;
+    const interactionsByStart = indexMentionInteractions(segmentMentionBody(source, scope, index));
+    return { ...scope, interactionsByStart };
+  }, [scope, index, source]);
   return <MessageScopeContext.Provider value={value}>{children}</MessageScopeContext.Provider>;
 }
 
@@ -274,45 +261,18 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   const operational = useContext(OperationalMentionContext);
   const scope = useContext(MessageScopeContext);
   const chunkBaseOffset = useContext(MarkdownSourceBaseOffsetContext);
-  const { allowed, sourceOffset } = useMemo(() => {
-    if (rawMarkdown) {
-      const ranges = /[@＠]/u.test(text) ? nonOperationalMentionRanges(text) : [];
-      return {
-        allowed: (start: number) => isMentionAddressStart(text, start) && isOperationalMentionStart(start, ranges),
-        sourceOffset: undefined,
-      };
-    }
-    if (sourcePosition === undefined) return { allowed: () => true, sourceOffset: undefined };
-    if (!sourcePosition || !scope?.sourceBody) return { allowed: () => false, sourceOffset: undefined };
-    const source = scope.sourceBody;
-    const positions = mentionSourceAbsoluteOffsets(source, sourcePosition, text, chunkBaseOffset);
-    const ranges = scope.nonOperationalRanges ?? nonOperationalMentionRanges(source);
-    const toSourceOffset = (start: number) => positions?.get(start);
-    return {
-      allowed: (start: number) => {
-        const absolute = toSourceOffset(start);
-        return absolute !== undefined && isMentionAddressStart(source, absolute) && isOperationalMentionStart(absolute, ranges);
-      },
-      sourceOffset: toSourceOffset,
-    };
-  }, [rawMarkdown, text, sourcePosition, chunkBaseOffset, scope?.sourceBody, scope?.nonOperationalRanges]);
-  const base = useContext(MentionIndexContext);
+  const base = useMentionReadIndex(rawMarkdown || sourcePosition === undefined);
   const hasAt = /[@＠]/u.test(text);
   const starting = useSummonStarting(
     hasAt && !scope?.launchStatusUnavailable ? (scope?.summonSentAt ?? scope?.sentAt) : undefined,
   );
   const segments = useMemo(() => {
-    const launches = scope?.launches ?? [];
-    const index = base || launches.length
-      ? (run: string) => withWrittenInvocationTargets(withInvocationMentionTargets(
-        base ?? { tokens: [], byToken: new Map() }, launches), run)
-      : null;
-    const records = buildMessageInteractionRecords<MentionReadTarget>(scope, {
-      ...(sourceOffset && scope?.launchMatches ? { launchMatches: scope.launchMatches, sourceOffset } : {}),
-      mentions: run => splitMentionSegments(run, index ? index(run) : null),
-    });
-    return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
-  }, [text, allowed, sourceOffset, base, scope]);
+    if (rawMarkdown || sourcePosition === undefined) return segmentMentionBody(text, scope, base);
+    const positions = sourcePosition && scope?.sourceBody && scope.interactionsByStart?.size
+      ? mentionSourceAbsoluteOffsets(scope.sourceBody, sourcePosition, text, chunkBaseOffset)
+      : undefined;
+    return projectMentionInteractions(text, positions, scope?.interactionsByStart);
+  }, [text, rawMarkdown, sourcePosition, chunkBaseOffset, base, scope]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) => {
     const rendered = <InteractionSegmentView segment={segment} scope={scope} starting={starting} />;

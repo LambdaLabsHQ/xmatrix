@@ -7,6 +7,13 @@ has landed, even if a slow device or background tab delays its first
 animation frame for over a second. Revert the Web change and deploy a
 verified beta to roll back.
 
+## Unreleased — mention chips follow the original Markdown
+
+Web now uses the same message spans in Read and Edit. A name assembled by
+Markdown decoding no longer shows a pending summon or borrows another
+paragraph’s receipt. No data migration is required. To roll back, revert
+this Web change and deploy a verified beta.
+
 ## Unreleased — faster returns to long Flows
 
 When a Flow keeps a shorter history after you leave, Web can reopen it
