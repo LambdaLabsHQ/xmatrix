@@ -116,6 +116,7 @@ import {
   agentInstancePresenceCommand,
 } from "./agent-instance-presence-command";
 import { recordAgentLaunchStage } from "../postgres-observability";
+import { captureServerErrorDiagnostic } from "../server-error-diagnostic";
 import {
   agentTurnFailureAppendCommand,
   shouldPersistAgentTurnFailureNotice,
@@ -452,11 +453,18 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       // A coordinator wake that answers retryable 503 (HUB-8V) is for the next
       // presence to retry; CaptureConsole must not open a Hub issue for it.
       // Never pass the Error object as a console argument (it becomes the event).
-      const retryable = error instanceof ControlError && error.retryable === true;
-      (retryable ? console.warn : console.error)("Run rest state could not be recorded", {
+      if (error instanceof ControlError && error.retryable === true) {
+        console.warn("Run rest state could not be recorded", {
+          runId: session.run.runId,
+          code: error.code,
+          errorClass: error.constructor.name,
+        });
+        return;
+      }
+      // XMATRIX-HUB-G6: preserve the real exception, SQLSTATE, and bounded
+      // database failure/lock-wait evidence instead of a synthetic console event.
+      captureServerErrorDiagnostic("runtime.idle_sleep.record_resting", error, {
         runId: session.run.runId,
-        ...(error instanceof ControlError ? { code: error.code } : {}),
-        errorClass: error instanceof Error ? error.constructor.name : "unknown",
       });
     }
   }
