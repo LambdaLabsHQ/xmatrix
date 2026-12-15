@@ -3,7 +3,7 @@ import test from "node:test";
 import { Hono } from "hono";
 import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
 
-import { editsMatchOpeningHistory, extractBundleWindowTargets, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
+import { editsMatchOpeningHistory, extractBundleWindowTargets, finishChannelOpenBundle, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
@@ -635,4 +635,97 @@ test("readBatchTailPageSummaries skips DB entirely when no tail message contains
     tails: [{ messages: [{ messageId: "m1", body: "Plain status text with no refs" }] }],
   });
   assert.equal(result, undefined);
+});
+
+test("finishChannelOpenBundle batches all page docs, revisions, and summaries in one call and prioritizes newest tail edits over UUID order", async () => {
+  const chipPageId = "11111111-1111-1111-1111-111111111111";
+  // Older messages have lexicographically smaller UUIDs ("0000-..."), newest message has "ffff-...".
+  const messages = [];
+  const dbOrderEdits = [];
+  for (let i = 0; i < 16; i += 1) {
+    const id = i === 15 ? "ffff-newest-msg" : `${String(i).padStart(4, "0")}-older-msg`;
+    messages.push({
+      messageId: id,
+      from: { kind: "agent", identityId: "agent:a1", label: "assistant" },
+      body: i === 15 ? `Patrol done, see page:${chipPageId}` : `Patrol ${i}`,
+    });
+    const rev = 400 + i * 2;
+    dbOrderEdits.push({
+      messageId: id,
+      pageId: "pg-handbook",
+      title: "Release Handbook",
+      revisions: [{ revision: rev, basedOnRevision: rev - 1 }],
+    });
+  }
+  dbOrderEdits.sort((a, b) => a.messageId.localeCompare(b.messageId));
+  assert.equal(dbOrderEdits[0].messageId, "0000-older-msg");
+  assert.equal(dbOrderEdits.at(-1).messageId, "ffff-newest-msg");
+
+  const batchCalls = [];
+  const fakePageRepo = {
+    conversationPageEdits: async () => ({
+      spaceId: "sp-1",
+      edits: dbOrderEdits,
+      contentAuthority: { protocolVersion: 1, contentRevision: 7 },
+    }),
+    readBundlePagesBatch: async (args) => {
+      batchCalls.push(args);
+      return {
+        pageDocuments: {
+          "pg-handbook": {
+            pageId: "pg-handbook",
+            spaceId: "sp-1",
+            title: "Release Handbook",
+            headRevision: 430,
+            body: "# Release Handbook\n\n## Status\nGreen",
+          },
+        },
+        pageRevisions: {
+          "pg-handbook:429": {
+            pageId: "pg-handbook",
+            spaceId: "sp-1",
+            title: "Release Handbook",
+            headRevision: 430,
+            body: "# Release Handbook\n\n## Status\nPending",
+          },
+        },
+        summaries: [{ pageId: chipPageId, title: "Chip Page", headRevision: 3 }],
+      };
+    },
+  };
+
+  const bundle = await finishChannelOpenBundle({}, {
+    channelId: "ch-release",
+    actorUserId: "u1",
+    historyMessages: messages,
+    historyContentRevision: 7,
+    parallelReads: {
+      route: Promise.resolve({
+        placement: {
+          spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1,
+          state: "active", planClass: "standard", fencingToken: "f1",
+          targetShardId: null, updatedAt: "2026-12-15T00:00:00.000Z",
+        },
+        fromCache: true,
+      }),
+      regionOnly: false,
+      evaluationTraces: Promise.resolve([]),
+      pendingCrossSpaceReads: Promise.resolve([]),
+      connectorActionRequests: Promise.resolve([]),
+      memoryContext: Promise.resolve({ entries: [], links: [] }),
+    },
+  }, { pageRepo: fakePageRepo });
+
+  assert.equal(batchCalls.length, 1);
+  assert.deepEqual(batchCalls[0].documentPageIds, ["pg-handbook"]);
+  assert.deepEqual(batchCalls[0].summaryPageIds, [chipPageId]);
+  // Newest tail message (rev 429 & 430) MUST be first in requested revisions, ahead of UUID-first "0000-older-msg".
+  assert.deepEqual(batchCalls[0].revisions.slice(0, 2), [
+    { pageId: "pg-handbook", revision: 429 },
+    { pageId: "pg-handbook", revision: 430 },
+  ]);
+  assert.equal(bundle?.pageDocuments?.["pg-handbook"]?.headRevision, 430);
+  assert.equal(bundle?.pageRevisions?.["pg-handbook:429"]?.body.includes("Pending"), true);
+  assert.equal(bundle?.pageSummaries?.[chipPageId]?.title, "Chip Page");
+  assert.equal(bundle?.pageSummaries?.["pg-handbook"]?.sections?.status, "Status");
 });

@@ -387,7 +387,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       && !isCachedHistoryStaleForChannel(heldWindow, catalogVersion)
       && !(heldWindow.hasOlderMessages && heldWindow.messages.length <= 2 && knownHead >= 4),
     );
-    if (windowUpToDate) {
+    const channelSpaceId = realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current ?? "";
+    const identity = { userId: authenticatedUserId };
+    // Channels prewarmed by `/api/channels/tails` with `has_page_edits=true` or linked Memory
+    // have messages cached but lack Memory links/trail/edits/revisions; let hover/pointerdown
+    // fetch the single batched `openBundle` so clicking avoids a multi-wave browser waterfall.
+    // Channels proven empty (`emptyMemoryContext=true`) or previously opened already have both
+    // queries seeded in `queryClient` and keep their 0-RTT fast path.
+    const hasMemoryContextCached = Boolean(
+      channelSpaceId
+      && queryClient.getQueryData(xmatrixQueryKeys.domain(identity, "conversation-page-links", [channelSpaceId, channelId])) !== undefined
+      && queryClient.getQueryData(xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId])) !== undefined,
+    );
+    if (windowUpToDate && hasMemoryContextCached) {
       void prefetchChannelPrivateConnectorResults(queryClient, {
         userId: authenticatedUserId, token, channelId, messages: heldWindow!.messages,
       });

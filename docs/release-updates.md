@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased — single-session batched Memory reads for Flow open bundles
+
+Opening a Flow with linked Memory pages and `PageEditCards` now batches
+conversation cursor trail + page links into one DB session and all
+open-bundle head PageDocuments, newest-tail historical diff revisions (with
+deduplicated `block_revisions`), and chip-only summaries into a single
+`readInSpace` session instead of up to 40+ per-page sessions, avoiding
+Cloudflare Worker outbound connection queueing on heavy Memory Flows.
+Hover and pointer-down preloads also hydrate half-warmed Memory-rich
+Flows in one bundled request instead of falling back to multi-wave
+client reads on click. DB, Hub, and Web. To roll back, revert this
+change and ship a verified Hub + Web beta.
+
 ## Unreleased — faster returns to Flows with Memory edits
 
 Web reuses the comparison between two cached Memory revisions when

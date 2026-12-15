@@ -1022,23 +1022,11 @@ export async function assemblePageRevisionBody(
   return reassemblePageMarkdownFromBlocks(bodies);
 }
 
-/** Batch-reconstruct multiple `(pageId, revision)` bodies from `container_revisions` (e.g. Git view). */
-export async function assemblePageRevisionsBatch(
+async function assembleBodiesFromManifests(
   tx: DatabaseTransaction,
-  input: { spaceId: string; pageIds: readonly string[] },
+  spaceId: string,
+  manifests: readonly ContainerRevisionManifestRow[],
 ): Promise<Map<string, string>> {
-  const { spaceId, pageIds } = input;
-  if (pageIds.length === 0) return new Map();
-  const manifests = await tx.query<ContainerRevisionManifestRow>({
-    name: "page_container_revisions_batch_read_v1",
-    text: `SELECT container_id, revision, order_checkpoint_json, block_revisions_json
-      FROM data.container_revisions
-      WHERE space_id = $1 AND container_id = ANY($2::text[]) AND container_kind = 'page'
-        AND order_checkpoint_json IS NOT NULL
-      ORDER BY container_id, revision`,
-    values: [spaceId, [...pageIds]],
-    maxRows: 5_001,
-  });
   if (manifests.length === 0) return new Map();
   const needed = new Map<string, [string, string]>();
   const parsed = manifests.map((manifest) => {
@@ -1057,6 +1045,53 @@ export async function assemblePageRevisionsBatch(
     out.set(key, reassemblePageMarkdownFromBlocks(bodies));
   }
   return out;
+}
+
+/** Batch-reconstruct exact `(pageId, revision)` bodies from `container_revisions` + deduplicated `block_revisions`. */
+export async function assemblePageRevisionTargetsBatch(
+  tx: DatabaseTransaction,
+  input: { spaceId: string; targets: ReadonlyArray<{ readonly pageId: string; readonly revision: number }> },
+): Promise<Map<string, string>> {
+  const { spaceId } = input;
+  const unique = new Map<string, { pageId: string; revision: number }>();
+  for (const target of input.targets) {
+    if (!target.pageId || !Number.isSafeInteger(target.revision) || target.revision < 1) continue;
+    unique.set(`${target.pageId}:${target.revision}`, { pageId: target.pageId, revision: target.revision });
+  }
+  if (unique.size === 0) return new Map();
+  const pairs = [...unique.values()];
+  const manifests = await tx.query<ContainerRevisionManifestRow>({
+    name: "page_container_revision_targets_batch_read_v1",
+    text: `SELECT cr.container_id, cr.revision, cr.order_checkpoint_json, cr.block_revisions_json
+      FROM unnest($2::text[], $3::bigint[]) AS want(container_id, revision)
+      JOIN data.container_revisions cr
+        ON cr.space_id = $1 AND cr.container_id = want.container_id
+        AND cr.revision = want.revision AND cr.container_kind = 'page'
+      WHERE cr.order_checkpoint_json IS NOT NULL`,
+    values: [spaceId, pairs.map((p) => p.pageId), pairs.map((p) => String(p.revision))],
+    maxRows: pairs.length,
+  });
+  return assembleBodiesFromManifests(tx, spaceId, manifests);
+}
+
+/** Batch-reconstruct multiple `(pageId, revision)` bodies from `container_revisions` (e.g. Git view). */
+export async function assemblePageRevisionsBatch(
+  tx: DatabaseTransaction,
+  input: { spaceId: string; pageIds: readonly string[] },
+): Promise<Map<string, string>> {
+  const { spaceId, pageIds } = input;
+  if (pageIds.length === 0) return new Map();
+  const manifests = await tx.query<ContainerRevisionManifestRow>({
+    name: "page_container_revisions_batch_read_v1",
+    text: `SELECT container_id, revision, order_checkpoint_json, block_revisions_json
+      FROM data.container_revisions
+      WHERE space_id = $1 AND container_id = ANY($2::text[]) AND container_kind = 'page'
+        AND order_checkpoint_json IS NOT NULL
+      ORDER BY container_id, revision`,
+    values: [spaceId, [...pageIds]],
+    maxRows: 5_001,
+  });
+  return assembleBodiesFromManifests(tx, spaceId, manifests);
 }
 
 /** Redact `needle` across every `block_revisions` row belonging to `pageId` and refresh head hashes. */
