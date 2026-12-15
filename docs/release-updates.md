@@ -4,8 +4,9 @@
 
 When a second upload is interrupted, the Web editor restores the completed
 attachments with the text from the same account and Flow in the open tab.
-This uses the existing in-memory draft. Browser storage and the message
-format are unchanged. Verify the preview and the single attachment sent on
+Removing a restored image also removes its reference from the document,
+so the next save keeps the caption without the image. This uses the existing
+in-memory draft. Browser storage and the message format are unchanged. Verify the preview and the single attachment sent on
 the next edit with the mixed upload cases in new-conversation-image.spec.ts.
 To roll back, revert the Web change and deploy a verified Web beta.
 

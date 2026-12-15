@@ -363,7 +363,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E
   test.describe(`mixed uploads on ${device}`, () => {
     test.use(context);
 
-    test("returning to a Flow restores and sends only the completed image", async ({ page }) => {
+    async function reopenMixedDraft(page: Page) {
       const { timeline, tailSlot, bytes, caption } = await openTailWithHistory(page, true);
       const picker = tailSlot.locator('input[type="file"]');
       const editor = tailSlot.locator('[data-live-block-editor="insert"]');
@@ -410,6 +410,21 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E
       await expect(editor.locator('img[alt="shot.png"]')).toHaveJSProperty("naturalWidth", 1);
       await expect(editor.locator('img[alt="shot[1].png"], .app-media-skeleton')).toHaveCount(0);
       expect(await fixtureRequestBodies(page, "tail-image-send")).toEqual([]);
+      return { editor, caption };
+    }
+
+    test("removing a restored picture sends just the caption", async ({ page }) => {
+      const { editor, caption } = await reopenMixedDraft(page);
+      await editor.getByRole("button", { name: "Remove shot.png" }).click();
+      await expect(editor.getByTestId("live-block-inline-image")).toHaveCount(0);
+      await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toHaveLength(1);
+      const [message] = await fixtureRequestBodies(page, "tail-image-send") as { body: string; attachments?: unknown[] }[];
+      expect(message.body).toBe(caption);
+      expect(message.attachments ?? []).toEqual([]);
+    });
+
+    test("returning to a Flow restores and sends only the completed image", async ({ page }) => {
+      const { editor, caption } = await reopenMixedDraft(page);
       await editor.locator("p").last().click();
       await page.keyboard.press("End");
       await page.keyboard.insertText("!");
