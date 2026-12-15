@@ -6,9 +6,8 @@ name: Deny scan
 # pull request that cannot read it (a fork) fails closed.
 on:
   pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [main, beta]
 
 permissions:
   contents: read

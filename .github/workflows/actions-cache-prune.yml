@@ -2,7 +2,7 @@ name: Actions cache prune
 
 # Deletes Actions caches no run will restore again (scripts/prune-actions-caches.mjs)
 # so the repository's 10 GB budget holds only caches CI still uses, and
-# GitHub's eviction never removes the main compile caches a run is about to
+# GitHub's eviction never removes the beta compile caches a run is about to
 # restore.
 on:
   workflow_run:

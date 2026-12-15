@@ -1,7 +1,7 @@
 # iOS App Store continuous delivery
 
 Request iOS through the existing `production-release-intent.yml` workflow. The
-release train still freezes `main`, validates the candidate, creates the immutable
+release train still freezes `beta`, validates the candidate, creates the immutable
 tag, checks live compatibility, and invokes `ios-testflight.yml` in the protected
 production environment. Public repositories always use an ephemeral GitHub-hosted
 macOS runner, even if a stale self-hosted fleet variable remains. There is no new dispatch, PR-secret, unsigned-build, or

@@ -25,7 +25,7 @@ runs:
       shell: bash
       run: node apps/web/scripts/run-check-ci.mjs --check-dirty --dir "$HOME/.cache/xmatrix/web-check" --before "${{ inputs.before-fingerprint }}" --github-output
     - name: Save Web check incremental cache
-      if: inputs.cache-hit != 'true' && steps.web-check-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || inputs.before-fingerprint == '' || steps.web-check-dirty.outputs.dirty == 'true' || !startsWith(inputs.matched-key, format('web-check-cache-{0}-{1}-', runner.os, hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml'))))
+      if: inputs.cache-hit != 'true' && steps.web-check-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.before-fingerprint == '' || steps.web-check-dirty.outputs.dirty == 'true' || !startsWith(inputs.matched-key, format('web-check-cache-{0}-{1}-', runner.os, hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml'))))
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix/web-check

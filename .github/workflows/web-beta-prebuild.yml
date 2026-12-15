@@ -1,7 +1,7 @@
 name: Web Beta Prebuild
 run-name: Web Beta Prebuild at ${{ github.sha }}
 
-# Prebuilds the content-addressed beta Web `dist/worker/` bundle on main merges
+# Prebuilds the content-addressed beta Web `dist/worker/` bundle on beta merges
 # so release trains hit R2 `handoffs/web-content/beta/<contentKey>/bundle` in
 # 0s build time. Per-release metadata (`XMATRIX_WEB_BUILD_ID`,
 # `XMATRIX_SENTRY_RELEASE`, `XMATRIX_RELEASE_VERSION`) is injected at Worker
@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - main
+      - beta
     paths:
       - package.json
       - apps/web/**
@@ -40,7 +41,7 @@ concurrency:
 jobs:
   prebuild-beta-web:
     name: Prebuild content-addressed beta Web
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     environment: production
     runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-us-release"]') || 'ubuntu-24.04' }}
     timeout-minutes: 25

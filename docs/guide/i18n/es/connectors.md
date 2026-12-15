@@ -94,7 +94,7 @@ Las acciones de cada app figuran en su panel dentro de **Apps** y en el composit
 | Stripe | `stripe` | Pagos fallidos, disputas y cambios de suscripción. Conecta con Stripe o recibe cada evento de un objeto desde un webhook que crees | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (solo lectura) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, sitemaps, propiedades, verificación |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (las escrituras piden aprobación por defecto; [guía](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)) |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (las escrituras piden aprobación por defecto; [guía](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (piden aprobación por defecto) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -171,7 +171,7 @@ Un millón de micros equivale a una unidad de la divisa de la cuenta. Los presup
 no son topes rígidos de gasto; Google puede gastar por encima de la media en un día concreto. La revisión
 y publicación de anuncios nativos es asíncrona. Consulta antes de repetir cualquier escritura cuyo
 resultado no se haya confirmado. La configuración completa y el contrato estable de aceptación
-están en la [documentación del conector de Google Ads](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md).
+están en la [documentación del conector de Google Ads](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md).
 
 ## Publicar una app en el App Store
 
@@ -220,7 +220,7 @@ Las respuestas de clasificación por edades son tus declaraciones ante Apple sob
 
 `review_messages` lee el hilo de revisión más reciente, incluidos sus IDs de hilo y mensaje y los metadatos de los adjuntos. Añade un ID de hilo para leer un hilo anterior, y un ID de mensaje para su texto completo. Con la sesión web guardada, `review_attachments` lista los archivos y `review_attachment` devuelve una URL firmada de descarga con caducidad; descarga ese archivo sin cookies de Apple ni clave de API.
 
-`review_draft` lee una respuesta sin enviar y su resumen criptográfico (digest) actual. `edit_review_draft` crea un borrador o actualiza/elimina un borrador indicado usando su digest. `send_review_draft` envía exactamente ese borrador y verifica el mensaje resultante en Apple. Los borradores permanecen sin enviar hasta esa acción separada; enviar una respuesta no vuelve a enviar la app a revisión. Inspecciona el hilo antes de reintentar un envío incierto. Consulta el [flujo de revisión](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md) para ver los argumentos y límites de los comandos.
+`review_draft` lee una respuesta sin enviar y su resumen criptográfico (digest) actual. `edit_review_draft` crea un borrador o actualiza/elimina un borrador indicado usando su digest. `send_review_draft` envía exactamente ese borrador y verifica el mensaje resultante en Apple. Los borradores permanecen sin enviar hasta esa acción separada; enviar una respuesta no vuelve a enviar la app a revisión. Inspecciona el hilo antes de reintentar un envío incierto. Consulta el [flujo de revisión](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md) para ver los argumentos y límites de los comandos.
 
 ### Subir archivos
 

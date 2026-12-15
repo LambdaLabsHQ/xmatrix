@@ -8,9 +8,9 @@
  * every security, semver, PG-expand, canary, secret-policy, and receipt
  * invariant:
  *   1. Fail-closed CI ledger verification (`node-checks`, + `hub-suite` for Hub)
- *      on the exact `main` Git tree.
+ *      on the exact `beta` Git tree.
  *   2. Atomic CAS semver beta tag (`xmatrix-vX.Y.Z-beta.N`) placed directly on
- *      the `main` commit SHA (no 10-file release commit).
+ *      the `beta` commit SHA (no 10-file release commit).
  *   3. In-process parallel prep & staging (R2 prebuilt bundles + PG expand +
  *      0%-traffic Web staging) -> causal activation (Hub canary -> 100% live ->
  *      Hub compat smoke -> 1s Web REST activation) -> parallel R2 receipt &
@@ -110,13 +110,14 @@ export function inlineWebBuildEnv({ profile, env = process.env, skipWebChecks = 
 }
 
 /** Builds the canonical annotated tag body read by `scripts/release-train.mjs` (`tagRecord`). */
-export function serverBetaTagMessage({ tag, scope, sha, runId }) {
+export function serverBetaTagMessage({ tag, scope, sha, runId, requestRef }) {
   const scopeText = parseServerBetaScope(Array.isArray(scope) ? scope.join(",") : scope).join(",");
   return [
     `xMatrix production beta release ${tag}`,
     "",
     `scope: ${scopeText}`,
     `source: ${sha}`,
+    `request_ref: ${requestRef}`,
     "channel: beta",
     "workflow: deploy-server-beta.yml",
     `run: ${runId}`,
@@ -274,8 +275,8 @@ function gitAuthEnv(token) {
 
 /**
  * Creates a detached sibling commit (`parent = sha`, identical tree) so the
- * immutable semver tag never sits on `main`'s ancestor chain (preserving
- * `check-release-order --merged-tags-only` on `main` at `1.0.0`) while
+ * immutable semver tag never sits on `beta`'s ancestor chain (preserving
+ * `check-release-order --merged-tags-only` on `beta` at `1.0.0`) while
  * remaining a valid `release-commit.mjs` child of `sha`.
  */
 export function createSiblingReleaseCommit({ root = REPOSITORY_ROOT, sha, tag, env = process.env }) {
@@ -325,7 +326,7 @@ export async function claimAndTagServerBeta({
     try {
       await claimRelease({ root, tag, runId, sha, readHolderRun });
       const tagCommitSha = createSiblingReleaseCommit({ root, sha, tag, env: authEnv });
-      const message = serverBetaTagMessage({ tag, scope: components, sha, runId });
+      const message = serverBetaTagMessage({ tag, scope: components, sha, runId, requestRef: process.env.GITHUB_REF });
       execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, tagCommitSha], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });

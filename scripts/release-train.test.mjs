@@ -121,13 +121,13 @@ test("codeql builds swift via autobuild and never uses manual build mode", () =>
   assert.doesNotMatch(codeql, /manual/u);
 });
 
-test("code scanning runs on main and daily, and no release train waits for it", () => {
+test("code scanning runs across the default branch rename and daily, and no release train waits for it", () => {
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const request = read("production-release-request.yml");
   assert.doesNotMatch(request, /codeql-action|needs\.codeql|codeql_analyses/u);
   assert.match(request, /\n    needs: \[plan, ci, ios\]\n/u);
   const codeql = read("codeql.yml");
-  assert.match(codeql, /\n  push:\n    branches: \[main\]\n  schedule:\n/u);
+  assert.match(codeql, /\n  push:\n    branches: \[main, beta\]\n  schedule:\n/u);
   assert.match(codeql, /release-train\.mjs codeql "\$SCAN"/u);
   // A started scan finishes: cancelling it per push left none completing.
   assert.match(codeql, /\n  cancel-in-progress: false\n/u);
@@ -421,7 +421,7 @@ function releaseRepository() {
       ["--import", pathToFileURL(file).href, fileURLToPath(new URL("./release-train.mjs", import.meta.url)), ...args], {
         cwd: root, encoding: "utf8", timeout: 15_000,
         env: { ...process.env, GITHUB_REPOSITORY: "test/repo", GITHUB_TOKEN: "test-token",
-          GITHUB_SHA: source, GITHUB_RUN_ID: "1234", GITHUB_OUTPUT: "" },
+          GITHUB_REF: "refs/heads/main", GITHUB_SHA: source, GITHUB_RUN_ID: "1234", GITHUB_OUTPUT: "" },
       });
   };
   const remoteIntents = () => run(["ls-remote", "origin", "refs/release-intents/*", "refs/release-inflight/*"]);
@@ -596,7 +596,7 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   repo.push();
   const tagNames = ["xmatrix-v1.0.605", "xmatrix-v1.0.606-beta.1", "xmatrix-v1.0.606-beta.2"];
   const states = { "xmatrix-v1.0.606-beta.1": "success", "xmatrix-v1.0.606-beta.2": "success" };
-  const context = { tagNames, mainSha: second, productionState: async (tag) => states[tag] ?? "none" };
+  const context = { tagNames, requestRef: "refs/heads/main", mainSha: second, productionState: async (tag) => states[tag] ?? "none" };
   const check = (intent) => checkStable(repo.root, { bump: "minor", scope: ["cli"], ...intent }, context);
 
   assert.deepEqual(await check({ candidate: "xmatrix-v1.0.606-beta.2", sha: beta }),
@@ -604,6 +604,17 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   // Authored release notes on main can promote an already-verified earlier beta without rebuilding clients.
   assert.deepEqual(await check({ candidate: "xmatrix-v1.0.606-beta.1", sha: oldBeta }),
     { version: "1.1.0", wave: 1, tag: "xmatrix-v1.1.0", sourceSha: first, commit: oldBeta, iosReleaseType: "AFTER_APPROVAL" });
+  // The old workflow cannot deploy from beta after the default branch rename.
+  const renamed = { ...context, requestRef: "refs/heads/beta" };
+  await assert.rejects(checkStable(repo.root, { candidate: tagNames[2], scope: ["cli"] },
+    { ...context, requestRef: undefined }), /invalid development ref/u);
+  const nextIntent = { candidate: "xmatrix-v1.0.606-beta.3", bump: "minor", scope: ["cli"] };
+  await assert.rejects(checkStable(repo.root, { ...nextIntent, candidate: tagNames[2] }, renamed), /different development branch/u);
+  repo.release(second, "1.0.606-beta.3", { scope: "cli", source: second, request_ref: renamed.requestRef });
+  states[nextIntent.candidate] = "success";
+  const after = [...tagNames, nextIntent.candidate];
+  assert.equal((await checkStable(repo.root, nextIntent, { ...renamed, tagNames: after })).sourceSha, second);
+  await assert.rejects(checkStable(repo.root, nextIntent, { ...context, tagNames: after }), /different development branch/u);
   // Missing notes for the target version on main still blocks promotion.
   await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.2", bump: "major" }), /Missing release notes/u);
   await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.2", scope: ["cli", "ios"] }),
@@ -651,7 +662,7 @@ test("a queued decision cannot silently move to a different stable version or wa
   assert.equal(repo.remoteIntents(), "", "a stale decision cannot claim the next wave");
   repo.release(source, "1.0.2", { scope: "android", source, channel: "stable" });
   await assert.rejects(checkStable(repo.root, { candidate, bump: "same", scope: ["web"], baseline }, {
-    tagNames: [baseline, candidate, "xmatrix-v1.0.2"], mainSha: source, productionState: async () => "success",
+    tagNames: [baseline, candidate, "xmatrix-v1.0.2"], requestRef: "refs/heads/main", mainSha: source, productionState: async () => "success",
   }), /stable baseline changed/u);
 });
 
@@ -673,7 +684,7 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
   const wave1 = await checkStable(
     repo.root,
     { candidate: "xmatrix-v4.16.1-beta.534", bump: "major", scope: ["android", "ios"], iosReleaseType: "MANUAL" },
-    { tagNames: ["xmatrix-v4.16.0", "xmatrix-v4.16.1-beta.534"], mainSha: mainWithNotes, productionState },
+    { tagNames: ["xmatrix-v4.16.0", "xmatrix-v4.16.1-beta.534"], requestRef: "refs/heads/main", mainSha: mainWithNotes, productionState },
   );
   assert.deepEqual(wave1, {
     version: "5.0.0",
@@ -696,7 +707,7 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
   const wave2 = await checkStable(
     repo.root,
     { candidate: "xmatrix-v5.0.1-beta.1", bump: "same", scope: ["web", "cli", "desktop"] },
-    { tagNames: tagsAfterWave1, mainSha: polishedMain, productionState },
+    { tagNames: tagsAfterWave1, requestRef: "refs/heads/main", mainSha: polishedMain, productionState },
   );
   assert.deepEqual(wave2, {
     version: "5.0.0",
@@ -712,7 +723,7 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
     checkStable(
       repo.root,
       { candidate: "xmatrix-v4.16.1-beta.534", bump: "same", scope: ["ios"] },
-      { tagNames: tagsAfterWave1, mainSha: polishedMain, productionState },
+      { tagNames: tagsAfterWave1, requestRef: "refs/heads/main", mainSha: polishedMain, productionState },
     ),
     /Stable 5\.0\.0 already includes ios; bump patch, minor or major to ship them again/u,
   );
@@ -730,7 +741,7 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
   const wave3 = await checkStable(
     repo.root,
     { candidate: "xmatrix-v5.0.1-beta.2", bump: "same", scope: ["web", "cli", "desktop"] },
-    { tagNames: tagsAfterFailedWave2, mainSha: retryMain, productionState },
+    { tagNames: tagsAfterFailedWave2, requestRef: "refs/heads/main", mainSha: retryMain, productionState },
   );
   assert.deepEqual(wave3, {
     version: "5.0.0",

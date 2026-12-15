@@ -123,7 +123,7 @@ runs:
     # The Actions key is that lockfile, the workspace policy files, and the
     # PNPM version pinned in this action. It does not hash package.json: a
     # release commit rewrites that file's version, the record is saved on
-    # main, and a pull request restores the default branch's cache. Hashing
+    # beta, and a pull request restores the default branch's cache. Hashing
     # the version meant the saved key never matched the tree a pull request
     # installs, so every hosted job repeated the registry check. A record for
     # a different lockfile cannot satisfy PNPM's content-hash check.

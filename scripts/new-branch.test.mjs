@@ -3,7 +3,7 @@ import { createVerify, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
 import {
-  createBranchAtMain,
+  createBranchAtDefault,
   normalizePrivateKeyPem,
   parseArgs,
   signGitHubAppJwt,
@@ -43,55 +43,60 @@ test("signGitHubAppJwt produces a verifiable RS256 token and normalizes escaped 
   assert.equal(verifier.verify(publicKey, Buffer.from(sigB64, "base64url")), true);
 });
 
-test("validateBranchName refuses main, refs/, handoff namespace, and invalid git refs", () => {
+test("validateBranchName refuses release lines, refs/, handoff namespace, and invalid git refs", () => {
   assert.equal(validateBranchName("feat/fast-branch"), "feat/fast-branch");
-  for (const bad of ["", "main", "refs/heads/foo", "xmatrix/handoff/abc", "feat/foo..bar", " feat/a"]) {
+  for (const bad of ["", "main", "beta", "stable", "refs/heads/foo", "xmatrix/handoff/abc", "feat/foo..bar", " feat/a"]) {
     assert.throws(() => validateBranchName(bad), /not a branch name/u, bad);
   }
 });
 
-test("createBranchAtMain mints a repo-scoped token and creates the branch at current main", async () => {
+test("createBranchAtDefault mints a repo-scoped token and creates the branch at the current beta tip", async () => {
   const calls = [];
-  const mainSha = "1111111111111111111111111111111111111111";
+  const tipSha = "1111111111111111111111111111111111111111";
   const fetchImpl = async (url, init) => {
     calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
     if (url.endsWith("/repos/LambdaLabsHQ/xmatrix/installation")) return jsonResponse(200, { id: 168616264 });
     if (url.endsWith("/app/installations/168616264/access_tokens")) return jsonResponse(201, { token: "inst-tok" });
-    if (url.endsWith("/repos/LambdaLabsHQ/xmatrix/commits/main")) return jsonResponse(200, { sha: mainSha });
+    if (url.endsWith("/repos/LambdaLabsHQ/xmatrix")) return jsonResponse(200, { default_branch: "beta" });
+    if (url.endsWith("/git/ref/heads/beta")) return jsonResponse(200, { object: { sha: tipSha } });
     if (url.endsWith("/repos/LambdaLabsHQ/xmatrix/git/refs")) return jsonResponse(201, { ref: "refs/heads/fix/demo" });
     throw new Error(`unexpected url: ${url}`);
   };
 
-  const result = await createBranchAtMain({
+  const result = await createBranchAtDefault({
     name: "fix/demo",
     privateKeyPem: privateKey,
     fetchImpl,
   });
-  assert.deepEqual(result, { status: "created", branch: "fix/demo", sha: mainSha });
+  assert.deepEqual(result, { status: "created", branch: "fix/demo", sha: tipSha });
   assert.deepEqual(calls[1].body, { repositories: ["xmatrix"], permissions: { contents: "write" } });
-  assert.deepEqual(calls[3].body, { ref: "refs/heads/fix/demo", sha: mainSha });
+  assert.deepEqual(calls[4].body, { ref: "refs/heads/fix/demo", sha: tipSha });
 });
 
-test("createBranchAtMain is idempotent when the branch already sits at main and fails if it diverged", async () => {
-  const mainSha = "2222222222222222222222222222222222222222";
-  const makeFetch = (existingSha) => async (url) => {
+test("createBranchAtDefault is idempotent when the branch already sits at main and fails if it diverged", async () => {
+  const tipSha = "2222222222222222222222222222222222222222";
+  const makeFetch = (existingSha, defaultBranch = "main") => async (url) => {
     if (url.endsWith("/installation")) return jsonResponse(200, { id: 99 });
     if (url.endsWith("/access_tokens")) return jsonResponse(201, { token: "inst-tok" });
-    if (url.endsWith("/commits/main")) return jsonResponse(200, { sha: mainSha });
+    if (url.endsWith("/repos/LambdaLabsHQ/xmatrix")) return jsonResponse(200, { default_branch: defaultBranch });
+    if (url.endsWith("/git/ref/heads/main")) return jsonResponse(200, { object: { sha: tipSha } });
     if (url.endsWith("/git/refs")) return jsonResponse(422, { message: "Reference already exists" });
     if (url.endsWith("/git/ref/heads/fix/existing")) return jsonResponse(200, { object: { sha: existingSha } });
     throw new Error(`unexpected url: ${url}`);
   };
 
-  const same = await createBranchAtMain({
+  await assert.rejects(createBranchAtDefault({
+    name: "fix/existing", privateKeyPem: privateKey, fetchImpl: makeFetch(tipSha, "stable"),
+  }), /Unexpected development branch/u);
+  const same = await createBranchAtDefault({
     name: "fix/existing",
     privateKeyPem: privateKey,
-    fetchImpl: makeFetch(mainSha),
+    fetchImpl: makeFetch(tipSha),
   });
-  assert.deepEqual(same, { status: "already_at_main", branch: "fix/existing", sha: mainSha });
+  assert.deepEqual(same, { status: "already_at_default", branch: "fix/existing", sha: tipSha });
 
   await assert.rejects(
-    () => createBranchAtMain({
+    () => createBranchAtDefault({
       name: "fix/existing",
       privateKeyPem: privateKey,
       fetchImpl: makeFetch("3333333333333333333333333333333333333333"),
