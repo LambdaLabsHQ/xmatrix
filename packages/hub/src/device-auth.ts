@@ -25,6 +25,9 @@ import { SESSION_LABELS, sessionLabel } from "./auth-sessions";
 import {
   APP_SIGN_IN_CODE_TTL_MS,
   APP_SIGN_IN_FLOW_TTL_MS,
+  CHROME_EXTENSION_CALLBACK,
+  isAppSignInState,
+  isPkceChallenge,
   pkceVerifierMatches,
 } from "./app-sign-in";
 import {
@@ -89,6 +92,8 @@ interface AppSignInFlow {
   answeredAt?: string;
   code?: string;
   user?: AuthUser;
+  /** Session label stamped when redeemed (defaults to `SESSION_LABELS.app`). */
+  sessionLabel?: string;
   issuedSession?: AuthSession;
   issuedAt?: string;
 }
@@ -188,6 +193,8 @@ export class DeviceAuthBroker extends DurableObject<Env> {
         return this.handleAppSignInStart(request);
       case "/internal/app-sign-in/answer":
         return this.handleAppSignInAnswer(request);
+      case "/internal/app-sign-in/authorize":
+        return this.handleAppSignInAuthorize(request);
       case "/internal/app-sign-in/redeem":
         if (await this.isRateLimited("app-sign-in", clientKey(request), DEVICE_TOKEN_RATE_LIMIT)) {
           return Response.json({ error: "Too many sign-in attempts" }, { status: 429 });
@@ -654,6 +661,41 @@ export class DeviceAuthBroker extends DurableObject<Env> {
   }
 
   /**
+   * Mints a one-time PKCE code directly for an already-authenticated user on Web `/login`
+   * (used by the Chrome extension's `externally_connectable` handoff).
+   */
+  private async handleAppSignInAuthorize(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => ({}))) as {
+      challenge?: unknown; state?: unknown; user?: AuthUser; sessionLabel?: unknown;
+    };
+    const challenge = typeof body.challenge === "string" ? body.challenge : undefined;
+    const state = typeof body.state === "string" ? body.state : undefined;
+    const user = body.user;
+    if (!isPkceChallenge(challenge) || !isAppSignInState(state) || !user?.id || !user?.email) {
+      return Response.json({ error: "challenge, state, and user are required" }, { status: 400 });
+    }
+    const label = body.sessionLabel === SESSION_LABELS.extension ? SESSION_LABELS.extension : SESSION_LABELS.app;
+    const now = Date.now();
+    const flowId = crypto.randomUUID().replace(/-/g, "");
+    const code = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+    const flow: AppSignInFlow = {
+      flowId,
+      challenge,
+      redirectUri: CHROME_EXTENSION_CALLBACK,
+      state,
+      createdAt: new Date(now).toISOString(),
+      answeredAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + APP_SIGN_IN_CODE_TTL_MS).toISOString(),
+      code,
+      user,
+      sessionLabel: label,
+    };
+    await this.ctx.storage.put(this.appFlowKey(flow.flowId), flow);
+    await this.ctx.storage.put(this.appCodeKey(code), flow.flowId);
+    return Response.json({ code, state }, { headers: { "cache-control": "no-store" } });
+  }
+
+  /**
    * The app trades its code and verifier for a session of its own. A repeat
    * of the same redemption (a lost response) gets the same session back
    * within the code's lifetime; a wrong verifier gets nothing.
@@ -674,7 +716,7 @@ export class DeviceAuthBroker extends DurableObject<Env> {
       deviceCode: `app:${flow.flowId}`,
       session: flow,
       issue: async () => {
-        const issued = await createBetterAuthSessionForUser(this.env, user, SESSION_LABELS.app);
+        const issued = await createBetterAuthSessionForUser(this.env, user, flow.sessionLabel || SESSION_LABELS.app);
         if (issued.user.id !== user.id) throw new Error(SESSION_EXCHANGE_USER_MISMATCH);
         return issued;
       },

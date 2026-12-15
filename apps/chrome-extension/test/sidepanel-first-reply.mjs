@@ -64,6 +64,14 @@ function injectSelection(worker) {
   });
 }
 
+async function openPanelBeside(context, worker, url) {
+  await context.pages()[0].goto(url);
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const panel = await context.newPage();
+  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
+  return { tabId, panel, app: panel.frameLocator("#app") };
+}
+
 test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
   // The Hub can reject the token before local expiry. The packaged frame must
   // ask its owning worker for a replacement without losing the opening block.
@@ -132,11 +140,7 @@ test("the side panel keeps the first question focused until a click below the re
     }
     return route.fulfill({ json });
   });
-  await context.pages()[0].goto(hubUrl);
-  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
-  const panel = await context.newPage();
-  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
-  const app = panel.frameLocator("#app");
+  const { tabId, panel, app } = await openPanelBeside(context, worker, hubUrl);
   const field = app.getByLabel("What should happen");
   await expect(field).toBeVisible();
   const original = await field.elementHandle();
@@ -696,4 +700,71 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await freshPage.keyboard.press("Backspace");
   await expect(freshFrame.getByLabel("Ask about this")).toHaveText("Visible question");
   assert.equal(await freshFrame.locator("#ask-input").inputValue(), "");
+});
+
+test("opening the side panel unsigned-in silently signs in from the browser web session without showing a device code", async (t) => {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const validJwt = `h.${Buffer.from(JSON.stringify({ sub: "reader", exp: nowSeconds + 3600 })).toString("base64url")}.s`;
+  const cookieCalls = [];
+  const { worker, context, hubUrl, user, space } = await launchExtension(t, {
+    token: validJwt,
+    onRequest: (req, res) => {
+      const pathname = new URL(req.url, hubUrl).pathname;
+      if (pathname === "/api/auth/extension/session" && req.method === "POST") {
+        cookieCalls.push({
+          origin: req.headers.origin,
+          platform: req.headers["x-xmatrix-client-platform"],
+          cookie: req.headers.cookie,
+        });
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "access-control-allow-origin": req.headers.origin ?? "*",
+          "access-control-allow-credentials": "true",
+        });
+        res.end(JSON.stringify({
+          signedIn: true,
+          token: validJwt,
+          refreshToken: "refresh-cookie-1",
+          user,
+          hubUrl,
+          relayUrl: hubUrl,
+        }));
+        return;
+      }
+      if (pathname === "/api/client-compatibility") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: hubUrl }));
+        return;
+      }
+      if (pathname === "/api/auth/me") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ user }));
+        return;
+      }
+      if (pathname === "/api/spaces") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ spaces: [space] }));
+        return;
+      }
+      if (pathname === "/api/channels/resolve") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ channels: [] }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<title>Test page</title>");
+    },
+  });
+
+  // Seed a browser session cookie for the Hub origin and clear the extension's stored session.
+  await context.addCookies([{ name: "better-auth.session_token", value: "web-cookie-123", url: hubUrl }]);
+  await worker.evaluate(() => chrome.storage.local.remove(["session", "signedOutExplicitly"]));
+
+  // The side panel silently exchanges the web cookie and opens straight into the app without clicking Sign in.
+  const { app } = await openPanelBeside(context, worker, hubUrl);
+  await expect(app.getByLabel("What should happen")).toBeVisible({ timeout: 10_000 });
+  assert.equal(cookieCalls.length, 1);
+  assert.equal(cookieCalls[0].origin, "chrome-extension://kaickfjmldmlelnfijaahialjpnebnak");
+  assert.equal(cookieCalls[0].platform, "chrome-extension");
+  assert.match(cookieCalls[0].cookie ?? "", /better-auth\.session_token=web-cookie-123/u);
 });

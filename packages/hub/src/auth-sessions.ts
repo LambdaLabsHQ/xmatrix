@@ -25,6 +25,7 @@ export const SESSION_LABELS = {
   cli: "xMatrix CLI",
   device: "xMatrix device sign-in",
   app: "xMatrix app",
+  extension: "xMatrix Chrome extension",
 } as const;
 
 /** A Hub-issued session's label: what holds it, then what that client says it is. */
@@ -99,13 +100,13 @@ export async function revokeOtherSignedInSessions(env: Env, userId: string, curr
   requirePostgres(env);
   return authPostgresTransaction(env, "auth.sessions.revoke_others", async (transaction) => {
     const rows = await transaction.query<{ revoked: number }>({
-      name: "auth_sessions_revoke_others_v1",
+      name: "auth_sessions_revoke_others_v2",
       text: `WITH revoked AS (
           DELETE FROM control.auth_sessions WHERE user_id = $1 AND id <> $2
-            AND ($3 = 'everything' OR user_agent LIKE 'Mozilla/%' OR user_agent LIKE $4)
+            AND ($3 = 'everything' OR user_agent LIKE 'Mozilla/%' OR user_agent LIKE $4 OR user_agent LIKE $5)
           RETURNING 1)
         SELECT count(*)::int AS revoked FROM revoked`,
-      values: [userId, currentSessionId ?? "", scope, `${SESSION_LABELS.app}%`], maxRows: 1,
+      values: [userId, currentSessionId ?? "", scope, `${SESSION_LABELS.app}%`, `${SESSION_LABELS.extension}%`], maxRows: 1,
     });
     return rows[0]?.revoked ?? 0;
   });

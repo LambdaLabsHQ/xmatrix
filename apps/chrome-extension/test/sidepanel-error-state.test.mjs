@@ -36,20 +36,19 @@ test("decideSignedOutPresentation keeps embedded editor mounted on passive expir
   const pending = decideSignedOutPresentation({
     appLoaded: true,
     explicitSignOut: false,
-    signIn: { userCode: "ABCD-1234" },
+    signIn: {},
   });
   assert.equal(pending.keepAppMounted, true);
-  assert.equal(pending.userCode, "ABCD-1234");
+  assert.equal(pending.barTitle, "Finish signing in");
   assert.equal(pending.showCancel, true);
   assert.equal(pending.actionDisabled, true);
 
   const failed = decideSignedOutPresentation({
     appLoaded: true,
     explicitSignOut: false,
-    signIn: { userCode: "ABCD-1234", error: "The sign-in request expired. Start again." },
+    signIn: { error: "The sign-in request expired. Start again." },
   });
   assert.equal(failed.keepAppMounted, true);
-  assert.equal(failed.userCode, "");
   assert.equal(failed.actionLabel, "Start again");
   assert.equal(failed.actionDisabled, false);
 
