@@ -159,16 +159,26 @@ useRecentOffscreenUpdates,useWorkingCursors,
 useWorkingCursorViewportPartition
 } from "./use-working-cursor";
 import {
-BlockAttachedCursors,
-collectBlockAttachedCursors,
-WorkingCursorEdgeCounter,
-type BlockAttachedCursorItem,
+  BlockAttachedCursors,
+  collectBlockAttachedCursors,
+  WorkingCursorEdgeCounter,
+  type BlockAttachedCursorItem,
 } from "./working-cursor-row";
 import {
-assignWorkingCursorColors,
-buildOffscreenActivityItems,isOpaqueWorkingActorId,
-resolveWorkingCursorColor,
-collaborativeSelectionsForBlock
+  MobileCursorRail,
+  useIsMobileCursorViewport,
+  useMobileCaretPositions,
+  useMobileInspectedCaretHighlight,
+  type MobileCursorRailItem,
+} from "./mobile-cursor-rail";
+import {
+  assignWorkingCursorColors,
+  buildOffscreenActivityItems,
+  formatWorkingCursorAction,
+  isOpaqueWorkingActorId,
+  isWorkingCursorWaitingOnViewer,
+  resolveWorkingCursorColor,
+  collaborativeSelectionsForBlock,
 } from "./working-cursor-state";
 import { isPendingHumanCoEdit } from "./coedit-inline-trace";
 import {
@@ -954,8 +964,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Capture the viewer's arrival read watermark once per channel open so live exposure
   // advancing `channel.readSequence` does not collapse unread PR lifecycle rows under the reader.
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  const isMobileCursorViewport = useIsMobileCursorViewport();
+  const mobileCursorRailEnabled = isMobileCursorViewport && !inPageMargin;
   const [openCursorPopover, setOpenCursorPopover] = useState<{
     point: { x: number; y: number };
+    mobileAnchor?: { centerX: number; centerY: number; actorKey?: string };
     details: CursorInstanceDetails;
   } | null>(null);
   useEffect(() => {
@@ -2872,6 +2885,226 @@ export const MessageTimeline = memo(function MessageTimeline({
       resolveOffscreenActor,
     ],
   );
+
+  const inspectedMobileActorKey = mobileCursorRailEnabled && openCursorPopover
+    ? (openCursorPopover.mobileAnchor?.actorKey ?? `agent:${openCursorPopover.details.instanceId}`)
+    : null;
+  useMobileInspectedCaretHighlight(mobileCursorRailEnabled ? timelineScrollRoot : null, inspectedMobileActorKey);
+
+  const mobileCaretSignature = useMemo(() => {
+    if (!mobileCursorRailEnabled) return "";
+    const parts: string[] = [];
+    for (const [blockId, list] of agentCursorsByBlock) {
+      for (const entry of list) parts.push(`${blockId}:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
+    }
+    for (const entry of tailAgentCursors) parts.push(`tail:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
+    for (const [blockId, list] of humanCursorsByBlock) {
+      for (const rec of list) parts.push(`h:${blockId}:${rec.actor.id}`);
+    }
+    return parts.join("|");
+  }, [agentCursorsByBlock, humanCursorsByBlock, mobileCursorRailEnabled, tailAgentCursors]);
+
+  const mobileCaretPositions = useMobileCaretPositions(
+    opening ? null : timelineScrollRoot,
+    mobileCursorRailEnabled,
+    mobileCaretSignature,
+  );
+
+  const mobileCursorRailItems = useMemo<readonly MobileCursorRailItem[]>(() => {
+    if (!mobileCursorRailEnabled) return [];
+    const byKey = new Map<string, MobileCursorRailItem>();
+
+    // 1. Seed offscreen active cursors (may be virtualized out of the DOM).
+    for (const item of aboveOffscreenItems) {
+      if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
+      byKey.set(item.actorKey, {
+        actorKey: item.actorKey,
+        actorKind: item.actorKind,
+        actorId: item.actorId,
+        name: item.name,
+        face: item.face,
+        color: item.color,
+        active: item.active,
+        waitingOnViewer: item.waitingOnViewer,
+        statusText: item.action,
+        blockId: item.blockId,
+        direction: "above",
+        targetY: 0,
+        priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
+      });
+    }
+    for (const item of belowOffscreenItems) {
+      if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
+      byKey.set(item.actorKey, {
+        actorKey: item.actorKey,
+        actorKind: item.actorKind,
+        actorId: item.actorId,
+        name: item.name,
+        face: item.face,
+        color: item.color,
+        active: item.active,
+        waitingOnViewer: item.waitingOnViewer,
+        statusText: item.action,
+        blockId: item.blockId,
+        direction: "below",
+        targetY: 99_999,
+        priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
+      });
+    }
+
+    // 2. Place every mounted Agent cursor (active or parked) at its measured caret Y.
+    const upsertPlacedAgent = (placed: {
+      readonly instanceId: string;
+      readonly blockId?: string;
+      readonly descriptor: {
+        readonly color: string;
+        readonly label: string;
+        readonly verbText: string;
+        readonly face?: FaceOf;
+      };
+      readonly record: WorkingPresenceRecord;
+      readonly resting: boolean;
+    }) => {
+      const actorKey = `agent:${placed.instanceId}`;
+      const measured = mobileCaretPositions.get(actorKey);
+      if (!measured) return;
+      const waitingOnViewer = isWorkingCursorWaitingOnViewer(placed.record, viewerUserId);
+      const active = !placed.resting;
+      const fallbackFace: FaceOf = placed.descriptor.face ?? resolveOffscreenActor({
+        kind: "agent",
+        id: placed.instanceId,
+        name: placed.descriptor.label,
+      }).face;
+      byKey.set(actorKey, {
+        actorKey,
+        actorKind: "agent",
+        actorId: placed.instanceId,
+        name: placed.descriptor.label,
+        face: fallbackFace,
+        color: placed.descriptor.color,
+        active,
+        waitingOnViewer,
+        statusText: placed.descriptor.verbText || formatWorkingCursorAction(placed.record, viewerUserId),
+        blockId: placed.blockId ?? placed.record.blockId,
+        direction: measured.direction,
+        targetY: measured.targetY,
+        priority: waitingOnViewer ? 5 : active ? 4 : 1,
+      });
+    };
+
+    for (const list of agentCursorsByBlock.values()) {
+      for (const entry of list) upsertPlacedAgent(entry);
+    }
+    for (const entry of tailAgentCursors) upsertPlacedAgent(entry);
+    for (const list of commentCursorsByThread.values()) {
+      for (const entry of list) {
+        if (entry.actorKind !== "agent") continue;
+        upsertPlacedAgent({
+          instanceId: entry.actorId,
+          blockId: entry.entryId ?? entry.threadId,
+          descriptor: entry.descriptor,
+          record: entry.record,
+          resting: entry.resting,
+        });
+      }
+    }
+
+    // 3. Place mounted remote Human cursors at their measured caret Y.
+    for (const list of humanCursorsByBlock.values()) {
+      for (const rec of list) {
+        if (rec.actor.id === viewerUserId) continue;
+        const actorKey = `user:${rec.actor.id}`;
+        const measured = mobileCaretPositions.get(actorKey);
+        if (!measured) continue;
+        const resolved = resolveOffscreenActor(rec.actor);
+        const color = workingCursorColors.get(actorKey) ?? resolveWorkingCursorColor(rec.actor);
+        const active = rec.verb !== "idle";
+        byKey.set(actorKey, {
+          actorKey,
+          actorKind: "user",
+          actorId: rec.actor.id,
+          name: resolved.name,
+          face: resolved.face,
+          color,
+          active,
+          statusText: formatWorkingCursorAction(rec, viewerUserId),
+          blockId: rec.blockId,
+          direction: measured.direction,
+          targetY: measured.targetY,
+          priority: active ? 3 : 1,
+        });
+      }
+    }
+
+    return Array.from(byKey.values());
+  }, [
+    aboveOffscreenItems,
+    agentCursorsByBlock,
+    belowOffscreenItems,
+    commentCursorsByThread,
+    humanCursorsByBlock,
+    mobileCaretPositions,
+    mobileCursorRailEnabled,
+    resolveOffscreenActor,
+    tailAgentCursors,
+    viewerUserId,
+    workingCursorColors,
+  ]);
+
+  const handleMobileRailJump = useCallback(
+    (item: MobileCursorRailItem) => {
+      closeCursorPopover();
+      if (item.blockId) stableOnJumpToMessage(item.blockId, undefined, item.actorKey);
+    },
+    [closeCursorPopover, stableOnJumpToMessage],
+  );
+
+  const handleMobileRailInspect = useCallback(
+    (item: MobileCursorRailItem, event: ReactMouseEvent<HTMLButtonElement>) => {
+      if (inspectedMobileActorKey === item.actorKey) {
+        closeCursorPopover();
+        return;
+      }
+      if (item.actorKind === "user") {
+        const userId = item.actorId.replace(/^user:/, "");
+        if (userId) stableOnOpenHumanProfile(userId);
+        return;
+      }
+      const instance = cursorInstancesById.get(item.actorId);
+      const persistedMeta = persistedWorkByInstance.get(item.actorId);
+      const rect = event.currentTarget.getBoundingClientRect();
+      setOpenCursorPopover({
+        point: { x: rect.left, y: rect.bottom },
+        mobileAnchor: {
+          centerX: rect.left + rect.width / 2,
+          centerY: rect.top + rect.height / 2,
+          actorKey: item.actorKey,
+        },
+        details: {
+          instanceId: item.actorId,
+          name: item.name,
+          face: item.face,
+          color: item.waitingOnViewer ? "#b45309" : item.color,
+          status: instance?.status,
+          statusText: item.statusText,
+          machine: instance?.hostname || instance?.machineId,
+          model: instance?.model,
+          effort: instance?.effort,
+          gitBranch: instance?.gitBranch,
+          goal: instance?.goal?.objective,
+          ...(persistedMeta?.activity ? { persistedWork: persistedMeta.activity } : {}),
+          ...(persistedMeta?.messageId ? { workMessageId: persistedMeta.messageId } : {}),
+        },
+      });
+    },
+    [
+      closeCursorPopover,
+      cursorInstancesById,
+      inspectedMobileActorKey,
+      persistedWorkByInstance,
+      stableOnOpenHumanProfile,
+    ],
+  );
   const cursorAssignmentCacheRef = useRef(
     new Map<
       string,
@@ -4377,12 +4610,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                       !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                     )}
                   >
-                    <WorkingCursorEdgeCounter
-                      direction="above"
-                      blockIds={cursorPartition.aboveBlockIds}
-                      items={aboveOffscreenItems}
-                      onJump={stableOnJumpToMessage}
-                    />
+                    {!mobileCursorRailEnabled && (
+                      <WorkingCursorEdgeCounter
+                        direction="above"
+                        blockIds={cursorPartition.aboveBlockIds}
+                        items={aboveOffscreenItems}
+                        onJump={stableOnJumpToMessage}
+                      />
+                    )}
                     {openRedexes.length > 0 && (
                       <button
                         type="button"
@@ -4581,7 +4816,10 @@ export const MessageTimeline = memo(function MessageTimeline({
                   )}
                 </div>
               )}
-              {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
+              {!inPageMargin && (
+                (!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0))
+                || tailDraftBelowViewport
+              ) && (
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
@@ -4594,7 +4832,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                     )}
                   >
-                    {(belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
+                    {!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
                       <WorkingCursorEdgeCounter
                         direction="below"
                         blockIds={cursorPartition.belowBlockIds}
@@ -4605,6 +4843,21 @@ export const MessageTimeline = memo(function MessageTimeline({
                     {tailDraftBelowViewport && <DocumentJumpToTail preserveEditor={hasEditorAtEnd} onClick={jumpToTailDraft} />}
                   </div>
                 </nav>
+              )}
+              {mobileCursorRailEnabled && (
+                <MobileCursorRail
+                  items={mobileCursorRailItems}
+                  inspectedActorKey={inspectedMobileActorKey}
+                  bottomInsetPx={
+                    typeof bottomDockReserveStyle?.paddingBottom === "number"
+                      ? bottomDockReserveStyle.paddingBottom
+                      : typeof bottomDockReserveStyle?.paddingBottom === "string"
+                        ? (Number.parseFloat(bottomDockReserveStyle.paddingBottom) || 0)
+                        : 0
+                  }
+                  onJump={handleMobileRailJump}
+                  onInspect={handleMobileRailInspect}
+                />
               )}
               <ReductionRequestSelectionPopover
                 containerRef={timelineScrollRef}
@@ -4625,6 +4878,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <CursorInstancePopover
                   channelId={channel?.id}
                   point={openCursorPopover.point}
+                  mobileAnchor={openCursorPopover.mobileAnchor}
                   details={openCursorPopover.details}
                   onClose={closeCursorPopover}
                   onOpenTrace={() => {
