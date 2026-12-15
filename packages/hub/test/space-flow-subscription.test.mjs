@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PostgresSpaceControlRepository } from "@xmatrix/db";
 
+import { mergeSpaceFlowFeedFact, spaceFlowFeedFactOf } from "@xmatrix/protocol";
 import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
 import { configureChannel, createChannel } from "../src/spaces.ts";
 import { fanoutSpaceFlowCatalogEvent } from "../src/space-flow-subscription.ts";
 
@@ -11,8 +14,8 @@ const postgresEnv = {
   RELAY_POSTGRES_SHARD_ID: "shard-0",
 };
 
-test("fanoutSpaceFlowCatalogEvent pushes open Flow events with scheduleAbout=false and blocks cycles/closed Flows", async () => {
-  const upserts = [];
+test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and blocks cycles/closed Flows", async () => {
+  const signals = [];
   let subscriberQueries = 0;
   const repo = {
     async listSpaceFlowSubscribers({ excludeChannelId }) {
@@ -24,16 +27,9 @@ test("fanoutSpaceFlowCatalogEvent pushes open Flow events with scheduleAbout=fal
       ];
     },
   };
-  const upsertFact = async (_env, input) => {
-    upserts.push(input);
-    const outcome = input.merge(undefined);
-    return {
-      ok: true,
-      mode: outcome.unchanged ? "unchanged" : "edited",
-      messageId: input.messageId,
-      outcome,
-      wokenLiveInstanceIds: ["overview-1:1"],
-    };
+  const deliverSignal = async (_env, signal) => {
+    signals.push(signal);
+    return { wokenInstanceIds: ["overview-1:1"] };
   };
 
   // Closed source Flow is rejected before any DB query
@@ -49,7 +45,7 @@ test("fanoutSpaceFlowCatalogEvent pushes open Flow events with scheduleAbout=fal
       summary: "Top secret",
       at: "2026-12-15T21:00:00.000Z",
     },
-  }, { upsertFact });
+  }, { deliverSignal });
   assert.deepEqual(closedResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
   assert.equal(subscriberQueries, 0);
 
@@ -66,11 +62,11 @@ test("fanoutSpaceFlowCatalogEvent pushes open Flow events with scheduleAbout=fal
       summary: "Refreshed overview",
       at: "2026-12-15T21:01:00.000Z",
     },
-  }, { upsertFact });
+  }, { deliverSignal });
   assert.deepEqual(cyclicResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
   assert.equal(subscriberQueries, 0);
 
-  // Open non-subscriber Flow fans out to overview-1 without scheduling channel-about
+  // Open non-subscriber Flow delivers an invisible signal to overview-1 without persisting a Flow block
   const openResult = await fanoutSpaceFlowCatalogEvent(postgresEnv, repo, {
     requestId: "req-open",
     event: {
@@ -83,15 +79,99 @@ test("fanoutSpaceFlowCatalogEvent pushes open Flow events with scheduleAbout=fal
       summary: "Merged PR #3504",
       at: "2026-12-15T21:02:00.000Z",
     },
-  }, { upsertFact });
+  }, { deliverSignal });
   assert.equal(subscriberQueries, 1);
   assert.deepEqual(openResult.notifiedChannelIds, ["overview-1"]);
   assert.deepEqual(openResult.wokenInstanceIds, ["overview-1:1"]);
-  assert.equal(upserts.length, 1);
-  assert.equal(upserts[0].channelId, "overview-1");
-  assert.equal(upserts[0].messageId, "app:xmatrix:space-flows:overview-1");
-  assert.equal(upserts[0].xmatrixAuthor, true);
-  assert.equal(upserts[0].scheduleAbout, false);
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].channelId, "overview-1");
+  assert.equal(signals[0].messageId, "app:xmatrix:space-flows:overview-1");
+  assert.match(signals[0].body, /不会写入频道正文/u);
+  assert.match(signals[0].body, /channel:work-1/u);
+  assert.match(signals[0].body, /Merged PR #3504/u);
+  assert.ok(spaceFlowFeedFactOf(signals[0].metadata), "signal carries spaceFlowFeed metadata for non-interrupting Agent delivery");
+});
+
+test("AgentInstanceRuntimeTransport delivers invisible spaceFlowFeed signal as non-interrupting wake without channel_message_updated or DB window reads", async () => {
+  const sent = [];
+  let documentWindowReads = 0;
+  const socket = {
+    readyState: 1,
+    send(raw) { sent.push(JSON.parse(raw)); },
+    close() {},
+  };
+  const transport = new AgentInstanceRuntimeTransport({
+    authenticate: async () => null,
+    readDocumentWindows: async () => {
+      documentWindowReads += 1;
+      return new Map();
+    },
+  });
+  const now = new Date().toISOString();
+  const rehydrated = transport.rehydrate(socket, {
+    version: 1,
+    domain: "agent_instance",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    session: {
+      principal: {
+        ownerUserId: "user-1",
+        agentId: "agent-overview",
+        agentName: "antigravity",
+        spaceId: "sp-1",
+        runId: "overview-1:1#1",
+        executionKey: "overview-1:1",
+        channelId: "overview-1",
+        machineId: "machine-1",
+        hostId: "host-1",
+      },
+      run: {
+        runId: "overview-1:1#1",
+        agentId: "agent-overview",
+        instanceId: "overview-1:1",
+        executionKey: "overview-1:1",
+        channelId: "overview-1",
+        channelInstanceId: "1",
+        machineId: "machine-1",
+        hostId: "host-1",
+        status: "running",
+        instanceStatus: "idle",
+      },
+      connectedAt: now,
+      lastSeenAt: now,
+      clientVersion: "5.1.17",
+      clientProtocolVersion: 2,
+    },
+  });
+  assert.equal(rehydrated, true);
+
+  const fact = mergeSpaceFlowFeedFact(undefined, {
+    spaceId: "sp-1",
+    at: "2026-12-15T23:40:00.000Z",
+    item: { channelId: "work-1", name: "Work", kind: "summary", summary: "Updated", at: "2026-12-15T23:40:00.000Z" },
+  });
+  const parsed = parseAgentChannelLiveDelivery({
+    channelId: "overview-1",
+    messageId: "app:xmatrix:space-flows:overview-1",
+    sequence: 1,
+    deliveryKind: "update",
+    entityVersion: 1797378000001,
+    sentAt: "2026-12-15T23:40:00.000Z",
+    editedAt: "2026-12-15T23:40:00.000Z",
+    body: "[Space Flow 后台实时推送] channel:work-1 更新",
+    from: { kind: "system", id: "xmatrix-system", identityId: "xmatrix-system", label: "xMatrix", userId: "", email: "" },
+    metadata: fact.appMetadata,
+    wakeAllLiveAgents: true,
+  });
+  assert.ok(parsed, "parseAgentChannelLiveDelivery must accept invisible spaceFlowFeed update signal");
+
+  const result = await transport.deliverChannelMessage(parsed);
+
+  assert.equal(documentWindowReads, 0, "invisible signal must not trigger DB document window reads");
+  assert.deepEqual(result.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(sent.length, 1, "only channel_message_received wake is sent, never channel_message_updated");
+  assert.equal(sent[0].type, "channel_message_received");
+  assert.equal(sent[0].interruptRequested, undefined, "background push must never interrupt active turn");
+  assert.equal(sent[0].ackRequired, true);
 });
 
 test("createChannel and configureChannel piggyback Space Flow fanout on publishCatalogChanges without starving human UI", async (t) => {
