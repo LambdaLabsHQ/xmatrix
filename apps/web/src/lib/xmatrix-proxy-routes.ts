@@ -201,7 +201,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/evaluation-traces", G, (p) => HUB_ROUTES.channel_evaluation_traces(p.channelId)],
   ["channels/:channelId/join", PNoBody, (p) => HUB_ROUTES.channel_join(p.channelId), WEB_POST],
   ["channels/:channelId/leave", PNoBody, (p) => HUB_ROUTES.channel_leave(p.channelId), WEB_POST],
-  ["channels/:channelId/space-flows", { POST: true, DELETE: true }, (p) => HUB_ROUTES.channel_space_flows(p.channelId), WEB_POST],
+  ["channels/:channelId/space-flows", P, (p) => HUB_ROUTES.channel_space_flows(p.channelId), WEB_POST],
   ["channels/:channelId/messages", P, (p) => HUB_ROUTES.channel_messages(p.channelId)],
   ["channels/:channelId/messages/:messageId", {
     PATCH: { requestHeaders: ["x-xmatrix-idempotency-key"] },
