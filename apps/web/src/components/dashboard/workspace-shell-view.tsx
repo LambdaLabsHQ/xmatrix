@@ -8,7 +8,6 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { FlowHistoryView } from "./flow-history-view";
 import { FlowShareDialog } from "./flow-share-dialog";
 import {
   spaceRoleFor as transferSpaceRole,
@@ -167,7 +166,6 @@ import {
   GlobalSearchBar,
   DesktopUpdateRailButton,
   DesktopUpdateRestartDialog,
-  MessageTimeline,
   MobileChannelChatList,
   MobileChannelSummaryPlaque,
   TopWorkspaceBar,
@@ -194,7 +192,6 @@ import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { ReaderLocaleContext, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { harnessSpaceKey } from "./harness-space-switch";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
-import { SpaceAgentSetupCard } from "./space-agent-setup-card";
 import { composeFirstTaskMessage, spaceFirstTaskState } from "./space-first-task";
 import {
   reviewChosenWorkspace,
@@ -232,7 +229,6 @@ import { channelTitle } from "@/components/dashboard/channel-links";
 import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
-import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, ChannelDetailsSkeleton, ToolDetailSkeleton } from "./view-skeletons";
 import { DocumentSurface } from "@/components/document/document-surface";
@@ -243,6 +239,20 @@ import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 // Views the first screen does not draw load when first shown, so their code is
 // not downloaded and parsed before the app opens. A view panel shows its own
 // layout skeleton while it loads; the trace window opens over the app once loaded.
+const loadTimeline = () => import("./workspace-message-timeline").then(m => m.MessageTimeline);
+const MessageTimeline = dynamic(loadTimeline, {
+  loading: () => <MessageTimelineSkeleton messageCount={3} />,
+});
+const FlowPlacedMemoryWindows = dynamic(() => import("./memory-live-block-window").then(m => m.FlowPlacedMemoryWindows));
+
+// Optional destinations must not load the history renderer or the setup
+// wizard just to open a regular conversation.
+const FlowHistoryView = dynamic(() => import("./flow-history-view").then(m => m.FlowHistoryView), {
+  loading: () => <ToolDetailSkeleton label="Loading history" />,
+});
+const SpaceAgentSetupCard = dynamic(() => import("./space-agent-setup-card").then(m => m.SpaceAgentSetupCard), {
+  loading: () => <ToolDetailSkeleton label="Loading setup" />,
+});
 const ToolSurface = dynamic(() => import("./workspace-tool-surface").then((module) => module.ToolSurface), {
   ssr: false,
   loading: () => <ActiveToolSurfaceLoading />,
@@ -2531,10 +2541,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
+  // Overlap a returning desktop's reading surface with sign-in. Keep the
+  // editor below the initial read unless a draft already needs it.
+  useEffect(() => {
+    if (loading && desktopBridge?.client === "desktop" && routeInfo.view === "messages") {
+      void loadTimeline().catch(() => undefined);
+    }
+  }, [loading, desktopBridge, routeInfo.view]);
   // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
   // is open, or during desktop idle after startup settles so clicking `+` /
   // opening a brand-new or empty channel mounts the editor in 0ms.
   useEffect(() => {
+    if (selectedChannelId && !composingConversation && timelineLoading) return;
     if (selectedChannelId || composingConversation) {
       void preloadLiveBlockEditor();
       void preloadComposerEditor();
@@ -2555,13 +2573,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     const timer = window.setTimeout(warm, 400);
     return () => window.clearTimeout(timer);
-  }, [composingConversation, isMobileViewport, selectedChannelId, startupBackgroundReady]);
+  }, [composingConversation, isMobileViewport, selectedChannelId, startupBackgroundReady, timelineLoading]);
+  // A slow open must not disappear from the sample at the five-second
+  // list deadline. Empty and failed conversations still have a bound.
+  const waitingForBody = Boolean((selectedChannelId || resolvingConversation) && timelineLoading && !historyError);
   useEffect(() => {
     if (!token || !listReached) return;
     const timer = window.setTimeout(
-      () => reportStartupTiming(token, startedWarmRef.current ? "warm" : "cold"), STARTUP_REPORT_SETTLE_MS);
+      () => reportStartupTiming(token, startedWarmRef.current ? "warm" : "cold"), waitingForBody ? 20_000 : STARTUP_REPORT_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [token, listReached]);
+  }, [token, listReached, waitingForBody]);
 
   const searchChannelId = view === "messages" && selectedChannel && !composingConversation ? selectedChannel.id : null;
   const searchChannelLabel = view === "messages" && selectedChannel && !composingConversation ? channelTitle(selectedChannel) : null;

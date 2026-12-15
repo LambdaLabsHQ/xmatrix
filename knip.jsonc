@@ -45,6 +45,7 @@
         "astro.config.mjs",
         "site/pages/*.astro!",
         "src/web/{main,reader-client,startup-frame,site}.tsx!",
+        "src/web/desktop-start.ts!",
         "mermaid-server-stub.mjs!",
         "mermaid-browser-loader.mjs!",
         "worker.mjs!",

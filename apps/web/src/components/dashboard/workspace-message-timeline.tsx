@@ -1,5 +1,7 @@
 "use client";
 
+import { markStartup } from "@/lib/startup-timing";
+
 import {
   decideChannelFrame,
   liveInsertScopeEditAction,
@@ -1636,6 +1638,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     && !inPageMargin
     && openingFrameDecision !== "publish"
     && openingFrameDecision !== "keep";
+  // Messages can be in memory while the reading surface is still hidden
+  // for measurement. Count the first presented frame of the main timeline.
+  const visibleTimeline = !inPageMargin && !settling && !openingHoldActive && !holdOpeningList && hasTimelineContent;
+  useEffect(() => {
+    if (!visibleTimeline) return;
+    const frame = requestAnimationFrame(() => markStartup("visible"));
+    return () => cancelAnimationFrame(frame);
+  }, [visibleTimeline]);
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);

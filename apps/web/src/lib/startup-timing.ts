@@ -3,6 +3,7 @@
 import {
   parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES, type StartupCache, type StartupTimingStage,
 } from "@xmatrix/protocol";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { diagnosticsMaySendNow } from "@/lib/diagnostics-preference";
 import { onboardingDevice } from "@/lib/onboarding-funnel";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -21,7 +22,10 @@ let reported = false;
 export function markStartup(stage: StartupTimingStage): void {
   if (reached[stage] !== undefined || typeof performance === "undefined") return;
   const ms = performance.now();
-  if (ms <= STARTUP_TIMING_MAX_MS) reached[stage] = ms;
+  if (ms <= STARTUP_TIMING_MAX_MS) {
+    reached[stage] = ms;
+    performance.mark?.("xmatrix-start-" + stage);
+  }
 }
 
 /**
@@ -34,8 +38,13 @@ export function reportStartupTiming(token: string | null | undefined, cache: Sta
   const report = parseStartupTimingReport({ device: onboardingDevice(), cache, ...reached });
   if (!report) return;
   reported = true;
-  void diagnosticsMaySendNow().then((send) => send
-    ? xmatrixApiRequest({ url: WEB_PROXY_ROUTES.observable_startup_timing, token, method: "POST", body: report })
-    : undefined)
+  void diagnosticsMaySendNow().then(async (send) => {
+    if (!send) return;
+    const native = await getDesktopBridge()?.getLaunchTiming?.().catch(() => null);
+    const body = native && parseStartupTimingReport({
+      ...report, processToNavigation: native.processToNavigation, windowShown: native.windowShown,
+    });
+    return xmatrixApiRequest({ url: WEB_PROXY_ROUTES.observable_startup_timing, token, method: "POST", body: body || report });
+  })
     .catch((error: unknown) => console.warn("[xmatrix] startup timing not counted", error));
 }

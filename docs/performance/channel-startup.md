@@ -31,6 +31,14 @@ The router retires that frame on its first committed screen, including a route
 error. App HTML preloads the workspace layout and its static imports alongside
 the entry script. Login, OAuth and public readers keep their own smaller graph.
 
+On a desktop app route, a small independent entry starts the usual native
+session read while the workspace downloads. The first session check can take
+that response once. Forced renewal, sign-out, a later load and embedded clients
+cannot reuse it. The browser account fallback runs only if needed. The renderer
+can prepare the reading surface while sign-in is pending. ProseMirror decoration
+plugins load with the editor. History replay, onboarding and file previews
+load when requested.
+
 The desktop launch frame and the live sidebar share their Flow pane geometry.
 The device sidebar width applies before first paint. A user-and-Space-scoped
 boolean remembers whether the Overview row occupied space while the page tree
@@ -71,6 +79,15 @@ shell and keyed by user, token, Channel, and presentation epoch. It expires afte
 history query. A newer known Channel head or changed identity discards it. Metadata
 and existing render-authority checks still gate display; a speculative response
 never grants permission to render or installs a verified local replica.
+
+A restored exact address also prioritizes that account's single IndexedDB
+key before bulk hydration, even before the sidebar selects the Channel.
+An authenticated catalog row with matching revision is still required.
+If a full open is already in flight, the first disk verification consumes
+that window. Otherwise a verified sequence and revision can accompany one
+conditional open. The Hub returns an append delta or, on revision drift or
+overflow, a complete position window. The latter replaces held rows including
+deletions. Legacy responses retain the existing catch-up and rebuild path.
 
 After startup settles, recent-Channel history read-ahead considers only the first
 eight Channels in the current Space's catalog order, with two concurrent reads
@@ -302,6 +319,28 @@ on successful 200 and 304 responses. HTML uses revalidation or private
 no-store. Public readers check visibility with the Hub before serving cached
 HTML. Android packages the startup HTML and matching assets from the same
 build, leaving the dynamic API and reader routes on the network.
+
+On a successful first app visit, the browser asks its Service Worker to
+prepare a local copy. The build supplies the hashed JS and CSS paths for
+the entry, desktop check, workspace and message timeline. A background
+refresh fills at most four missing files at once, checks response status
+and type, and publishes the anonymous HTML last. A failed or superseded fill
+leaves the previous document usable. Optional views have a separate eviction
+budget. The first visit, cleared storage, user-requested refreshes and live
+data still need a network. Login and public readers stay outside this cache.
+
+## Interpreting desktop launch diagnostics
+
+Only devices eligible for the existing diagnostics report send durations.
+The first four navigation-relative columns keep their meanings. The new
+entry and visible stages measure application entry and the first main
+timeline frame released from measurement. Neither an empty conversation
+nor the presence of data in memory proves visible prose. The first desktop
+document may also supply processToNavigation and windowShown, both measured
+from process start. Add processToNavigation to a navigation-relative stage
+to estimate that stage from process start. Compare windowShown directly.
+Reloads, extra windows and older clients omit native timings. No identifiers,
+paths, event text or wall-clock timestamps are added.
 
 ## Electron browser storage
 

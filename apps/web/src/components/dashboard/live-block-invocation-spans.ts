@@ -5,7 +5,6 @@ import {
   nonOperationalMentionRanges,
 } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
-import { Decoration } from "prosemirror-view";
 import {
   buildMessageInteractionRecords,
   type MentionReadMessageScope,
@@ -398,49 +397,4 @@ export function liveBlockInvocationSpanSignature(
       ? `${span.from}:${span.to}:${span.key}`
       : span.key
   )).join("|");
-}
-
-/**
- * Builds ProseMirror decorations for landed invocation spans: hides the raw
- * Markdown span with `.page-reference-source` (already styled for
- * `.app-live-block-editor` in `page-document.css`) and portals the shared
- * `InteractionSegmentView` right at `span.to` (`side: -1`) so a caret resting
- * at `span.to` sits cleanly after the visible chip.
- */
-export function buildLiveBlockInvocationDecorations(
-  spans: readonly LiveBlockInvocationSpan[],
-  portals: LiveBlockInvocationPortalTarget,
-): Decoration[] {
-  if (spans.length === 0) return [];
-  const decorations: Decoration[] = [];
-  for (const span of spans) {
-    decorations.push(Decoration.inline(span.from, span.to, { class: "page-reference-source" }));
-    decorations.push(
-      Decoration.widget(
-        span.to,
-        () => {
-          const element = document.createElement("span");
-          element.className = "live-block-invocation-widget inline";
-          element.contentEditable = "false";
-          element.dataset.liveInvocationWidget = "true";
-          // Opening/clicking the invocation popover leaves the editor's selection
-          // outside the raw mention span so ProseMirror does not collapse the chip.
-          element.addEventListener("mousedown", (event) => event.preventDefault());
-          portals.mount(element, span.key);
-          return element;
-        },
-        {
-          side: -1,
-          ignoreSelection: true,
-          stopEvent: () => true,
-          marks: [],
-          key: `live-inv:${span.key}`,
-          destroy: (node) => {
-            if (node instanceof HTMLElement) portals.unmount(node);
-          },
-        },
-      ),
-    );
-  }
-  return decorations;
 }

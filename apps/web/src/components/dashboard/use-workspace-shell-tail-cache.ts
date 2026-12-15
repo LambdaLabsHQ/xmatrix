@@ -94,6 +94,7 @@ export function useWorkspaceShellTailCache(deps: {
   channelsRef: React.MutableRefObject<ChannelSnapshot[]>;
   getChannel?: (channelId: string) => ChannelSnapshot | undefined;
   selectedChannelId?: string | null;
+  openingChannelId?: string | null;
   hasAuthoritativeCatalog: boolean;
   setChannels: (updater: ChannelSnapshot[] | ((current: ChannelSnapshot[]) => ChannelSnapshot[])) => void;
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
@@ -163,6 +164,12 @@ export function useWorkspaceShellTailCache(deps: {
   >(new Map());
   const productTailCacheGapRef = useRef<Map<string, number>>(new Map());
   const broadcastRef = useRef<SharedWorkspaceBroadcastHandle | null>(null);
+  // An exact address is known before the catalog can select a row. It can
+  // prioritize a disk read but cannot satisfy the admission check below.
+  const openingChannelIdRef = useRef(deps.openingChannelId);
+  useLayoutEffect(() => {
+    openingChannelIdRef.current = deps.openingChannelId;
+  }, [deps.openingChannelId]);
   const requestedSpaceIdRef = useRef<string | null>(null);
 
   const lookupChannel = useCallback((channelId: string): ChannelSnapshot | undefined => {
@@ -524,7 +531,7 @@ export function useWorkspaceShellTailCache(deps: {
       }
       productTailCacheStoreRef.current = store;
       const requestedSpaceId = requestedSpaceIdRef.current;
-      const activeChannelId = selectedChannelIdRef.current;
+      const activeChannelId = openingChannelIdRef.current ?? selectedChannelIdRef.current;
       // Fast-path: read the active channel's single IDB key + catalog first so
       // cold start paints immediately without waiting for the full 8 MB getAll().
       const [activeEntry, cachedCatalog, requestedSpaceCatalog] = await Promise.all([
@@ -570,7 +577,7 @@ export function useWorkspaceShellTailCache(deps: {
       }
       const entries = await store.readAll();
       if (life.signal.aborted) return;
-      const currentSelectedId = selectedChannelIdRef.current;
+      const currentSelectedId = selectedChannelIdRef.current ?? openingChannelIdRef.current;
       const snapshotCandidates = entries
         .filter(
           (entry) =>

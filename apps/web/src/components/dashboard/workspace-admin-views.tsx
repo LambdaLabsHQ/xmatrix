@@ -517,6 +517,8 @@ export async function deleteWorkspace(token: string, workspace: SerializedWorksp
 }
 
 export type ChannelHistoryPage = {
+  /** The Hub answered a conditional read with a complete position window. */
+  replacesWindow?: true;
   historyHeadSequence?: number;
   principalAckedSequence?: number;
   principalFreshInkReadState?: ChannelFreshInkReadState;
@@ -644,10 +646,15 @@ export async function fetchChannelHistory(
       if (openRes.ok) {
         const payload = await requireJson<{
           history?: RawChannelHistoryResponse;
+          unchanged?: boolean;
           openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
         }>(openRes, signal);
         if (payload.history && typeof payload.history.hasMore === "boolean") {
-          return parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
+          const page = parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
+          if (options.ifContentRevision !== undefined && options.afterSequence !== undefined && payload.unchanged === false) {
+            page.replacesWindow = true;
+          }
+          return page;
         }
       } else if (openRes.status !== 404 && openRes.status !== 405) {
         throw await errorFromResponse(openRes);
