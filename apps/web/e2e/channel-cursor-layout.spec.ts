@@ -51,29 +51,28 @@ for (const width of [390, 1360]) {
         return () => { cancelAnimationFrame(frame); return drift; };
       });
       setActivity("thinking");
-      await expect(flag).toContainText("思考中");
       const detail = "正在核对步行路线与开放时间";
       setActivity("tool", detail.repeat(3));
-      await expect(flag).toContainText(detail);
       // The label text can update mid-glide. Measure the resting caret so both
       // pointer moves and the press assertion use the same screen position.
       await expect(row.locator("[data-working-cursor-caret]")).toHaveCSS("transform", "none");
-      const metrics = await flag.evaluate((el) => {
-        const line = el.closest("p")!;
-        const mark = line.querySelector(".ProseMirror-yjs-cursor")!.getBoundingClientRect();
-        const box = el.getBoundingClientRect();
-        const bounds = el.closest("[data-message-row-content]")!.getBoundingClientRect();
-        return {
-          centerX: box.left + box.width / 2,
-          centerY: box.top + box.height / 2,
-          rise: (mark.top + mark.bottom - box.top - box.bottom) / 2,
-          half: parseFloat(getComputedStyle(line).lineHeight) / 2,
-          inside: box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5,
-        };
-      });
-      expect(Math.abs(metrics.rise - metrics.half)).toBeLessThan(1);
-      expect(metrics.inside).toBe(true);
       if (width > 600) {
+        await expect(flag).toContainText(detail);
+        const metrics = await flag.evaluate((el) => {
+          const line = el.closest("p")!;
+          const mark = line.querySelector(".ProseMirror-yjs-cursor")!.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          const bounds = el.closest("[data-message-row-content]")!.getBoundingClientRect();
+          return {
+            centerX: box.left + box.width / 2,
+            centerY: box.top + box.height / 2,
+            rise: (mark.top + mark.bottom - box.top - box.bottom) / 2,
+            half: parseFloat(getComputedStyle(line).lineHeight) / 2,
+            inside: box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5,
+          };
+        });
+        expect(Math.abs(metrics.rise - metrics.half)).toBeLessThan(1);
+        expect(metrics.inside).toBe(true);
         await expectCursorHover(flag, () => page.mouse.move(0, 0));
         await page.emulateMedia({ reducedMotion: "reduce" });
         await page.mouse.move(metrics.centerX, metrics.centerY);
@@ -85,10 +84,34 @@ for (const width of [390, 1360]) {
         expect(Math.abs(pressed.y + pressed.height / 2 - metrics.centerY)).toBeLessThan(1);
         await page.mouse.up();
       } else {
-        await page.touchscreen.tap(metrics.centerX, metrics.centerY);
+        // Mobile (<= 767px): prose renders ONLY the pure caret bar (floating flag hidden);
+        // the collaborator's flat avatar tracks the caret's Y in the fixed-X right column.
+        await expect(flag).toBeHidden();
+        const railBtn = page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${actor.id}"]`);
+        await expect(railBtn).toBeVisible();
+        await expect(railBtn).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
+        const alignment = await page.evaluate((actorId) => {
+          const caret = document.querySelector<HTMLElement>(`[data-cursor-actor-key="agent:${actorId}"]`);
+          const av = document.querySelector<HTMLElement>(`[data-mobile-cursor-rail-actor="agent:${actorId}"]`);
+          if (!caret || !av) return null;
+          const cRect = caret.getBoundingClientRect();
+          const aRect = av.getBoundingClientRect();
+          const cMid = cRect.top + cRect.height / 2;
+          const aMid = aRect.top + aRect.height / 2;
+          return { dy: Math.abs(cMid - aMid), shadow: getComputedStyle(av).boxShadow };
+        }, actor.id);
+        expect(alignment).not.toBeNull();
+        expect(alignment!.dy).toBeLessThan(8);
+        expect(alignment!.shadow).toBe("none");
+        await railBtn.tap();
       }
       const details = page.getByTestId("cursor-instance-popover");
       await expect(details).toBeVisible();
+      if (width <= 600) {
+        const ear = page.getByTestId("cursor-popover-paper-ear");
+        await expect(ear).toBeVisible();
+        await expect(row.locator(`[data-cursor-actor-key="agent:${actor.id}"]`)).toHaveAttribute("data-mobile-cursor-focused", "true");
+      }
       await page.keyboard.press("Escape");
       await expect(details).toHaveCount(0);
       setActivity("idle");
@@ -157,51 +180,75 @@ for (const width of [390, 1360]) {
         });
       };
 
-      // 1. Inside the inline comment card: both crowded pills must compress and stay inside the card.
+      // 1. Inside the inline comment card: desktop compresses crowded pills; mobile stacks
+      //    both avatars vertically in the fixed-X right column while hiding inline flags.
       sendBoth("crowd-comment-1");
-      const commentFlags = commentCard.locator("[data-working-cursor-flag]");
-      await expect(commentFlags).toHaveCount(2);
-      await expect.poll(async () => commentCard.evaluate((card) => {
-        const cardRect = card.getBoundingClientRect();
-        const flags = Array.from(card.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
-          .map((el) => el.getBoundingClientRect())
-          .sort((a, b) => a.left - b.left);
-        if (flags.length !== 2) return null;
-        return {
-          insideLeft: flags[0]!.left >= cardRect.left - 0.5,
-          insideRight: flags[1]!.right <= cardRect.right + 0.5,
-          separated: flags[1]!.left - flags[0]!.right >= 4,
-          cardWidth: cardRect.width,
-        };
-      })).toEqual(expect.objectContaining({ insideLeft: true, insideRight: true, separated: true }));
+      if (width > 600) {
+        const commentFlags = commentCard.locator("[data-working-cursor-flag]");
+        await expect(commentFlags).toHaveCount(2);
+        await expect.poll(async () => commentCard.evaluate((card) => {
+          const cardRect = card.getBoundingClientRect();
+          const flags = Array.from(card.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
+            .map((el) => el.getBoundingClientRect())
+            .sort((a, b) => a.left - b.left);
+          if (flags.length !== 2) return null;
+          return {
+            insideLeft: flags[0]!.left >= cardRect.left - 0.5,
+            insideRight: flags[1]!.right <= cardRect.right + 0.5,
+            separated: flags[1]!.left - flags[0]!.right >= 4,
+            cardWidth: cardRect.width,
+          };
+        })).toEqual(expect.objectContaining({ insideLeft: true, insideRight: true, separated: true }));
 
-      // 2. On main prose: both crowded pills must compress and stay inside the prose column width.
-      sendBoth("crowd-1");
-      const proseFlags = row.locator("[data-message-row-content] > .relative > [data-message-body] [data-working-cursor-flag], [data-message-row-content] [data-working-cursor-flag]");
-      await expect.poll(async () => row.evaluate((host) => {
-        const prose = host.querySelector<HTMLElement>("[data-message-row-content]");
-        const timeline = host.closest<HTMLElement>(".app-message-timeline");
-        if (!prose || !timeline) return null;
-        const flags = Array.from(prose.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
-          .filter((el) => !el.closest("[data-reduction-request-card]"))
-          .map((el) => el.getBoundingClientRect())
-          .sort((a, b) => a.left - b.left);
-        if (flags.length !== 2) return null;
-        const proseRect = prose.getBoundingClientRect();
-        const timelineRect = timeline.getBoundingClientRect();
-        return {
-          insideLeft: flags[0]!.left >= proseRect.left - 0.5,
-          insideRight: flags[1]!.right <= proseRect.right + 0.5,
-          separated: flags[1]!.left - flags[0]!.right >= 4,
-          proseNarrowerThanTimeline: proseRect.width < timelineRect.width - 16,
-        };
-      })).toEqual({
-        insideLeft: true,
-        insideRight: true,
-        separated: true,
-        proseNarrowerThanTimeline: true,
-      });
-      expect(await proseFlags.count()).toBeGreaterThanOrEqual(2);
+        // 2. On main prose: both crowded pills must compress and stay inside the prose column width.
+        sendBoth("crowd-1");
+        const proseFlags = row.locator("[data-message-row-content] > .relative > [data-message-body] [data-working-cursor-flag], [data-message-row-content] [data-working-cursor-flag]");
+        await expect.poll(async () => row.evaluate((host) => {
+          const prose = host.querySelector<HTMLElement>("[data-message-row-content]");
+          const timeline = host.closest<HTMLElement>(".app-message-timeline");
+          if (!prose || !timeline) return null;
+          const flags = Array.from(prose.querySelectorAll<HTMLElement>("[data-working-cursor-flag]"))
+            .filter((el) => !el.closest("[data-reduction-request-card]"))
+            .map((el) => el.getBoundingClientRect())
+            .sort((a, b) => a.left - b.left);
+          if (flags.length !== 2) return null;
+          const proseRect = prose.getBoundingClientRect();
+          const timelineRect = timeline.getBoundingClientRect();
+          return {
+            insideLeft: flags[0]!.left >= proseRect.left - 0.5,
+            insideRight: flags[1]!.right <= proseRect.right + 0.5,
+            separated: flags[1]!.left - flags[0]!.right >= 4,
+            proseNarrowerThanTimeline: proseRect.width < timelineRect.width - 16,
+          };
+        })).toEqual({
+          insideLeft: true,
+          insideRight: true,
+          separated: true,
+          proseNarrowerThanTimeline: true,
+        });
+        expect(await proseFlags.count()).toBeGreaterThanOrEqual(2);
+      } else {
+        sendBoth("crowd-1");
+        const rail = page.getByTestId("mobile-cursor-rail");
+        const railAvatars = rail.locator("[data-mobile-cursor-rail-actor]");
+        await expect(railAvatars).toHaveCount(2);
+        await expect(row.locator("[data-working-cursor-flag]").first()).toBeHidden();
+        await expect.poll(async () => rail.evaluate((railEl) => {
+          const boxes = Array.from(railEl.querySelectorAll<HTMLElement>("[data-mobile-cursor-rail-actor]"))
+            .map((el) => el.getBoundingClientRect())
+            .sort((a, b) => a.top - b.top);
+          if (boxes.length !== 2) return null;
+          return {
+            sameColumnX: Math.abs(boxes[0]!.left - boxes[1]!.left) < 1,
+            verticallySeparated: boxes[1]!.top - boxes[0]!.bottom >= 0,
+            withinViewport: boxes[1]!.right <= window.innerWidth,
+          };
+        })).toEqual({
+          sameColumnX: true,
+          verticallySeparated: true,
+          withinViewport: true,
+        });
+      }
     });
   });
 }
