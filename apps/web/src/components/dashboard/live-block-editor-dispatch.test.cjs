@@ -829,3 +829,71 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
     { action: "restore_local", body: "明明已经打进去字了" },
   );
 });
+
+test("buildNewConversationSendSnapshotSync preserves pre-normalization rawText so commitSent clears attachment drafts", () => {
+  const {
+    buildInlineBlockCommitInput,
+    buildNewConversationSendSnapshotSync,
+  } = require("./document-block-controls.tsx");
+  const {
+    commitSent,
+    editText,
+    emptyDraft,
+  } = require("./composer-draft-algebra.ts");
+
+  const attachmentId = "19e59124-9663-4819-80c0-5de47d65ddaa";
+  const attachment = {
+    id: attachmentId,
+    kind: "image",
+    name: "image.png",
+    mimeType: "image/png",
+    size: 79815,
+  };
+  const editorRaw = `![image.png](attachment:${attachmentId})\n\n点完变成这样`;
+  const commitInput = buildInlineBlockCommitInput(
+    editorRaw.trim(),
+    { attachments: [attachment], rawText: editorRaw },
+    { channelId: "ch-1" },
+  );
+  const { snapshot } = buildNewConversationSendSnapshotSync({
+    channelId: "ch-1",
+    body: commitInput.body,
+    rawText: commitInput.rawText,
+    attachments: commitInput.attachments ?? [],
+  });
+
+  // Wire body uses 1-based attachment:<n>, while rawText retains attachment:<uuid> matching composerDraftAtom.
+  assert.equal(snapshot.body, "![image.png](attachment:1)\n\n点完变成这样");
+  assert.equal(snapshot.rawText, editorRaw);
+
+  const storedDraft = editText(emptyDraft(), editorRaw);
+  const afterSend = commitSent(storedDraft, {
+    text: snapshot.rawText,
+    attachmentIds: [attachmentId],
+  });
+  assert.equal(afterSend.text, "");
+
+  // Preserves mid-send suffix if the user kept typing beyond the sent snapshot.
+  const typedMoreDraft = editText(emptyDraft(), `${editorRaw}补充`);
+  const afterSendWithSuffix = commitSent(typedMoreDraft, {
+    text: snapshot.rawText,
+    attachmentIds: [attachmentId],
+  });
+  assert.equal(afterSendWithSuffix.text, "补充");
+
+  // Also works when body was trimmed relative to rawText (e.g. leading/trailing whitespace).
+  const paddedRaw = `\n${editorRaw}\n`;
+  const { snapshot: paddedSnapshot } = buildNewConversationSendSnapshotSync({
+    channelId: "ch-1",
+    body: editorRaw,
+    rawText: paddedRaw,
+    attachments: [attachment],
+  });
+  assert.equal(
+    commitSent(editText(emptyDraft(), paddedRaw), {
+      text: paddedSnapshot.rawText,
+      attachmentIds: [attachmentId],
+    }).text,
+    "",
+  );
+});

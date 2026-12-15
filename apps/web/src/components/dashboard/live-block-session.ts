@@ -598,6 +598,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     attachments: readonly ChannelAttachment[],
     notifyAgents = true,
     keepOpen = false,
+    rawText?: string,
   ) => {
     const trimmed = rawMd.trim();
     const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "" };
@@ -606,6 +607,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       notifyAgents,
       ...(keepOpen ? { keepOpen } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(rawText !== undefined ? { rawText } : {}),
     };
     return { body: sent.body, meta };
   };
@@ -702,7 +704,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     view.dispatch(sealKernelTransaction(tr));
   };
 
-  const releaseBoundOwnership = () => {
+  const releaseBoundOwnership = (releasePendingInsert = false) => {
     if (propsRef.current.mode === "insert" && boundBlockId) {
       const released = boundBlockId;
       boundBlockId = null;
@@ -716,6 +718,8 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         }
       }
       propsRef.current.onReleaseBoundBlock?.(released);
+    } else if (releasePendingInsert && propsRef.current.mode === "insert" && committedOnce) {
+      propsRef.current.onReleaseBoundBlock?.(latestResolvedBlockId ?? undefined);
     }
   };
 
@@ -743,7 +747,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     writeLoop.stop();
     clearTimers();
     emitDraft(false, true);
-    releaseBoundOwnership();
+    releaseBoundOwnership(true);
     propsRef.current.onCancel();
   };
 
@@ -1063,7 +1067,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       clearTimers();
       emitDraft(false, true);
     }
-    const rawBuilt = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
+    const rawBuilt = buildCommitPayload(
+      md,
+      reason,
+      attachments,
+      notifyAgents,
+      landsInPlace,
+      !holdsCommands ? rawMd : undefined,
+    );
     const builtBody = consumedStagedLead ? `${consumedStagedLead}${rawBuilt.body}` : rawBuilt.body;
     const meta: LiveBlockCommitMeta = rawBuilt.meta;
     const attachmentPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert) && attachments.length > 0
@@ -1564,7 +1575,15 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       };
     } else {
       if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
-        propsRef.current.onBodyChange?.(currentMdOnUnmount);
+        const persistedOnUnmount = activePendingUploads.size > 0 && currentMdOnUnmount.includes("](attachment:")
+          ? currentMdOnUnmount
+              .replace(/!\[[^\]]*\]\(attachment:([^\s()]+)\)/gu, (match, refId: string) => (
+                activePendingUploads.has(refId) ? "" : match
+              ))
+              .replace(/\n{3,}/gu, "\n\n")
+              .trim()
+          : currentMdOnUnmount;
+        propsRef.current.onBodyChange?.(persistedOnUnmount);
       }
       if (!activeImeComposing) {
         crdtSession?.bindComposingGate(null);
@@ -1585,7 +1604,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
     crdtUnsubscribe?.();
     crdtUnsubscribe = null;
-    releaseBoundOwnership();
+    releaseBoundOwnership(true);
     if (reportedEditingCursor && propsRef.current.mode === "edit" && propsRef.current.blockId && !propsRef.current.suppressChannelPresence) {
       reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
     }
