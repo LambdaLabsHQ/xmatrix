@@ -226,10 +226,19 @@ const PAGE = `<!doctype html>
     }
     /* In the on-page floating popover, hide a single attributed quote inside the active
        live editor when prose follows it (the webpage behind the card already highlights
-       the selection; full App and Side Panel always render every quote card in full). */
+       the selection; full App and Side Panel always render every quote card in full),
+       and clear the hidden source's sibling top margin so the first prose line sits flush. */
     #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .ProseMirror:not(:has([data-attributed-quote="body"] ~ [data-attributed-quote="body"])):not(:has([data-attributed-quote-editing="true"])):has([data-attributed-quote="source"] + *) [data-attributed-quote="body"],
     #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .ProseMirror:not(:has([data-attributed-quote="body"] ~ [data-attributed-quote="body"])):not(:has([data-attributed-quote-editing="true"])):has([data-attributed-quote="source"] + *) [data-attributed-quote="source"] {
       display: none !important;
+    }
+    #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .ProseMirror:not(:has([data-attributed-quote="body"] ~ [data-attributed-quote="body"])):not(:has([data-attributed-quote-editing="true"])) [data-attributed-quote="source"] + * {
+      margin-top: 0 !important;
+    }
+    /* The inline floating card already draws its own h-10 header above the iframe;
+       drop compactLayout's extra top padding so the first block sits directly under it. */
+    #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .app-message-timeline {
+      padding-top: 0 !important;
     }
     /* Keep scrolling inside the floating card isolated from the underlying webpage. */
     #xmatrix-side-panel,
