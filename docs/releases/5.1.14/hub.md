@@ -1,3 +1,3 @@
 - Opening a Flow with linked Memory pages and edit cards now reads the conversation cursor trail, page links, documents, and recent revision snapshots in batched database sessions, prioritizing the newest messages.
-- Hub, Web, and CLI share unified Agent mention rules across Markdown emphasis, brackets, lists, and multilingual text (such as `**@cursor**` and `（@grok）`), while keeping a full-width question mark from triggering a summon.
+- Hub and Web share unified Agent mention rules across Markdown emphasis, brackets, lists, and multilingual text (such as `**@cursor**` and `（@grok）`), while keeping a full-width question mark from triggering a summon.
 - Standby collaborator lookups handle missing or relocating Space placements gracefully, and Agent launches catch up edits made while an Agent is joining.
