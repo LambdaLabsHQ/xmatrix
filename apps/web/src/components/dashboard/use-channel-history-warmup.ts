@@ -14,14 +14,30 @@ import {
   newestSequence,
   warmedHistoryWindow,
 } from "./channel-history-warmup";
-import { applyChannelOpenBundleToCaches, seedEmptyConversationMemory, seedBundledPageEdits, seedBundledPageSummaries } from "./channel-open-bundle-cache";
-import { resolveChannelWarmupBudget } from "./mobile-dock-policy";
+import {
+  applyChannelOpenBundleToCaches,
+  hasVerifiedOpeningPageEdits,
+  hydrateMissingWindowLayoutDeps,
+  seedEmptyConversationMemory,
+  seedBundledPageEdits,
+  seedBundledPageSummaries,
+} from "./channel-open-bundle-cache";
+import {
+  isMobileThermalShell,
+  isUnderThermalPressure,
+  resolveChannelWarmupBudget,
+} from "./mobile-dock-policy";
+import { expandPageEditsScope } from "./timeline-view-model";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
   type ChannelHistoryPage,
 } from "./workspace-admin-views";
-import { WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+
+const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
+const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
 import { earliestPositionCursor } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
@@ -84,6 +100,10 @@ export function useChannelHistoryWarmup(input: {
     controller: AbortController;
     /** Each Channel's last read: when, for which head & contentRevision, and on which socket connection. */
     attempts: Map<string, { at: number; head: number; contentRevision?: number; socketConnection: object | null; read: boolean }>;
+    /** Top Memory-rich sidebar channels whose full `openBundle` was already warmed for this head/revision. */
+    bundleAttempts: Map<string, { head: number; contentRevision?: number; socketConnection: object | null }>;
+    bundleQueue: Array<{ channelId: string; spaceId: string; head: number; contentRevision?: number; socketConnection: object | null }>;
+    bundleLanes: number;
     nextBatch: (maxTargets?: number) => {
       targets: HistoryWarmupTarget[];
       spaceId: string;
@@ -97,7 +117,8 @@ export function useChannelHistoryWarmup(input: {
   useEffect(() => {
     if (!token) return;
     const queue: NonNullable<typeof queueRef.current> = {
-      token, controller: new AbortController(), attempts: new Map(), nextBatch: () => null,
+      token, controller: new AbortController(), attempts: new Map(), bundleAttempts: new Map(),
+      bundleQueue: [], bundleLanes: 0, nextBatch: () => null,
       trigger: () => {}, lanes: 0,
     };
     queueRef.current = queue;
@@ -206,6 +227,126 @@ export function useChannelHistoryWarmup(input: {
       markRead(channelId);
       onWarmed(channelId);
     };
+    const topPrimaryChannelIds = new Set(
+      spaceId
+        ? channels
+          .filter((ch) => ch.spaceId === spaceId)
+          .slice(0, OPEN_BUNDLE_WARMUP_MAX_CHANNELS)
+          .map((ch) => ch.id)
+        : [],
+    );
+    const channelNeedsOpenBundle = (channelId: string, targetSpaceId: string): boolean => {
+      if (!userId || !targetSpaceId) return false;
+      const held = historyBook.get(channelId);
+      if (!held?.messages.length) return false;
+      const identity = { userId };
+      const hasLinks = queryClient.getQueryData(
+        xmatrixQueryKeys.domain(identity, "conversation-page-links", [targetSpaceId, channelId]),
+      ) !== undefined;
+      const hasTrail = queryClient.getQueryData(
+        xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]),
+      ) !== undefined;
+      if (!hasLinks || !hasTrail) return true;
+      const agentIds = expandPageEditsScope(
+        held.messages.map(({ messageId, from }) => ({ messageId, senderKind: from.kind })),
+        undefined,
+        undefined,
+      );
+      return !hasVerifiedOpeningPageEdits(queryClient, userId, channelId, held.contentRevision, agentIds);
+    };
+    const runBundleLane = async (): Promise<void> => {
+      queue.bundleLanes += 1;
+      try {
+        while (!signal.aborted) {
+          if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+            queue.bundleQueue.length = 0;
+            break;
+          }
+          const task = queue.bundleQueue.shift();
+          if (!task) break;
+          if (selectedChannelIdRef.current === task.channelId) continue;
+          if (!channelNeedsOpenBundle(task.channelId, task.spaceId)) continue;
+          const markRead = beginHistoryTailRead();
+          try {
+            const bundlePage = await fetchChannelHistory(queue.token, task.channelId, {
+              limit: INITIAL_HISTORY_LIMIT,
+              includeOpenBundle: true,
+              signal,
+            });
+            if (signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
+            const catalogChannel = getCatalogChannel(task.channelId) ?? channelById.get(task.channelId);
+            if (isCachedHistoryStaleForChannel(bundlePage, catalogChannel)) continue;
+            commitWarmedPage(task.channelId, bundlePage, markRead);
+            const currentHeld = historyBook.get(task.channelId);
+            if (bundlePage.messages.length > (currentHeld?.messages.length ?? 0)) {
+              historyBook.set(
+                task.channelId,
+                warmedHistoryWindow(bundlePage.messages, currentHeld?.messages ?? []),
+                bundlePage.hasMore,
+                undefined,
+                {
+                  olderPositionCursor: earliestPositionCursor(bundlePage.messages),
+                  resetOlderPositionCursor: true,
+                  contentRevision: bundlePage.contentRevision ?? null,
+                  ...(typeof bundlePage.historyHeadSequence === "number"
+                    ? { historyHeadSequence: bundlePage.historyHeadSequence }
+                    : {}),
+                },
+              );
+            }
+            if (userId && bundlePage.openBundle) {
+              applyChannelOpenBundleToCaches(queryClient, userId, bundlePage.openBundle, bundlePage.contentRevision);
+            }
+            if (userId && bundlePage.messages.length > 0) {
+              await hydrateMissingWindowLayoutDeps({
+                queryClient,
+                userId,
+                spaceId: bundlePage.openBundle?.spaceId ?? task.spaceId,
+                channelId: task.channelId,
+                token: queue.token,
+                messages: bundlePage.messages,
+                signal,
+              });
+            }
+            onWarmed(task.channelId);
+          } catch {
+            // Speculative background openBundle completion; normal open path remains intact.
+          }
+        }
+      } finally {
+        queue.bundleLanes -= 1;
+      }
+    };
+    const enqueueHalfWarmedBundle = (
+      channelId: string,
+      targetSpaceId: string,
+      page: ChannelHistoryPage,
+      batchSocket: object | null,
+    ) => {
+      if (!userId || !topPrimaryChannelIds.has(channelId)) return;
+      if (selectedChannelIdRef.current === channelId) return;
+      if (page.messages.length === 0 || page.emptyMemoryContext || page.openBundle) return;
+      if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+        return;
+      }
+      const head = Math.max(page.historyHeadSequence ?? 0, newestSequence(page.messages));
+      const rev = page.contentRevision;
+      const prev = queue.bundleAttempts.get(channelId);
+      if (
+        prev
+        && prev.socketConnection === batchSocket
+        && prev.head >= head
+        && (rev === undefined || (prev.contentRevision ?? 0) >= rev)
+      ) {
+        return;
+      }
+      if (!channelNeedsOpenBundle(channelId, targetSpaceId)) return;
+      queue.bundleAttempts.set(channelId, { head, contentRevision: rev, socketConnection: batchSocket });
+      queue.bundleQueue.push({ channelId, spaceId: targetSpaceId, head, contentRevision: rev, socketConnection: batchSocket });
+      while (queue.bundleLanes < OPEN_BUNDLE_WARMUP_CONCURRENCY && queue.bundleQueue.length > 0 && !signal.aborted) {
+        void runBundleLane();
+      }
+    };
     const readLane = async (): Promise<void> => {
       queue.lanes += 1;
       try {
@@ -252,6 +393,7 @@ export function useChannelHistoryWarmup(input: {
                 const page = batchResult.pages.get(id);
                 if (page) {
                   commitWarmedPage(id, page, markRead);
+                  enqueueHalfWarmedBundle(id, batch.spaceId, page, batch.socketConnection);
                 } else {
                   const attempt = queue.attempts.get(id);
                   if (attempt) attempt.read = true;
