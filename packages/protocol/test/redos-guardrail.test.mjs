@@ -30,6 +30,12 @@ import {
 } from "../dist/index.js";
 import { launchConditionWords } from "../dist/launch-condition-syntax.js";
 import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
+import {
+  extractFirstMarkdownH1,
+  extractFrontmatterTitle,
+  htmlToMarkdown,
+  parseGenericDocsExport,
+} from "../dist/workspace-import-knowledge.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const scannedSourceDirs = [
@@ -179,6 +185,14 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(underscoreSuffix.length, 1);
   assert.equal(underscoreSuffix[0]?.rawValue, "opus");
   assert.equal(underscoreSuffix[0]?.itemEnd, 18);
+
+  assert.equal(extractFrontmatterTitle(`title:${tabs}`), null);
+  assert.equal(extractFirstMarkdownH1(`#\t${tabs}`), null);
+  assert.equal(htmlToMarkdown(`<p>${"<".repeat(25_000)}</p>`), "");
+  assert.equal(
+    parseGenericDocsExport([{ path: "a.md", text: `${"![](".repeat(5_000)} ${"[[".repeat(5_000)}` }]).pages.length,
+    1,
+  );
 
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 500, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);

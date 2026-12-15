@@ -5,6 +5,7 @@ import {
   type ParsedNotionExportPage,
 } from "./notion-migration.js";
 import { sanitizePageTitle } from "./page-markdown.js";
+import { extractFirstMarkdownH1, extractFrontmatterTitle } from "./workspace-import-knowledge.js";
 import type {
   ParsedWorkspaceImport,
   WorkspaceImportRawFile,
@@ -321,14 +322,14 @@ function appendMarkdownFilesAsPages(
     let title = basenamePosix(clean).replace(/\.(?:md|markdown)$/iu, "");
     const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u.exec(body);
     if (fm) {
-      const fmTitle = /^title:\s*(.+)$/imu.exec(fm[1] ?? "")?.[1]?.trim().replace(/^['"]|['"]$/gu, "");
+      const fmTitle = extractFrontmatterTitle(fm[1] ?? "");
       if (fmTitle) title = fmTitle;
       body = body.slice(fm[0].length);
     }
-    const h1 = /^#\s+(.+)$/mu.exec(body);
-    if (h1 && !fm) {
-      title = h1[1]!.trim();
-      body = body.replace(/^#\s+.+\r?\n?/mu, "").trim();
+    const h1 = !fm ? extractFirstMarkdownH1(body) : null;
+    if (h1) {
+      title = h1.title;
+      body = h1.withoutLine;
     }
     drafts.push({
       sourceKey: `${prefix}:md:${clean.toLowerCase()}`,
@@ -494,9 +495,7 @@ function formatSlackMrkdwn(
     })
     .replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/gu, (_, url: string, label: string) => `[${label}](${url})`)
     .replace(/<(https?:\/\/[^>]+)>/gu, (_, url: string) => url)
-    .replace(/&amp;/gu, "&")
-    .replace(/&lt;/gu, "<")
-    .replace(/&gt;/gu, ">");
+    .replace(/&(amp|lt|gt);/gu, (_, entity: string) => (entity === "amp" ? "&" : entity === "lt" ? "<" : ">"));
 }
 
 export function parseSlackExport(
