@@ -1148,9 +1148,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!isValidChannelMessage(message.message)) {
             break;
           }
-          const revision = parseChannelContentRevision(message.contentAuthority);
-          const floor = historyRevisionFloor(historyBook.get(message.channelId));
-          if (floor !== undefined && revision !== undefined && revision < floor) break;
           invalidateChannelOpenBundleSidecars(queryClient, userId, message.channelId);
           if (
             message.message.from.kind === "agent"
