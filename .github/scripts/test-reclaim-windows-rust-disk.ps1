@@ -7,7 +7,7 @@ try {
   $workspace = Join-Path $testRoot 'workspace'
   $localAppData = Join-Path $testRoot 'Local'
   $target = Join-Path $workspace 'packages\cli-rs\target'
-  $cache = Join-Path $localAppData 'kache-runners\runner-2\v0.10.0'
+  $cache = Join-Path $localAppData 'kache-runners\runner-2\v2.5.1'
   New-Item -ItemType Directory -Force -Path $target, $cache | Out-Null
   Set-Content -LiteralPath (Join-Path $target 'artifact') -Value 'target' -NoNewline
   Set-Content -LiteralPath (Join-Path $cache 'blob') -Value 'cache' -NoNewline

@@ -192,7 +192,7 @@ for parallel incremental `tsc --noEmit` + `eslint --cache --cache-strategy conte
 via `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
 for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
-and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: beta` only
+and `rust-clippy` (`kache-Linux-rust-cli-v3-*`) caches on `push: beta` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
 pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
@@ -333,19 +333,23 @@ immediately. Subsequent Cargo metadata, compilation and tests use the fetched
 registry offline; compiler, build-script and test failures are never retried.
 
 Both hosted Linux (`rust-cli` / `rust-clippy`) and native Windows
-(`rust-cli-windows`) CI archive only kache's persistent `store` directory and
-SQLite `index.db*` files after trimming the store to 640 MiB, stopping its
-job-local daemon, and waiting up to 45 seconds for that writer process to exit
-(via `.github/scripts/stop-kache-daemon.sh` on Unix, shared with
+(`rust-cli-windows`) CI use pinned `kache` v2.5.1 (which caches zero-byte
+`.rmeta` outputs from `cargo clippy --all-targets` `--test` and binary targets,
+and caches the pinned `kache` binary on GitHub-hosted runners under
+`kache-bin-<os>-<arch>-v2.5.1`). They archive only kache's persistent `store`
+directory and SQLite `index.db*` files after trimming the store to 640 MiB,
+stopping its job-local daemon, and waiting up to 45 seconds for that writer
+process to exit (via `.github/scripts/stop-kache-daemon.sh` on Unix and
+`.github/scripts/stop-kache-daemon.ps1` on Windows, shared with
 `cli-release-kache-save` and `reset-kache-store.sh`). Cargo finishing alone
 does not stop the writer: archiving its live root previously failed with tar's
 "file changed as we read it" error while the CI job still succeeded, leaving
 caches stale for weeks. Coordination files, sockets, locks and logs are
 excluded. Restore and save use identical payload paths.
 
-The `kache-Linux-rust-cli-v2-` and `kache-Windows-test-v2-` namespaces start
-this payload format with a cold build; they do not restore the old live-root
-archives. Main refreshes the cache, and a PR seeds it when no cache for its
+The `kache-Linux-rust-cli-v3-` and `kache-Windows-test-v3-` namespaces isolate
+`kache` v2.5.1 stores from older `v2` (`0.10.0`) archives so they start cleanly
+with a cold build. Main/beta refreshes the cache, and a PR seeds it when no cache for its
 lockfile was restored, including when it only found a different lockfile's
 fallback. Actions cache pruning (`scripts/prune-actions-caches.mjs`, triggered
 after `CI`, `Public Snapshot CI`, `CLI Release Cache`, `Production Release

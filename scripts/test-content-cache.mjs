@@ -1182,7 +1182,7 @@ function createTestHasher(rawRootDir) {
         }
       }
     }
-    if (relFile.startsWith("scripts/") && relFile !== "scripts/test-content-cache.mjs") {
+    if (relFile !== "scripts/test-content-cache.mjs") {
       const hasRepoRootBinding = ROOT_FROM_META_RE.test(commentStripped);
       const hasLoadTsModule = /\bloadTsModule\s*\(/u.test(commentStripped);
 
@@ -1191,29 +1191,6 @@ function createTestHasher(rawRootDir) {
         const clean = match[1].split("?")[0].split("#")[0];
         if (clean && !clean.startsWith("/") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(clean)) {
           recordExistingRepoTarget(path.resolve(rootDir, clean));
-        }
-      }
-
-      URL_TEMPLATE_PREFIX_RE.lastIndex = 0;
-      while ((match = URL_TEMPLATE_PREFIX_RE.exec(commentStripped)) !== null) {
-        const rawPrefix = match[1];
-        const slashIdx = rawPrefix.lastIndexOf("/");
-        if (slashIdx !== -1) {
-          const dirPrefix = rawPrefix.slice(0, slashIdx + 1);
-          recordExistingRepoTarget(path.resolve(path.dirname(absFile), dirPrefix), { shallowWorkspaceRoot: true });
-        }
-      }
-
-      READ_REPO_FILE_RE.lastIndex = 0;
-      while ((match = READ_REPO_FILE_RE.exec(commentStripped)) !== null) {
-        recordExistingRepoTarget(path.resolve(rootDir, match[1]));
-      }
-      READ_REPO_ALIAS_RE.lastIndex = 0;
-      while ((match = READ_REPO_ALIAS_RE.exec(commentStripped)) !== null) {
-        const aliasRe = new RegExp(`\\b${match[1]}\\s*\\(\\s*["']([^"']+)["']\\s*\\)`, "gu");
-        let aliasMatch;
-        while ((aliasMatch = aliasRe.exec(commentStripped)) !== null) {
-          recordExistingRepoTarget(path.resolve(rootDir, aliasMatch[1]));
         }
       }
 
@@ -1238,33 +1215,58 @@ function createTestHasher(rawRootDir) {
         }
       }
 
-      LOAD_TS_MODULE_RE.lastIndex = 0;
-      while ((match = LOAD_TS_MODULE_RE.exec(commentStripped)) !== null) {
-        recordExistingRepoTarget(path.resolve(rootDir, match[1]));
-      }
-
-      GITHUB_LITERAL_RE.lastIndex = 0;
-      while ((match = GITHUB_LITERAL_RE.exec(commentStripped)) !== null) {
-        const cleaned = match[1].replace(/^(?:\.\.\/)+/u, "");
-        recordExistingRepoTarget(path.resolve(rootDir, cleaned), { filesOnly: true });
-      }
-
-      WRANGLER_LITERAL_RE.lastIndex = 0;
-      while ((match = WRANGLER_LITERAL_RE.exec(commentStripped)) !== null) {
-        recordExistingRepoTarget(path.resolve(rootDir, match[1]), { filesOnly: true });
-      }
-
-      if (commentStripped.includes("`scripts/${")) {
-        SCRIPT_NAME_LITERAL_RE.lastIndex = 0;
-        while ((match = SCRIPT_NAME_LITERAL_RE.exec(commentStripped)) !== null) {
-          recordExistingRepoTarget(path.resolve(rootDir, "scripts", match[1]), { filesOnly: true });
+      if (relFile.startsWith("scripts/")) {
+        URL_TEMPLATE_PREFIX_RE.lastIndex = 0;
+        while ((match = URL_TEMPLATE_PREFIX_RE.exec(commentStripped)) !== null) {
+          const rawPrefix = match[1];
+          const slashIdx = rawPrefix.lastIndexOf("/");
+          if (slashIdx !== -1) {
+            const dirPrefix = rawPrefix.slice(0, slashIdx + 1);
+            recordExistingRepoTarget(path.resolve(path.dirname(absFile), dirPrefix), { shallowWorkspaceRoot: true });
+          }
         }
-      }
 
-      // Tests that walk `.github/workflows` and dynamically read listed scripts from `root`
-      // (such as `sparse-checkout-imports.test.mjs`) depend on non-test scripts as well.
-      if (hasRepoRootBinding && repoAssetDirs.has(path.join(rootDir, ".github/workflows")) && /\breadFileSync\s*\(\s*(?:path\.)?join\s*\(\s*root\s*,/u.test(commentStripped)) {
-        repoAssetDirs.add(path.join(rootDir, "scripts"));
+        READ_REPO_FILE_RE.lastIndex = 0;
+        while ((match = READ_REPO_FILE_RE.exec(commentStripped)) !== null) {
+          recordExistingRepoTarget(path.resolve(rootDir, match[1]));
+        }
+        READ_REPO_ALIAS_RE.lastIndex = 0;
+        while ((match = READ_REPO_ALIAS_RE.exec(commentStripped)) !== null) {
+          const aliasRe = new RegExp(`\\b${match[1]}\\s*\\(\\s*["']([^"']+)["']\\s*\\)`, "gu");
+          let aliasMatch;
+          while ((aliasMatch = aliasRe.exec(commentStripped)) !== null) {
+            recordExistingRepoTarget(path.resolve(rootDir, aliasMatch[1]));
+          }
+        }
+
+        LOAD_TS_MODULE_RE.lastIndex = 0;
+        while ((match = LOAD_TS_MODULE_RE.exec(commentStripped)) !== null) {
+          recordExistingRepoTarget(path.resolve(rootDir, match[1]));
+        }
+
+        GITHUB_LITERAL_RE.lastIndex = 0;
+        while ((match = GITHUB_LITERAL_RE.exec(commentStripped)) !== null) {
+          const cleaned = match[1].replace(/^(?:\.\.\/)+/u, "");
+          recordExistingRepoTarget(path.resolve(rootDir, cleaned), { filesOnly: true });
+        }
+
+        WRANGLER_LITERAL_RE.lastIndex = 0;
+        while ((match = WRANGLER_LITERAL_RE.exec(commentStripped)) !== null) {
+          recordExistingRepoTarget(path.resolve(rootDir, match[1]), { filesOnly: true });
+        }
+
+        if (commentStripped.includes("`scripts/${")) {
+          SCRIPT_NAME_LITERAL_RE.lastIndex = 0;
+          while ((match = SCRIPT_NAME_LITERAL_RE.exec(commentStripped)) !== null) {
+            recordExistingRepoTarget(path.resolve(rootDir, "scripts", match[1]), { filesOnly: true });
+          }
+        }
+
+        // Tests that walk `.github/workflows` and dynamically read listed scripts from `root`
+        // (such as `sparse-checkout-imports.test.mjs`) depend on non-test scripts as well.
+        if (hasRepoRootBinding && repoAssetDirs.has(path.join(rootDir, ".github/workflows")) && /\breadFileSync\s*\(\s*(?:path\.)?join\s*\(\s*root\s*,/u.test(commentStripped)) {
+          repoAssetDirs.add(path.join(rootDir, "scripts"));
+        }
       }
     }
 

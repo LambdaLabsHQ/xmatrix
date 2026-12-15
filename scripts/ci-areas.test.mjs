@@ -85,6 +85,7 @@ test("Rust runner setup changes cannot bypass both platform test partitions", ()
     ".github/scripts/setup-kache.sh",
     ".github/scripts/setup-kache.ps1",
     ".github/scripts/stop-kache-daemon.sh",
+    ".github/scripts/stop-kache-daemon.ps1",
     ".github/scripts/test-kache-cache.ps1",
     ".github/scripts/test-reclaim-windows-rust-disk.ps1"]) {
     assert.deepEqual(affectedPartitions([file]), ["rust-cli", "duplicates"], file);
