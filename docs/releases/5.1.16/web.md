@@ -1,0 +1,2 @@
+- If you leave a Flow while an image is uploading, the draft keeps your text and any images that finished uploading. Files with square brackets in their names no longer leave a gray placeholder. You can attach the interrupted image again when you return.
+- Agents can load the public xMatrix versioning skill again. Its release commands use the beta branch. Links to the Google Ads connector guide and privacy policy history now follow the repository’s default branch.

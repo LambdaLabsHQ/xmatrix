@@ -14,9 +14,10 @@
  *   released automatically when the side panel opens, the tab goes to background,
  *   or after idle.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { browserPageMetadata, discussionHead, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStagedQuote, EmbedStartConversation } from "@/lib/extension-embed";
 
@@ -51,6 +52,7 @@ export function InlineThreadCard({
   user,
   tabId,
   error,
+  errorAction,
   askExtension,
   onDockToSidePanel,
   onMinimize,
@@ -76,6 +78,7 @@ export function InlineThreadCard({
   user: AuthUser;
   tabId: number | null;
   error: string | null;
+  errorAction?: ReactNode;
   askExtension: <T>(type: string, args?: unknown) => Promise<T>;
   onDockToSidePanel: (options?: { messageId?: string }) => void;
   onMinimize: () => void;
@@ -664,7 +667,9 @@ export function InlineThreadCard({
         </div>
 
         {error ? (
-          <p role="alert" className="shrink-0 px-4 pb-2 text-xs font-medium text-destructive">{error}</p>
+          <div className="shrink-0 px-3 pb-2" data-ask-interactive="true">
+            <ErrorSlip message={error} density="compact" actions={errorAction} />
+          </div>
         ) : null}
 
         <div className="relative min-h-0 flex-1 w-full bg-white">

@@ -67,29 +67,35 @@ function parseEmbedUser(value: unknown): AuthUser | undefined {
 }
 
 /**
- * Asks the extension for its session. Null when the extension has none (the
- * person signed out there) or does not answer in time. `renew` asks it to
+ * Asks the extension for its session. Null means the extension has none.
+ * Unavailable or timed-out reads are transient failures. `renew` asks it to
  * renew its access token first: the token names the account, so one issued
  * before the account was renamed keeps saying the old name until it is renewed.
  */
 export function requestEmbedSession(parent: string, { renew = false, timeoutMs = 10_000 }:
   { renew?: boolean; timeoutMs?: number } = {}): Promise<EmbedSession | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
-    const done = (session: EmbedSession | null) => {
+    const done = (result: EmbedSession | null | Error) => {
       window.removeEventListener("message", onMessage);
       window.clearTimeout(timer);
-      resolve(session);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
     };
+    const unavailable = () => done(new Error("The extension session is temporarily unavailable."));
     const onMessage = (event: MessageEvent) => {
       const data = fromParent(event, parent);
       if (!data || data.id !== id) return;
       if (data.type === "session" && typeof data.token === "string" && data.token.length < 8_192) {
         const user = parseEmbedUser(data.user);
         done({ token: data.token, ...(user ? { user } : {}) });
-      } else if (data.type === "signed-out") done(null);
+      } else if (data.type === "signed-out") {
+        done(null);
+      } else if (data.type === "session-unavailable") {
+        unavailable();
+      }
     };
-    const timer = window.setTimeout(() => done(null), timeoutMs);
+    const timer = window.setTimeout(unavailable, timeoutMs);
     window.addEventListener("message", onMessage);
     postToParent(parent, { type: "session-request", id, ...(renew ? { renew: true } : {}) });
   });
@@ -123,10 +129,37 @@ export function announceEmbedUpgradeRequired(parent: string) {
   postToParent(parent, { type: "upgrade-required" });
 }
 
+/**
+ * Asks the framing extension to start sign-in in place while keeping this frame
+ * and any unsent editor draft mounted. Returns true when posted to the extension.
+ */
+export function requestEmbedSignIn(): boolean {
+  const parent = extensionEmbedParent();
+  if (!parent) return false;
+  postToParent(parent, { type: "sign-in-request" });
+  return true;
+}
+
 /** The extension ended its session (the person signed out in the side panel). */
 export function subscribeEmbedSignOut(parent: string, onSignedOut: () => void): () => void {
   const onMessage = (event: MessageEvent) => {
-    if (fromParent(event, parent)?.type === "signed-out") onSignedOut();
+    const data = fromParent(event, parent);
+    // A correlated reply belongs to requestEmbedSession alone. Treating a
+    // failed renewal as explicit sign-out also tears down the unsaved editor.
+    if (data?.type === "signed-out" && data.id === undefined) onSignedOut();
+  };
+  window.addEventListener("message", onMessage);
+  return () => window.removeEventListener("message", onMessage);
+}
+
+/** The extension pushed a fresh session after in-place sign-in (unsolicited, without a request `id`). */
+export function subscribeEmbedSession(parent: string, onSession: (session: EmbedSession) => void): () => void {
+  const onMessage = (event: MessageEvent) => {
+    const data = fromParent(event, parent);
+    if (!data || data.type !== "session" || data.id !== undefined) return;
+    if (typeof data.token !== "string" || data.token.length >= 8_192) return;
+    const user = parseEmbedUser(data.user);
+    onSession({ token: data.token, ...(user ? { user } : {}) });
   };
   window.addEventListener("message", onMessage);
   return () => window.removeEventListener("message", onMessage);

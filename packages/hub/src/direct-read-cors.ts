@@ -17,7 +17,7 @@ const ALLOWED_HEADERS = ["authorization", "content-type", "if-none-match", "rang
   ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
 
 const EXPOSED_HEADERS = [
-  "content-length", "content-range", "accept-ranges", "content-disposition", "etag",
+  "content-length", "content-range", "accept-ranges", "content-disposition", "etag", "server-timing",
   "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ].join(", ");

@@ -149,6 +149,7 @@ export function startChannelOpenParallelReads(
         spaceId: resolved.placement.spaceId,
         conversationId: channelId,
         principal,
+        resolvedPlacement: resolved.placement,
       })
       .then((res) => ({ entries: res.entries, links: res.links }))
       .catch(() => undefined);
@@ -392,6 +393,7 @@ export async function finishChannelOpenBundle(
       spaceId: placement.spaceId,
       conversationId: input.channelId,
       principal,
+      resolvedPlacement: placement,
       agentMessageIds,
       expectedContentRevision: input.historyContentRevision,
       messageOrderIds,

@@ -6,8 +6,8 @@ import { useState } from "react";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
-import { userErrorMessage } from "@/lib/user-facing-error";
 
 interface SignedInSession {
   id: string;
@@ -78,7 +78,16 @@ export function SignedInSessions({ token }: { token?: string }) {
           ))}
         </ul>
         {hidden ? <p className="text-xs text-muted-foreground">and {hidden} older</p> : null}
-        {failure ? <p className="mt-2 text-xs text-destructive">{userErrorMessage(failure, "That didn't work")}</p> : null}
+        {failure ? (
+          <ErrorNotice
+            error={failure}
+            action="That didn't work"
+            variant="banner"
+            density="compact"
+            onRetry={sessions.error ? () => void sessions.refetch() : undefined}
+            className="mt-2"
+          />
+        ) : null}
         <div className="mt-3 flex flex-wrap gap-2">
           <button type="button" disabled={busy || listed.length < 2} onClick={() => revokeOthers.mutate("browsers")}
             className={actionClass({ variant: "secondary", size: "sm" })}>Sign out other browsers and apps</button>

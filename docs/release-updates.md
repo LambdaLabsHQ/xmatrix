@@ -1,5 +1,29 @@
 # Release Updates
 
+## Unreleased — multi-Flow warm background sync and Memory open-bundle prewarm
+
+Web now keeps up to 6 recently visited Flows warm in a bounded LRU sync pool
+as WebSocket updates arrive (verifying exact-revision `pageEdits`, refreshing
+invalidated cursor trails, and prefetching missing historical `PageDocument`
+revision snapshots so bouncing across multiple Flows skips click-time round
+trips), automatically finishes warming `openBundle` for the top 8 Memory-rich
+sidebar Flows left half-warmed by `/api/channels/tails` on desktop/Web, and
+checks exact-revision `pageEdits` coverage during hover and `pointerdown`
+preloads instead of short-circuiting. Web only. To roll back, revert this
+change and deploy a verified Web beta.
+
+## Unreleased — overlap account revocation and collapse open-bundle SQL round trips
+
+Hub hot channel read endpoints (`POST /api/channels/open`, `POST /api/channels/tails`,
+and `GET /api/channels/:channelId/history`) now overlap PostgreSQL account-revocation
+checks with read-only DB queries (still failing closed before emitting any response),
+avoid double JSON parsing on Agent history reads, reuse resolved Space placement in
+open-bundle page reads, collapse human Wave-1/Wave-2 actor+capability+window/seed
+checks into single SQL statements, switch `/health/postgres` to lock-free
+`single_read`, and expose `Server-Timing` headers for live latency verification.
+DB and Hub only; no schema migration. To roll back, revert this change and deploy a
+verified Hub beta.
+
 ## Unreleased — keep the desktop workspace steady while it opens
 
 Web preloads the workspace route and keeps the launch frame visible until the
@@ -17,7 +41,11 @@ extension worker to renew the session. It can retry once for the same account
 with the original message ID and body. The worker shares concurrent renewals
 and discards late results after sign-out or an account change. The browser
 cookie path is unchanged. Verify with the packaged Chromium side panel and
-worker tests. Recovery is a CI-validated revert and a rebuilt extension.
+worker tests. A refused session request no longer doubles as an explicit
+sign-out that discards the editor. Unavailable and timed-out reads follow
+the transient error path. The packaging script rejects a store build aimed
+at the unpacked install directory before replacing any files. Recovery is
+a CI-validated revert and a rebuilt extension.
 
 ## Unreleased — enforce single-copy conservation across live-block attachment commits
 

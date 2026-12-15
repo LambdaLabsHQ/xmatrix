@@ -11,8 +11,9 @@ import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import type { SerializedSpaceInvite } from "@xmatrix/protocol";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { useAuth } from "@/lib/auth-context";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { XMatrixApiError, xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 
@@ -50,6 +51,9 @@ export function SpaceInviteClient({ token }: { token: string }) {
   const loadingInvite = inviteQuery.isPending;
   const accepting = acceptMutation.isPending;
   const error = actionError ?? userErrorMessage(inviteQuery.error, "Couldn't open this invite");
+  const acceptNeedsSignIn = acceptMutation.error instanceof XMatrixApiError && acceptMutation.error.status === 401;
+  const inviteNotFound = inviteQuery.error instanceof UserFacingProblem
+    || (inviteQuery.error instanceof XMatrixApiError && (inviteQuery.error.status === 404 || inviteQuery.error.status === 410));
 
   async function acceptInvite() {
     if (!session?.access_token) {
@@ -114,7 +118,17 @@ export function SpaceInviteClient({ token }: { token: string }) {
               ) : null}
             </div>
 
-            {error ? <p className="text-sm text-destructive">{error}</p> : null}
+            {error ? (
+              <ErrorSlip
+                density="compact"
+                message={error}
+                actions={acceptNeedsSignIn ? (
+                  <Link href={loginHref} className={errorSlipActionClass("primary")}>
+                    Sign in again
+                  </Link>
+                ) : undefined}
+              />
+            ) : null}
 
             {awaitingApproval ? (
               <div className="rounded-md border border-border bg-muted/40 p-3">
@@ -124,7 +138,7 @@ export function SpaceInviteClient({ token }: { token: string }) {
                   admin approves it — you can close this page.
                 </p>
               </div>
-            ) : user ? (
+            ) : user && !acceptNeedsSignIn ? (
               <Button className="w-full" onClick={acceptInvite} disabled={disabled}>
                 {accepting ? (
                   <>
@@ -140,20 +154,36 @@ export function SpaceInviteClient({ token }: { token: string }) {
               </Button>
             ) : (
               <Button nativeButton={false} className="w-full" render={<Link href={loginHref} />}>
-                Sign in to join
+                {acceptNeedsSignIn ? "Sign in again" : "Sign in to join"}
                 <ArrowRight className="ml-2 size-4" />
               </Button>
             )}
           </div>
         ) : (
           <div className="space-y-4">
-            <Badge variant="destructive">Invalid Invite</Badge>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight">Invite unavailable</h1>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {error || "This invite link is no longer available."}
-              </p>
-            </div>
+            {inviteNotFound ? (
+              <>
+                <Badge variant="destructive">Invalid Invite</Badge>
+                <div>
+                  <h1 className="text-lg font-semibold tracking-tight">Invite unavailable</h1>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {error || "This invite link is no longer available."}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h1 className="text-lg font-semibold tracking-tight">Couldn&apos;t load invite</h1>
+                  <ErrorSlip
+                    className="mt-3"
+                    density="compact"
+                    message={error || "Something went wrong. Try again."}
+                    onRetry={() => void inviteQuery.refetch()}
+                  />
+                </div>
+              </>
+            )}
             <Button nativeButton={false} variant="ghost" className="w-full" render={<Link href="/" />}>
               Back to xMatrix
             </Button>

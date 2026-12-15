@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectBranches } from "./release-branches.mjs";
+import { inspectBranches, stableUpdate } from "./release-branches.mjs";
 import { fixtureRepository } from "./release-commit-test-fixture.mjs";
 
 function rehearsal(t) {
@@ -58,4 +58,34 @@ test("promotions freeze a checked beta source; recovery never overwrites a diffe
   assert.throws(() => check("recover", stable, next, later), /Stable changed/u);
   assert.throws(() => check("recover", stable, stable, source), /newer stable/u);
   assert.equal(git("show-ref"), before);
+});
+
+test("only successful production evidence for the newest stable can advance its exact source", (t) => {
+  const { root, git, source, stable, fix, tag, commit } = rehearsal(t);
+  const later = commit("unreleased", () => writeFileSync(join(root, "source.txt"), "later\n"));
+  const repository = "test/repo";
+  const run = {
+    id: 72, repository: { full_name: repository }, event: "workflow_dispatch",
+    path: ".github/workflows/production-release.yml", status: "completed", conclusion: "success",
+    head_branch: stable, head_sha: git("rev-parse", `${stable}^{}`),
+  };
+  const plan = (receipt, options = {}) => stableUpdate(root, {
+    run: receipt, repository, runId: "72", development: later, current: "", ...options,
+  });
+  assert.throws(() => plan(run), /manual dispatch/u);
+  assert.deepEqual(plan(run, { bootstrap: true }), { expected: "", target: source });
+  for (const invalid of [
+    { id: 73 }, { repository: { full_name: "other/repo" } }, { status: "in_progress" },
+    { event: "pull_request" }, { path: ".github/workflows/ci.yml" }, { conclusion: "failure" },
+  ]) assert.throws(() => plan({ ...run, ...invalid }, { bootstrap: true }), /successful Production Release/u);
+  assert.throws(() => plan({ ...run, head_sha: fix }), /immutable tag/u);
+  const next = tag(fix, "5.1.15");
+  const beta = tag(later, "5.1.16-beta.1");
+  const success = { ...run, head_branch: next, head_sha: git("rev-parse", `${next}^{}`) };
+  assert.throws(() => plan(run, { bootstrap: true }), /latest stable/u);
+  assert.throws(() => plan({ ...run, head_branch: beta }), /latest stable/u);
+  assert.throws(() => plan(success, { current: source, development: source }), /outside development/u);
+  assert.throws(() => plan(success, { current: later }), /Stable changed/u);
+  assert.deepEqual(plan(success, { current: source }), { expected: source, target: fix });
+  assert.equal(plan(success, { current: fix }), null);
 });

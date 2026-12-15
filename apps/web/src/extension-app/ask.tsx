@@ -36,6 +36,8 @@ import {
   type MessageReferenceCatalog,
 } from "@/components/dashboard/message-reference-catalog";
 import type { ComposerSendSnapshot } from "@/components/dashboard/workspace-shell-message-model";
+import { actionClass } from "@/components/ui/action-tone";
+import { ErrorSlip, errorSlipActionClass } from "@/components/ui/error-notice";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import { LiquidGlassLensDefs } from "@/components/ui/liquid-glass-lens";
 import { GrantedAuthProvider } from "@/lib/auth-context";
@@ -210,6 +212,9 @@ function Surface() {
   const [tabHidden, setTabHidden] = useState(false);
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [problemCode, setProblemCode] = useState<string | null>(null);
+  const [signInPending, setSignInPending] = useState<{ userCode?: string; error?: string } | null>(null);
+  const [startingSignIn, setStartingSignIn] = useState(false);
   const [outboxFailures, setOutboxFailures] = useState<OutboxFailure[]>([]);
   // The conversation of another tab this question joins (picked at the top of the box); null starts a new one.
   const [destinationId, setDestinationId] = useState<string | null>(null);
@@ -473,6 +478,9 @@ function Surface() {
     setProblem(null);
     ask<AskContext>("askContext", { optionalPassage: modeRef.current === "thread" }).then((next) => {
       if (!live) return;
+      setProblem(null);
+      setProblemCode(null);
+      setSignInPending(null);
       markExtensionAskSurface(next.token);
       setContext({ ...next, round });
       setPanelOpen(Boolean(next.panelOpen));
@@ -512,8 +520,14 @@ function Surface() {
       }).catch(() => undefined);
     }).catch((error: unknown) => {
       if (!live) return;
-      if ((error as { code?: unknown }).code === "signed_out") setProblem((error as Error).message);
-      else tellFrame({ type: "close" });
+      const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : null;
+      if (code === "signed_out") {
+        setContext(null);
+        setProblemCode("signed_out");
+        setProblem((error as Error).message || "Sign in to xMatrix first.");
+      } else {
+        tellFrame({ type: "close" });
+      }
     });
     return () => { live = false; };
   }, [applyTrustedStagedPassage, round]);
@@ -698,8 +712,14 @@ function Surface() {
         title: joined.title,
         clientMessageId,
       }).catch((error: unknown) => {
+        const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : null;
+        if (code === "signed_out") {
+          setProblemCode("signed_out");
+          setProblem((error as Error).message || "Your session has ended. Sign in again.");
+          return;
+        }
         // Gone or no longer theirs: back to the box with the question, to ask it in a new conversation.
-        if ((error as { code?: unknown }).code !== "conversation_gone") return;
+        if (code !== "conversation_gone") return;
         setDestinationId(null);
         handleThreadCleared(question, error instanceof Error ? error.message : undefined);
       });
@@ -900,6 +920,63 @@ function Surface() {
       }
     : undefined;
 
+  const startExtensionSignIn = useCallback(async () => {
+    if (startingSignIn) return;
+    setStartingSignIn(true);
+    setSignInPending((current) => (current ? { ...current, error: undefined } : null));
+    try {
+      const started = await ask<{ userCode?: string }>("signIn");
+      setSignInPending({ userCode: started?.userCode });
+    } catch (error) {
+      setSignInPending({ error: error instanceof Error ? error.message : "Couldn't start sign-in. Try again." });
+    } finally {
+      setStartingSignIn(false);
+    }
+  }, [startingSignIn]);
+
+  const cancelExtensionSignIn = useCallback(async () => {
+    await ask("cancelSignIn").catch(() => undefined);
+    setSignInPending(null);
+  }, []);
+
+  useEffect(() => {
+    if (!signInPending && problemCode !== "signed_out") return;
+    let active = true;
+    const poll = async () => {
+      const state = await ask<{ signedIn?: boolean; signIn?: { userCode?: string; error?: string } | null }>("state").catch(() => null);
+      if (!active || !state) return;
+      if (state.signedIn) {
+        setSignInPending(null);
+        setProblem(null);
+        setProblemCode(null);
+        setRound((current) => current + 1);
+      } else if (state.signIn) {
+        setSignInPending({ userCode: state.signIn.userCode, error: state.signIn.error });
+      }
+    };
+    const timer = window.setInterval(() => { void poll(); }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [problemCode, signInPending]);
+
+  const outboxNeedsSignIn = outboxFailures.some((item) =>
+    typeof item.error === "string" && /\b(?:sign in|signed out|session (?:has )?ended|unauthorized|401)\b/iu.test(item.error),
+  );
+  const problemNeedsSignIn = problemCode === "signed_out"
+    || (typeof problem === "string" && /\b(?:sign in|signed out|session (?:has )?ended|unauthorized|401)\b/iu.test(problem));
+  const inlineErrorAction = problemNeedsSignIn ? (
+    <button
+      type="button"
+      disabled={startingSignIn}
+      onClick={() => void startExtensionSignIn()}
+      className={errorSlipActionClass("primary")}
+    >
+      {startingSignIn ? "Opening sign-in…" : "Sign in"}
+    </button>
+  ) : undefined;
+
   return (
     <div
       style={stageStyle}
@@ -911,7 +988,7 @@ function Surface() {
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
         const target = event.target instanceof Element ? event.target : null;
-        if (!target?.closest(".app-composer-box")) {
+        if (!target?.closest(".app-composer-box, [data-ask-interactive]")) {
           resetAskDraft("");
           tellFrame({ type: "close" });
           return;
@@ -924,19 +1001,31 @@ function Surface() {
     >
       <div ref={frame} data-ask-surface="true" data-ask-mode={mode} className={frameClassName} style={frameStyle}>
         {(mode === "ask" || mode === "thread") && outboxFailureSummary ? (
-          <div
-            role="alert"
-            className="mb-2 flex items-center gap-2 rounded-xl border border-destructive/20 bg-white px-3 py-1.5 text-xs text-destructive shadow-sm"
-          >
-            <span className="min-w-0 flex-1 truncate">{outboxFailureSummary}</span>
-            <button
-              type="button"
-              onClick={dismissOutboxFailures}
-              aria-label="Dismiss undelivered message notice"
-              className="shrink-0 cursor-pointer rounded px-1 text-destructive/75 hover:bg-destructive/10 hover:text-destructive"
-            >
-              ×
-            </button>
+          <div className="mb-2" data-ask-interactive="true">
+            <ErrorSlip
+              density="compact"
+              message={outboxFailureSummary}
+              onDismiss={dismissOutboxFailures}
+              dismissLabel="Dismiss undelivered message notice"
+              actions={outboxNeedsSignIn ? (
+                <button
+                  type="button"
+                  disabled={startingSignIn}
+                  onClick={() => void startExtensionSignIn()}
+                  className={errorSlipActionClass("primary")}
+                >
+                  {startingSignIn ? "Opening sign-in…" : "Sign in"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => dockToSidePanel()}
+                  className={errorSlipActionClass("primary")}
+                >
+                  Open panel
+                </button>
+              )}
+            />
           </div>
         ) : null}
         {mode === "dock" ? (
@@ -952,6 +1041,7 @@ function Surface() {
                 draftSeed={askDraftSeed}
                 draftSeedRevision={askDraftSeedRevision}
                 error={problem}
+                errorAction={inlineErrorAction}
                 ariaLabel={isPanelOpen ? "Ask in side panel" : "Ask about this"}
                 sendTitle={isPanelOpen ? "Ask in side panel" : "Ask"}
                 sendIcon={<MessageCircle className="size-[19px]" strokeWidth={2.2} />}
@@ -974,7 +1064,67 @@ function Surface() {
           <div data-ask-box="true" className="h-[280px] w-full rounded-[20px] bg-white">
           </div>
         ) : mode !== "thread" && problem ? (
-          <p role="alert" className="text-sm font-medium text-destructive">{problem}</p>
+          <div
+            data-ask-interactive="true"
+            className="w-full rounded-[14px] bg-[var(--app-panel-paper,#ffffff)] p-4 shadow-[0_6px_24px_rgba(32,24,16,0.14)]"
+          >
+            {signInPending && !signInPending.error ? (
+              <div className="space-y-2.5">
+                <p className="text-[14px] font-semibold text-foreground">Approve sign-in in the new tab</p>
+                <p className="text-[12.5px] leading-[1.45] text-muted-foreground">
+                  Confirm the code in xMatrix, then this box will unlock automatically.
+                </p>
+                {signInPending.userCode ? (
+                  <p className="rounded-[10px] bg-foreground/[0.045] px-3 py-2 text-center font-mono text-[18px] font-semibold tracking-[0.14em] text-foreground">
+                    {signInPending.userCode}
+                  </p>
+                ) : null}
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void cancelExtensionSignIn()}
+                    className={actionClass({ variant: "secondary", size: "sm" })}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : problemNeedsSignIn ? (
+              <div className="space-y-2.5">
+                <p className="text-[14px] font-semibold text-foreground">Sign in to xMatrix</p>
+                <p className="text-[12.5px] leading-[1.45] text-muted-foreground">
+                  Sign in once in a new tab to keep asking about this page.
+                </p>
+                {signInPending?.error ? (
+                  <ErrorSlip density="compact" message={signInPending.error} />
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={startingSignIn}
+                    onClick={() => void startExtensionSignIn()}
+                    className={actionClass({ variant: "primary", size: "sm" })}
+                  >
+                    {startingSignIn ? "Opening sign-in…" : "Sign in to xMatrix"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => tellFrame({ type: "close" })}
+                    className={actionClass({ variant: "quiet", size: "sm" })}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <ErrorSlip
+                density="compact"
+                message={problem}
+                onRetry={() => setRound((current) => current + 1)}
+                onDismiss={() => tellFrame({ type: "close" })}
+              />
+            )}
+          </div>
         ) : null}
         {mountThreadFrame && context ? (
           <InlineThreadCard
@@ -994,6 +1144,7 @@ function Surface() {
             user={context.user}
             tabId={context.tabId ?? selfTabId}
             error={problem}
+            errorAction={inlineErrorAction}
             askExtension={ask}
             onDockToSidePanel={dockToSidePanel}
             onMinimize={minimizeToDock}

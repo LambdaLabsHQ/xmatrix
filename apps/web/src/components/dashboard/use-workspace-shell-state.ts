@@ -15,7 +15,11 @@ import {
   channelFrameRequiredVersion,
   isCachedHistoryStaleForChannel,
 } from "./channel-history-warmup";
-import { watchDepartedFlowEdits } from "./departed-flow-edits";
+import {
+  createRecentFlowEditSyncPool,
+  prefetchVerifiedOpeningPageEdits,
+} from "./departed-flow-edits";
+import { expandPageEditsScope } from "./timeline-view-model";
 import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
@@ -26,6 +30,7 @@ import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
 import {
   applyChannelOpenBundleToCaches,
+  hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
 } from "./channel-open-bundle-cache";
@@ -401,8 +406,28 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       && queryClient.getQueryData(xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId])) !== undefined,
     );
     if (windowUpToDate && hasMemoryContextCached) {
+      const heldMessages = heldWindow!.messages;
+      const agentIds = expandPageEditsScope(
+        heldMessages.map(({ messageId, from }) => ({ messageId, senderKind: from.kind })),
+        undefined,
+        undefined,
+      );
+      if (
+        heldWindow!.contentRevision !== undefined
+        && !hasVerifiedOpeningPageEdits(queryClient, authenticatedUserId, channelId, heldWindow!.contentRevision, agentIds)
+      ) {
+        prefetchVerifiedOpeningPageEdits({
+          client: queryClient,
+          userId: authenticatedUserId,
+          spaceId: channelSpaceId,
+          channelId,
+          revision: heldWindow!.contentRevision,
+          ids: agentIds,
+          token,
+        });
+      }
       void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: heldWindow!.messages,
+        userId: authenticatedUserId, token, channelId, messages: heldMessages,
       });
       return;
     }
@@ -1482,13 +1507,44 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // The window being read is kept whole and never evicted.
   useLayoutEffect(() => historyBook.pin(selectedChannelId), [historyBook, selectedChannelId]);
 
-  const previousFlow = useRef<{ book: typeof historyBook; id: string | null } | null>(null);
+  const recentFlowSyncPoolRef = useRef<ReturnType<typeof createRecentFlowEditSyncPool> | null>(null);
+  const previousFlowRef = useRef<{ book: typeof historyBook; userId: string; id: string | null } | null>(null);
   useEffect(() => {
-    const prior = previousFlow.current;
-    previousFlow.current = { book: historyBook, id: selectedChannelId };
-    if (!authenticatedUserId || prior?.book !== historyBook || !prior.id || prior.id === selectedChannelId) return;
-    return watchDepartedFlowEdits(historyBook, queryClient, authenticatedUserId, prior.id, () => tokenRef.current);
-  }, [authenticatedUserId, historyBook, queryClient, selectedChannelId]);
+    if (!authenticatedUserId) {
+      recentFlowSyncPoolRef.current?.dispose();
+      recentFlowSyncPoolRef.current = null;
+      previousFlowRef.current = null;
+      return;
+    }
+    const pool = createRecentFlowEditSyncPool({
+      book: historyBook,
+      client: queryClient,
+      userId: authenticatedUserId,
+      token: () => tokenRef.current,
+      onSynced: scheduleProductTailCachePersist,
+    });
+    recentFlowSyncPoolRef.current = pool;
+    previousFlowRef.current = { book: historyBook, userId: authenticatedUserId, id: selectedChannelIdRef.current };
+    return () => {
+      pool.dispose();
+      if (recentFlowSyncPoolRef.current === pool) recentFlowSyncPoolRef.current = null;
+    };
+  }, [authenticatedUserId, historyBook, queryClient, scheduleProductTailCachePersist]);
+
+  useEffect(() => {
+    const pool = recentFlowSyncPoolRef.current;
+    const prior = previousFlowRef.current;
+    if (!authenticatedUserId || !pool) return;
+    previousFlowRef.current = { book: historyBook, userId: authenticatedUserId, id: selectedChannelId };
+    if (!prior || prior.book !== historyBook || prior.userId !== authenticatedUserId || prior.id === selectedChannelId) {
+      return;
+    }
+    pool.onChannelChange(
+      prior.id,
+      selectedChannelId,
+      (channelId) => realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current,
+    );
+  }, [authenticatedUserId, historyBook, realtimeChannels, selectedChannelId]);
 
   useEffect(() => {
     if (view === "activity" && eventsRef.current !== events) {
