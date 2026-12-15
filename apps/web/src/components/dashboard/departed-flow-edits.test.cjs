@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
+const { rebuild } = require("./history-input-fixtures.cjs");
 const edits = require("./page-message-edits-hold.ts");
 const { createHistoryBook } = require("./channel-history-book.ts");
 const {
@@ -22,7 +23,7 @@ function createTimedClient(t, maxChannels) {
   const unbind = boundIdleFlowLayout(client.getQueryCache());
   t.after(() => { unbind(); client.clear(); });
   const book = createHistoryBook({ maxChannels, maxMessages: 50, maxAgeMs: 86_400_000 });
-  const write = (revision, ids = ["a"], channelId = "c") => book.replacePage(channelId, ids.map((messageId, i) => ({
+  const write = (revision, ids = ["a"], channelId = "c") => rebuild(book, channelId, ids.map((messageId, i) => ({
     channelId, messageId, sequence: i + 1, sentAt: new Date(i).toISOString(), body: "reply", from: { kind: "agent" },
   })), false, { contentRevision: revision, historyHeadSequence: 2 });
   return { client, book, write };

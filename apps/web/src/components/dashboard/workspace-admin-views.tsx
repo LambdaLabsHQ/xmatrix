@@ -43,6 +43,7 @@ import {
   timestampMs,
 } from "./workspace-shell-helpers-extra";
 
+import { decodeHistorySnapshot, type HistorySnapshot } from "./channel-history-input";
 import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import {
 } from "@/components/dashboard/human-profile-editor";
@@ -69,10 +70,6 @@ import { sameValue } from "../../lib/same-value";
 
 import { LiquidGlassCard } from "@/components/ui/material-surfaces";
 import { statusChipClass } from "@/components/ui/status-tone";
-
-import {
-  filterHistoryForChannel,
-} from "@/components/dashboard/channel-history";
 
 import {
   workspaceKey,
@@ -514,6 +511,7 @@ export async function deleteWorkspace(token: string, workspace: SerializedWorksp
 }
 
 export type ChannelHistoryPage = {
+  readonly snapshot?: HistorySnapshot;
   /** The Hub answered a conditional read with a complete position window. */
   replacesWindow?: true;
   historyHeadSequence?: number;
@@ -545,6 +543,7 @@ type RawChannelHistoryResponse = {
 function parseChannelHistoryPayload(
   channelId: string,
   data: RawChannelHistoryResponse,
+  query: Parameters<typeof decodeHistorySnapshot>[2],
   openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null,
 ): ChannelHistoryPage {
   if (typeof data.hasMore !== "boolean") {
@@ -564,18 +563,20 @@ function parseChannelHistoryPayload(
         edits: rawPageEdits.edits as import("@xmatrix/protocol").PageMessageEdit[],
       }
     : undefined;
+  // Filtering a malformed response would certify the survivors as a complete
+  // window and turn any skipped text into an apparent server deletion.
+  if (!Array.isArray(data.messages) || data.messages.some(row => !isValidChannelMessage(row) || row.channelId !== channelId)) {
+    throw new Error("Channel history response has incomplete rows");
+  }
+  const messages = data.messages.map(normalizeChannelMessageAttachments);
+  const historyHeadSequence = typeof data.historyHeadSequence === "number"
+    && Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
+    ? data.historyHeadSequence : undefined;
+  const snapshot = decodeHistorySnapshot(channelId, {
+    messages, hasMore: data.hasMore, historyHeadSequence, contentAuthority: data.contentAuthority,
+  }, query);
   return {
-    messages: filterHistoryForChannel(
-      channelId,
-      (data.messages || [])
-        .filter(isValidChannelMessage)
-        .map(normalizeChannelMessageAttachments),
-    ),
-    hasMore: data.hasMore,
-    contentRevision,
-    ...(typeof data.historyHeadSequence === "number" &&
-      Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
-      ? { historyHeadSequence: data.historyHeadSequence } : {}),
+    messages, hasMore: data.hasMore, contentRevision, historyHeadSequence, snapshot,
     ...(principalAckedSequence !== undefined ? { principalAckedSequence } : {}),
     ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
     ...(openBundle ? { openBundle } : {}),
@@ -646,8 +647,10 @@ export async function fetchChannelHistory(
           openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
         }>(openRes, signal);
         if (payload.history && typeof payload.history.hasMore === "boolean") {
-          const page = parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
-          if (options.ifContentRevision !== undefined && options.afterSequence !== undefined && payload.unchanged === false) {
+          const replaced = options.ifContentRevision !== undefined && options.afterSequence !== undefined && payload.unchanged === false;
+          const page = parseChannelHistoryPayload(channelId, payload.history,
+            replaced ? { ...options, afterSequence: undefined } : options, payload.openBundle);
+          if (replaced) {
             page.replacesWindow = true;
           }
           return page;
@@ -687,7 +690,7 @@ export async function fetchChannelHistory(
       signal,
     });
     const data = await requireJson<RawChannelHistoryResponse>(res, signal);
-    return parseChannelHistoryPayload(channelId, data);
+    return parseChannelHistoryPayload(channelId, data, options);
   });
 }
 
@@ -734,7 +737,7 @@ export async function fetchChannelHistoryTailsBatch(input: {
     for (const entry of payload.tails) {
       const channelId = typeof entry.channelId === "string" ? entry.channelId.trim() : "";
       if (!channelId || typeof entry.hasMore !== "boolean") continue;
-      pages.set(channelId, parseChannelHistoryPayload(channelId, entry));
+      pages.set(channelId, parseChannelHistoryPayload(channelId, entry, {}));
     }
     const pageSummaries = payload.pageSummaries && typeof payload.pageSummaries === "object" && !Array.isArray(payload.pageSummaries)
       ? payload.pageSummaries
