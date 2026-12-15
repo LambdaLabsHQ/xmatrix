@@ -6,6 +6,7 @@ import {
   reanchorDocumentCommentAnnotationsInTx,
 } from "../dist/message-comment-reanchor.js";
 import { reanchorPageCommentsInTx } from "../dist/page-comments.js";
+import { activePlacementRow } from "./recording-database.fixture.mjs";
 
 test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, skips resolved, and clears deleted", async () => {
   const previousBody = "Line 1: 昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前\nLine 2: remove me";
@@ -256,4 +257,70 @@ test("reanchorPageCommentsInTx updates open page comment range, quote, and block
   assert.ok(deleted);
   assert.equal(deleted.anchor.range, undefined, "complete deletion clears persisted range while keeping quote");
   assert.equal(deleted.anchor.quote, "Delete this line.");
+});
+
+test("listTargetInlineCommentCandidates selects canonical data.messages columns without non-existent metadata_json (XMATRIX-HUB-G9)", async () => {
+  const queries = [];
+  const database = {
+    cacheMode: "disabled",
+    async transaction(_ctx, work) {
+      return work({
+        async query(q) {
+          queries.push(q);
+          if (q.name === "space_placement_resolve_v1") return [activePlacementRow()];
+          if (q.name === "message_inline_comment_candidates_v2") {
+            return [{
+              message_id: "m-comment",
+              channel_id: "ch-1",
+              timeline_sequence: "5",
+              position: "00000000000000000005",
+              parent_message_id: "m-target",
+              entity_version: "1",
+              author_kind: "user",
+              author_id: "u-1",
+              message_kind: "xmatrix.message.text",
+              content_hash: "h-1",
+              payload_kind: "relay_v2",
+              payload_ref: "inline:1",
+              reactions_json: [{ emoji: "👍" }],
+              annotations_json: [],
+              attachments_json: [],
+              sent_at: "2026-12-15T21:00:00.000Z",
+              edited_at: null,
+              moved_at: null,
+              recalled_at: null,
+              deleted_at: null,
+              updated_at: "2026-12-15T21:00:00.000Z",
+              search_rank_sequence: "pg:00000000000000000005",
+              codec_id: "relay_v2",
+              payload_schema_version: 2,
+              field_presence_base64: "AA",
+              payload_bundle_base64: "YmFzZTY0",
+              body_hash: "bh-1",
+              sender_snapshot_digest: "sd-1",
+              record_digest: "rd-1",
+              record_encoded_bytes: "128",
+            }];
+          }
+          throw new Error(`Unexpected query: ${q.name}`);
+        },
+      });
+    },
+  };
+
+  const rows = await listTargetInlineCommentCandidates(database, {
+    requestId: "req-g9",
+    spaceId: "space-1",
+    channelId: "ch-1",
+    targetMessageId: "m-target",
+    targetParentMessageId: null,
+  });
+  const scan = queries.find((q) => q.name === "message_inline_comment_candidates_v2");
+  assert.ok(scan, "must execute canonical candidate scan query");
+  assert.doesNotMatch(scan.text, /\bmetadata_json\b/u, "data.messages has no metadata_json column");
+  assert.match(scan.text, /\bm\.reactions_json\b/u, "must project reactions_json for live broadcast");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].messageId, "m-comment");
+  assert.equal(rows[0].payloadBundleBase64, "YmFzZTY0");
+  assert.deepEqual(rows[0].reactions, [{ emoji: "👍" }]);
 });
