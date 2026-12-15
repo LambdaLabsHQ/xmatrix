@@ -9,6 +9,8 @@ export type FlowChange = Readonly<{
   baseBody: string;
   body: string;
   notifyAgents?: boolean;
+  diffPreviousBody?: string;
+  recoveryOpIds?: readonly string[];
   crdt?: boolean;
   addedFiles?: readonly ChannelAttachment[];
   recalledAt?: string;
@@ -47,6 +49,7 @@ export function clearFlowChanges(account?: string | null) {
 function checkpoint(change: LocalFlowChange) {
   const { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion } = change;
   return { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion,
+    diffPreviousBody: change.diffPreviousBody, recoveryOpIds: change.recoveryOpIds,
     failure: change.waitsForMerge && change.status === "saving" ? "merge"
       : change.addedFiles?.length ? "files" : change.failure };
 }
@@ -56,7 +59,7 @@ function checkpoint(change: LocalFlowChange) {
 function resume(value: unknown): LocalFlowChange | undefined {
   if (!value || typeof value !== "object") return;
   const { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion,
-    notifyAgents, failure } = value as Partial<LocalFlowChange>;
+    notifyAgents, failure, diffPreviousBody, recoveryOpIds } = value as Partial<LocalFlowChange>;
   if (!op || typeof op !== "string" || !channelId || !messageId || typeof channelId !== "string"
     || typeof messageId !== "string" || typeof body !== "string" || typeof baseBody !== "string") return;
   return Object.freeze({ op, channelId, messageId, body, baseBody, status: "failed" as const,
@@ -66,6 +69,8 @@ function resume(value: unknown): LocalFlowChange | undefined {
     ...(typeof commandId === "string" ? { commandId } : {}),
     ...(typeof expectedEntityVersion === "number" && Number.isSafeInteger(expectedEntityVersion)
       && expectedEntityVersion >= 1 ? { expectedEntityVersion } : {}),
+    ...(typeof diffPreviousBody === "string" ? { diffPreviousBody } : {}),
+    ...(Array.isArray(recoveryOpIds) && recoveryOpIds.every(id => typeof id === "string") ? { recoveryOpIds } : {}),
     ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
   });
 }
@@ -105,7 +110,8 @@ export function createFlowEditMemory(account?: string | null, storage = tabStora
     touched?.add(id);
     changes.set(id, change);
     if (useFallback) saveTab();
-    void outbox?.put(id, change.op, checkpoint(change)).catch(saveTab);
+    const persist = change.status === "saving" ? outbox?.put : outbox?.settle;
+    void persist?.(id, change.op, checkpoint(change)).catch(saveTab);
   }
   const get = (channel: string, block: string) => changes.size ? changes.get(blockKey(channel, block)) : undefined;
   return {
@@ -123,7 +129,7 @@ export function createFlowEditMemory(account?: string | null, storage = tabStora
       touched?.add(id);
       changes.delete(id);
       if (useFallback) saveTab();
-      void outbox?.remove(id, change.op).catch(saveTab);
+      void outbox?.settle(id, change.op).catch(saveTab);
       return true;
     },
     hasChanges: (channelId?: string) => {
@@ -151,6 +157,9 @@ export function rebaseFlowBody(change: FlowChange, remote: string) {
   if (change.recalledAt || remote === change.baseBody || remote === change.body) {
     return { body: change.body, conflict: false };
   }
+  // The author can type and undo before the previous write returns. An
+  // empty diff against the opening base must not reinstate the intervening text.
+  if (change.body === change.baseBody) return { body: change.body, conflict: true };
   const merged = mergePageConverging(change.baseBody + "\n", remote + "\n", change.body + "\n", "theirs");
   return { body: merged.text.replace(/\n$/u, ""), conflict: merged.overlaps > 0 };
 }

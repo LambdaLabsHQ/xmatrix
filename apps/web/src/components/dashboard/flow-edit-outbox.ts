@@ -46,12 +46,16 @@ export function flowEditOutbox(account: string) {
     async put(block: string, op: string, payload: unknown) {
       await transact("readwrite", store => store.put({ account, block, op, payload }));
     },
-    async remove(block: string, op: string) {
+    // Both success and failure are conditional on the operation in this
+    // transaction. A different tab may have replaced or settled it already.
+    async settle(block: string, op: string, failure?: unknown) {
       await transact("readwrite", store => {
         const key = [account, block];
         const request = store.get(key);
         request.onsuccess = () => {
-          if (request.result?.op === op) store.delete(key);
+          if (request.result?.op !== op) return;
+          if (failure === undefined) store.delete(key);
+          else store.put({ account, block, op, payload: failure });
         };
         return request;
       });
