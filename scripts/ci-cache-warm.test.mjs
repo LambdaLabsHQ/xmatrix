@@ -171,6 +171,14 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
       `${taskName} passes XMATRIX_TEST_CONTENT_CACHE_MODE through Turbo`,
     );
   }
+  assert.ok(
+    turbo.tasks["@xmatrix/web#check:ci"]?.passThroughEnv?.includes("XMATRIX_WEB_CHECK_CACHE_DIR"),
+    "@xmatrix/web#check:ci passes XMATRIX_WEB_CHECK_CACHE_DIR through Turbo",
+  );
+  assert.ok(
+    turbo.tasks["@xmatrix/web#check:ci"]?.passThroughEnv?.includes("XMATRIX_WEB_CHECK_CACHE_MODE"),
+    "@xmatrix/web#check:ci passes XMATRIX_WEB_CHECK_CACHE_MODE through Turbo",
+  );
 
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-restore"));
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-restore"));
@@ -267,6 +275,36 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(
     stepByName(testPassSaveAction.runs.steps, "Save content-addressed test pass cache").if,
     /inputs\.cache-hit != 'true'/u,
+  );
+
+  const ciWebCheckRestore = stepById(ciWebSteps, "web-check-cache");
+  const warmWebCheckRestore = stepById(warmWebSteps, "web-check-cache");
+  const ciWebCheckSave = stepByName(ciWebSteps, "Save Web check incremental cache");
+  const warmWebCheckSave = stepByName(warmWebSteps, "Save Web check incremental cache");
+  const webCheckRestoreAction = parse(readRepoFile(".github/actions/web-check-cache-restore/action.yml"));
+  const webCheckSaveAction = parse(readRepoFile(".github/actions/web-check-cache-save/action.yml"));
+  assert.equal(ciWebCheckRestore.uses, "./.github/actions/web-check-cache-restore");
+  assert.equal(warmWebCheckRestore.uses, ciWebCheckRestore.uses);
+  assert.equal(ciWebCheckRestore.with["lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+  assert.match(ciWebCheckRestore.if, /inputs\.ref == ''/u);
+  assert.match(ciWebRun.env.XMATRIX_WEB_CHECK_CACHE_DIR, /inputs\.ref == ''/u);
+  assert.match(ciWebCheckSave.if, /inputs\.ref == ''/u);
+  assert.equal(ciWebCheckSave.uses, "./.github/actions/web-check-cache-save");
+  assert.equal(warmWebCheckSave.uses, ciWebCheckSave.uses);
+  assert.equal(ciWebCheckSave.with["cache-hit"], "${{ steps.web-check-cache.outputs.cache-hit }}");
+  assert.equal(warmWebCheckSave.with["cache-hit"], "${{ steps.web-check-cache.outputs.cache-hit }}");
+  assert.equal(ciWebCheckSave.with["before-fingerprint"], "${{ steps.web-check-cache.outputs.fingerprint }}");
+  assert.equal(
+    stepById(webCheckRestoreAction.runs.steps, "web-check-cache").with["lookup-only"],
+    "${{ inputs.lookup-only == 'true' }}",
+  );
+  assert.match(
+    stepByName(webCheckSaveAction.runs.steps, "Save Web check incremental cache").if,
+    /inputs\.cache-hit != 'true'/u,
+  );
+  assert.match(
+    stepByName(webCheckSaveAction.runs.steps, "Save Web check incremental cache").if,
+    /steps\.web-check-dirty\.outputs\.dirty == 'true'/u,
   );
 
   const scopedRestore = parse(readRepoFile(".github/actions/scoped-turbo-cache-restore/action.yml"));
