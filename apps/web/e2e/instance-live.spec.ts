@@ -1,11 +1,72 @@
 import { expect, test } from "./fixtures";
-import { fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { E2E_CHANNEL, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
 
 test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 800, width: 1280 } });
 
 type ClientFrame = HumanSocketFrame & { device?: { capabilities?: string[] } };
+
+test("a streaming answer follows the still-focused auto-saved question in an existing Flow", async ({ page }) => {
+  const space = workingAgentsSpace(1, "followup");
+  const agent = space.agents[0]!;
+  const instance = agent.instances[0]!;
+  const from = {
+    kind: "agent", label: agent.name, userId: agent.userId, email: agent.email,
+    identityId: agent.id, instanceId: instance.id, instanceLabel: instance.label,
+  };
+  const history = channelHistory(3, "turn", (row) => ["What is analytics?", "It measures usage.", "Could we build this?"][row - 1]!);
+  const question = { ...history[2]!, entityVersion: 1 };
+  const send = await openWorkingAgentsSpace(page, space, [history[0], { ...history[1], from }], history[1]!.body, {
+    fixtures: async () => {
+      await fixtureJson(page, "followup-post", "**/api/xmatrix/channels/channel-general/messages",
+        { message: question }, { method: "POST" });
+      await fixtureJson(page, "followup-patch", "**/api/xmatrix/channels/channel-general/messages/turn-3",
+        { message: { ...question, entityVersion: 2, body: "Could we build this?追问" } }, { method: "PATCH" });
+      await fixtureJson(page, "followup-read", "**/api/xmatrix/channels/*/read", { ok: true });
+    },
+  });
+  await page.getByTestId("document-tail-trigger").click();
+  const editor = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
+  await editor.fill(question.body);
+  await expect(editor).toHaveAttribute("data-live-block-id", question.messageId);
+  const original = await editor.elementHandle();
+  await page.keyboard.press("End");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "zhuiwen", selectionStart: 7, selectionEnd: 7 });
+  const answer = { messageId: "answer", channelId: question.channelId, from, parentMessageId: question.messageId };
+  send({
+    type: "channel_block_state", channelId: answer.channelId, blockId: answer.messageId,
+    entityVersion: 0, liveRev: 1, status: "streaming", from,
+    placement: { underMessageId: question.messageId }, body: "Yes, start small.",
+  });
+  const row = page.locator('[data-timeline-row-id="message:answer"]');
+  await expect(row).toContainText("Yes, start small.");
+  const assertOrder = async () => {
+    const prior = page.locator('[data-timeline-row-id="message:turn-2"]');
+    const box = (await editor.boundingBox())!;
+    expect((await prior.boundingBox())!.y).toBeLessThan(box.y);
+    expect((await row.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+    await expect(editor).toBeFocused();
+    expect(await editor.evaluate((node, first) => node === first, original)).toBe(true);
+  };
+  await assertOrder();
+  send({
+    type: "channel_message_received",
+    message: { ...answer, sequence: 4, entityVersion: 1, body: "Yes, start small. Track visits.", sentAt: "2026-07-01T00:00:03.000Z" },
+  });
+  await expect(row).toContainText("Track visits.");
+  await assertOrder();
+  await cdp.send("Input.insertText", { text: "追问" });
+  await expect(editor).toHaveText("Could we build this?追问");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "followup-read")).at(-1)?.sequence).toBe(4);
+  await page.getByTestId("document-tail-trigger").click();
+  await expect(editor).toHaveAttribute("data-live-block-editor", "insert");
+  const questionRow = page.locator('[data-live-block-id="turn-3"]');
+  await expect(questionRow).toHaveText("Could we build this?追问");
+  expect((await questionRow.boundingBox())!.y).toBeLessThan((await row.boundingBox())!.y);
+  expect((await row.boundingBox())!.y).toBeLessThan((await editor.boundingBox())!.y);
+});
 
 /**
  * What an Agent writes is shown while it writes it (docs: the live output

@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — answers stay below follow-up questions
+
+In an existing Flow, a reply now appears below the question while you
+continue typing. The editor stays in place through streaming and saving,
+including during Chinese input. Web only. To roll back, revert this change
+and publish a verified Web beta.
+
 ## Unreleased — isolate standalone CLI tests
 
 The CLI startup and configuration tests now use their own profile even
