@@ -66,3 +66,31 @@ test("unmount removes pending images, preserving uploaded pictures and literal e
   const plain = "  [link](attachment:tmp1)\n\n\n" + done + "  ";
   assert.equal(withoutPendingPictures(plain, pending), plain);
 });
+
+test("multiple videos on one line canonicalize cleanly in draftPictures and sentPictures without breaking mixed prose", () => {
+  const places = new Map([["u1", 1], ["u2", 2]]);
+  const twoVideos = "![clip1.mp4](attachment:u1)![clip2.mp4](attachment:u2)\n\n请帮我把这两个视频剪辑一下";
+  assert.deepEqual(draftPictures(twoVideos), [
+    { line: 0, name: "clip1.mp4", ref: "u1" },
+    { line: 0, name: "clip2.mp4", ref: "u2" },
+  ]);
+  const promptOffset = twoVideos.indexOf("请帮我");
+  const sent = sentPictures(
+    { body: twoVideos, selections: [{ start: promptOffset, end: promptOffset + 3 }] },
+    (ref) => places.get(ref),
+  );
+  assert.equal(sent.body, "![clip1.mp4](attachment:1)![clip2.mp4](attachment:2)\n\n请帮我把这两个视频剪辑一下");
+  assert.deepEqual(sent.selections.map(({ start, end }) => sent.body.slice(start, end)), ["请帮我"]);
+
+  // Space-separated media on one line and partial drop keep surviving media in order.
+  const spaced = "![clip1.mp4](attachment:u1) ![gone.mp4](attachment:u9) ![clip2.mp4](attachment:u2)\nFollow-up";
+  assert.equal(
+    sentPictures({ body: spaced, selections: [] }, (ref) => places.get(ref)).body,
+    "![clip1.mp4](attachment:1)![clip2.mp4](attachment:2)\n\nFollow-up",
+  );
+
+  // Mixed prose + inline attachment on the same line stays untouched.
+  const mixed = "see ![clip1.mp4](attachment:u1)![clip2.mp4](attachment:u2)";
+  assert.deepEqual(draftPictures(mixed), []);
+  assert.equal(sentPictures({ body: mixed, selections: [] }, (ref) => places.get(ref)).body, mixed);
+});

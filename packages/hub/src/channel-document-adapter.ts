@@ -27,6 +27,8 @@ export interface StorageChunkInput {
   readonly deletedAt?: string | null;
   readonly metadata?: Record<string, unknown> | null;
   readonly annotations?: readonly Record<string, unknown>[] | null;
+  readonly attachments?: readonly unknown[] | null;
+  readonly hasAttachments?: boolean;
 }
 
 export interface ChannelDocumentProjectionMetadata {
@@ -41,6 +43,7 @@ export interface ChannelDocumentChunk {
   readonly end: number;
   readonly body: string;
   readonly annotations?: readonly Record<string, unknown>[];
+  readonly hasAttachments?: boolean;
 }
 
 export interface ChannelDocumentWindow {
@@ -144,6 +147,7 @@ export function projectChannelDocumentWindow(
     }
     const start = cursor;
     const end = start + msg.body.length;
+    const hasAttachments = msg.hasAttachments === true || (Array.isArray(msg.attachments) && msg.attachments.length > 0);
     chunks.push({
       chunkId: msg.messageId,
       ...(typeof msg.sequence === "number" ? { sequence: msg.sequence } : {}),
@@ -151,6 +155,7 @@ export function projectChannelDocumentWindow(
       end,
       body: msg.body,
       ...(Array.isArray(msg.annotations) && msg.annotations.length > 0 ? { annotations: msg.annotations } : {}),
+      ...(hasAttachments ? { hasAttachments: true } : {}),
     });
     parts.push(msg.body);
     cursor = end;
@@ -340,7 +345,7 @@ export function planChannelDocumentPatch(
   const operations: ChunkMutationOp[] = [];
   let firstCrossChunk: { readonly chunk: ChannelDocumentChunk; readonly prefix: string } | null = null;
   let lastCrossSuffix = "";
-  const subsumedChunkIds: string[] = [];
+  const subsumedChunks: ChannelDocumentChunk[] = [];
   let cursorAnchor: ResolvedDocumentAnchor | undefined;
 
   for (const chunk of window.chunks) {
@@ -350,32 +355,34 @@ export function planChannelDocumentPatch(
       const nextBody = `${chunk.body.slice(0, slice.localStart)}${replacement}${chunk.body.slice(slice.localEnd)}`;
       const caretOffset = slice.localStart + replacement.length;
       const clamped = channelDocClampCharSpan(nextBody.length, slice.localStart, caretOffset);
-      if (nextBody.length === 0) {
+      if (nextBody.length === 0 && !chunk.hasAttachments) {
         operations.push({ kind: "recall", chunkId: chunk.chunkId });
       } else {
         operations.push({ kind: "edit", chunkId: chunk.chunkId, previousBody: chunk.body, nextBody });
-        cursorAnchor = {
-          chunkId: chunk.chunkId,
-          charOffset: clamped.end,
-          charEnd: clamped.end,
-          docOffset: patchStart + replacement.length,
-        };
+        if (nextBody.length > 0) {
+          cursorAnchor = {
+            chunkId: chunk.chunkId,
+            charOffset: clamped.end,
+            charEnd: clamped.end,
+            docOffset: patchStart + replacement.length,
+          };
+        }
       }
       break;
     }
     if (slice.role === "cross_first") {
       firstCrossChunk = { chunk, prefix: chunk.body.slice(0, slice.localStart) };
     } else if (slice.role === "cross_middle") {
-      subsumedChunkIds.push(chunk.chunkId);
+      subsumedChunks.push(chunk);
     } else if (slice.role === "cross_last") {
       lastCrossSuffix = chunk.body.slice(slice.localEnd);
-      subsumedChunkIds.push(chunk.chunkId);
+      subsumedChunks.push(chunk);
     }
   }
 
   if (firstCrossChunk) {
     const mergedBody = `${firstCrossChunk.prefix}${replacement}${lastCrossSuffix}`;
-    if (mergedBody.length === 0) {
+    if (mergedBody.length === 0 && !firstCrossChunk.chunk.hasAttachments) {
       operations.push({ kind: "recall", chunkId: firstCrossChunk.chunk.chunkId });
     } else {
       operations.push({
@@ -384,20 +391,31 @@ export function planChannelDocumentPatch(
         previousBody: firstCrossChunk.chunk.body,
         nextBody: mergedBody,
       });
-      const caret = channelDocClampCharSpan(
-        mergedBody.length,
-        firstCrossChunk.prefix.length,
-        firstCrossChunk.prefix.length + replacement.length,
-      );
-      cursorAnchor = {
-        chunkId: firstCrossChunk.chunk.chunkId,
-        charOffset: caret.end,
-        charEnd: caret.end,
-        docOffset: patchStart + replacement.length,
-      };
+      if (mergedBody.length > 0) {
+        const caret = channelDocClampCharSpan(
+          mergedBody.length,
+          firstCrossChunk.prefix.length,
+          firstCrossChunk.prefix.length + replacement.length,
+        );
+        cursorAnchor = {
+          chunkId: firstCrossChunk.chunk.chunkId,
+          charOffset: caret.end,
+          charEnd: caret.end,
+          docOffset: patchStart + replacement.length,
+        };
+      }
     }
-    for (const subsumedId of subsumedChunkIds) {
-      operations.push({ kind: "recall", chunkId: subsumedId });
+    for (const subsumed of subsumedChunks) {
+      if (subsumed.hasAttachments) {
+        operations.push({
+          kind: "edit",
+          chunkId: subsumed.chunkId,
+          previousBody: subsumed.body,
+          nextBody: "",
+        });
+      } else {
+        operations.push({ kind: "recall", chunkId: subsumed.chunkId });
+      }
     }
   }
 

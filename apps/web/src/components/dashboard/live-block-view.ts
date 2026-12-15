@@ -1839,7 +1839,33 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "fallback") {
+        const wasAttached = session.crdtAttached;
         session.crdtFallback = true;
+        session.pendingCrdtAttach = false;
+        if (wasAttached && !view.isDestroyed) {
+          const preservedDoc = view.state.doc;
+          const { from, to } = view.state.selection;
+          session.crdtAttached = false;
+          const baseState = EditorState.create({
+            schema: pageSchema,
+            doc: preservedDoc,
+            selection: TextSelection.create(
+              preservedDoc,
+              Math.max(0, Math.min(from, preservedDoc.content.size)),
+              Math.max(0, Math.min(to, preservedDoc.content.size)),
+            ),
+            plugins: buildBasePlugins(),
+          });
+          view.updateState(baseState);
+          if (propsRef.current.programs?.length) {
+            view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
+          }
+          const liveMd = currentMarkdown();
+          if (liveMd.trim() !== session.lastConfirmedServerBody.trim()) {
+            session.hasUserDocChange = true;
+            scheduleAutoCommit();
+          }
+        }
         view.dom.dataset.liveBlockCrdt = "fallback";
         return;
       }

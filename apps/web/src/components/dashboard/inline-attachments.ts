@@ -48,21 +48,45 @@ export function withoutPendingPictures(text: string, pending: ReadonlyMap<string
   return kept.join("").replace(/\n{3,}/gu, "\n\n").trim();
 }
 
-/** The pictures a draft holds, by line. */
+/** The pictures a draft holds, by line (one or more attachment pictures on a picture-only line). */
 export function draftPictures(text: string): DraftPicture[] {
   if (!text.includes("](attachment:")) return [];
   const lines = text.split("\n");
-  const pictures: DraftPicture[] = [];
+  const candidatesByLine = new Map<number, Array<{ startCol: number; endCol: number; name: string; ref: string }>>();
   visitImages(text, ({ position }) => {
     if (!position) return;
     const { start, end } = position;
-    const line = lines[start.line - 1]!;
-    // Only the composer's whole-line picture syntax is an editable block.
-    if (start.column === 1 && end.line === start.line && end.column === line.length + 1) {
-      const picture = pictureOfLine(line);
-      if (picture) pictures.push({ line: start.line - 1, ...picture });
-    }
+    if (end.line !== start.line) return;
+    const lineIdx = start.line - 1;
+    const line = lines[lineIdx];
+    if (line === undefined) return;
+    const raw = line.slice(start.column - 1, end.column - 1);
+    const picture = pictureOfLine(raw);
+    if (!picture) return;
+    const entry = { startCol: start.column - 1, endCol: end.column - 1, ...picture };
+    const list = candidatesByLine.get(lineIdx);
+    if (list) list.push(entry);
+    else candidatesByLine.set(lineIdx, [entry]);
   });
+  const pictures: DraftPicture[] = [];
+  for (const [lineIdx, entries] of candidatesByLine) {
+    const line = lines[lineIdx]!;
+    // Only whole-line picture rows (one or more pictures separated only by spaces) are editable blocks.
+    if (entries.length === 0 || entries[0]!.startCol !== 0 || entries.at(-1)!.endCol !== line.length) continue;
+    let cursor = 0;
+    let onlyPictures = true;
+    for (const entry of entries) {
+      if (entry.startCol < cursor || !/^[ \t]*$/u.test(line.slice(cursor, entry.startCol))) {
+        onlyPictures = false;
+        break;
+      }
+      cursor = entry.endCol;
+    }
+    if (!onlyPictures) continue;
+    for (const entry of entries) {
+      pictures.push({ line: lineIdx, name: entry.name, ref: entry.ref });
+    }
+  }
   return pictures;
 }
 
@@ -78,23 +102,33 @@ export function sentPictures<T extends { start: number; end: number }>(draft: { 
   placeOf: (ref: string) => number | undefined): { body: string; selections: T[] } {
   if (!draft.body.includes("](attachment:")) return draft;
   const lines = draft.body.split("\n");
-  const pictures = new Map(draftPictures(draft.body).map((picture) => [picture.line, picture]));
+  const picturesByLine = new Map<number, DraftPicture[]>();
+  for (const picture of draftPictures(draft.body)) {
+    const list = picturesByLine.get(picture.line);
+    if (list) list.push(picture);
+    else picturesByLine.set(picture.line, [picture]);
+  }
   const out: string[] = [];
   const moved: { from: number; to: number; delta: number }[] = [];
   let source = 0;
   let written = 0;
   let previous: "picture" | "text" | "blank" | null = null;
   for (const [index, line] of lines.entries()) {
-    const picture = pictures.get(index);
-    const place = picture ? placeOf(picture.ref) : undefined;
-    const kind = picture ? (place ? "picture" : null) : line.trim() ? "text" : "blank";
+    const linePictures = picturesByLine.get(index);
+    const placed = linePictures
+      ? linePictures.flatMap((picture) => {
+          const place = placeOf(picture.ref);
+          return place ? [pictureLine(picture.name, String(place))] : [];
+        })
+      : null;
+    const kind = placed ? (placed.length > 0 ? "picture" : null) : line.trim() ? "text" : "blank";
     if (kind) {
       // A row and the words beside it are separate paragraphs.
       if (previous && previous !== "blank" && kind !== "blank" && (previous === "picture") !== (kind === "picture")) {
         out.push("");
         written += 1;
       }
-      const next = kind === "picture" ? pictureLine(picture!.name, String(place)) : line;
+      const next = kind === "picture" ? placed!.join("") : line;
       moved.push({ from: source, to: source + line.length, delta: written - source });
       out.push(next);
       written += next.length + 1;
