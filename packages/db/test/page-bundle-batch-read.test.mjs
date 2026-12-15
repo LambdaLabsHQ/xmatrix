@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
+import {
+  executeOpenBundleEditsAndPagesInTx,
+  planOpenBundlePageBatchTargets,
+  readBundlePagesInTx,
+} from "../dist/page-bundle-batch-read.js";
+import { listConversationCursorTrailCandidatePageIdsInTx } from "../dist/page-cursor-trail.js";
 
 function makeSummary(row) {
   return {
@@ -118,4 +123,124 @@ test("readBundlePagesInTx batches head docs, historical blocks revisions, auto-d
   assert.equal(result.pageRevisions["pg-blocks:2"]?.body, "# Release Handbook\n\nStatus v2\n");
   // Chip summary returned for accessible page only.
   assert.deepEqual(result.summaries, [{ pageId: "pg-chip", title: "Chip Only", headRevision: 5 }]);
+});
+
+test("planOpenBundlePageBatchTargets prioritizes newest tail edits over UUID order", () => {
+  const messageOrderIds = [];
+  const edits = [];
+  for (let i = 0; i < 16; i += 1) {
+    const id = i === 15 ? "ffff-newest-msg" : `${String(i).padStart(4, "0")}-older-msg`;
+    messageOrderIds.push(id);
+    const rev = 400 + i * 2;
+    edits.push({
+      messageId: id,
+      pageId: "pg-handbook",
+      title: "Release Handbook",
+      revisions: [{ revision: rev, basedOnRevision: rev - 1 }],
+    });
+  }
+  edits.sort((a, b) => a.messageId.localeCompare(b.messageId));
+  const planned = planOpenBundlePageBatchTargets({
+    edits,
+    messageOrderIds,
+    inlineEmbedPageIds: [],
+    inlineChipOnlyPageIds: ["pg-chip", "pg-handbook"],
+    trailBlockPageIds: [],
+    trailEditedPageIds: [],
+    linkedCandidates: [],
+    maxDocuments: 16,
+    maxRevisions: 24,
+    maxSummaries: 24,
+    maxLinkedPages: 12,
+  });
+  assert.deepEqual(planned.documentPageIds, ["pg-handbook"]);
+  assert.deepEqual(planned.summaryPageIds, ["pg-chip"]);
+  assert.deepEqual(planned.revisions.slice(0, 2), [
+    { pageId: "pg-handbook", revision: 429 },
+    { pageId: "pg-handbook", revision: 430 },
+  ]);
+});
+
+test("executeOpenBundleEditsAndPagesInTx reuses preloaded tree from readEdits and fails closed on revision mismatch", async () => {
+  let loadTreeCalls = 0;
+  const treeById = new Map([
+    ["pg-embed", { page_id: "pg-embed", title: "Embedded", head_revision: 2, storage_mode: "legacy" }],
+    ["pg-edited", { page_id: "pg-edited", title: "Edited", head_revision: 4, storage_mode: "legacy" }],
+  ]);
+  const tx = {
+    query: async (q) => {
+      if (q.name === "page_revisions_bundle_batch_read_v1") {
+        return q.values[1].map((pageId, idx) => ({
+          page_id: pageId,
+          revision: Number(q.values[2][idx]),
+          kind: "edit",
+          body: `Body ${pageId}@${q.values[2][idx]}`,
+          authors_json: [],
+          conversation_ids: ["ch-1"],
+          based_on_revision: Number(q.values[2][idx]) - 1 || null,
+          created_at: "2026-12-15T00:00:00.000Z",
+        }));
+      }
+      throw new Error(`unexpected query: ${q.name}`);
+    },
+  };
+
+  const runCombined = (expectedContentRevision) => executeOpenBundleEditsAndPagesInTx({
+    tx,
+    spaceId: "sp-1",
+    conversationId: "ch-1",
+    agentMessageIds: ["m-1"],
+    expectedContentRevision,
+    staticCandidateIds: ["pg-embed"],
+    messageOrderIds: ["m-1"],
+    inlineEmbedPageIds: ["pg-embed"],
+    inlineChipOnlyPageIds: [],
+    trailBlockPageIds: [],
+    trailEditedPageIds: [],
+    linkedCandidates: [],
+    maxDocuments: 16,
+    maxRevisions: 24,
+    maxSummaries: 24,
+    maxLinkedPages: 12,
+    readEdits: async () => ({
+      spaceId: "sp-1",
+      edits: [{ messageId: "m-1", pageId: "pg-edited", title: "Edited", revisions: [{ revision: 4, basedOnRevision: 3 }] }],
+      contentAuthority: { protocolVersion: 1, contentRevision: 9 },
+      treeById,
+    }),
+    loadTree: async () => {
+      loadTreeCalls += 1;
+      return treeById;
+    },
+    summaryOf: makeSummary,
+    revisionInfoOf: makeRevInfo,
+  });
+
+  // Matching contentRevision: returns edits + edited doc + embed doc with ZERO extra loadTree calls.
+  const matched = await runCombined(9);
+  assert.equal(loadTreeCalls, 0);
+  assert.equal(matched.pageEdits?.edits.length, 1);
+  assert.equal(matched.pageDocuments["pg-edited"]?.body, "Body pg-edited@4");
+  assert.equal(matched.pageRevisions["pg-edited:3"]?.body, "Body pg-edited@3");
+  assert.equal(matched.pageDocuments["pg-embed"]?.body, "Body pg-embed@2");
+
+  // Mismatched contentRevision: omits pageEdits and edit-derived docs while still returning inline embeds.
+  const mismatched = await runCombined(8);
+  assert.equal(loadTreeCalls, 0);
+  assert.equal(mismatched.pageEdits, undefined);
+  assert.equal(mismatched.pageDocuments["pg-edited"], undefined);
+  assert.equal(mismatched.pageDocuments["pg-embed"]?.body, "Body pg-embed@2");
+});
+
+test("listConversationCursorTrailCandidatePageIdsInTx queries distinct non-unlinked page IDs", async () => {
+  const seen = [];
+  const ids = await listConversationCursorTrailCandidatePageIdsInTx({
+    query: async (q) => {
+      seen.push(q);
+      return [{ page_id: "pg-1" }, { page_id: "pg-2" }];
+    },
+  }, { spaceId: "sp-1", conversationId: "ch-1" });
+  assert.deepEqual(ids, ["pg-1", "pg-2"]);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].name, "page_cursor_trail_candidate_pages_v1");
 });

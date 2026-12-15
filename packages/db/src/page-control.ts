@@ -15,7 +15,11 @@ import {
   splitAndVerifyPageBlocks,
   type StoredPageBlock,
 } from "./page-block-storage.js";
-import { readBundlePagesInTx, type ReadBundlePagesBatchResult } from "./page-bundle-batch-read.js";
+import {
+  executeOpenBundleEditsAndPagesInTx,
+  type ReadOpenBundleEditsAndPagesInput,
+  type ReadOpenBundleEditsAndPagesResult,
+} from "./page-bundle-batch-read.js";
 import { spaceBilling } from "@xmatrix/billing";
 import { readsOnly } from "./space-roles.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -54,6 +58,7 @@ import {
 } from "./space-dream-control.js";
 import {
   insertPageCursorTrailInTx,
+  listConversationCursorTrailCandidatePageIdsInTx,
   listConversationCursorTrailInTx,
   type InsertPageCursorTrailInput,
 } from "./page-cursor-trail.js";
@@ -924,6 +929,40 @@ export class PostgresPageRepository {
    * that conversation after its previous message, up to this one. A message shows them, as a tool call shows what
    * it did; nothing else is said in the conversation. Only pages the reader can open are named.
    */
+  private async readBracketedPageEditsInTx(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    actor: Actor,
+    conversationId: string,
+    messageIds: string[],
+    extraTreeIds: readonly string[] = [],
+  ): Promise<{
+    spaceId: string;
+    edits: PageMessageEdit[];
+    contentAuthority: { protocolVersion: 1; contentRevision: number };
+    treeById?: Map<string, TreeRow>;
+  }> {
+    // Each statement has its own snapshot. Bracket the multi-statement
+    // path and discard all cards if either the channel or link set changed.
+    let window = await readPageEditWindow(tx, spaceId, conversationId);
+    let treeById: Map<string, TreeRow> | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { contentAuthority, editedIds } = window;
+      if (!messageIds.length || !editedIds.length) return { spaceId, edits: [], contentAuthority };
+      const unionIds = extraTreeIds.length > 0 ? [...new Set([...editedIds, ...extraTreeIds])] : editedIds;
+      treeById = new Map((await this.accessibleTree(tx, spaceId, actor, unionIds, unionIds))
+        .map((row) => [row.page_id, row]));
+      const edits = await this.readMessageEdits(tx, spaceId, conversationId, messageIds, editedIds, treeById);
+      window = await readPageEditWindow(tx, spaceId, conversationId);
+      if (window.contentAuthority.contentRevision === contentAuthority.contentRevision
+        && window.editedIds.length === editedIds.length
+        && window.editedIds.every((id, i) => id === editedIds[i])) {
+        return { spaceId, edits, contentAuthority, treeById };
+      }
+    }
+    throw new PageControlError("page_edit_window_changed", 409);
+  }
+
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
     principal: PagePrincipal; spaceId?: string }): Promise<{
       spaceId: string;
@@ -935,29 +974,20 @@ export class PostgresPageRepository {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
     return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
-      // Each statement has its own snapshot. Bracket the multi-statement
-      // path and discard all cards if either the channel or link set changed.
-      let window = await readPageEditWindow(tx, spaceId, input.conversationId);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const { contentAuthority, editedIds } = window;
-        if (!messageIds.length || !editedIds.length) return { spaceId, edits: [], contentAuthority };
-        const edits = await this.readMessageEdits(tx, spaceId, actor, input.conversationId, messageIds, editedIds);
-        window = await readPageEditWindow(tx, spaceId, input.conversationId);
-        if (window.contentAuthority.contentRevision === contentAuthority.contentRevision
-          && window.editedIds.length === editedIds.length
-          && window.editedIds.every((id, i) => id === editedIds[i])) {
-          return { spaceId, edits, contentAuthority };
-        }
-      }
-      throw new PageControlError("page_edit_window_changed", 409);
+      const { edits, contentAuthority } = await this.readBracketedPageEditsInTx(
+        tx, spaceId, actor, input.conversationId, messageIds,
+      );
+      return { spaceId, edits, contentAuthority };
     });
   }
 
-  private async readMessageEdits(tx: DatabaseTransaction, spaceId: string, actor: Actor, conversationId: string,
-    messageIds: string[], editedIds: string[]): Promise<PageMessageEdit[]> {
-    const edited = new Set(editedIds);
-    const tree = new Map((await this.accessibleTree(tx, spaceId, actor, editedIds, editedIds))
-      .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
+  private async readMessageEdits(tx: DatabaseTransaction, spaceId: string, conversationId: string,
+    messageIds: string[], editedIds: string[], treeById: ReadonlyMap<string, TreeRow>): Promise<PageMessageEdit[]> {
+    const tree = new Map<string, TreeRow>();
+    for (const pageId of editedIds) {
+      const row = treeById.get(pageId);
+      if (row) tree.set(pageId, row);
+    }
     if (tree.size === 0) return [];
     const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
       based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
@@ -1060,23 +1090,32 @@ export class PostgresPageRepository {
     conversationId: string,
     actor: Actor,
     limit?: number,
+    extraCandidatePageIds: readonly string[] = [],
   ): Promise<{
     accessiblePages: Map<string, { title: string; headRevision: number }>;
     entries: PageCursorTrailEntry[];
   }> {
-    const tree = await this.accessibleTree(tx, spaceId, actor);
+    const trailCandidateIds = await listConversationCursorTrailCandidatePageIdsInTx(tx, { spaceId, conversationId });
+    const candidateIds = [...new Set([...trailCandidateIds, ...extraCandidatePageIds])];
+    if (candidateIds.length === 0) return { accessiblePages: new Map(), entries: [] };
+    // Scope `accessibleTree` strictly to pages actually touched by this conversation
+    // instead of scanning and TOAST-decompressing every page in the Space.
+    const tree = await this.accessibleTree(tx, spaceId, actor, candidateIds, candidateIds);
     const accessiblePages = new Map(
       tree.map((row) => [
         row.page_id,
         { title: this.summary(row).title, headRevision: Number(row.head_revision) },
       ]),
     );
-    const entries = await listConversationCursorTrailInTx(tx, {
-      spaceId,
-      conversationId,
-      accessiblePages,
-      ...(limit !== undefined ? { limit } : {}),
-    });
+    const hasAccessibleTrailPage = trailCandidateIds.some((pageId) => accessiblePages.has(pageId));
+    const entries = hasAccessibleTrailPage
+      ? await listConversationCursorTrailInTx(tx, {
+        spaceId,
+        conversationId,
+        accessiblePages,
+        ...(limit !== undefined ? { limit } : {}),
+      })
+      : [];
     return { accessiblePages, entries };
   }
 
@@ -1455,8 +1494,8 @@ export class PostgresPageRepository {
 
   /**
    * Reads a conversation's authorized Memory cursor trail and linked pages in
-   * ONE `readInSpace` session (one actor check, one channel read capability
-   * check, one accessible page-tree walk) for `ChannelOpenBundle` Wave 1.
+   * ONE `readInSpace` session, scoping `accessibleTree` strictly to pages
+   * referenced by this conversation (avoiding full-Space TOAST scans).
    */
   async readConversationMemoryContext(input: {
     requestId: string;
@@ -1467,14 +1506,15 @@ export class PostgresPageRepository {
   }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[]; links: PageLink[] }> {
     const conversationId = bounded(input.conversationId, "conversationId");
     return this.readInConversation(input, "page.conversation.memory_context", async (tx, spaceId, actor) => {
+      const rows = await linkRows(tx, spaceId, null, conversationId);
       const { accessiblePages, entries } = await this.readConversationTrailInTx(
         tx,
         spaceId,
         conversationId,
         actor,
         input.trailLimit,
+        rows.map((row) => row.page_id),
       );
-      const rows = await linkRows(tx, spaceId, null, conversationId);
       const links: PageLink[] = rows
         .filter((row) => accessiblePages.has(row.page_id))
         .map(linkOf);
@@ -1483,47 +1523,50 @@ export class PostgresPageRepository {
   }
 
   /**
-   * Batch-reads all open-bundle head PageDocuments, historical revisions, and
-   * chip-only summaries in ONE `readInSpace` session (fail-closed per page via
-   * `accessibleTree`), eliminating per-page/per-revision N+1 DB sessions.
+   * Reads window-scoped `pageEdits` AND all required open-bundle head
+   * PageDocuments, historical diff revisions, and chip-only summaries in ONE
+   * `readInConversation` session (reusing one actor, capability, and
+   * `accessibleTree` check across edits and page reads).
    */
-  async readBundlePagesBatch(input: {
-    requestId: string;
-    spaceId: string;
-    principal: PagePrincipal;
-    documentPageIds: readonly string[];
-    summaryPageIds?: readonly string[];
-    revisions: ReadonlyArray<{ readonly pageId: string; readonly revision: number }>;
-    alwaysPrevRevisionPageIds?: readonly string[];
-    autoDiffConversationId?: string;
-    maxRevisions: number;
-  }): Promise<ReadBundlePagesBatchResult> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const requestId = bounded(input.requestId, "requestId");
-    const docIds = [...new Set(input.documentPageIds.map((id) => bounded(id, "pageId")))];
-    const summaryIds = [...new Set((input.summaryPageIds ?? []).map((id) => bounded(id, "pageId")))];
-    const revisions = input.revisions.map((r) => ({ pageId: bounded(r.pageId, "pageId"), revision: r.revision }));
-    const alwaysPrevSet = new Set((input.alwaysPrevRevisionPageIds ?? []).map((id) => bounded(id, "pageId")));
-    const allIds = [...new Set([...docIds, ...summaryIds, ...revisions.map((r) => r.pageId)])];
-    if (allIds.length === 0) return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
-    return this.readInSpace(requestId, "page.read_bundle_batch", spaceId, async (tx) => {
-      const actor = await pageActor(tx, spaceId, input.principal, false);
-      const treeRows = await this.accessibleTree(tx, spaceId, actor, allIds, allIds);
-      const treeById = new Map(treeRows.map((row) => [row.page_id, row]));
-      return readBundlePagesInTx({
+  async readOpenBundleEditsAndPages(
+    input: ReadOpenBundleEditsAndPagesInput & { readonly principal: PagePrincipal },
+  ): Promise<ReadOpenBundleEditsAndPagesResult> {
+    const conversationId = bounded(input.conversationId, "conversationId");
+    const agentMessageIds = [...new Set(input.agentMessageIds.map((id) => bounded(id, "messageId")))];
+    if (agentMessageIds.length > MAX_PAGE_EDIT_MESSAGES) {
+      throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
+    }
+    const staticCandidateIds = [...new Set([
+      ...input.inlineEmbedPageIds,
+      ...input.inlineChipOnlyPageIds,
+      ...input.trailBlockPageIds,
+      ...input.linkedCandidates.map((link) => link.pageId),
+    ].map((id) => bounded(id, "pageId")))];
+    if (agentMessageIds.length === 0 && staticCandidateIds.length === 0) {
+      return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
+    }
+    return this.readInConversation(input, "page.open_bundle_edits_and_pages", (tx, spaceId, actor) =>
+      executeOpenBundleEditsAndPagesInTx({
+        ...input,
         tx,
         spaceId,
-        treeById,
-        documentPageIds: docIds,
-        summaryPageIds: summaryIds,
-        revisions,
-        alwaysPrevRevisionPageIds: alwaysPrevSet,
-        ...(input.autoDiffConversationId ? { autoDiffConversationId: bounded(input.autoDiffConversationId, "conversationId") } : {}),
-        maxRevisions: input.maxRevisions,
+        conversationId,
+        agentMessageIds,
+        staticCandidateIds,
+        readEdits: async (extraTreeIds) => {
+          try {
+            return await this.readBracketedPageEditsInTx(tx, spaceId, actor, conversationId, agentMessageIds, extraTreeIds);
+          } catch (error) {
+            if (error instanceof PageControlError && error.code === "page_edit_window_changed") return undefined;
+            throw error;
+          }
+        },
+        loadTree: async (pageIds) =>
+          new Map((await this.accessibleTree(tx, spaceId, actor, pageIds, pageIds)).map((row) => [row.page_id, row])),
         summaryOf: (row) => this.summary(row),
         revisionInfoOf: revisionOf,
-      });
-    });
+      }),
+    );
   }
 
   /**

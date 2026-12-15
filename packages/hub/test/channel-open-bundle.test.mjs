@@ -637,11 +637,9 @@ test("readBatchTailPageSummaries skips DB entirely when no tail message contains
   assert.equal(result, undefined);
 });
 
-test("finishChannelOpenBundle batches all page docs, revisions, and summaries in one call and prioritizes newest tail edits over UUID order", async () => {
+test("finishChannelOpenBundle executes edits, page docs, revisions, and summaries in one single-session DB call", async () => {
   const chipPageId = "11111111-1111-1111-1111-111111111111";
-  // Older messages have lexicographically smaller UUIDs ("0000-..."), newest message has "ffff-...".
   const messages = [];
-  const dbOrderEdits = [];
   for (let i = 0; i < 16; i += 1) {
     const id = i === 15 ? "ffff-newest-msg" : `${String(i).padStart(4, "0")}-older-msg`;
     messages.push({
@@ -649,28 +647,23 @@ test("finishChannelOpenBundle batches all page docs, revisions, and summaries in
       from: { kind: "agent", identityId: "agent:a1", label: "assistant" },
       body: i === 15 ? `Patrol done, see page:${chipPageId}` : `Patrol ${i}`,
     });
-    const rev = 400 + i * 2;
-    dbOrderEdits.push({
-      messageId: id,
-      pageId: "pg-handbook",
-      title: "Release Handbook",
-      revisions: [{ revision: rev, basedOnRevision: rev - 1 }],
-    });
   }
-  dbOrderEdits.sort((a, b) => a.messageId.localeCompare(b.messageId));
-  assert.equal(dbOrderEdits[0].messageId, "0000-older-msg");
-  assert.equal(dbOrderEdits.at(-1).messageId, "ffff-newest-msg");
 
-  const batchCalls = [];
+  const combinedCalls = [];
   const fakePageRepo = {
-    conversationPageEdits: async () => ({
-      spaceId: "sp-1",
-      edits: dbOrderEdits,
-      contentAuthority: { protocolVersion: 1, contentRevision: 7 },
-    }),
-    readBundlePagesBatch: async (args) => {
-      batchCalls.push(args);
+    readOpenBundleEditsAndPages: async (args) => {
+      combinedCalls.push(args);
       return {
+        pageEdits: {
+          spaceId: "sp-1",
+          edits: [{
+            messageId: "ffff-newest-msg",
+            pageId: "pg-handbook",
+            title: "Release Handbook",
+            revisions: [{ revision: 430, basedOnRevision: 429 }],
+          }],
+          contentAuthority: { protocolVersion: 1, contentRevision: 7 },
+        },
         pageDocuments: {
           "pg-handbook": {
             pageId: "pg-handbook",
@@ -712,18 +705,21 @@ test("finishChannelOpenBundle batches all page docs, revisions, and summaries in
       evaluationTraces: Promise.resolve([]),
       pendingCrossSpaceReads: Promise.resolve([]),
       connectorActionRequests: Promise.resolve([]),
-      memoryContext: Promise.resolve({ entries: [], links: [] }),
+      memoryContext: Promise.resolve({
+        entries: [{ eventId: "ev-1", conversationId: "ch-release", pageId: "pg-trail", pageTitle: "Trail", headRevision: 2, blockId: "sec-1", actorKind: "agent", actorId: "agent:a1", actorName: "a1", verb: "editing", scope: "section", revision: 2, baseRevision: 1, charOffset: null, charEnd: null, focusText: null, createdAt: "2026-12-15T00:00:00.000Z" }],
+        links: [{ linkId: "lnk-1", spaceId: "sp-1", pageId: "pg-linked", conversationId: "ch-release", source: "manual", firstSeenAt: "2026-12-15T00:00:00.000Z", lastSeenAt: "2026-12-15T00:00:00.000Z" }],
+      }),
     },
   }, { pageRepo: fakePageRepo });
 
-  assert.equal(batchCalls.length, 1);
-  assert.deepEqual(batchCalls[0].documentPageIds, ["pg-handbook"]);
-  assert.deepEqual(batchCalls[0].summaryPageIds, [chipPageId]);
-  // Newest tail message (rev 429 & 430) MUST be first in requested revisions, ahead of UUID-first "0000-older-msg".
-  assert.deepEqual(batchCalls[0].revisions.slice(0, 2), [
-    { pageId: "pg-handbook", revision: 429 },
-    { pageId: "pg-handbook", revision: 430 },
-  ]);
+  assert.equal(combinedCalls.length, 1);
+  assert.equal(combinedCalls[0].expectedContentRevision, 7);
+  assert.equal(combinedCalls[0].messageOrderIds.at(-1), "ffff-newest-msg");
+  assert.deepEqual(combinedCalls[0].inlineChipOnlyPageIds, [chipPageId]);
+  assert.deepEqual(combinedCalls[0].trailBlockPageIds, ["pg-trail"]);
+  assert.deepEqual(combinedCalls[0].trailEditedPageIds, ["pg-trail"]);
+  assert.deepEqual(combinedCalls[0].linkedCandidates, [{ pageId: "pg-linked", alwaysInclude: true }]);
+  assert.equal(bundle?.pageEdits?.edits.length, 1);
   assert.equal(bundle?.pageDocuments?.["pg-handbook"]?.headRevision, 430);
   assert.equal(bundle?.pageRevisions?.["pg-handbook:429"]?.body.includes("Pending"), true);
   assert.equal(bundle?.pageSummaries?.[chipPageId]?.title, "Chip Page");
