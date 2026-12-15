@@ -1318,9 +1318,10 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveCount(0);
   const landHint = tailWrap.locator('[data-testid="live-block-command-land-hint"]');
-  await expect(landHint).toContainText("↵");
-  await expect(tailWrap.locator('[data-testid="live-block-command-confirm"]')).toBeVisible();
-  await expect(tailWrap.locator('[data-testid="live-block-command-cancel"]')).toBeVisible();
+  await expect(landHint).toContainText("Enter");
+  await expect(landHint.getByRole("button")).toHaveCount(0);
+  await expect(page.getByTestId("live-block-command-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("live-block-command-cancel")).toHaveCount(0);
   const [editorBox, hintBox] = await Promise.all([tailEditor.boundingBox(), landHint.boundingBox()]);
   expect(editorBox).not.toBeNull();
   expect(hintBox).not.toBeNull();
@@ -1506,13 +1507,13 @@ test("inline hover edit and delete confirmation work on landed declarative comma
 test.describe("mobile touch command confirmation separation", () => {
   test.use({ viewport: { width: 390, height: 852 }, isMobile: true, hasTouch: true });
 
-  async function openPendingCommand(page: Page) {
+  async function openMobileFlow(page: Page) {
     const nowIso = "2026-09-13T00:00:10.000Z";
     const committedId = "message-mobile-touch-confirm";
     const committedMessage = {
       messageId: committedId,
       channelId: E2E_CHANNEL.id,
-      sequence: 2,
+      sequence: 3,
       body: "修一下同步问题 @codex",
       sentAt: nowIso,
       entityVersion: 1,
@@ -1521,7 +1522,7 @@ test.describe("mobile touch command confirmation separation", () => {
 
     await installWorkspaceStubs(page, {
       spaces: [E2E_SPACE],
-      channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1 }],
+      channels: [{ ...E2E_CHANNEL, messageCount: 2, lastMessageSequence: 2, historyHeadSequence: 2 }],
       agents: [{
         agentId: "agent-codex",
         name: "codex",
@@ -1547,6 +1548,8 @@ test.describe("mobile touch command confirmation separation", () => {
         sentAt: E2E_NOW,
         entityVersion: 1,
         from: E2E_USER_SENDER,
+      }, {
+        ...committedMessage, messageId: "message-next", sequence: 2, body: "下一条消息。",
       }],
       hasMore: false,
     });
@@ -1562,7 +1565,14 @@ test.describe("mobile touch command confirmation separation", () => {
       continuations: [],
     });
 
+    await fixtureJson(page, "mobile-confirm-existing", "**/api/xmatrix/channels/channel-general/messages/message-mobile-seed", {
+      message: { ...committedMessage, messageId: "message-mobile-seed", sequence: 1, entityVersion: 2, body: "之前有一条记录。 @codex 你好" },
+    }, { method: "PATCH", status: 200 });
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  }
+
+  async function openPendingCommand(page: Page) {
+    await openMobileFlow(page);
     await page.getByRole("button", { name: "Write in document" }).tap();
     const tailWrap = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor-wrap]');
     const tailEditor = tailWrap.locator("[data-live-block-editor]");
@@ -1577,7 +1587,7 @@ test.describe("mobile touch command confirmation separation", () => {
     await page.keyboard.type("@codex");
     await page.keyboard.press("Escape");
 
-    await expect(tailWrap.getByTestId("live-block-command-confirm")).toBeVisible();
+    await expect(page.getByTestId("live-block-command-confirm")).toBeVisible();
     // The attachment row must not grow and displace the caret when Confirm appears.
     expect(await footerSize()).toBeCloseTo(before, 0);
     return { tailWrap, tailEditor };
@@ -1603,7 +1613,7 @@ test.describe("mobile touch command confirmation separation", () => {
   test("soft keyboard confirmation and paragraph edits leave a pending @command editable", async ({ page }) => {
     const client = await page.context().newCDPSession(page);
     await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
-    const { tailWrap, tailEditor } = await openPendingCommand(page);
+    const { tailEditor } = await openPendingCommand(page);
     // Keep the composition settle timer pending through the next real break.
     await page.clock.install({ time: new Date() });
     await page.clock.pauseAt(new Date(Date.now() + 1200));
@@ -1631,7 +1641,7 @@ test.describe("mobile touch command confirmation separation", () => {
     await expect(tailEditor.locator("p")).toHaveCount(3);
     await expect(tailEditor.locator("p").last()).toHaveText("继续");
     await expect(tailEditor).toBeFocused();
-    await expect(tailWrap.getByTestId("live-block-command-confirm")).toBeVisible();
+    await expect(page.getByTestId("live-block-command-confirm")).toBeVisible();
     await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
     const writes = [
       ...(await fixtureRequestBodies(page, "mobile-confirm-post")),
@@ -1640,16 +1650,79 @@ test.describe("mobile touch command confirmation separation", () => {
     expect(writes.some((entry) => entry.body?.includes("@codex"))).toBe(false);
   });
 
-  test("touch editing hides the local writing pill, separates confirm controls below the text, and dismisses focus on explicit tap", async ({ page }) => {
+  test("editing an existing message leaves rows in place and a tap during composition never queues a command", async ({ page }) => {
+    const client = await page.context().newCDPSession(page);
+    await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
+    await openMobileFlow(page);
+    const message = page.locator('[id="message:message-mobile-seed"]');
+    const editor = message.locator('[data-live-block-editor="edit"]');
+    const next = page.locator('[id="message:message-next"]');
+    await message.getByText("之前有一条记录。").first().tap();
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("End");
+    const before = await next.boundingBox();
+    await page.keyboard.insertText(" @codex ");
+    const confirm = page.getByTestId("live-block-command-confirm");
+    await expect(confirm).toBeVisible();
+    expect((await next.boundingBox())!.y).toBeCloseTo(before!.y, 0);
+    await client.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByTestId("live-block-command-cancel")).toBeDisabled();
+    const box = (await confirm.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(editor).toBeFocused();
+    await client.send("Input.insertText", { text: "你好" });
+    await expect(editor).toContainText("你好");
+    const commands = async () => {
+      const writes = await fixtureRequestBodies(page, "mobile-confirm-existing") as Array<{ body?: string; notifyAgents?: boolean }>;
+      return writes.filter((write) => write.notifyAgents || write.body?.includes("@codex"));
+    };
+    // Allow the normal prose autosave to finish before checking deferred effects.
+    await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-existing")).length).toBeGreaterThan(0);
+    expect(await commands()).toEqual([]);
+    await expect(editor).toBeFocused();
+    await confirm.tap();
+    await expect.poll(commands).toEqual([expect.objectContaining({ body: "之前有一条记录。 @codex 你好", notifyAgents: true })]);
+    await expect(confirm).toHaveCount(0);
+  });
+
+  test("a narrow touch keyboard leaves large actions reachable and cancel keeps the prose", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 690 });
+    const { tailEditor } = await openPendingCommand(page);
+    // On iOS the visual viewport can shrink and pan without a layout resize.
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperties(viewport, { height: { value: 360 }, offsetTop: { value: 32 } });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    const bar = page.getByTestId("live-block-command-bar");
+    const bounds = (await bar.boundingBox())!;
+    expect(bounds.y + bounds.height).toBeCloseTo(392, 0);
+    expect(bounds.width).toBeCloseTo(320, 0);
+    const cancel = bar.getByTestId("live-block-command-cancel");
+    expect((await cancel.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    // WebKit synthesizes no click if an enabled button cancels pointerdown.
+    const press = page.evaluate(() => new Promise<boolean>((resolve) => {
+      document.addEventListener("pointerdown", (event) => resolve(event.defaultPrevented), { once: true });
+    }));
+    await cancel.tap();
+    expect(await press).toBe(false);
+    await expect(bar).toHaveCount(0);
+    await expect(tailEditor).toBeFocused();
+    await expect(tailEditor).toContainText("修一下同步问题");
+    await expect(tailEditor).not.toContainText("@codex");
+  });
+
+  test("touch editing separates the full-width bar from the document and dismisses focus on explicit tap", async ({ page }) => {
     const { tailWrap, tailEditor } = await openPendingCommand(page);
     // Local human cursor pill ("正在写") stays hidden on coarse touch devices so it never crowds the caret.
     await expect(tailWrap.locator('[data-local-human-cursor-flag="true"]')).toBeHidden();
 
-    // Command confirmation sits cleanly in the footer below the editor text — never inline beside the caret.
-    await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveCount(0);
-    const landHint = tailWrap.locator('[data-testid="live-block-command-land-hint"]');
-    const confirmBtn = tailWrap.locator('[data-testid="live-block-command-confirm"]');
-    const cancelBtn = tailWrap.locator('[data-testid="live-block-command-cancel"]');
+    await expect(page.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+    await expect(tailWrap.getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
+    const landHint = page.getByTestId("live-block-command-bar");
+    const confirmBtn = landHint.getByTestId("live-block-command-confirm");
+    const cancelBtn = landHint.getByTestId("live-block-command-cancel");
     await expect(landHint).toBeVisible();
     await expect(confirmBtn).toBeVisible();
     await expect(cancelBtn).toBeVisible();
@@ -1663,7 +1736,9 @@ test.describe("mobile touch command confirmation separation", () => {
     expect(hintBox).not.toBeNull();
     expect(confirmBox).not.toBeNull();
     expect(hintBox!.y).toBeGreaterThanOrEqual(editorBox!.y + editorBox!.height + 4);
-    expect(confirmBox!.height).toBeGreaterThanOrEqual(34);
+    expect(hintBox!.y + hintBox!.height).toBeCloseTo(852, 0);
+    expect(confirmBox!.height).toBeGreaterThanOrEqual(48);
+    expect(confirmBox!.width).toBeGreaterThan(hintBox!.width / 2);
 
     // Tapping near the end of the text line to reposition the caret never confirms or lands `@codex`.
     await page.touchscreen.tap(editorBox!.x + editorBox!.width - 10, editorBox!.y + editorBox!.height / 2);
@@ -1675,7 +1750,7 @@ test.describe("mobile touch command confirmation separation", () => {
     expect(beforeCommits.some((entry) => String(entry.body ?? "").includes("@codex"))).toBe(false);
     await expect(landHint).toBeVisible();
 
-    // Explicitly tapping the separated footer Confirm button lands `@codex` and dismisses editor focus.
+    // Explicitly tapping the bottom bar Confirm button lands `@codex` and dismisses editor focus.
     await confirmBtn.tap();
     await expect.poll(async () => {
       const allCommits = [

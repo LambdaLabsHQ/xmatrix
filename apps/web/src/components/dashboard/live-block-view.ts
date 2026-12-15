@@ -761,15 +761,16 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   };
 
   commandActionsRef.current = {
-    onConfirm: (options) => {
-      if (view.isDestroyed) return;
+    onConfirm: () => {
+      // Never queue a tap against a candidate for execution after it settles.
+      if (view.isDestroyed || isImeBusy()) return;
       let committed = landCommandOnEnter();
       if (!committed) {
         const sendsMessage = propsRef.current.mode === "insert" && session.boundBlockId === null
           && propsRef.current.onEditBoundBlock === undefined;
         committed = commitIfDirty("shortcut", sendsMessage);
       }
-      if (committed && options?.blurAfter && !view.isDestroyed) {
+      if (committed && !view.isDestroyed) {
         view.dom.blur();
         const active = view.dom.ownerDocument.activeElement;
         if (active instanceof HTMLElement && wrapRef.current?.contains(active)) {
@@ -778,7 +779,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
     },
     onCancel: () => {
-      if (view.isDestroyed) return;
+      if (view.isDestroyed || isImeBusy()) return;
       const wasFocused = view.hasFocus();
       dropPendingCommands();
       if (wasFocused && !view.isDestroyed) {

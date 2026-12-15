@@ -120,21 +120,15 @@ export interface PendingCommandAction {
 }
 
 export interface PendingCommandActionCopy {
-  readonly desktopConfirmLabel: string;
+  readonly desktopHint: string;
   readonly touchConfirmLabel: string;
   readonly cancelLabel: string;
   readonly tone: "primary" | "destructive";
 }
 
 /**
- * Pure summary of whether the current block holds an unlanded declarative
- * command (`@agent`, `@provider:action`, removed command, or pending `norn` /
- * `collaborators` fence) that should surface the block-footer confirmation bar.
- *
- * Rendering confirmation controls in the block footer rather than inline at
- * `caret.lineEnd` keeps touch and mouse taps near the text caret physically
- * separated from execution confirmation and avoids colliding with the floating
- * collaborator cursor flag.
+ * Both the keyboard hint and the touch action use the same pending command.
+ * Return inside a code fence writes a line so applying a fence needs Mod+Enter.
  */
 export function resolvePendingCommandAction(
   commands: LiveBlockCommandState,
@@ -154,7 +148,9 @@ export function resolvePendingCommandAction(
 export function pendingCommandActionCopy(
   action: PendingCommandAction,
   locale: "zh" | "en",
+  modifier = "Ctrl",
 ): PendingCommandActionCopy {
+  const shortcut = action.shortcutGlyph === "↵" ? "Enter" : modifier + "+Enter";
   const tone = action.kind === "deleted" ? "destructive" : "primary";
   if (locale === "zh") {
     const touchConfirmLabel =
@@ -170,7 +166,7 @@ export function pendingCommandActionCopy(
           ? "应用"
           : "确认";
     return {
-      desktopConfirmLabel: `${action.shortcutGlyph} ${desktopShort}`,
+      desktopHint: `按 ${shortcut} ${desktopShort}`,
       touchConfirmLabel,
       cancelLabel: "取消",
       tone,
@@ -183,7 +179,7 @@ export function pendingCommandActionCopy(
         ? "Apply"
         : "Confirm";
   return {
-    desktopConfirmLabel: `${action.shortcutGlyph} ${touchConfirmLabel}`,
+    desktopHint: `Press ${shortcut} to ${touchConfirmLabel.toLowerCase()}`,
     touchConfirmLabel,
     cancelLabel: "Cancel",
     tone,

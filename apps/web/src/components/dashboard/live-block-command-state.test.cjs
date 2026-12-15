@@ -62,18 +62,18 @@ test("a norn block that has not landed is drawn editing; a landed one is not", (
   const landedText = editableMarkdownOf(landedDoc);
   assert.equal(commandFenceDecorations(landedDoc, landedText, liveBlockCommandState(landed, landedText).fences).length, 0);
 
-  // Pending norn/collaborators fence resolves to the block-footer ⌘↵ action.
+  // Pending norn/collaborators fence resolves to the modified Enter shortcut.
   const state = liveBlockCommandState(landed, text);
   assert.deepEqual(resolvePendingCommandAction(state), { kind: "fence", shortcutGlyph: "⌘↵" });
   assert.deepEqual(pendingCommandActionCopy({ kind: "fence", shortcutGlyph: "⌘↵" }, "zh"), {
-    desktopConfirmLabel: "⌘↵ 应用",
+    desktopHint: "按 Ctrl+Enter 应用",
     touchConfirmLabel: "应用更改",
     cancelLabel: "取消",
     tone: "primary",
   });
 });
 
-test("deleting a landed command enters draft deletion state with destructive footer confirmation", () => {
+test("deleting a landed command enters draft deletion state with a destructive removal action", () => {
   const landed = "修一下 bug @antigravity";
   const deleted = "修一下 bug";
   const doc = markdownToPageDoc(deleted);
@@ -87,19 +87,19 @@ test("deleting a landed command enters draft deletion state with destructive foo
   const action = resolvePendingCommandAction(state);
   assert.deepEqual(action, { kind: "deleted", shortcutGlyph: "↵" });
   assert.deepEqual(pendingCommandActionCopy(action, "zh"), {
-    desktopConfirmLabel: "↵ 确认移除",
+    desktopHint: "按 Enter 确认移除",
     touchConfirmLabel: "确认移除",
     cancelLabel: "取消",
     tone: "destructive",
   });
   assert.deepEqual(pendingCommandActionCopy({ kind: "inline", shortcutGlyph: "↵" }, "zh"), {
-    desktopConfirmLabel: "↵ 确认",
+    desktopHint: "按 Enter 确认",
     touchConfirmLabel: "确认执行",
     cancelLabel: "取消",
     tone: "primary",
   });
   assert.deepEqual(pendingCommandActionCopy({ kind: "inline", shortcutGlyph: "↵" }, "en"), {
-    desktopConfirmLabel: "↵ Confirm",
+    desktopHint: "Press Enter to confirm",
     touchConfirmLabel: "Confirm",
     cancelLabel: "Cancel",
     tone: "primary",
