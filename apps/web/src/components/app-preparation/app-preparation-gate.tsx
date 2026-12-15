@@ -88,6 +88,57 @@ function clientStartupView(): AppView {
   return appRouteInfo(currentBrowserLocation()).view;
 }
 
+// Chromium keeps the last document on screen until the response arrives.
+// Start a real reload in the key event and cover that document with the
+// opening frame. A canceled navigation leaves the editor mounted underneath.
+export function WorkspaceReload() {
+  const [pending, setPending] = useState<Promise<unknown> | null>(null);
+  useEffect(() => {
+    type Reload = { committed: Promise<unknown>; finished: Promise<unknown> };
+    const navigation = (window as Window & { navigation?: { reload(): Reload } }).navigation;
+    if (!navigation?.reload) return;
+    const apple = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.isTrusted || !event.cancelable || event.defaultPrevented || event.isComposing) return;
+      const primaryOnly = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!primaryOnly || event.shiftKey || event.altKey || event.key.toLowerCase() !== "r") return;
+      event.preventDefault();
+      if (event.repeat) return;
+      // Cancellation rejects both promises, including a superseded reload.
+      const { committed, finished } = navigation.reload();
+      const reload = Promise.all([committed, finished]);
+      setPending(reload);
+      const restore = () => setPending(current => current === reload ? null : current);
+      void reload.then(restore, restore);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!pending) return;
+    // Keep focus for cancellation, but don't type into a covered editor.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || /^F\d+$/u.test(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") window.stop();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pending]);
+
+  if (!pending) return null;
+  // Moving focus to a modal would commit a draft on blur, potentially
+  // changing the URL and interrupting the navigation we just started.
+  return (
+    <div popover="manual" ref={node => node?.showPopover?.()} role="status" aria-label="Reloading workspace"
+      className="fixed inset-0 z-[9999] m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 p-0">
+      <StartupShell {...nativeFrame()} view={clientStartupView()} />
+    </div>
+  );
+}
+
 type StartupFrame = { desktopFrameClass?: string; showMobileTabDock: boolean };
 const BROWSER_FRAME: StartupFrame = { showMobileTabDock: true };
 const FRAMES = new Map<string, StartupFrame>([

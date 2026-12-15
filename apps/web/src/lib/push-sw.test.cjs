@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "../../public/push-sw.js"), "utf8");
 
-function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLine = true } = {}) {
+function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLine = true, openCache } = {}) {
   const listeners = new Map();
   const store = new Map(cachedShell ? [["/app", cachedShell]] : []);
   const fetched = [];
@@ -41,7 +41,7 @@ function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLin
       addEventListener: (type, listener) => listeners.set(type, listener),
     },
     caches: {
-      open: async () => ({
+      open: openCache ?? (async () => ({
         match: async (key) => {
           const k = keyOf(key);
           return store.has(k) ? response(store.get(k)) : undefined;
@@ -54,7 +54,7 @@ function loadWorker({ cachedShell, freshShell, fetchImpl, putError = null, onLin
         },
         keys: async () => [...store.keys()],
         delete: async (key) => store.delete(keyOf(key)),
-      }),
+      })),
     },
     Request: class { constructor(url) { this.url = url; } },
     fetch: async (request, init) => {
@@ -108,6 +108,27 @@ test("a reload the person asks for (\u2318R no-cache, hard reload) gets the live
     assert.equal(await worker.navigate(mode), "new", `${mode} reload must reach the network`);
     assert.equal(worker.store.get("/app"), "new");
   }
+});
+
+test("a manual reload reaches the network immediately even if Cache Storage is unavailable", async () => {
+  for (const mode of ["no-cache", "reload"]) {
+    const worker = loadWorker({
+      freshShell: "live",
+      openCache: async () => { throw new Error("storage unavailable"); },
+    });
+    const loading = worker.navigate(mode);
+    const requestsAtDispatch = worker.fetched.length;
+    assert.equal(await loading, "live");
+    assert.equal(requestsAtDispatch, 1);
+    const script = await worker.fetchStatic("/assets/opening-12345678.js");
+    assert.equal(script.status, 200);
+  }
+});
+
+test("offline reload falls back to the last complete shell", async () => {
+  const worker = loadWorker({ cachedShell: "held", fetchImpl: async () => { throw new Error("offline"); } });
+  assert.equal(await worker.navigate("no-cache"), "held");
+  assert.deepEqual(worker.clientMessages, []);
 });
 
 test("Cache.put NetworkError never breaks static chunk delivery or shell navigation", async () => {
