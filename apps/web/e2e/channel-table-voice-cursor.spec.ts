@@ -342,19 +342,19 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     const editEditor = bodyRow.locator('[data-live-block-editor="edit"]');
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
+    await expect(editEditor).toBeFocused();
+    // Chromium can deliver Enter before the selectionchange queued by End.
+    // Keep the browser's real caret movement, but exercise that ordering on every run.
     await editEditor.evaluate((el) => {
-      const targetP = el.querySelector("p") ?? el;
-      const textNode = targetP.firstChild;
-      const sel = window.getSelection();
-      if (sel && textNode) {
-        const range = document.createRange();
-        const len = textNode.textContent?.length ?? 0;
-        range.setStart(textNode, len);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
+      const hold = (event: Event) => event.stopImmediatePropagation();
+      document.addEventListener("selectionchange", hold, true);
+      el.addEventListener("keydown", function release(event) {
+        if ((event as KeyboardEvent).key !== "Enter") return;
+        document.removeEventListener("selectionchange", hold, true);
+        el.removeEventListener("keydown", release, true);
+      }, true);
     });
+    await page.keyboard.press("End");
     await page.keyboard.press("Enter");
 
     // 2. Simulate macOS/iOS voice-to-text composition converting speech to Chinese text
