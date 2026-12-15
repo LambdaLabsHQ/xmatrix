@@ -34,7 +34,7 @@
 //                         main content and never moves a stable source back.
 //
 //   open beta:   refs/release-intents/<intent-run>/<scope>                         -> main SHA
-//   open stable: refs/release-intents/<intent-run>/<scope>/<bump>/<beta tag>       -> beta commit
+//   open stable: refs/release-intents/<intent-run>/<scope>/<bump>/<beta tag>[/manual]/base-<stable tag or none> -> beta commit
 //   in flight:   refs/release-inflight/<tag>/<intent-run>/<scope>[/<bump>/<beta tag>] -> intent SHA
 //
 // An in-flight ref keeps its intent's stable suffix, so a train knows a stable
@@ -175,7 +175,11 @@ export function normalizeIosReleaseType(value, scope) {
   return normalized;
 }
 
-/** The open intent ref; a stable one also names its bump, beta candidate and optional manual iOS mode. */
+function validBaseline(value) {
+  return value === "none" || (RELEASE_TAG_PATTERN.test(value) && parseReleaseTag(value).channel === "stable");
+}
+
+/** New stable intents pin the reviewed stable wave. Old refs must still round-trip for recovery. */
 export function intentRef(runId, scope, stable = null) {
   if (!RUN_ID.test(String(runId))) throw new Error(`Invalid intent run id ${runId}`);
   const canonicalScope = normalizeScope(scope.join(","), stable ? "stable" : "beta");
@@ -186,7 +190,10 @@ export function intentRef(runId, scope, stable = null) {
     throw new Error(`A stable release ships a verified beta tag xmatrix-vX.Y.Z-beta.N, not '${stable.candidate}'`);
   }
   const iosReleaseType = normalizeIosReleaseType(stable.iosReleaseType, canonicalScope);
-  return `${ref}/${stable.bump}/${stable.candidate}${iosReleaseType === "MANUAL" ? "/manual" : ""}`;
+  const reviewed = `${ref}/${stable.bump}/${stable.candidate}${iosReleaseType === "MANUAL" ? "/manual" : ""}`;
+  if (stable.baseline === undefined) return reviewed;
+  if (!validBaseline(stable.baseline)) throw new Error("Invalid stable baseline");
+  return `${reviewed}/base-${stable.baseline}`;
 }
 
 export function inflightRef(tag, runId, scope, stable = null) {
@@ -203,6 +210,8 @@ export function parseIntentRef(ref, sha) {
   if (!inflight && !ref.startsWith(OPEN_PREFIX)) return null;
   const parts = ref.slice(inflight ? INFLIGHT_PREFIX.length : OPEN_PREFIX.length).split("/");
   const tag = inflight ? parts.shift() : undefined;
+  const baseline = parts.length >= 5 && parts.at(-1).startsWith("base-") ? parts.pop().slice(5) : undefined;
+  if (baseline !== undefined && !validBaseline(baseline)) return null;
   if (parts.length !== 2 && parts.length !== 4 && parts.length !== 5) return null;
   const [id, scopeText, bump, candidate, mode] = parts;
   if ((inflight && (!RELEASE_TAG_PATTERN.test(tag) ||
@@ -217,11 +226,14 @@ export function parseIntentRef(ref, sha) {
   }
   if (scope.join("+") !== scopeText) return null;
   if (mode === "manual" && !scope.includes("ios")) return null;
+  const stable = candidate === undefined ? undefined : {
+    bump, candidate,
+    ...(baseline === undefined ? {} : { baseline }),
+    ...(mode === "manual" ? { iosReleaseType: "MANUAL" } : {}),
+  };
   return {
     ref, sha, id, scope, ...(inflight ? { tag, state: "inflight" } : { state: "open" }),
-    ...(candidate === undefined
-      ? {}
-      : { stable: { bump, candidate, ...(mode === "manual" ? { iosReleaseType: "MANUAL" } : {}) } }),
+    ...(stable ? { stable } : {}),
   };
 }
 
@@ -475,6 +487,10 @@ function isAncestorIn(root) {
  */
 export function tagRecord(root, tag) {
   git(root, ["fetch", "--no-tags", "--force", "origin", `+refs/tags/${tag}:refs/tags/${tag}`]);
+  return localTagRecord(root, tag);
+}
+
+export function localTagRecord(root, tag) {
   const message = git(root, ["for-each-ref", "--format=%(contents)", `refs/tags/${tag}`]);
   const field = (name) => new RegExp(`^${name}: (\\S+)$`, "mu").exec(message)?.[1] ?? null;
   const wave = RELEASE_TAG_PATTERN.test(tag) ? parseReleaseTag(tag).wave : 1;
@@ -583,16 +599,29 @@ async function activeReleases(root, token) {
 
 class ProductionEvidenceUnavailable extends Error {}
 
+// Include failed and in-flight tags: their immutable wave numbers are already occupied.
+// Use the same release ordering as stableWaveTarget, independent of newer beta tags.
+function stableBaseline(tagNames) {
+  const previous = releaseVersions(tagNames).find(isStable);
+  return previous ? stableWaveTags(tagNames, previous).at(-1)?.tag ?? releaseTagForVersion(previous) : "none";
+}
+
 /**
  * Whether a stable intent may ship, and as what. The candidate must be the
  * immutable beta tag the intent recorded, delivered by a successful Production
  * Release that shipped every component asked for, and its source must contain
  * the last stable's source, so no component's stable ever moves back.
  */
-export async function checkStable(root, { candidate, bump, scope, sha, iosReleaseType }, { tagNames, mainSha, productionState }) {
+export async function checkStable(root, { candidate, bump, scope, sha, iosReleaseType, baseline }, { tagNames, mainSha, productionState }) {
   const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
   if (!isBetaTag(candidate) || !tagNames.includes(candidate)) {
     throw new Error(`${candidate} is not a published beta tag`);
+  }
+  if (baseline !== undefined) {
+    const current = stableBaseline(tagNames);
+    if (baseline !== current) {
+      throw new Error(`stable baseline changed from ${baseline} to ${current}; review the candidate and submit a new intent`);
+    }
   }
   const record = tagRecord(root, candidate);
   if (sha && record.commit !== sha) throw new Error(`${candidate} no longer points at ${sha}`);
@@ -800,8 +829,10 @@ async function intent(root, { runId, channel, components, candidate, bump, iosRe
   if (channel !== "stable") throw new Error("channel must be beta or stable");
   const scope = normalizeScope(components, "stable");
   const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
-  const ref = intentRef(runId, scope, { bump, candidate, iosReleaseType: resolvedIosReleaseType });
   const tagNames = lsRemote(root, ["refs/tags/*"]).map(({ ref: name }) => name.slice("refs/tags/".length));
+  const ref = intentRef(runId, scope, {
+    bump, candidate, iosReleaseType: resolvedIosReleaseType, baseline: stableBaseline(tagNames),
+  });
   const stable = await checkStable(root, { candidate, bump, scope, iosReleaseType: resolvedIosReleaseType }, {
     tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
   });
