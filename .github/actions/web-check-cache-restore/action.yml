@@ -1,0 +1,34 @@
+name: Restore hosted Web check incremental cache
+description: >-
+  Restores `~/.cache/xmatrix/web-check` (`tsconfig.tsbuildinfo`, `.eslintcache`,
+  and fail-closed config metadata) keyed by TypeScript/ESLint configuration,
+  custom ESLint rules, and lockfile hashes, and fingerprints the restored state
+  for dirty-aware saves.
+inputs:
+  lookup-only:
+    description: Probe exact-SHA presence without downloading entries (for full-tier runs)
+    required: false
+    default: "false"
+outputs:
+  cache-hit:
+    value: ${{ steps.web-check-cache.outputs.cache-hit }}
+  cache-matched-key:
+    value: ${{ steps.web-check-cache.outputs.cache-matched-key }}
+  fingerprint:
+    value: ${{ steps.web-check-fingerprint.outputs.fingerprint }}
+runs:
+  using: composite
+  steps:
+    - name: Restore Web check incremental cache
+      id: web-check-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/web-check
+        key: web-check-cache-${{ runner.os }}-${{ hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml') }}-${{ github.sha }}
+        restore-keys: web-check-cache-${{ runner.os }}-${{ hashFiles('apps/web/tsconfig.json', 'tsconfig.base.json', 'apps/web/eslint.config.mjs', 'apps/web/eslint-rules/**', 'pnpm-lock.yaml') }}-
+        lookup-only: ${{ inputs.lookup-only == 'true' }}
+    - name: Fingerprint restored Web check cache
+      id: web-check-fingerprint
+      if: inputs.lookup-only != 'true'
+      shell: bash
+      run: node apps/web/scripts/run-check-ci.mjs --fingerprint --dir "$HOME/.cache/xmatrix/web-check" --github-output

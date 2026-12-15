@@ -194,10 +194,16 @@ jobs:
         uses: ./.github/actions/test-pass-cache-restore
         with:
           scope: web-unit
+      - name: Restore Web check incremental cache
+        id: web-check-cache
+        if: matrix.scope == 'web-check'
+        uses: ./.github/actions/web-check-cache-restore
       - name: Warm fixture Web ${{ matrix.partition }} caches
         env:
           XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ matrix.scope == 'web-unit' && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: read-write
+          XMATRIX_WEB_CHECK_CACHE_DIR: ${{ matrix.scope == 'web-check' && '~/.cache/xmatrix/web-check' || '' }}
+          XMATRIX_WEB_CHECK_CACHE_MODE: read-write
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save Web content-addressed test pass cache
         if: matrix.scope == 'web-unit' && success()
@@ -205,6 +211,11 @@ jobs:
         with:
           scope: web-unit
           cache-hit: ${{ steps.web-test-pass-cache.outputs.cache-hit }}
+      - name: Save Web check incremental cache
+        if: matrix.scope == 'web-check' && success()
+        uses: ./.github/actions/web-check-cache-save
+        with:
+          cache-hit: ${{ steps.web-check-cache.outputs.cache-hit }}
       # `actions/cache/save` only warns when the path is missing and still
       # leaves the job green. After a compiler cache budget drop that silent
       # no-op stranded every later PR on a stale `web-compiler-cache-*` seed.
