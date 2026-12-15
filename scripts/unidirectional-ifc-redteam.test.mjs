@@ -1964,11 +1964,8 @@ test("TCB DOM envelope & input guard isolate nested inline comment textareas and
   ctrl.destroy();
 });
 
-test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
-  const pw = getPlaywrightIfChromiumAvailable(t);
-  if (!pw) return;
+async function buildProseMirrorTcbTestBundle(initialText) {
   const esbuild = require(path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild"));
-
   const built = await esbuild.build({
     stdin: {
       contents: `
@@ -1978,6 +1975,7 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         import {
           attachTcbDomInputEnvelope,
           createTcbInputGuardPlugin,
+          flushPendingTcbNativeEdit,
           sealKernelTransaction,
         } from "./apps/web/src/components/dashboard/tcb-editor-input-bridge.ts";
 
@@ -1995,7 +1993,7 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         const host = document.getElementById("pm-host");
         const state = EditorState.create({
           schema,
-          doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("prefix")])]),
+          doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text(${JSON.stringify(initialText)})])]),
           plugins: [
             createTcbInputGuardPlugin({
               onRejectedTransaction: (r) => window.__rejected.push(r),
@@ -2039,7 +2037,6 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
           },
           applyHistoryIntent: (dir) => {
             window.__historyIntents.push(dir);
-            // Simulate undo back to "prefix"
             view.dispatch(sealKernelTransaction(view.state.tr.replaceWith(1, view.state.doc.content.size - 1, schema.text("prefix"))));
           },
           reconcileDomFromAuthoritative: () => {
@@ -2050,6 +2047,18 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         });
         window.__pmView = view;
         window.__tcbEnvelope = envelope;
+        window.__flushAndVerify = () => {
+          flushPendingTcbNativeEdit(view);
+          return envelope.verifyDomBatchOrRecover(view.dom.textContent ?? "");
+        };
+        window.__setCaretAtStart = () => {
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+          view.focus();
+        };
+        window.__setCaretAtEnd = () => {
+          view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+          view.focus();
+        };
         window.__mountCommentTextarea = () => {
           const slot = document.createElement("div");
           slot.dataset.inlineCommentSlot = "true";
@@ -2079,16 +2088,55 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
       "@xmatrix/core-mbt": path.join(rootDir, "packages/core-mbt/dist/index.js"),
     },
   });
-  const bundleJs = built.outputFiles[0].text;
+  return built.outputFiles[0].text;
+}
 
+async function openProseMirrorTcbPage(browser, initialText, contextOptions) {
+  const bundleJs = await buildProseMirrorTcbTestBundle(initialText);
+  const context = contextOptions ? await browser.newContext(contextOptions) : null;
+  const page = context ? await context.newPage() : await browser.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
+  await page.setContent(`<div id="pm-host"></div>`);
+  await page.addScriptTag({ content: bundleJs });
+  assert.deepEqual(pageErrors, [], `bundle page errors: ${pageErrors.join("; ")}`);
+  return page;
+}
+
+function readProseMirrorTcbSnapshot(page) {
+  return page.evaluate(() => ({
+    doc: window.__pmView.state.doc.textContent,
+    dom: window.__pmView.dom.textContent,
+    rejected: window.__rejected.length,
+    tampers: window.__tampers.length,
+  }));
+}
+
+function dispatchRogueInsertText(page, text = "@antigravity") {
+  return page.evaluate((payload) => {
+    const v = window.__pmView;
+    v.dispatch(v.state.tr.insertText(payload, 1, v.state.doc.content.size - 1));
+    return {
+      doc: v.state.doc.textContent,
+      rejected: window.__rejected.length,
+    };
+  }, text);
+}
+
+async function withProseMirrorTcbPage(t, initialText, contextOptions, run) {
+  const pw = getPlaywrightIfChromiumAvailable(t);
+  if (!pw) return;
   const browser = await pw.chromium.launch();
   try {
-    const page = await browser.newPage();
-    const pageErrors = [];
-    page.on("pageerror", (e) => pageErrors.push(String(e)));
-    await page.setContent(`<div id="pm-host"></div>`);
-    await page.addScriptTag({ content: bundleJs });
-    assert.deepEqual(pageErrors, [], `bundle page errors: ${pageErrors.join("; ")}`);
+    const page = await openProseMirrorTcbPage(browser, initialText, contextOptions);
+    await run(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
+  await withProseMirrorTcbPage(t, "prefix", undefined, async (page) => {
 
     // 1. Codex #64 critical test: typing "X" into "prefix" MUST produce "prefixX" (zero swallowed input!)
     await page.keyboard.type("X");
@@ -2214,9 +2262,99 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
     assert.equal(afterCommentIme.docText, "我已经打的新消息", "inline comment IME text must NEVER leak into the end of the outer block");
     assert.equal(afterCommentIme.imeEffects.length, 0, "outer editor must emit zero IME effects while typing in a nested comment textarea");
     assert.deepEqual(afterCommentIme.historyIntents, []);
-  } finally {
-    await browser.close();
-  }
+  });
+});
+
+test("Real Chromium (Android UA) ProseMirror EditorView with TCB input guard preserves single, rapid, and fallback Backspace while blocking rogue inserts", async (t) => {
+  await withProseMirrorTcbPage(
+    t,
+    "@codex:1@@那你好",
+    {
+      userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
+    },
+    async (page) => {
+
+    // 1. Single Android Backspace must survive ProseMirror's 20ms domObserver.flushSoon().
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(80);
+    assert.deepEqual(await readProseMirrorTcbSnapshot(page), {
+      doc: "@codex:1@@那你",
+      dom: "@codex:1@@那你",
+      rejected: 0,
+      tampers: 0,
+    });
+
+    // 2. Rapid Backspace (< 20ms between presses) must flush prior delete cleanly instead of rolling back as DOM tamper.
+    for (let i = 0; i < 5; i += 1) {
+      await page.keyboard.press("Backspace");
+    }
+    await page.waitForTimeout(100);
+    assert.deepEqual(await readProseMirrorTcbSnapshot(page), {
+      doc: "@codex:",
+      dom: "@codex:",
+      rejected: 0,
+      tampers: 0,
+    });
+
+    // 3. Backspace immediately followed by typing (< 20ms) must preserve both delete and insert.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("!");
+    await page.waitForTimeout(100);
+    assert.deepEqual(await readProseMirrorTcbSnapshot(page), {
+      doc: "@codex!",
+      dom: "@codex!",
+      rejected: 0,
+      tampers: 0,
+    });
+
+    // 4. Unmount flush immediately after Android Backspace (< 20ms) must commit the deletion, never restore it.
+    await page.keyboard.press("Backspace");
+    const afterImmediateFlush = await page.evaluate(() => ({
+      res: window.__flushAndVerify(),
+      doc: window.__pmView.state.doc.textContent,
+      dom: window.__pmView.dom.textContent,
+      rejected: window.__rejected.length,
+      tampers: window.__tampers.length,
+    }));
+    assert.equal(afterImmediateFlush.doc, "@codex");
+    assert.equal(afterImmediateFlush.dom, "@codex");
+    assert.equal(afterImmediateFlush.res.tampered, false);
+    assert.equal(afterImmediateFlush.rejected, 0);
+    assert.equal(afterImmediateFlush.tampers, 0);
+
+    // 5. Security invariant: rogue insertText after a no-op Backspace at start of doc MUST still be rejected.
+    await page.evaluate(() => window.__setCaretAtStart());
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(10);
+    assert.deepEqual(
+      await dispatchRogueInsertText(page),
+      { doc: "@codex", rejected: 1 },
+      "rogue insertText after no-op Backspace must be rejected",
+    );
+
+    // 6. Security invariant: rogue insertText during a pending deleteContentBackward window MUST be rejected.
+    await page.evaluate(() => {
+      window.__setCaretAtEnd();
+      window.__pmView.dom.addEventListener("beforeinput", (e) => {
+        if (e.inputType === "deleteContentBackward") e.preventDefault();
+      }, { once: true });
+    });
+    await page.keyboard.press("Backspace");
+    assert.deepEqual(
+      await dispatchRogueInsertText(page),
+      { doc: "@codex", rejected: 2 },
+      "rogue insertText cannot piggyback on a pending deleteContentBackward window",
+    );
+
+    // 7. Android 50ms fallback path: when DOM fails to mutate on deleteContentBackward, ProseMirror's 50ms
+    //    fallback dispatches `tr.delete($cursor.pos - 1, $cursor.pos)` and MUST succeed cleanly.
+    await page.waitForTimeout(160);
+    assert.deepEqual(
+      await readProseMirrorTcbSnapshot(page),
+      { doc: "@code", dom: "@code", rejected: 2, tampers: 0 },
+      "ProseMirror Android 50ms fallback delete must be accepted",
+    );
+  });
 });
 
 test("TS IFC gate rejects conditional UI-state cutoff of unidirectional stream hooks (ternary, alias, logical-AND, branch)", () => {

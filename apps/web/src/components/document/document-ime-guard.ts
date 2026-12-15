@@ -291,9 +291,24 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     return captured;
   };
 
+  const DIRECT_NON_COMPOSING_INPUT_TYPES = new Set([
+    "insertText",
+    "insertLineBreak",
+    "insertParagraph",
+    "deleteContentBackward",
+    "deleteContentForward",
+    "deleteWordBackward",
+    "deleteWordForward",
+    "deleteSoftLineBackward",
+    "deleteSoftLineForward",
+    "deleteHardLineBackward",
+    "deleteHardLineForward",
+    "deleteByCut",
+  ]);
+
   const isDirectNonComposingTextInput = (event: InputEvent, view: EditorView): boolean =>
     !isLiveBlockImeInputEvent(event)
-    && event.inputType === "insertText"
+    && DIRECT_NON_COMPOSING_INPUT_TYPES.has(event.inputType)
     && phase !== "composing"
     && phase !== "settling"
     && (!view.composing || staleViewComposing);

@@ -1,5 +1,19 @@
 # Release Updates
 
+## Unreleased — preserve Android soft-keyboard Backspace in live Flow blocks
+
+Web's `createTcbInputGuardPlugin` now keeps a trusted deletion envelope open
+across ProseMirror's Android `deleteContentBackward` deferred flush (`20 ms`
+`domObserver.flushSoon()` and `50 ms` uneditable-node fallback) while
+continuing to reject any non-deletion text insertion during that window, flushes
+a pending deferred deletion before rapid follow-up edits or unmount
+verification, and clears `DocumentImeGuard`'s bare `keyCode 229` grace
+immediately on non-composing deletion `beforeinput`. Web only; no schema or
+protocol change. Verified with real Chromium (Android UA) single, rapid,
+unmount, fallback, and rogue-insert tests in `unidirectional-ifc-redteam.test.mjs`
+and unit coverage in `document-ime-guard.test.cjs`. To roll back, revert this
+change and deploy a verified Web beta.
+
 ## Unreleased — keep completed uploads when returning to a Flow draft
 
 When a second upload is interrupted, the Web editor restores the completed
