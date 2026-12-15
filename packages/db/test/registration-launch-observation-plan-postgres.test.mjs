@@ -241,7 +241,7 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       async transaction(context, callback) {
         return db.transaction(context, (tx) => callback({
           async query(q) {
-            if (q.name === "registration_launch_model_catalog_v10" || q.name === "registration_launch_startup_latency_v1" ||
+            if (q.name === "registration_launch_model_catalog_v11" || q.name === "registration_launch_startup_latency_v1" ||
                 q.name === "registration_launch_first_reply_latency_v1") {
               captured.set(q.name, { text: q.text, values: q.values });
             }
@@ -286,9 +286,9 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     assert.equal(await sample(), undefined, "sparse samples of different efforts stay separate");
     const firstReplyQ = captured.get("registration_launch_first_reply_latency_v1");
     assert.ok(firstReplyQ);
-    const catalogQ = captured.get("registration_launch_model_catalog_v10");
+    const catalogQ = captured.get("registration_launch_model_catalog_v11");
     const latencyQ = captured.get("registration_launch_startup_latency_v1");
-    assert.ok(catalogQ, "captured registration_launch_model_catalog_v10");
+    assert.ok(catalogQ, "captured registration_launch_model_catalog_v11");
     assert.ok(latencyQ, "captured registration_launch_startup_latency_v1");
 
     for (const generic of [false, true]) {

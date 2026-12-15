@@ -79,6 +79,14 @@ access controls govern this metadata, including machine-local launcher paths.
 Consumers should validate it with `parseHarnessInventory` and display its
 capture time, rather than treating an offline machine's inventory as live.
 
+For an installed OpenCode, inventory runs `opencode models` using the same
+bounded launcher probe as the version check. The optional `modelIds` field
+contains only provider-qualified selectors from stdout. The complete list
+must fit within 16 KiB and the inventory within 24 KiB. A timeout, malformed
+output or overflow omits the list. An empty response supplies no choices.
+A Space with an enabled registration can see the eligible IDs when selecting
+a model for a new Instance, subject to [routing constraints](architecture/space-agent-routing.md).
+
 ## Too old to talk to
 
 A preset may set `minimumVersion: { program, version }`: the oldest version

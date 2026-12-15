@@ -377,6 +377,26 @@ integration("composite registration commands preserve identity, configuration an
     assert.deepEqual(unchanged.access.grant.limits, restored.access.grant.limits);
     assert.equal((await client.query(`SELECT count(*)::int n FROM ${schema}.registration_access_changes
       WHERE command_id='overflow-gemini'`)).rows[0].n, 0);
+    // A newly registered OpenCode has never launched here. Its owner's
+    // directory inventory can supply native choices before any Instance exists.
+    await repo.create({ ...creation, key: { ...key, harness: "opencode" }, displayName: "OpenCode",
+      commandId: "create-opencode", environment: { ...creation.environment, models: [], launch: { runtime: "opencode" } } });
+    const cold = async () => (await repo.list({ ...listing, actorUserId: "member" })).registrations
+      .find(row => row.key.harness === "opencode");
+    const observe = async (age, capable) => client.query(`UPDATE ${schema}.machine_daemons SET status='online',
+      capabilities_json=$1, metadata_json=jsonb_build_object('harnesses',$2::jsonb) WHERE machine_id='machine'`,
+      [JSON.stringify(capable ? ["registration_native_model_v1"] : []), JSON.stringify({ schemaVersion: 1,
+        capturedAt: new Date(Date.now() - age).toISOString(), items: [{ id: "opencode", installed: true,
+          probeStatus: "ok", version: "2.5.1", modelIds: ["vendor/model-a", "vendor/nested/model-b"] }] })]);
+    await observe(1000, true);
+    const fresh = await cold();
+    assert.equal(fresh.nativeModels, true);
+    assert.deepEqual(fresh.modelCatalog.map(row => row.model), ["vendor/model-a", "vendor/nested/model-b"]);
+    assert.deepEqual(fresh.models, [], "enumeration never declares model resources");
+    await observe(86400001, true);
+    assert.equal((await cold()).modelCatalog, undefined, "stale inventory supplies no model");
+    await observe(1000, false);
+    assert.equal((await cold()).modelCatalog, undefined, "the daemon must support native switching");
     // A Space admin removes any member's registration from the Space but never
     // grants it back or rewrites the owner's limits; a plain member does neither.
     const grantLimits = { workspaces: ["repo-a"], models: ["model-a"], capabilities: [], maxConcurrent: 2 };
@@ -473,7 +493,7 @@ integration("registration catalog scans recent Instances once via index and dedu
       cacheMode: "disabled",
       transaction: async (_ctx, fn) => fn({
         query: async (q) => {
-          if (q.name === "registration_catalog_page_v11") {
+          if (q.name === "registration_catalog_page_v12") {
             capturedSql = q.text;
             capturedValues = q.values;
           }
@@ -509,9 +529,9 @@ integration("registration catalog scans recent Instances once via index and dedu
     const nodes = function* (node) { yield node; for (const child of node.Plans ?? []) yield* nodes(child); };
     const allNodes = [...nodes(plan)];
     const instanceSeqScans = allNodes.filter(n => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "instances");
-    assert.deepEqual(instanceSeqScans, [], "registration_catalog_page_v11 must not seq-scan data.instances");
+    assert.deepEqual(instanceSeqScans, [], "registration_catalog_page_v12 must not seq-scan data.instances");
     const usedUpdatedAtIndex = allNodes.some(n => n["Index Name"] === "instances_updated_at_idx");
-    assert.equal(usedUpdatedAtIndex, true, "registration_catalog_page_v11 must scan recent instances via instances_updated_at_idx");
+    assert.equal(usedUpdatedAtIndex, true, "registration_catalog_page_v12 must scan recent instances via instances_updated_at_idx");
   } finally {
     await isolated.close();
   }
