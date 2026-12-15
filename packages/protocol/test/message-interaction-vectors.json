@@ -362,5 +362,217 @@
     "rule": "launch.address.v1",
     "body": "要不要叫 @claude？",
     "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "**@cursor**、（@grok）",
+    "matches": [
+      {
+        "start": 2,
+        "end": 9,
+        "arguments": {
+          "name": "cursor"
+        }
+      },
+      {
+        "start": 13,
+        "end": 18,
+        "arguments": {
+          "name": "grok"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "**@claude**？",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "_@claude_",
+    "matches": [
+      {
+        "start": 1,
+        "end": 8,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "_@claude_？",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "用户@claude.com",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "**@claude**.com",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "**@claude**/pkg",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "请@claude看下",
+    "matches": [
+      {
+        "start": 1,
+        "end": 8,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "確認@claudeお願い",
+    "matches": [
+      {
+        "start": 2,
+        "end": 9,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "ให้@claudeดู",
+    "matches": [
+      {
+        "start": 3,
+        "end": 10,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "«@claude»",
+    "matches": [
+      {
+        "start": 1,
+        "end": 8,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "【P0】@cursor",
+    "matches": [
+      {
+        "start": 4,
+        "end": 11,
+        "arguments": {
+          "name": "cursor"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "müller@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "иван@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "철수@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "foo_@claude_",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "@codex:1:handoff:@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "@codex: please check",
+    "matches": [
+      {
+        "start": 0,
+        "end": 6,
+        "arguments": {
+          "name": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "Ask @claude.",
+    "matches": [
+      {
+        "start": 4,
+        "end": 11,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "**@claude?**",
+    "matches": [
+      {
+        "start": 2,
+        "end": 10,
+        "arguments": {
+          "name": "claude",
+          "reuse": "?"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "（@claude?）",
+    "matches": [
+      {
+        "start": 1,
+        "end": 9,
+        "arguments": {
+          "name": "claude",
+          "reuse": "?"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "๑@claude",
+    "matches": []
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "@claude၁",
+    "matches": []
   }
 ]
