@@ -146,6 +146,7 @@ export async function listTargetInlineCommentCandidates(
             record_encoded_bytes, metadata_json, search_rank_sequence
           FROM data.messages
           WHERE space_id = $1 AND channel_id = $2
+            AND container_kind = 'channel'
             AND recalled_at IS NULL AND deleted_at IS NULL
             AND payload_bundle_base64 IS NOT NULL
             AND message_id <> $3
@@ -201,6 +202,7 @@ export async function updateInlineCommentAnchorMessage(
       text: `SELECT entity_version, timeline_sequence, recalled_at, deleted_at
         FROM data.messages
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND container_kind = 'channel'
         FOR UPDATE`,
       values: [input.spaceId, input.channelId, input.messageId],
       maxRows: 1,
