@@ -155,7 +155,6 @@ test("segmentMessageInteraction binds @agent:N declarations strictly by ordinal 
 });
 
 test("matchMessageLaunches pairs identical summons 1-to-1 across paragraphs without leaking bound launches or broadcasting one rejection", () => {
-  const { matchMessageLaunches, segmentMessageInteraction } = require("./mention-invocation-state.ts");
   const launch1 = { ...base, launchId: "l-1", instanceId: "ch:1", targetHarness: "antigravity", sourceMention: "@antigravity", createdAt: "2026-12-08T13:58:03.000Z" };
   const launch2 = { ...base, launchId: "l-2", instanceId: "ch:2", targetHarness: "antigravity", sourceMention: "@antigravity", createdAt: "2026-12-08T13:58:20.000Z" };
   const rej = { invocationId: "routing-preflight:m:0", channelId: "channel", sourceMessageId: "message",
@@ -166,30 +165,18 @@ test("matchMessageLaunches pairs identical summons 1-to-1 across paragraphs with
   const para1 = "第一段 @antigravity";
   const para2 = "第二段 @antigravity";
   const fullBody = `${para1}\n\n${para2}`;
-  const matches = matchMessageLaunches(fullBody, [launch1], [rej]);
-  const segs1 = segmentMessageInteraction(para1, {
-    launches: [launch1], rejections: [rej], launchMatches: matches, sourceOffset: (s) => s,
-  }).filter((s) => s.presentationRef === "launch.v1");
-  const segs2 = segmentMessageInteraction(para2, {
-    launches: [launch1], rejections: [rej], launchMatches: matches, sourceOffset: (s) => para1.length + 2 + s,
-  }).filter((s) => s.presentationRef === "launch.v1");
-  assert.equal(segs1.length, 1);
-  assert.equal(segs1[0].launch?.launchId, "l-1");
-  assert.equal(segs1[0].rejection, undefined);
-  assert.equal(segs2.length, 1);
-  assert.equal(segs2[0].launch, undefined);
-  assert.equal(segs2[0].rejection, rej);
+  const both = segmentMessageInteraction(fullBody, { launches: [launch1], rejections: [rej] })
+    .filter((s) => s.presentationRef === "launch.v1");
+  assert.deepEqual(both.map(s => [s.launch?.launchId, s.rejection]), [["l-1", undefined], [undefined, rej]]);
 
   // Bound @antigravity:1 in paragraph 1 must not leak launch1 to unbound @antigravity in paragraph 2.
   const boundPara1 = "第一段 @antigravity:1 machine:srv model:gemini-4-neon-high";
   const boundFull = `${boundPara1}\n\n${para2}`;
-  const boundMatches = matchMessageLaunches(boundFull, [launch1], [rej]);
-  const boundSegs2 = segmentMessageInteraction(para2, {
-    launches: [launch1], rejections: [rej], launchMatches: boundMatches, sourceOffset: (s) => boundPara1.length + 2 + s,
-  }).filter((s) => s.presentationRef === "launch.v1");
-  assert.equal(boundSegs2.length, 1);
-  assert.equal(boundSegs2[0].launch, undefined);
-  assert.equal(boundSegs2[0].rejection, rej);
+  const bound = segmentMessageInteraction(boundFull, { launches: [launch1], rejections: [rej] })
+    .filter((s) => s.presentationRef === "launch.v1");
+  assert.deepEqual(bound.map(s => [s.boundOrdinal, s.launch?.launchId, s.rejection]), [
+    [1, "l-1", undefined], [undefined, undefined, rej],
+  ]);
 
   // Two identical @antigravity with two launches bind chronologically 1-to-1.
   const bothSegs = segmentMessageInteraction(`${para1} ${para2}`, { launches: [launch2, launch1] })
