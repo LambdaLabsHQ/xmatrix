@@ -8,6 +8,7 @@ import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, Li
 import { Button } from "@/components/ui/button";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { userSpaceLocalState } from "@/lib/user-space-local-state";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -541,6 +542,20 @@ function OverviewRowBody({
   );
 }
 
+// The first Flow's vertical position depends on whether this Space has an
+// Overview. Remember only that bit of layout, never tree contents or counts.
+export const overviewRowVisible = userSpaceLocalState("overview-row", value =>
+  typeof value === "boolean" ? value : undefined);
+
+export function StartupOverviewRow() {
+  return (
+    <div className="shrink-0" inert>
+      <OverviewRowBody left={null} selected={false} onOpen={() => {}}
+        className="app-unified-overview-row [--app-overview-row-start:18px]" />
+    </div>
+  );
+}
+
 /** Prominent Space-level Overview entry pinned at the top of the unified desktop sidebar, flush above Flow. */
 export function UnifiedOverviewEntry({
   spaceId,
@@ -558,7 +573,16 @@ export function UnifiedOverviewEntry({
   const paneActive = useAnimationActivity();
   const tree = usePageTree(spaceId, token, { live: paneActive });
   const { roots, left } = useTreeOverviewSummary(spaceId, token, channels, tree.data);
-  if (!tree.isLoading && roots.length === 0) return null;
+  const { user } = useAuth();
+  const userId = user?.id;
+  const visible = roots.length > 0;
+  useEffect(() => {
+    if (tree.data) overviewRowVisible.write({ userId, spaceId }, visible);
+  }, [spaceId, userId, tree.data, visible]);
+  if (!tree.data && tree.isPending) {
+    return overviewRowVisible.read({ userId, spaceId }) === false ? null : <StartupOverviewRow />;
+  }
+  if (!visible) return null;
   return (
     <div data-testid="page-overview-entry" className="shrink-0">
       <OverviewRowBody
@@ -623,6 +647,19 @@ const PAGE_PREFETCH_BATCH = 4;
 const PHONE_PAGE_PREFETCH_BATCH = 2;
 const PAGE_PREFETCH_DELAY_MS = 500;
 const PHONE_PAGE_PREFETCH_DELAY_MS = 1_500;
+
+export function MemorySectionHeader({ children }: { children?: ReactNode }) {
+  return (
+    <div
+      className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.26_0.03_58/0.068)] px-[18px] text-[var(--app-panel-ink,var(--foreground))]"
+      data-testid="memory-section-header"
+    >
+      <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
+      <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
+      {children}
+    </div>
+  );
+}
 
 export function PageTreePanel({
   spaceId,
@@ -934,12 +971,7 @@ export function PageTreePanel({
         data-memory-view={viewMode}
         aria-label="Memory"
       >
-        <div
-          className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.26_0.03_58/0.068)] px-[18px] text-[var(--app-panel-ink,var(--foreground))]"
-          data-testid="memory-section-header"
-        >
-          <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
-          <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
+        <MemorySectionHeader>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {roots.length > 0 && onOpenDreamFlow && (
               <MemoryDreamHeaderButton
@@ -953,7 +985,7 @@ export function PageTreePanel({
             )}
             <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
           </div>
-        </div>
+        </MemorySectionHeader>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
           <div className="app-material-scroll-content min-h-full pb-5">
             {listBody}

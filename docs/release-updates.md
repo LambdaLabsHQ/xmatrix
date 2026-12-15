@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — keep the desktop workspace steady while it opens
+
+Web preloads the workspace route and keeps the launch frame visible until the
+first route commits. Restoring a Flow preserves the sidebar width, pinned rows
+and details column. A late update check waits for a quiet background window
+once the reader has signed in. Manual reload and required upgrades still work.
+Verify with the desktop startup tests for long lists, resized sidebars and
+delayed version checks. Recovery is a CI-validated Web revert.
+
 ## Unreleased — recover an expired sign-in during the first Chrome extension save
 
 When the Hub refuses a message with HTTP 401, the embedded app asks the

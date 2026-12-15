@@ -234,7 +234,7 @@ import type { SearchFilters } from "./workspace-search-model";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
-import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } from "./view-skeletons";
+import { ActiveToolSurfaceLoading, ActiveToolViewContext, ChannelDetailsSkeleton, ToolDetailSkeleton } from "./view-skeletons";
 import { DocumentSurface } from "@/components/document/document-surface";
 import type { TimelineEditBridge } from "@/components/document/document-flow-continuity";
 import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
@@ -3380,7 +3380,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const isDraftSurface = placement === "main" && isMainDraftChannel;
     const openHistory = placement === "main" && token ? openChannelHistory : undefined;
     const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
-    const desktopDetailsRailPlaceholder = (
+    // The launch frame already has a details column. Keep its width until
+    // the requested conversation has resolved, including before matchMedia.
+    const awaitingChannel = placement === "main" && !companion && !isDraftSurface && resolvingConversation;
+    const desktopDetailsRailPlaceholder = awaitingChannel ? <ChannelDetailsSkeleton /> : (
       <aside
         aria-hidden="true"
         data-details-drawer="docked"
@@ -3389,7 +3392,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       />
     );
     const shouldReserveDesktopRail =
-      !companion && placement === "main" && !canDockDesktopDetails && !mobileChannelDetailsOpen && (isDraftSurface || Boolean(selectedChannel));
+      !companion && placement === "main" && !canDockDesktopDetails && !mobileChannelDetailsOpen && (isDraftSurface || Boolean(selectedChannel) || awaitingChannel);
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
       : (welcomeLocale === "zh" ? "新建 Flow" : "New flow");
@@ -3402,7 +3405,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       "overflow-hidden",
       placement === "main" ? "flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
-      !companion && placement === "main" && (selectedChannel || isDraftSurface) && "app-has-details-rail",
+      !companion && placement === "main" && (selectedChannel || isDraftSurface || awaitingChannel) && "app-has-details-rail",
       !selectedChannel && !isDraftSurface && "hidden md:flex"
     )}
     testId={placement === "main" ? undefined : "page-conversation"}
@@ -3425,7 +3428,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             channel={selectedChannel}
             timeline={timeline}
             history={renderableHistory}
-            fallback={canDockDesktopDetails && Boolean(selectedChannel) ? desktopDetailsRailPlaceholder : null}
+            fallback={canDockDesktopDetails && (selectedChannel || awaitingChannel) ? desktopDetailsRailPlaceholder : null}
           >
             {(deferredDetailsChannel, deferredDetailsTimeline, deferredDetailsRenderableHistory) => (
               <ChannelDetails

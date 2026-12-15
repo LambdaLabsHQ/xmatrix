@@ -1537,9 +1537,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     [composerDraftAtom],
   );
 
-  // Quietly refresh deployed Web builds while the tab rests in the background with nothing unsafe in flight.
+  // A cached shell can update while it is still inert. Once signed in, a
+  // late version response must not restart an already usable foreground app.
+  // The monitor keeps the update for its quiet background refresh.
   useEffect(() => startWebBuildMonitor({
     canReloadQuietly: () =>
+      (!tokenRef.current || document.hidden) &&
       outgoingMessagesRef.current.length === 0 &&
       !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
@@ -2284,7 +2287,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
      settles on its list instead. */
   const lastConversationCheckedRef = useRef(false);
   const reopenedConversationRef = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!authenticatedUserId || lastConversationCheckedRef.current) return;
     lastConversationCheckedRef.current = true;
     // Only the bare app: a notification's `/app?channel=` or a `?view=` names its own screen.
