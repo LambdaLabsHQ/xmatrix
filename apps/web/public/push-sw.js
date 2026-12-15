@@ -57,6 +57,15 @@ function isCacheableBasicOk(response) {
   return Boolean(response && response.ok && (response.status === undefined || response.status === 200) && response.type === "basic");
 }
 
+// Storage can be blocked even when the origin and its assets are reachable.
+async function openCache(name) {
+  try { return await caches.open(name); } catch { return null; }
+}
+
+function cachedResponse(cache, key) {
+  return cache?.match(key).catch(() => undefined);
+}
+
 function safeCachePut(cache, key, response, event, afterWrite) {
   if (!isCacheableBasicOk(response)) return;
   let copy;
@@ -127,6 +136,7 @@ function openingFiles(html) {
 
 async function stageShell(cache, shell, generation) {
   if (generation !== shellGeneration) return;
+  cache ??= await caches.open(SHELL_CACHE);
   const files = openingFiles(await shell.clone().text());
   const keys = await cache.keys();
   const held = new Set(keys.map(key => new URL(key.url || key, self.location.origin).pathname));
@@ -180,7 +190,7 @@ self.addEventListener("message", event => {
   if (event.data?.type !== "PREPARE_APP" || !event.source?.url) return;
   const source = new URL(event.source.url);
   if (source.origin !== self.location.origin || !isAppShellPath(source.pathname)) return;
-  event.waitUntil(caches.open(SHELL_CACHE).then(cache => fetchAndCacheShell(cache)).catch(() => undefined));
+  event.waitUntil(fetchAndCacheShell().catch(() => undefined));
 });
 
 async function fetchStaticWithRetry(url, mode, credentials, isAllAborted) {
@@ -201,11 +211,11 @@ async function handleImmutableStatic(request, event) {
   // Opening assets live with their document, outside the eviction queue
   // for optional views and diagrams.
   if (new URL(request.url).pathname.startsWith("/assets/")) {
-    const local = await (await caches.open(SHELL_CACHE)).match(request);
+    const local = await cachedResponse(await openCache(SHELL_CACHE), request);
     if (local) return local;
   }
-  const cache = await caches.open(STATIC_CACHE);
-  const cached = await cache.match(request);
+  const cache = await openCache(STATIC_CACHE);
+  const cached = await cachedResponse(cache, request);
   if (cached) return cached;
   if (request.signal && request.signal.aborted) return networkErrorResponse();
 
@@ -229,10 +239,10 @@ async function handleImmutableStatic(request, event) {
 
   try {
     const response = await entry.promise;
-    if (isOwner) safeCachePut(cache, request, response, event, () => trimStaticCache(cache));
+    if (isOwner && cache) safeCachePut(cache, request, response, event, () => trimStaticCache(cache));
     return typeof response.clone === "function" ? response.clone() : response;
   } catch {
-    const fallback = await cache.match(request);
+    const fallback = await cachedResponse(cache, request);
     if (fallback) return fallback;
     if (!(request.signal && request.signal.aborted) && typeof event.waitUntil === "function") {
       event.waitUntil(reportSwError("static_asset_fetch_failed", request.url));
@@ -270,28 +280,21 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate" && isAppShellPath(url.pathname)) {
     event.respondWith((async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      // A reload the person asked for (⌘R is `no-cache`, a hard reload `reload`) wants the deploy that is live
-      // now, never the shell an earlier visit cached; the cache stays the offline fallback.
-      if (request.cache === "reload" || request.cache === "no-cache") {
-        try {
-          return await fetchAndCacheShell(cache, event);
-        } catch {
-          const fallback = await cache.match(SHELL_KEY);
-          if (fallback) return fallback;
-          if (!(request.signal && request.signal.aborted)) event.waitUntil(reportSwError("shell_navigation_failed", SHELL_KEY));
-          return networkErrorResponse();
+      // On reload, start the live request before touching storage. Only
+      // background staging or offline recovery needs the cache in this case.
+      const reload = request.cache === "no-cache" || request.cache === "reload";
+      const cache = reload ? null : await openCache(SHELL_CACHE);
+      if (cache) {
+        const cached = await cachedResponse(cache, SHELL_KEY);
+        if (cached) {
+          event.waitUntil(fetchAndCacheShell(cache).catch(() => undefined));
+          return cached;
         }
-      }
-      const cached = await cache.match(SHELL_KEY);
-      if (cached) {
-        event.waitUntil(fetchAndCacheShell(cache).catch(() => undefined));
-        return cached;
       }
       try {
         return await fetchAndCacheShell(cache, event);
       } catch {
-        const fallback = await cache.match(SHELL_KEY);
+        const fallback = await cachedResponse(cache ?? await openCache(SHELL_CACHE), SHELL_KEY);
         if (fallback) return fallback;
         if (!(request.signal && request.signal.aborted)) event.waitUntil(reportSwError("shell_navigation_failed", SHELL_KEY));
         return networkErrorResponse();
