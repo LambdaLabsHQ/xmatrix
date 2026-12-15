@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parse } from "libpg-query";
 import {
+  PostgresRegistrationLaunchRepository,
   REUSABLE_CHANNEL_INSTANCES_SQL,
   parseReusableInstanceRow,
   selectReusableChannelInstance,
@@ -114,8 +115,8 @@ test("REUSABLE_CHANNEL_INSTANCES_SQL is valid Postgres SQL and never references 
   assert.ok(parsed.stmts?.length === 1, "expected one valid SELECT statement");
 });
 
-test("parseReusableInstanceRow extracts real production metadata, presentation, and requested_json fields", () => {
-  const row = parseReusableInstanceRow({
+function rawCandidateRow(overrides = {}) {
+  return {
     instance_id: "ch-1:3",
     run_id: "ch-1:3#1",
     channel_instance_id: 3,
@@ -144,7 +145,12 @@ test("parseReusableInstanceRow extracts real production metadata, presentation, 
     last_completed_ms: 4_500,
     is_live_eligible: false,
     is_resting_eligible: true,
-  });
+    ...overrides,
+  };
+}
+
+test("parseReusableInstanceRow extracts real production metadata, presentation, and requested_json fields", () => {
+  const row = parseReusableInstanceRow(rawCandidateRow());
   assert.ok(row);
   assert.equal(row.model, "claude-opus-4-6");
   assert.equal(row.effort, "high");
@@ -159,4 +165,141 @@ test("parseReusableInstanceRow extracts real production metadata, presentation, 
     })?.instanceId,
     "ch-1:3",
   );
+});
+
+test("selectReusableChannelInstance skips resting candidates whose machine daemon is offline while keeping live-idle instances", () => {
+  const restingOffline = candidate({
+    instanceId: "ch-1:4",
+    channelInstanceId: 4,
+    instanceStatus: "offline",
+    restState: "sleeping",
+    machineId: "machine:offline",
+    isLiveEligible: false,
+    isRestingEligible: true,
+    updatedAtMs: 5_000,
+    lastCompletedMs: 5_000,
+  });
+  const restingOnline = candidate({
+    instanceId: "ch-1:2",
+    channelInstanceId: 2,
+    instanceStatus: "offline",
+    restState: "sleeping",
+    machineId: "machine:online",
+    isLiveEligible: false,
+    isRestingEligible: true,
+    updatedAtMs: 2_000,
+    lastCompletedMs: 2_000,
+  });
+  const restingNoMachine = candidate({
+    instanceId: "ch-1:5",
+    channelInstanceId: 5,
+    instanceStatus: "offline",
+    restState: "sleeping",
+    machineId: null,
+    isLiveEligible: false,
+    isRestingEligible: true,
+    updatedAtMs: 6_000,
+    lastCompletedMs: 6_000,
+  });
+  const liveIdle = candidate({
+    instanceId: "ch-1:1",
+    channelInstanceId: 1,
+    instanceStatus: "idle",
+    machineId: "machine:offline",
+    isLiveEligible: true,
+    isRestingEligible: false,
+    updatedAtMs: 1_000,
+  });
+
+  const onlineOnly = (owner, machine) => owner === "u-1" && machine === "machine:online";
+  assert.equal(
+    selectReusableChannelInstance([restingOffline, restingNoMachine], {
+      policy: "idle",
+      restingMachineOnline: onlineOnly,
+    }),
+    undefined,
+  );
+  assert.equal(
+    selectReusableChannelInstance([restingOffline, restingOnline, restingNoMachine], {
+      policy: "idle",
+      restingMachineOnline: onlineOnly,
+    })?.instanceId,
+    "ch-1:2",
+  );
+  assert.equal(
+    selectReusableChannelInstance([restingOffline, liveIdle], {
+      policy: "idle",
+      restingMachineOnline: () => false,
+    })?.instanceId,
+    "ch-1:1",
+  );
+});
+
+test("PostgresRegistrationLaunchRepository.findReusableInstance queries online daemons for resting candidates and skips offline ones", async () => {
+  const restingRow = rawCandidateRow({
+    instance_id: "ch-dream:1",
+    run_id: "ch-dream:1#1",
+    channel_instance_id: 1,
+    machine_id: "machine:m-offline",
+    harness: "codex",
+    display_name: "codex",
+    presentation_json: {},
+    metadata_json: {},
+    requested_json: {},
+  });
+  const spaceDb = {
+    cacheMode: "disabled",
+    transaction: async (_ctx, cb) => cb({
+      query: async (q) => {
+        assert.equal(q.name, "registration_launch_reusable_instances_v3");
+        return [restingRow];
+      },
+    }),
+  };
+  let onlineRows = [];
+  const directoryQueries = [];
+  const directoryDb = {
+    cacheMode: "disabled",
+    transaction: async (ctx, cb) => {
+      assert.equal(ctx.statement, "single_read");
+      return cb({
+        query: async (q) => {
+          directoryQueries.push(q);
+          assert.equal(q.name, "registration_launch_reusable_resting_daemons_v1");
+          return onlineRows;
+        },
+      });
+    },
+  };
+  const repo = new PostgresRegistrationLaunchRepository(spaceDb, directoryDb, {
+    spaceId: "space-1",
+    shardId: "shard-0",
+    placementEpoch: 1,
+  });
+
+  // Offline daemon -> no reusable resting instance returned.
+  assert.equal(
+    await repo.findReusableInstance({
+      commandId: "space-dream-reuse:1",
+      channelId: "ch-dream",
+      actorUserId: "u-1",
+      policy: "idle",
+    }),
+    undefined,
+  );
+  assert.equal(directoryQueries.length, 1);
+  assert.deepEqual(directoryQueries[0].values, [["u-1"], ["machine:m-offline"]]);
+  const parsed = await parse(directoryQueries[0].text);
+  assert.equal(parsed.stmts?.length, 1, "expected valid Postgres SQL for resting daemon liveness lookup");
+
+  // Once daemon is online -> resting instance is returned.
+  onlineRows = [{ owner_user_id: "u-1", machine_id: "machine:m-offline" }];
+  const match = await repo.findReusableInstance({
+    commandId: "space-dream-reuse:2",
+    channelId: "ch-dream",
+    actorUserId: "u-1",
+    policy: "idle",
+  });
+  assert.equal(match?.instanceId, "ch-dream:1");
+  assert.equal(match?.mode, "resting");
 });

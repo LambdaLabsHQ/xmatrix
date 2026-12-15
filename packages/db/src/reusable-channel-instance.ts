@@ -317,6 +317,7 @@ export function selectReusableChannelInstance(
     readonly tags?: AutoLaunchTags;
     readonly excludeInstanceIds?: ReadonlySet<string>;
     readonly machineMatches?: (ownerUserId: string, machineId: string) => boolean;
+    readonly restingMachineOnline?: (ownerUserId: string, machineId: string) => boolean;
   },
 ): ReusableChannelInstanceMatch | undefined {
   const targetHarness = canonicalHarnessOrLower(criteria.target?.harness ?? criteria.tags?.harness);
@@ -379,7 +380,10 @@ export function selectReusableChannelInstance(
     const isLiveIdle = row.isLiveEligible &&
       (row.instanceStatus === "online" || row.instanceStatus === "idle") &&
       !row.hasActiveExec;
-    const isResting = row.isRestingEligible;
+    const isResting = row.isRestingEligible && (
+      !criteria.restingMachineOnline
+      || (row.machineId !== null && criteria.restingMachineOnline(row.ownerUserId, row.machineId))
+    );
     const isLiveBusy = row.isLiveEligible && !isLiveIdle;
 
     if (isLiveIdle) {
