@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import type { PageDiffJsonNode, PageRevisionResult, PageRichDiffEntry } from "@xmatrix/protocol";
+import type { PageDiffJsonNode, PageRichDiffEntry } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { NonOperationalMentions } from "./mention-read-chip";
@@ -12,7 +12,6 @@ import {
   clipRichDiffPreviewDoc,
   compactRichDiffDoc,
   formatFoldedTextPreview,
-  MEMORY_RESULT_KIND_META,
   shouldFoldRemovedRichDiff,
 } from "./memory-diff-model";
 
@@ -87,37 +86,6 @@ export function MemoryDiffStats({
         </span>
       )}
     </span>
-  );
-}
-
-/** One-sentence Hub change outcome shown inside a Memory updated card header. */
-export function MemoryChangeResultBanner({
-  result,
-  className,
-}: {
-  readonly result: PageRevisionResult;
-  readonly className?: string;
-}) {
-  const meta = MEMORY_RESULT_KIND_META[result.kind];
-  return (
-    <div
-      data-testid="memory-change-summary"
-      data-result-kind={result.kind}
-      className={cn(
-        "flex min-w-0 items-baseline gap-1.5 text-[12.5px] leading-[1.45] text-foreground/90",
-        className,
-      )}
-    >
-      <span
-        className={cn(
-          "inline-flex shrink-0 items-center rounded-[4px] px-1.5 py-[1px] text-[10.5px] font-semibold leading-[1.35] tracking-[0.01em]",
-          meta.pillClass,
-        )}
-      >
-        {meta.label}
-      </span>
-      <span className="min-w-0 [overflow-wrap:anywhere]">{result.text}</span>
-    </div>
   );
 }
 
