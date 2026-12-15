@@ -195,6 +195,7 @@ export type AppView =
   | "status"
   | "agents"
   | "apps"
+  | "import"
   | "activity"
   | "team"
   /** A member's profile, viewer's own or a colleague's. Replaces the popovers. */
@@ -231,6 +232,7 @@ export const MORE_TAB_VIEWS: readonly AppView[] = [
   "more",
   "activity",
   "apps",
+  "import",
   "team",
   "profile",
   "settings",
@@ -247,6 +249,7 @@ export const viewLabels: Record<AppView, string> = {
   status: "Agents",
   agents: "Agents",
   apps: "App",
+  import: "Import",
   activity: "Activity",
   team: "Team",
   profile: "Profile",
@@ -295,6 +298,7 @@ export function isAppView(value: string | null): value is AppView {
     value === "status" ||
     value === "agents" ||
     value === "apps" ||
+    value === "import" ||
     value === "activity" ||
     value === "team" ||
     value === "profile" ||

@@ -442,11 +442,10 @@ export async function fetchSpaces(token: string, signal?: AbortSignal): Promise<
   return sortSpaces(data.spaces || []);
 }
 
-/* The Spaces a signed-in person lands with. Someone with none is given their
-   own, so the first screen is a Space they can act in rather than an empty
-   app; the Hub creates it only for an account that has no Space at all.
-   Only such a person counts `app_loaded` and `space_ready`, so the funnel
-   tells a first load that never got this far from a Space that failed. */
+/* The Spaces a signed-in person lands with. A brand-new account with 0 Spaces
+   stays at 0 Spaces so the first screen lets them choose between starting from
+   scratch or importing an existing workspace — no Space is auto-created until
+   they explicitly choose. `app_loaded` still records the first shell load. */
 export async function fetchSpacesForLanding(
   token: string,
   signal?: AbortSignal,
@@ -454,12 +453,20 @@ export async function fetchSpacesForLanding(
   const spaces = await fetchSpaces(token, signal);
   if (spaces.length > 0) return spaces;
   recordOnboardingStep(token, { step: "app_loaded", surface: "shell" });
+  return [];
+}
+
+/** Explicitly creates the user's first personal Space when they choose "Start from scratch". */
+export async function createPersonalSpaceForStart(
+  token: string,
+  signal?: AbortSignal,
+): Promise<SerializedSpace | null> {
   const data = await xmatrixApiRequest<{ space?: SerializedSpace | null }>({
     url: WEB_PROXY_ROUTES.personal_space, token, method: "POST", signal,
   });
-  const landed = data.space ? [data.space] : await fetchSpaces(token, signal);
-  if (landed.length > 0) recordOnboardingStep(token, { step: "space_ready", surface: "shell" });
-  return landed;
+  const created = data.space ?? (await fetchSpaces(token, signal))[0] ?? null;
+  if (created) recordOnboardingStep(token, { step: "space_ready", surface: "shell" });
+  return created;
 }
 
 export async function fetchProjects(
