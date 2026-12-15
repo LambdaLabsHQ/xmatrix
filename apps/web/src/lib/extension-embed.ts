@@ -336,15 +336,15 @@ export function parseEmbedStageQuote(data: Record<string, unknown>): EmbedStaged
  */
 export function subscribeEmbedStageQuote(handlers: {
   onStage: (quote: EmbedStagedQuote) => void;
-  onUnstage: () => void;
+  onUnstage: (options?: { readonly soft?: boolean }) => void;
   onHostSelectionCleared?: () => void;
 }): () => void {
   const stopStage = subscribeParent("stage-quote", (data) => {
     const parsed = parseEmbedStageQuote(data);
     if (parsed) handlers.onStage(parsed);
   });
-  const stopUnstage = subscribeParent("unstage-quote", () => {
-    handlers.onUnstage();
+  const stopUnstage = subscribeParent("unstage-quote", (data) => {
+    handlers.onUnstage({ soft: data.soft === true });
   });
   const stopCleared = subscribeParent("host-selection-cleared", () => {
     handlers.onHostSelectionCleared?.();
@@ -362,10 +362,16 @@ export function announceEmbedQuoteState(state: EmbedQuoteState, id?: number) {
   if (parent) postToParent(parent, { type: "quote-state", state, ...(typeof id === "number" ? { id } : {}) });
 }
 
-/** Tells the inline popover shell that the user actively engaged with the card (pins it against scroll/outside-click dismiss). */
+/** Tells the inline popover shell that the user actively engaged with the card (pins it against Peek dismiss). */
 export function announceEmbedEngaged() {
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "engaged" });
+}
+
+/** Tells the inline popover shell whether the user is actively typing/composing (protects against settled click-outside soft-dock). */
+export function announceEmbedEditingState(active: boolean) {
+  const parent = extensionEmbedParent();
+  if (parent) postToParent(parent, { type: "editing-state", active });
 }
 
 /** Reports the natural content height of the inline live document so the card adapts to its content without empty stretch. */

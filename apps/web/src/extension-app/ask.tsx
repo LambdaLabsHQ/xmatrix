@@ -178,6 +178,7 @@ function tellFrame(
     | { type: "panel"; open: boolean }
     | { type: "mode"; mode: "ask" | "thread" | "dock" }
     | { type: "engaged" }
+    | { type: "activity"; active: boolean }
     | { type: "docked" }
     | { type: "close" },
 ) {
@@ -218,6 +219,8 @@ function Surface() {
   const [outboxFailures, setOutboxFailures] = useState<OutboxFailure[]>([]);
   // The conversation of another tab this question joins (picked at the top of the box); null starts a new one.
   const [destinationId, setDestinationId] = useState<string | null>(null);
+  const destinationIdRef = useRef<string | null>(null);
+  destinationIdRef.current = destinationId;
   const continueOfferRef = useRef("");
   const [askDraftSeed, setAskDraftSeed] = useState("");
   const [askDraftSeedRevision, setAskDraftSeedRevision] = useState(0);
@@ -272,8 +275,22 @@ function Surface() {
     }
   }, [releaseInlineAppNow]);
 
+  const [pendingSendsCount, setPendingSendsCount] = useState(0);
+  const [softDock, setSoftDock] = useState(false);
+  const editingActiveRef = useRef(false);
+  const reportActivityToHost = useCallback(() => {
+    const active = editingActiveRef.current || pendingSendsRef.current > 0 || startInFlightRef.current;
+    tellFrame({ type: "activity", active });
+  }, []);
+  const handleEditingStateChange = useCallback((active: boolean) => {
+    editingActiveRef.current = active;
+    reportActivityToHost();
+  }, [reportActivityToHost]);
+
   const handlePendingSendsChange = useCallback((count: number) => {
     pendingSendsRef.current = count;
+    setPendingSendsCount(count);
+    reportActivityToHost();
     if (count > 0) {
       startReportedBusyRef.current = true;
       return;
@@ -285,7 +302,7 @@ function Surface() {
     if (count <= 0 && !startInFlightRef.current && releaseDeferredRef.current) {
       releaseInlineAppNow();
     }
-  }, [releaseInlineAppNow]);
+  }, [releaseInlineAppNow, reportActivityToHost]);
 
   useEffect(() => () => {
     if (releaseCapTimerRef.current !== null) {
@@ -345,6 +362,7 @@ function Surface() {
         placement?: unknown;
         maxPanelHeight?: unknown;
         hidden?: unknown;
+        soft?: unknown;
         title?: unknown;
         href?: unknown;
       } | null;
@@ -354,6 +372,8 @@ function Surface() {
           setMaxPanelHeight(data.maxPanelHeight);
         }
         if (data.xmatrixAsk === "prepared") {
+          setSoftDock(false);
+          editingActiveRef.current = false;
           setLivePage(null);
           setExpandingFromAsk(false);
           const nextPanelOpen = data.panelOpen === true;
@@ -411,6 +431,8 @@ function Surface() {
         resetAskDraft("");
       } else if (data?.xmatrixAsk === "dock") {
         stageFetchSeqRef.current += 1;
+        setSoftDock(data.soft === true);
+        editingActiveRef.current = false;
         setExpandingFromAsk(false);
         setStagedQuote(null);
         hostSelectionCopyRef.current = null;
@@ -489,15 +511,23 @@ function Surface() {
       // Only tabs without a Flow of their own offer other open tabs' Flows to join.
       const offers = next.thread ? [] : (next.continueThreads ?? []);
       const offered = offers.map((item) => item.channelId).join(" ");
+      let pickedId = destinationIdRef.current;
       if (continueOfferRef.current !== offered) {
         continueOfferRef.current = offered;
-        setDestinationId(offers.find((item) => item.inherited)?.channelId ?? null);
+        pickedId = offers.find((item) => item.inherited)?.channelId ?? null;
+        setDestinationId(pickedId);
       }
       setActiveThread((current) => {
-        if (!next.thread) return null;
-        return current?.channelId === next.thread.channelId ? current : next.thread;
+        if (next.thread) {
+          return current?.channelId === next.thread.channelId ? current : next.thread;
+        }
+        if (pickedId) {
+          const picked = offers.find((item) => item.channelId === pickedId);
+          if (picked) return current?.channelId === picked.channelId ? current : picked;
+        }
+        return null;
       });
-      if (modeRef.current === "thread" && next.thread) {
+      if (modeRef.current === "thread") {
         if (next.passage?.text?.trim()) {
           applyTrustedStagedPassage(next.passage);
         }
@@ -507,11 +537,6 @@ function Surface() {
           ...(next.passage.html ? { html: next.passage.html } : {}),
           active: true,
         };
-      }
-      if (!next.thread && modeRef.current === "thread") {
-        setStagedQuote(null);
-        setMode("ask");
-        tellFrame({ type: "mode", mode: "ask" });
       }
       void ask<{ token: string } | null>("session").then((session) => {
         if (!live || !session?.token || session.token === next.token) return;
@@ -797,12 +822,27 @@ function Surface() {
   }, [activeThread, context?.tabId, selfTabId]);
 
   const minimizeToDock = useCallback(() => {
+    setSoftDock(false);
     setExpandingFromAsk(false);
     setStagedQuote(null);
     earlyInput.value = "";
     hostSelectionCopyRef.current = null;
-    setMode("dock");
-    tellFrame({ type: "mode", mode: "dock" });
+    if (tabHasThread || activeThread?.channelId) {
+      setMode("dock");
+      tellFrame({ type: "mode", mode: "dock" });
+    } else {
+      tellFrame({ type: "close" });
+    }
+  }, [activeThread?.channelId, tabHasThread]);
+
+  const handleSelectDestination = useCallback((channelId: string | null) => {
+    setDestinationId(channelId);
+    if (!channelId) {
+      setActiveThread(null);
+      return;
+    }
+    const found = contextRef.current?.continueThreads?.find((item) => item.channelId === channelId) ?? null;
+    setActiveThread(found ? { spaceId: found.spaceId, channelId: found.channelId, title: found.title, snapshot: found.snapshot ?? null } : null);
   }, []);
 
   const handleThreadEngaged = useCallback(() => {
@@ -821,12 +861,14 @@ function Surface() {
 
   const handleThreadBound = useCallback((bound: InlineThreadTarget) => {
     setTabHasThread(true);
+    setDestinationId(null);
     setActiveThread((current) => ({
       spaceId: bound.spaceId,
       channelId: bound.channelId,
       title: bound.title || current?.title || "xMatrix",
       snapshot: bound.snapshot ?? current?.snapshot ?? null,
     }));
+    tellFrame({ type: "mode", mode: "thread" });
   }, []);
 
   const handleThreadCleared = useCallback((unsentDraft?: string, errorMessage?: string) => {
@@ -880,9 +922,9 @@ function Surface() {
 
   const isPanelOpen = panelOpen || Boolean(context?.panelOpen);
   const pickerThreads = useMemo<readonly ContinuableThread[]>(() => {
-    if (isPanelOpen || !context || context.thread || activeThread?.channelId || tabHasThread) return [];
+    if (isPanelOpen || !context || context.thread || tabHasThread) return [];
     return context.continueThreads ?? [];
-  }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
+  }, [context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
   useLayoutEffect(() => {
     // "ask" is only a placeholder until the first prepared/dock signal.
@@ -1038,7 +1080,7 @@ function Surface() {
           </div>
         ) : null}
         {mode === "dock" ? (
-          <EdgeDockTab onOpenSidePanel={dockToSidePanel} />
+          <EdgeDockTab working={pendingSendsCount > 0} onOpenSidePanel={dockToSidePanel} />
         ) : mode === "ask" && context && passage ? (
           <GrantedAuthProvider token={context.token} user={context.user}>
             <AskCompletionCacheBridge userId={context.user.id} spaceId={effectiveSpace?.id} />
@@ -1133,8 +1175,14 @@ function Surface() {
         {mountThreadFrame && context ? (
           <InlineThreadCard
             visible={mode === "thread"}
+            softHide={softDock}
             expanding={expandingFromAsk}
             thread={activeThread}
+            spaceId={effectiveSpace?.id ?? null}
+            tabHasThread={tabHasThread}
+            pickerThreads={pickerThreads}
+            selectedDestinationId={destinationId}
+            onSelectDestination={handleSelectDestination}
             placement={placement}
             morphStartHeight={morphStartHeight}
             pendingStart={pendingStart}
@@ -1153,6 +1201,7 @@ function Surface() {
             onDockToSidePanel={dockToSidePanel}
             onMinimize={minimizeToDock}
             onEngaged={handleThreadEngaged}
+            onEditingStateChange={handleEditingStateChange}
             onQuoteStateChange={handleQuoteStateChange}
             onThreadBound={handleThreadBound}
             onThreadCleared={handleThreadCleared}
