@@ -1,5 +1,5 @@
 import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect } from "./fixtures";
 import {
   E2E_CHANNEL,
@@ -133,4 +133,29 @@ export async function openWorkingAgentsSpace(
   await expect.poll(() => send !== null, { message: "the Human socket connects before measuring", timeout: 10_000 }).toBe(true);
   if (!send) throw new Error("the Human socket never connected");
   return Object.assign(send, { connections: () => connections });
+}
+
+// Observe completed transitions so a fast pass through 0.5 on the way to
+// invisible cannot satisfy the hover assertion. Local flags pass clicks through.
+export async function expectCursorHover(flag: Locator, moveAway: () => Promise<void>) {
+  const fades = await flag.evaluateHandle(el => {
+    const opacity: number[] = [];
+    const record = (event: Event) => {
+      if (event.target === el && event instanceof TransitionEvent && event.propertyName === "opacity") {
+        opacity.push(Number(getComputedStyle(el).opacity));
+      }
+    };
+    el.addEventListener("transitionend", record);
+    return { opacity, stop: () => el.removeEventListener("transitionend", record) };
+  });
+  try {
+    const box = (await flag.boundingBox())!;
+    await flag.page().mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => fades.evaluate(f => f.opacity)).toEqual([0.5]);
+    await moveAway();
+    await expect.poll(() => fades.evaluate(f => f.opacity)).toEqual([0.5, 1]);
+  } finally {
+    await fades.evaluate(f => f.stop());
+    await fades.dispose();
+  }
 }
