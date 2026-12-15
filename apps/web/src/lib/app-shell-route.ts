@@ -4,7 +4,7 @@
  * view. Legacy redirects live in src/web/routes.ts.
  */
 const SHELL_SEGMENTS = new Set([
-  "activity", "admin", "agents", "apps", "automation", "channels", "local", "machines",
+  "activity", "admin", "agents", "apps", "automation", "channels", "import", "local", "machines",
   "more", "pages", "profile", "projects", "search", "security", "settings", "status", "team",
 ]);
 

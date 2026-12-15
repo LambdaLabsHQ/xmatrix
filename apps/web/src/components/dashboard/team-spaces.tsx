@@ -6,7 +6,6 @@ import { Loader2, PlusCircle } from "lucide-react";
 import type { SerializedSpace } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
-import { NotionMigrationPanel } from "./notion-migration-panel";
 import { DeletedSpacesList, SpaceDangerZone } from "./space-deletion-panel";
 import { spaceRoleFor } from "./workspace-shell-recovered";
 
@@ -57,21 +56,17 @@ export function TeamOtherSpace({
 export function TeamNewSpace({
   token,
   userId,
-  spaces = [],
   creatingSpace,
   error,
   onCreateSpace,
   onRestoreSpace,
-  onOpenSpacePages,
 }: {
   token?: string;
   userId: string;
-  spaces?: readonly SerializedSpace[];
   creatingSpace: boolean;
   error: string | null;
   onCreateSpace: (name: string) => Promise<SerializedSpace | undefined>;
   onRestoreSpace: (spaceId: string) => Promise<void>;
-  onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
   const [createName, setCreateName] = useState("");
 
@@ -108,16 +103,6 @@ export function TeamNewSpace({
         </button>
       </form>
       {error && <p className="text-sm font-medium text-destructive">{error}</p>}
-      <div className="border-t border-border/60 pt-5">
-        <NotionMigrationPanel
-          token={token}
-          userId={userId}
-          spaces={spaces}
-          returnView="team"
-          returnSelection="new"
-          onOpenSpacePages={onOpenSpacePages}
-        />
-      </div>
       <DeletedSpacesList token={token} userId={userId} onRestoreSpace={onRestoreSpace} />
     </div>
   );

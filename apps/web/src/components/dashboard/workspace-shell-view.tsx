@@ -200,6 +200,7 @@ import {
   type ChosenWorkspace,
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
+import { ZeroSpaceStartScreen } from "./zero-space-start-screen";
 import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
 import { summarizeSpaceAgentRegistrations } from "./draft-standby-state";
 import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
@@ -409,6 +410,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     renderableHistory,
     currentSpaceId,
     currentSpace,
+    spacesLoaded,
+    creatingSpace,
+    startBlankSpace,
     humanMemberId,
     canUseSelectedChannel,
     logoutAndClearDeviceData,
@@ -3270,6 +3274,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
   );
 
+  // `spacesLoaded` already proves the initial Spaces read succeeded. Keep the
+  // start screen mounted on creation errors (`spacesError`) so the user can edit
+  // their workspace name, retry, or switch to Import without losing the form.
+  const showZeroSpaceStart = spacesLoaded && spaces.length === 0 && !selectedChannel && !composingConversation;
   const mobileChannelListPane = (
     /* The outer slab clips the fixed edge lighting. The texture lives
        on the full-height content wrapper inside the scroll viewport,
@@ -3279,7 +3287,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
        is — otherwise "the channel list" and "Follow-ups" are the same
        selector now that both stay mounted. */
     <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden" data-testid="mobile-flow-list">
-      {showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
+      {showZeroSpaceStart ? (
+        <ZeroSpaceStartScreen
+          creatingSpace={creatingSpace}
+          error={spacesError}
+          onCreateBlankSpace={startBlankSpace}
+          onOpenImport={() => changeAppView("import")}
+        />
+      ) : showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
             currentSpaceId={currentSpaceId}
             catalogPaging={currentSpaceCatalog}
             fallbackChannels={cachedCatalogChannels}
@@ -3557,8 +3572,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           </button>
         </div>
       )}
-      {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
-      {!isDraftSurface && showSpaceFirstTask && (
+      {!isDraftSurface && showZeroSpaceStart && (
+        <ZeroSpaceStartScreen
+          creatingSpace={creatingSpace}
+          error={spacesError}
+          onCreateBlankSpace={startBlankSpace}
+          onOpenImport={() => changeAppView("import")}
+        />
+      )}
+      {!isDraftSurface && !showZeroSpaceStart && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
+      {!isDraftSurface && !showZeroSpaceStart && showSpaceFirstTask && (
         <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
           <SpaceFirstTaskCard
             state={spaceFirstTask}
@@ -3575,7 +3598,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       const hasBottomDock = (!isDraftSurface && channelHasPendingApprovals) || Boolean(spaceAllowance.notice);
       return (
       <>
-      {(isDraftSurface || (!showSpaceAgentSetup && !showSpaceFirstTask)) && (
+      {(isDraftSurface || (!showZeroSpaceStart && !showSpaceAgentSetup && !showSpaceFirstTask)) && (
       <DocumentComposeActionsContext.Provider value={documentComposeActionsContext}>
       <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>

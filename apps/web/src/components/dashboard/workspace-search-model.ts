@@ -107,6 +107,7 @@ export const SEARCH_DESTINATIONS: ReadonlyArray<{ view: AppView; label: string; 
   { view: "messages", label: "Flow", keywords: "flow channels conversations messages" },
   { view: "status", label: "Agents", keywords: "agents machines status overview harness runtime computers daemons" },
   { view: "apps", label: "Apps", keywords: "apps connectors integrations github" },
+  { view: "import", label: "Import", keywords: "import migrate notion obsidian evernote slack raft multica t3 orca docs markdown" },
   { view: "team", label: "Team", keywords: "team members people invite roles" },
   { view: "activity", label: "Activity", keywords: "activity events" },
   { view: "settings", label: "Settings", keywords: "settings preferences secrets appearance" },

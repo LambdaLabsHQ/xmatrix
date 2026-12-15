@@ -28,7 +28,7 @@ test("a link to the retired Schedules view opens Pages and drops its selection",
   assert.equal(viewSelectionPath("/app/lambda/pages", "/app/lambda/automation?schedule=abc"), "/app/lambda/pages");
 });
 
-test("cold-start space-less Team and Apps routes keep their view and return flags", () => {
+test("cold-start space-less Team, Apps, and Import routes keep their view and return flags", () => {
   for (const [location, expectedView] of [
     ["/app/team", "team"],
     ["/app/team?space=new&notionImport=ready", "team"],
@@ -37,15 +37,18 @@ test("cold-start space-less Team and Apps routes keep their view and return flag
     ["/app/apps", "apps"],
     ["/app/apps?connector=notion&notionImport=ready", "apps"],
     ["/app?view=apps&connector=notion&notionImport=cancelled", "apps"],
+    ["/app/import", "import"],
+    ["/app/import?notionImport=ready", "import"],
+    ["/app/import?notionImport=cancelled", "import"],
+    ["/app?view=import&notionImport=ready", "import"],
   ]) {
     const info = appRouteInfo(location);
     assert.equal(info.view, expectedView, location);
     assert.equal(info.spaceKey, null, location);
   }
-  const teamReturn = adminViewPath("/app/lambda/team", "/app/space-id/team?space=new&notionImport=ready");
-  const teamQuery = new URL(teamReturn, "https://xmatrix.test").searchParams;
-  assert.equal(teamQuery.get("space"), "new");
-  assert.equal(teamQuery.get("notionImport"), "ready");
+  const importReturn = adminViewPath("/app/lambda/import", "/app/space-id/import?notionImport=ready");
+  const importQuery = new URL(importReturn, "https://xmatrix.test").searchParams;
+  assert.equal(importQuery.get("notionImport"), "ready");
 });
 
 /* `/billing` kept writing the retired `item` field after #1203, so Stripe

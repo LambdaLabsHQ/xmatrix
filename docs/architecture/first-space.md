@@ -1,12 +1,15 @@
 # A new account's first Space
 
-A person who opens xMatrix with no Space at all lands in one of their own,
-named after them ("Ada Lovelace's Space", or the email's name part when the
-account has no name). Without it the first screen is an app with no Space, in
-which nothing can be done and nothing says how to start.
+A person who opens xMatrix with no Space at all lands on a start screen that
+lets them choose between **Start from scratch** (creating a blank workspace)
+or **Import existing content** (opening the standalone Import flow). No Space
+is auto-created on load.
 
-- `POST /api/personal-space` (Web: `/api/xmatrix/personal-space`) creates it.
-  The Web shell calls it only when the Space list it loads is empty.
+- `POST /api/personal-space` (Web: `/api/xmatrix/personal-space`) creates a
+  default personal Space named after the user ("Ada Lovelace's Space", or the
+  email's name part when the account has no name). The Web shell calls it only
+  after the user explicitly submits **Start from scratch** with no custom
+  workspace name (entering a custom name calls `POST /api/spaces` instead).
 - The Hub creates it only for a Human session whose account has no Space at
   the moment of the call. Agent Runs are refused by the Run route allowlist.
   Anyone who already has a Space, including someone who arrived through an
@@ -14,7 +17,8 @@ which nothing can be done and nothing says how to start.
 - The Space id derives from the account id and the command id is fixed per
   account, so a retry or a second tab replays the same `create-space` command.
   Once the personal Space exists, deleting it does not bring it back: the next
-  call conflicts on the id and returns `{ "space": null }`.
+  call conflicts on the id and returns `{ "space": null }`, in which case the
+  start screen stays open and prompts the user to enter a workspace name.
 - It is an ordinary Space with the caller as its owner. It can be renamed,
   shared and deleted like any other.
 - A plan's allowance of Spaces per account may leave it out: the Hub passes
@@ -107,7 +111,7 @@ the person's screen sees are counted on their own (`onboarding-funnel.ts`):
 | Step | When |
 | --- | --- |
 | `app_loaded` | the signed-in app finds the person with no Space (`shell`) |
-| `space_ready` | it then has their personal Space (`shell`) |
+| `space_ready` | the person creates their first Space from the start screen (`shell`) |
 | `command_shown` | the setup command is on screen |
 | `command_copied` | its copy button is pressed |
 | `download_clicked` | "Download the desktop app" is followed |

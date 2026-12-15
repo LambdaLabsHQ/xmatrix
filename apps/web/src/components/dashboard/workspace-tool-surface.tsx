@@ -17,7 +17,8 @@ import {
   spaceChannelIdSet,
   workspacesInSpace,
 } from "./space-scoped-tool-content";
-import { ToolPaper } from "./tool-split";
+import { ToolDetail, ToolPaper } from "./tool-split";
+import { WorkspaceImportPanel } from "./notion-migration-panel";
 import { SettingsView, TeamView } from "./workspace-settings-team-views";
 import {
   ActivityView,
@@ -71,7 +72,7 @@ export function ToolSurface({
     profileUserId,
   } = model;
   const desktopAvailable = Boolean(desktopBridge);
-  const needsSpaceProjection = view !== "more" && view !== "admin";
+  const needsSpaceProjection = view !== "more" && view !== "admin" && view !== "import";
   const currentSpaceChannelIds = useMemo(
     () => (needsSpaceProjection ? spaceChannelIdSet(channels, currentSpace?.id) : new Set<string>()),
     [channels, currentSpace?.id, needsSpaceProjection],
@@ -148,6 +149,21 @@ export function ToolSurface({
           ),
         } : null}
       />
+    );
+  }
+  if (view === "import") {
+    return (
+      <ToolPaper label="Import">
+        <ToolDetail title="Import">
+          <WorkspaceImportPanel
+            token={token}
+            userId={user.id}
+            spaces={model.spaces}
+            returnView="import"
+            onOpenSpacePages={model.openMigratedSpacePages}
+          />
+        </ToolDetail>
+      </ToolPaper>
     );
   }
   if (view === "apps") {
