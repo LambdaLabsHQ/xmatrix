@@ -36,7 +36,6 @@
     "lib/docs/guide.ts": 1,
     "lib/extension-embed.ts": 7,
     "lib/google-doc-picker.ts": 1,
-    "lib/relay-v2/channel-content-revision.ts": 1,
     "lib/signup-source-send.ts": 1,
     "lib/signup-source.ts": 1,
     "lib/startup-timing.ts": 1,

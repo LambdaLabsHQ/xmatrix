@@ -856,14 +856,16 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
           // The conditional focus request may outlive its base window. A
           // delta cannot certify another window after eviction or invalidation.
-          if (message.unchanged === true && (heldRevision === undefined || socketContentRevision !== heldRevision)) {
+          const hasConditionalBase = message.unchanged === true && historyBook.has(message.channelId);
+          if (message.unchanged === true && (!hasConditionalBase || socketContentRevision === undefined
+            || socketContentRevision !== heldRevision)) {
             invalidateStaleChannelHistory?.(message.channelId);
             break;
           }
           if (message.openBundle) {
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
           }
-          if (message.unchanged === true) {
+          if (hasConditionalBase) {
             if (typeof message.historyHeadSequence === "number") {
               noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
             }

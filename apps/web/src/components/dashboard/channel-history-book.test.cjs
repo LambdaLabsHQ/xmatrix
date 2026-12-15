@@ -234,3 +234,18 @@ test("the published window and its projected messages cannot be edited in place"
   assert.throws(() => book.messages("a").splice(0), TypeError);
   assert.deepEqual(book.messages("a"), rows("a", 1, 2));
 });
+
+test("confirming an unchanged focus head does not repaint or recreate an evicted base", () => {
+  const book = createHistoryBook(limits, () => 0);
+  book.replacePage("a", rows("a", 1), false, { contentRevision: 7, historyHeadSequence: 1 });
+  const heard = [];
+  book.subscribe(id => heard.push(id));
+  book.confirmHead("a", 1);
+  assert.deepEqual(heard, []);
+  book.confirmHead("a", 2);
+  assert.deepEqual(heard, ["a"]);
+  assert.equal(book.get("a").contentRevision, 7);
+  book.delete("a");
+  book.confirmHead("a", 3);
+  assert.equal(book.has("a"), false);
+});
