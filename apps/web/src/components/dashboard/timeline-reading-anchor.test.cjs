@@ -157,7 +157,7 @@ function timeline({ userAgent = DESKTOP, withLowerEditableRow = false } = {}) {
     setMounted(value) { mounted = value; },
     setRowId(nextId) { row.id = nextId; },
     input() { listeners.get("wheel")?.({ type: "wheel" }); flushInput(); },
-    resize() { for (const observer of [...observers]) if (observer.connected) observer.callback(); },
+    resize() { for (const observer of observers.slice()) if (observer.connected) observer.callback(); },
     focusLowerRow() {
       const editorNode = { closest: (sel) => (sel === "[id^='message:']" ? lowerRow : null) };
       ownerDocument.activeElement = editorNode;
