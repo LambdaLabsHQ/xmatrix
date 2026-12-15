@@ -108,18 +108,13 @@ export function TeamNewSpace({
         </button>
       </form>
       {error && <p className="text-sm font-medium text-destructive">{error}</p>}
-      <div className="space-y-3 border-t border-border/60 pt-5">
-        <div>
-          <h3 className="text-sm font-semibold">Import from Notion</h3>
-          <p className="text-xs text-muted-foreground">
-            Migrate an entire Notion workspace directly into a new xMatrix Space or merge into an existing Space.
-          </p>
-        </div>
+      <div className="border-t border-border/60 pt-5">
         <NotionMigrationPanel
           token={token}
           userId={userId}
           spaces={spaces}
-          defaultTargetMode="new_space"
+          returnView="team"
+          returnSelection="new"
           onOpenSpacePages={onOpenSpacePages}
         />
       </div>

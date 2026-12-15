@@ -26,6 +26,7 @@ async function withSpaces(run) {
   const confirmations = [];
   const imports = {
     "./connectors/gmail-poll-oauth": { gmailPollCallback },
+    "./notion-migration-oauth": { verifyNotionImportOAuthState: async () => undefined, notionImportReturnUrl: () => "https://xmatrix.test/app" },
     "./github-connect-authorization": githubAuthorization,
     "./index-routes-auth-space-management": { linkGitHubInstallation: () => assert.fail("a refused GitHub Connect cannot link an installation"),
       confirmGitHubInstallations: async (...args) => { confirmations.push(args.slice(1)); } },

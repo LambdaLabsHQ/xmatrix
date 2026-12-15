@@ -32,8 +32,10 @@ import { productCommandId } from "./index-shared";
 import {
   callWithNotionRetry,
   downloadNotionHostedMedia,
+  NotionMigrationError,
   storeNotionMigrationAttachment,
 } from "./notion-migration-media";
+import { unsealNotionImportSession } from "./notion-migration-oauth";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { createSpace, getSpace } from "./spaces";
@@ -49,9 +51,7 @@ function notionJson(url: URL | string, init: Parameters<typeof providerJson>[1])
   return callWithNotionRetry(() => providerJson(url, init));
 }
 
-export class NotionMigrationError extends ControlError {
-  override name = "NotionMigrationError";
-}
+export { NotionMigrationError };
 
 function pageRepository(env: Env): PostgresPageRepository {
   return new PostgresPageRepository(
@@ -76,8 +76,18 @@ const rec = (value: unknown): Record<string, unknown> => (isPlainRecord(value) ?
 
 async function resolveNotionToken(
   env: Env,
-  input: { readonly actorUserId: string; readonly sourceSpaceId?: string; readonly notionToken?: string },
-): Promise<string> {
+  input: {
+    readonly actorUserId: string;
+    readonly importSession?: string;
+    readonly sourceSpaceId?: string;
+    readonly notionToken?: string;
+  },
+): Promise<{ readonly token: string; readonly workspaceName: string | null }> {
+  const sealedSession = typeof input.importSession === "string" ? input.importSession.trim() : "";
+  if (sealedSession) {
+    const session = await unsealNotionImportSession(env, sealedSession, input.actorUserId);
+    return { token: session.accessToken, workspaceName: session.workspaceName };
+  }
   const sourceSpaceId = typeof input.sourceSpaceId === "string" ? input.sourceSpaceId.trim() : "";
   if (sourceSpaceId) {
     await connectorCredentialRepository(env).authorizeAdmin({
@@ -90,17 +100,17 @@ async function resolveNotionToken(
     if (!token) {
       throw new NotionMigrationError("notion_not_connected", 409, "Connect Notion in the source Space first");
     }
-    return token;
+    return { token, workspaceName: null };
   }
   const direct = typeof input.notionToken === "string" ? input.notionToken.trim() : "";
   if (!direct || direct.length > 500) {
     throw new NotionMigrationError(
       "notion_credentials_required",
       400,
-      "Provide a connected sourceSpaceId or a Notion integration token",
+      "Authorize Notion import, or provide a connected sourceSpaceId or Notion integration token",
     );
   }
-  return direct;
+  return { token: direct, workspaceName: null };
 }
 
 export interface PrepareNotionMigrationInput {
@@ -222,29 +232,43 @@ function assertPlannedBudget(
   }
 }
 
+async function resolveNotionHeaders(
+  env: Env,
+  user: AuthUser,
+  input: { readonly importSession?: string; readonly sourceSpaceId?: string; readonly notionToken?: string },
+): Promise<{ readonly headers: Record<string, string>; readonly workspaceName: string | null }> {
+  const resolved = await resolveNotionToken(env, {
+    actorUserId: user.id,
+    importSession: input.importSession,
+    sourceSpaceId: input.sourceSpaceId,
+    notionToken: input.notionToken,
+  });
+  return { headers: notionHeaders(resolved.token), workspaceName: resolved.workspaceName };
+}
+
 export async function discoverNotionWorkspace(
   env: Env,
   user: AuthUser,
-  input: { readonly sourceSpaceId?: string; readonly notionToken?: string; readonly cursor?: string },
+  input: {
+    readonly importSession?: string;
+    readonly sourceSpaceId?: string;
+    readonly notionToken?: string;
+    readonly cursor?: string;
+  },
 ): Promise<{
   readonly workspaceName: string | null;
   readonly items: readonly NotionDiscoveredItem[];
   readonly hasMore: boolean;
   readonly nextCursor: string | null;
 }> {
-  const token = await resolveNotionToken(env, {
-    actorUserId: user.id,
-    sourceSpaceId: input.sourceSpaceId,
-    notionToken: input.notionToken,
-  });
-  const headers = notionHeaders(token);
+  const { headers, workspaceName: sessionWorkspaceName } = await resolveNotionHeaders(env, user, input);
 
-  let workspaceName: string | null = null;
+  let workspaceName: string | null = sessionWorkspaceName;
   if (!input.cursor) {
     const me = await notionJson("https://api.notion.com/v1/users/me", { headers });
     const bot = rec(me.bot);
     const rawWs = typeof bot.workspace_name === "string" ? bot.workspace_name.trim() : "";
-    workspaceName = rawWs || (typeof me.name === "string" && me.name.trim() ? me.name.trim() : null);
+    workspaceName = rawWs || workspaceName || (typeof me.name === "string" && me.name.trim() ? me.name.trim() : null);
   }
 
   const searchBody: Record<string, unknown> = { page_size: 100 };
@@ -355,6 +379,7 @@ async function fetchNotionBlockTree(
 
 export interface SyncNotionPagesInput {
   readonly targetSpaceId: string;
+  readonly importSession?: string;
   readonly sourceSpaceId?: string;
   readonly notionToken?: string;
   readonly parentPageId?: string | null;
@@ -384,12 +409,7 @@ export async function syncNotionPagesBatch(
     throw new NotionMigrationError("invalid_request", 400, `items must contain 1-${MAX_SYNC_ITEMS_PER_REQUEST} Notion objects`);
   }
 
-  const token = await resolveNotionToken(env, {
-    actorUserId: user.id,
-    sourceSpaceId: input.sourceSpaceId,
-    notionToken: input.notionToken,
-  });
-  const headers = notionHeaders(token);
+  const { headers } = await resolveNotionHeaders(env, user, input);
   const principal = { kind: "user" as const, id: user.id, label: user.name || user.email };
 
   // Build deterministic Notion UUID -> target xMatrix pageId map upfront for link resolution.

@@ -6,6 +6,7 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { agentLaunchExecutable } from "@xmatrix/protocol";
 import { openRepositoryToStar } from "./star-prompt";
 import { connectorIcon } from "./connector-icon";
+import { NotionMigrationPanel } from "./notion-migration-panel";
 import { registrationStatus } from "./my-agents-registrations";
 import {
   EmptyToolState,
@@ -1445,6 +1446,17 @@ export function AppsView({
       ensureConnectionRow={() => ensureConnectionRow(connector)}
       autoSyncPlayBucket={connector.id === "googleplay" && autoSyncPlayBucket}
       refreshConnections={async () => { await connectionsQuery.refetch(); }} />
+  ) : connector?.id === "notion" && token && user?.id ? (
+    <ToolDetail title="Notion">
+      <NotionMigrationPanel
+        token={token}
+        userId={user.id}
+        spaces={spaces}
+        returnView="apps"
+        returnSelection="notion"
+        onOpenSpacePages={onOpenSpacePages}
+      />
+    </ToolDetail>
   ) : null;
 
   return (

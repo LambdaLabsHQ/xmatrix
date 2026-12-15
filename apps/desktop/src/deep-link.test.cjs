@@ -9,6 +9,14 @@ test.before(async () => {
 
 test("a connect returning from the browser lands on the app's own completion page with only its grant fields", () => {
   assert.equal(deepLinkAppPath("xmatrix://connect/oauth?state=s.sig&code=c%2F1&via=desktop&evil=1"), "/connect/oauth?state=s.sig&code=c%2F1");
+  assert.equal(
+    deepLinkAppPath("xmatrix://connect/oauth?flow=notion-import&state=s.sig&code=c%2F1&via=desktop&evil=1"),
+    "/connect/oauth?state=s.sig&code=c%2F1&flow=notion-import",
+  );
+  assert.equal(
+    deepLinkAppPath("xmatrix://connect/oauth?flow=notion-import&state=s.sig&error=access_denied"),
+    "/connect/oauth?state=s.sig&flow=notion-import&error=access_denied",
+  );
   assert.equal(deepLinkAppPath("xmatrix://connect/oauth?code=c"), "/app");
   assert.equal(deepLinkAppPath("xmatrix://connect/oauth?state=a&state=b"), "/app");
   assert.equal(deepLinkAppPath("xmatrix://connect/elsewhere?state=a"), "/app");

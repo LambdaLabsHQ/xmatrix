@@ -17,6 +17,10 @@ import type { Env } from "./types";
 /** Maximum single Notion attachment size persisted to R2 (25 MiB). */
 export const MAX_NOTION_MIGRATION_MEDIA_BYTES = 25 * 1024 * 1024;
 
+export class NotionMigrationError extends ControlError {
+  override name = "NotionMigrationError";
+}
+
 const NOTION_RETRY_MAX_ATTEMPTS = 3;
 const NOTION_RETRY_MIN_MS = 50;
 const NOTION_RETRY_MAX_MS = 10_000;
