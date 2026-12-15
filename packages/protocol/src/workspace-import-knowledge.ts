@@ -14,29 +14,250 @@ function posix(path: string): string {
   return parts.join("/");
 }
 
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-f]+);/giu, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    })
-    .replace(/&#(\d+);/gu, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    })
-    .replace(/&nbsp;/giu, " ")
-    .replace(/&amp;/giu, "&")
-    .replace(/&lt;/giu, "<")
-    .replace(/&gt;/giu, ">")
-    .replace(/&quot;/giu, '"')
-    .replace(/&apos;/giu, "'");
+  return text.replace(
+    /&(?:#x([0-9a-f]+)|#(\d+)|(nbsp|amp|lt|gt|quot|apos));/giu,
+    (full, hex?: string, dec?: string, named?: string) => {
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16);
+        return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      }
+      if (dec !== undefined) {
+        const code = Number.parseInt(dec, 10);
+        return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      }
+      return NAMED_HTML_ENTITIES[named!.toLowerCase()] ?? full;
+    },
+  );
+}
+
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return ch === ">" || ch === "/" || ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+function findClosingTag(lower: string, tagName: string, from: number): { start: number; end: number } | null {
+  const closeNeedle = `</${tagName}`;
+  let searchFrom = from;
+  while (searchFrom < lower.length) {
+    const hit = lower.indexOf(closeNeedle, searchFrom);
+    if (hit < 0) return null;
+    const afterClose = hit + closeNeedle.length;
+    if (isTagNameBoundary(lower[afterClose])) {
+      const gt = lower.indexOf(">", afterClose);
+      if (gt >= 0) return { start: hit, end: gt };
+    }
+    searchFrom = afterClose;
+  }
+  return null;
+}
+
+function stripDangerousPass(html: string): string {
+  const lower = html.toLowerCase();
+  const tags = ["head", "script", "style"];
+  let out = "";
+  let cursor = 0;
+  while (cursor < html.length) {
+    const lt = lower.indexOf("<", cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    let matchedTag: string | null = null;
+    for (const tag of tags) {
+      if (lower.startsWith(tag, lt + 1) && isTagNameBoundary(lower[lt + 1 + tag.length])) {
+        matchedTag = tag;
+        break;
+      }
+    }
+    if (!matchedTag) {
+      out += html.slice(cursor, lt + 1);
+      cursor = lt + 1;
+      continue;
+    }
+    out += html.slice(cursor, lt);
+    const openEnd = lower.indexOf(">", lt + 1 + matchedTag.length);
+    if (openEnd < 0) break;
+    const closing = findClosingTag(lower, matchedTag, openEnd + 1);
+    if (!closing) break;
+    cursor = closing.end + 1;
+  }
+  return out;
 }
 
 function stripDangerous(html: string): string {
-  return html
-    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/giu, "")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "");
+  let current = html;
+  for (let pass = 0; pass < 16; pass += 1) {
+    const next = stripDangerousPass(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return current;
+}
+
+/** Strips HTML/XML tags in O(n) without regex backtracking or nested tag reassembly. */
+function stripHtmlTags(text: string): string {
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const lt = text.indexOf("<", cursor);
+    if (lt < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, lt);
+    const gt = text.indexOf(">", lt + 1);
+    if (gt < 0) break;
+    cursor = gt + 1;
+  }
+  return out;
+}
+
+function extractXmlTagContents(xml: string, tagName: string): string[] {
+  const lower = xml.toLowerCase();
+  const lowerTag = tagName.toLowerCase();
+  const openNeedle = `<${lowerTag}`;
+  const results: string[] = [];
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const openStart = lower.indexOf(openNeedle, cursor);
+    if (openStart < 0) break;
+    const afterName = openStart + openNeedle.length;
+    if (!isTagNameBoundary(lower[afterName])) {
+      cursor = afterName;
+      continue;
+    }
+    const openEnd = lower.indexOf(">", afterName);
+    if (openEnd < 0) break;
+    if (xml[openEnd - 1] === "/") {
+      cursor = openEnd + 1;
+      continue;
+    }
+    const closing = findClosingTag(lower, lowerTag, openEnd + 1);
+    if (!closing) break;
+    results.push(xml.slice(openEnd + 1, closing.start));
+    cursor = closing.end + 1;
+  }
+  return results;
+}
+
+function stripCdata(text: string): string {
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = text.indexOf("<![CDATA[", cursor);
+    if (start < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    const end = text.indexOf("]]>", start + 9);
+    if (end < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, start) + text.slice(start + 9, end);
+    cursor = end + 3;
+  }
+  return out;
+}
+
+/** Extracts `title:` from YAML frontmatter in O(n) time without backtracking. */
+export function extractFrontmatterTitle(yaml: string): string | null {
+  for (const rawLine of yaml.split(/\r?\n/u)) {
+    if (rawLine.length >= 6 && rawLine.slice(0, 6).toLowerCase() === "title:") {
+      let value = rawLine.slice(6).trim();
+      if (
+        value.length >= 2
+        && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+      ) {
+        value = value.slice(1, -1).trim();
+      } else if (value.startsWith('"') || value.startsWith("'")) {
+        value = value.slice(1).trim();
+      } else if (value.endsWith('"') || value.endsWith("'")) {
+        value = value.slice(0, -1).trim();
+      }
+      if (value) return value;
+    }
+  }
+  return null;
+}
+
+/** Extracts the first `# Heading` line in O(n) time without backtracking. */
+export function extractFirstMarkdownH1(markdown: string): {
+  readonly title: string;
+  readonly withoutLine: string;
+} | null {
+  let offset = 0;
+  while (offset <= markdown.length) {
+    const nl = markdown.indexOf("\n", offset);
+    const lineEnd = nl < 0 ? markdown.length : nl;
+    const rawLine = lineEnd > offset && markdown[lineEnd - 1] === "\r"
+      ? markdown.slice(offset, lineEnd - 1)
+      : markdown.slice(offset, lineEnd);
+    if (rawLine.length >= 2 && rawLine[0] === "#" && (rawLine[1] === " " || rawLine[1] === "\t")) {
+      const title = rawLine.slice(1).trim();
+      if (title) {
+        const nextOffset = nl < 0 ? markdown.length : nl + 1;
+        return {
+          title,
+          withoutLine: (markdown.slice(0, offset) + markdown.slice(nextOffset)).trim(),
+        };
+      }
+    }
+    if (nl < 0) break;
+    offset = nl + 1;
+  }
+  return null;
+}
+
+function extractMarkdownImageTargets(body: string): string[] {
+  const targets: string[] = [];
+  let cursor = 0;
+  while (cursor < body.length) {
+    const start = body.indexOf("![", cursor);
+    if (start < 0) break;
+    let altPos = start + 2;
+    let closeBracket = -1;
+    while (altPos < body.length) {
+      const ch = body[altPos];
+      if (ch === "]") {
+        closeBracket = altPos;
+        break;
+      }
+      if (ch === "[") break;
+      altPos += 1;
+    }
+    if (closeBracket < 0) {
+      cursor = altPos < body.length ? altPos : body.length;
+      continue;
+    }
+    if (body[closeBracket + 1] !== "(") {
+      cursor = closeBracket + 1;
+      continue;
+    }
+    const urlStart = closeBracket + 2;
+    let urlEnd = urlStart;
+    while (urlEnd < body.length) {
+      const ch = body[urlEnd]!;
+      if (ch === ")" || ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f") break;
+      urlEnd += 1;
+    }
+    if (urlEnd > urlStart && body[urlEnd] === ")") {
+      targets.push(body.slice(urlStart, urlEnd));
+      cursor = urlEnd + 1;
+    } else {
+      cursor = urlEnd > urlStart ? urlEnd : urlStart;
+    }
+  }
+  return targets;
 }
 
 function attr(tag: string, name: string): string {
@@ -71,7 +292,7 @@ export function htmlToMarkdown(html: string): string {
     return `\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
   });
   src = src.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/giu, (_, inner: string) => {
-    const code = decodeEntities(inner.replace(/<[^>]+>/gu, "")).replace(/\n$/u, "");
+    const code = decodeEntities(stripHtmlTags(inner)).replace(/\n$/u, "");
     return `\n\n\`\`\`\n${code}\n\`\`\`\n\n`;
   });
   src = src.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/giu, (_, inner: string) => `\n\n${tableToMarkdown(inner)}\n\n`);
@@ -80,7 +301,7 @@ export function htmlToMarkdown(html: string): string {
   src = src.replace(/<div\b[^>]*>([\s\S]*?)<\/div>/giu, (_, inner: string) => `\n${inline(inner).trim()}\n`);
   src = src.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/giu, (_, inner: string) => `\n- ${inline(inner).trim()}\n`);
   let text = inline(src);
-  text = decodeEntities(text.replace(/<[^>]+>/gu, ""));
+  text = decodeEntities(stripHtmlTags(text));
   return text.replace(/[ \t]+\n/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim();
 }
 
@@ -90,7 +311,7 @@ function blockInner(html: string): string {
 
 function inline(html: string): string {
   let src = html;
-  src = src.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/giu, (_, inner: string) => `\`${decodeEntities(inner.replace(/<[^>]+>/gu, ""))}\``);
+  src = src.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/giu, (_, inner: string) => `\`${decodeEntities(stripHtmlTags(inner))}\``);
   src = src.replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/giu, (_, _t, inner: string) => `**${inline(inner).trim()}**`);
   src = src.replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/giu, (_, _t, inner: string) => `*${inline(inner).trim()}*`);
   src = src.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/giu, (tag, _attrs: string, inner: string) => {
@@ -130,7 +351,7 @@ function listToMarkdown(inner: string, ordered: boolean, depth: number): string 
     const body = match[1] ?? "";
     const pad = "  ".repeat(depth);
     const marker = ordered ? `${index}.` : "-";
-    const text = inline(body).replace(/<[^>]+>/gu, "").trim();
+    const text = stripHtmlTags(inline(body)).trim();
     const [first, ...rest] = text.split("\n");
     items.push(`${pad}${marker} ${first ?? ""}`);
     for (const line of rest) {
@@ -150,7 +371,7 @@ function tableToMarkdown(inner: string): string {
     const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/giu;
     let cell: RegExpExecArray | null;
     while ((cell = cellRe.exec(row[1] ?? ""))) {
-      cells.push(inline(cell[1] ?? "").replace(/<[^>]+>/gu, "").replaceAll("|", "\\|").replaceAll("\n", " ").trim());
+      cells.push(stripHtmlTags(inline(cell[1] ?? "")).replace(/[\\|]/gu, "\\$&").replaceAll("\n", " ").trim());
     }
     if (cells.length) rows.push(cells);
   }
@@ -212,16 +433,20 @@ function frontmatter(text: string): { title: string | null; body: string } {
   const end = text.indexOf("\n---", 3);
   if (end < 0) return { title: null, body: text };
   const yaml = text.slice(4, end);
-  const title = /^title:\s*["']?(.+?)["']?\s*$/imu.exec(yaml)?.[1]?.trim() ?? null;
+  const title = extractFrontmatterTitle(yaml);
   return { title, body: text.slice(end + 4).replace(/^\r?\n/u, "") };
 }
 
 function preferFrontmatterTitle(title: string | null, body: string): string {
   if (!title) return body;
   const trimmed = body.trimStart();
-  const match = /^#\s+([^\n]+)(?:\n|$)/u.exec(trimmed);
-  if (!match || match[1]!.trim() === title.trim()) return body;
-  return `## ${match[1]!.trim()}\n\n${trimmed.slice(match[0].length).trimStart()}`.trim();
+  if (trimmed.length < 2 || trimmed[0] !== "#" || (trimmed[1] !== " " && trimmed[1] !== "\t")) return body;
+  const nl = trimmed.indexOf("\n");
+  const firstLine = (nl < 0 ? trimmed : trimmed.slice(0, nl)).replace(/\r$/u, "");
+  const h1Text = firstLine.slice(1).trim();
+  if (!h1Text || h1Text === title.trim()) return body;
+  const rest = nl < 0 ? "" : trimmed.slice(nl + 1).trimStart();
+  return `## ${h1Text}\n\n${rest}`.trim();
 }
 
 function stemTitle(path: string): string {
@@ -272,9 +497,40 @@ function resolveLocalFirst(index: ReadonlyMap<string, string>, fromDir: string, 
 
 function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>, fromFile: string): string {
   const fromDir = dirnameOf(fromFile);
-  return body.replace(/!?\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/gu, (full, target: string, heading?: string, alias?: string) => {
+  let out = "";
+  let cursor = 0;
+  while (cursor < body.length) {
+    const open = body.indexOf("[[", cursor);
+    if (open < 0) {
+      out += body.slice(cursor);
+      break;
+    }
+    const isEmbed = open > cursor && body[open - 1] === "!";
+    const tokenStart = isEmbed ? open - 1 : open;
+    const firstClose = body.indexOf("]", open + 2);
+    if (firstClose < 0) {
+      out += body.slice(cursor);
+      break;
+    }
+    if (body[firstClose + 1] !== "]") {
+      out += body.slice(cursor, firstClose + 1);
+      cursor = firstClose + 1;
+      continue;
+    }
+    const inner = body.slice(open + 2, firstClose);
+    const pipeIdx = inner.indexOf("|");
+    const targetAndHeading = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner;
+    const alias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : undefined;
+    const hashIdx = targetAndHeading.indexOf("#");
+    const target = hashIdx >= 0 ? targetAndHeading.slice(0, hashIdx) : targetAndHeading;
+    const heading = hashIdx >= 0 ? targetAndHeading.slice(hashIdx + 1) : undefined;
+    if (!target) {
+      out += body.slice(cursor, firstClose + 2);
+      cursor = firstClose + 2;
+      continue;
+    }
+    out += body.slice(cursor, tokenStart);
     const raw = target.trim().replaceAll("\\", "/");
-    const isEmbed = full.startsWith("!");
     const sized = isEmbed && alias != null && /^\d+$/u.test(alias.trim());
     const fileLabel = raw.split("/").at(-1) ?? raw;
     const label = (sized ? fileLabel : alias?.trim() || fileLabel).trim();
@@ -287,10 +543,13 @@ function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>,
     const anchor = heading?.trim() ? `#${heading.trim().replaceAll(" ", "%20")}` : "";
     if (isEmbed) {
       const image = /\.(png|jpe?g|gif|webp|svg)$/iu.test(raw);
-      return image ? `![${label}](${path}${anchor})` : `[${label}](${path}${anchor})`;
+      out += image ? `![${label}](${path}${anchor})` : `[${label}](${path}${anchor})`;
+    } else {
+      out += `[${label}](${path}${anchor})`;
     }
-    return `[${label}](${path}${anchor})`;
-  });
+    cursor = firstClose + 2;
+  }
+  return out;
 }
 
 function ensureFolders(
@@ -368,8 +627,8 @@ export function parseObsidianExport(
 }
 
 function tagText(xml: string, tag: string): string | null {
-  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "iu").exec(xml);
-  return match ? decodeEntities(match[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gu, "$1")).trim() : null;
+  const found = extractXmlTagContents(xml, tag)[0];
+  return found !== undefined ? decodeEntities(stripCdata(found)).trim() : null;
 }
 
 function extractEnexContent(note: string): string {
@@ -479,18 +738,18 @@ export function parseEvernoteExport(
     const notebook = /<en-export\b[^>]*\bexported-from=["']([^"']+)["']/iu.exec(file.text ?? "")?.[1];
     if (notebook && workspace === defaultWorkspaceName) workspace = decodeEntities(notebook);
     else if (enex.length === 1) workspace = stemTitle(file.path);
-    const notes = file.text!.match(/<note\b[^>]*>[\s\S]*?<\/note>/giu) ?? [];
+    const notes = extractXmlTagContents(file.text!, "note");
     for (const note of notes) {
       const titleRaw = tagText(note, "title") || "Untitled";
       const seen = titleCounts.get(titleRaw.toLowerCase()) ?? 0;
       titleCounts.set(titleRaw.toLowerCase(), seen + 1);
       const title = seen === 0 ? titleRaw : `${titleRaw} (${seen + 1})`;
       const content = extractEnexContent(note);
-      const tags = [...note.matchAll(/<tag>([\s\S]*?)<\/tag>/giu)].map((m) => decodeEntities(m[1]!.trim()));
-      const resources = [...note.matchAll(/<resource>([\s\S]*?)<\/resource>/giu)].map((m) => m[1]!);
+      const tags = extractXmlTagContents(note, "tag").map((inner) => decodeEntities(inner.trim()));
+      const resources = extractXmlTagContents(note, "resource");
       const byHash = new Map<string, { path: string; mime: string }>();
       resources.forEach((resource, index) => {
-        const data = /<data\b[^>]*>([\s\S]*?)<\/data>/iu.exec(resource)?.[1] ?? "";
+        const data = extractXmlTagContents(resource, "data")[0] ?? "";
         const bytes = decodeBase64(data);
         const hash = md5(bytes);
         const mime = tagText(resource, "mime") ?? "application/octet-stream";
@@ -528,7 +787,7 @@ export function parseEvernoteExport(
 }
 
 function xmlText(node: string): string {
-  return decodeEntities(node.replace(/<[^>]+>/gu, "")).replace(/\s+/gu, " ").trim();
+  return decodeEntities(stripHtmlTags(node)).replace(/\s+/gu, " ").trim();
 }
 
 export function parseDocxXmlToMarkdown(input: {
@@ -699,7 +958,9 @@ export function parseGenericDocsExport(
     let body = file.text ?? "";
     let title = stemTitle(file.path);
     if (file.path.toLowerCase().endsWith(".csv")) {
-      const rows = parseCsvRows(body).map((row) => row.map((cell) => cell.replaceAll("|", "\\|").replace(/[\r\n]+/gu, "<br>")));
+      const rows = parseCsvRows(body).map((row) =>
+        row.map((cell) => cell.replace(/[\\|]/gu, "\\$&").replace(/[\r\n]+/gu, "<br>")),
+      );
       if (rows.length) {
         const width = Math.max(...rows.map((row) => row.length));
         const norm = rows.map((row) => [...row, ...Array(width - row.length).fill("")]);
@@ -710,8 +971,8 @@ export function parseGenericDocsExport(
         ].join("\n");
       }
     } else if (/\.html?$/iu.test(file.path)) {
-      const h1 = /<h1\b[^>]*>([\s\S]*?)<\/h1>/iu.exec(body);
-      if (h1) title = decodeEntities(h1[1]!.replace(/<[^>]+>/gu, "")).trim() || title;
+      const h1 = extractXmlTagContents(body, "h1")[0];
+      if (h1 !== undefined) title = decodeEntities(stripHtmlTags(h1)).trim() || title;
       body = htmlToMarkdown(body);
     } else if (/document\.xml$/iu.test(file.path)) {
       const rels = expanded.find((item) => item.path.endsWith("word/_rels/document.xml.rels"))?.text;
@@ -724,11 +985,11 @@ export function parseGenericDocsExport(
         pageDir: dirnameOf(docxPage),
         mediaPaths: media,
       });
-      const heading = /^#\s+(.+)$/mu.exec(body);
-      if (heading) title = heading[1]!.trim();
+      const heading = extractFirstMarkdownH1(body);
+      if (heading) title = heading.title;
     } else if (/\.docx$/iu.test(file.path)) {
-      const heading = /^#\s+(.+)$/mu.exec(body);
-      if (heading) title = heading[1]!.trim();
+      const heading = extractFirstMarkdownH1(body);
+      if (heading) title = heading.title;
     } else if (/\.(md|markdown)$/iu.test(file.path)) {
       const fm = frontmatter(body);
       title = fm.title || title;
@@ -749,7 +1010,7 @@ export function parseGenericDocsExport(
       sourceKind: "page",
       aliasPaths: [file.path, stemTitle(file.path)],
     });
-    assets.push(...[...body.matchAll(/!\[[^[\]]*\]\(([^)\s]+)\)/gu)].map((m) => m[1]!).filter((p) => !p.includes("://")));
+    assets.push(...extractMarkdownImageTargets(body).filter((p) => !p.includes("://")));
   }
   for (const file of expanded) {
     if (file.bytes && !binaries.has(file.path) && !docFiles.includes(file)) assets.push(file.path);
