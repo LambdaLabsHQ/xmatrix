@@ -10,6 +10,16 @@ when capping the collaborator label so live elapsed status stays visible alongsi
 multiple concurrent Agent cursors. Web only; no schema or protocol change. To roll
 back, revert this change and publish a verified Web beta.
 
+## Unreleased — verify edits after leaving a Flow on desktop
+
+Web can refresh the last visited Flow’s edit index and invalidated Memory cursor trail
+after a push changes its history. Only a previously verified window is eligible.
+A burst settles for three seconds, with at most one refresh per minute for an hour
+and no polling. The next opening uses the same account, revision and message keys
+as a foreground read. Missing or mismatched results still wait for verification.
+Native mobile shells skip these background reads. No migration is required.
+Revert this change to restore on-demand reads for changed Flows.
+
 ## Unreleased — eliminate full-Space page scan and merge Wave 2+3 in Flow open bundles
 
 Hub Flow open-bundle reads (`POST /api/channels/open` and `user_focus_channel`) now

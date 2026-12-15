@@ -1096,17 +1096,17 @@ export class PostgresPageRepository {
     entries: PageCursorTrailEntry[];
   }> {
     const trailCandidateIds = await listConversationCursorTrailCandidatePageIdsInTx(tx, { spaceId, conversationId });
-    const candidateIds = [...new Set([...trailCandidateIds, ...extraCandidatePageIds])];
-    if (candidateIds.length === 0) return { accessiblePages: new Map(), entries: [] };
-    // Scope `accessibleTree` strictly to pages actually touched by this conversation
-    // instead of scanning and TOAST-decompressing every page in the Space.
+    const candidates = new Set([...trailCandidateIds, ...extraCandidatePageIds]);
+    if (candidates.size === 0) return { accessiblePages: new Map(), entries: [] };
+    const candidateIds = [...candidates];
     const tree = await this.accessibleTree(tx, spaceId, actor, candidateIds, candidateIds);
-    const accessiblePages = new Map(
-      tree.map((row) => [
-        row.page_id,
-        { title: this.summary(row).title, headRevision: Number(row.head_revision) },
-      ]),
-    );
+    // Ancestors participate in inherited access checks but have no projected
+    // details (including updated_at) unless they are themselves candidates.
+    const accessiblePages = new Map<string, { title: string; headRevision: number }>();
+    for (const row of tree) {
+      if (!candidates.has(row.page_id)) continue;
+      accessiblePages.set(row.page_id, { title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) });
+    }
     const hasAccessibleTrailPage = trailCandidateIds.some((pageId) => accessiblePages.has(pageId));
     const entries = hasAccessibleTrailPage
       ? await listConversationCursorTrailInTx(tx, {

@@ -43,6 +43,29 @@ test("idle Flow data is bounded without evicting mounted readers or retaining in
   assert.equal(client.getQueryData([129]), undefined);
 });
 
+test("an invalidation cancels an idle prefetch so its late result cannot restore a stale trail", async (t) => {
+  const client = new QueryClient();
+  const unbind = boundIdleFlowLayout(client.getQueryCache());
+  t.after(() => { unbind(); client.clear(); });
+  const queryKey = ["idle-trail"];
+  let finish;
+  let pending;
+  const read = client.prefetchQuery({
+    ...flowLayoutRetention, queryKey,
+    queryFn: ({ signal }) => {
+      pending = signal;
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  await client.invalidateQueries({ queryKey });
+  assert.equal(pending.aborted, true);
+  assert.equal(client.getQueryState(queryKey), undefined);
+  client.setQueryData(queryKey, "new");
+  finish("old");
+  await read;
+  assert.equal(client.getQueryData(queryKey), "new");
+});
+
 test("the first sign-in shares the query lifecycle, and leaving any reader replaces it", () => {
   assert.equal(queryMountKey(undefined, undefined, null), 0);
   assert.equal(queryMountKey(undefined, undefined, "ada"), 0);
