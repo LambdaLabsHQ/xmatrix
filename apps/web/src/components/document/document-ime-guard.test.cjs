@@ -269,3 +269,28 @@ test("dispatchDeferredImeMetas preserves distinct payloads for the same PluginKe
   ]);
   guard.destroy();
 });
+
+test("createDocumentImeGuard clears bare Android 229 key grace on non-composing deleteContentBackward while keeping composing deletes busy", () => {
+  const view = { isDestroyed: false, composing: false };
+  const busyRef = { current: false };
+  const guard = createDocumentImeGuard({
+    getView: () => view,
+    busyRef,
+    settleMs: 60,
+  });
+
+  // Android soft keyboard emits keydown(keyCode=229) before non-composing deleteContentBackward.
+  assert.equal(guard.handleKeyDown({ key: "Unidentified", isComposing: false, keyCode: 229 }), true);
+  assert.equal(guard.isBusy(view), true);
+  guard.domEvents.beforeinput(view, { inputType: "deleteContentBackward", isComposing: false });
+  assert.equal(guard.isBusy(view), false, "non-composing deleteContentBackward must clear key grace immediately");
+  assert.equal(busyRef.current, false);
+
+  // Composing deletion must still enter composition rather than clearing busy state.
+  assert.equal(guard.handleKeyDown({ key: "Unidentified", isComposing: false, keyCode: 229 }), true);
+  guard.domEvents.beforeinput(view, { inputType: "deleteCompositionText", isComposing: true });
+  assert.equal(guard.isBusy(view), true);
+  assert.equal(guard.isComposing(), true);
+
+  guard.destroy();
+});

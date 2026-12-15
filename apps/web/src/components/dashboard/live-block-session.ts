@@ -6,7 +6,7 @@ import { channelPresenceInstances, isAutoSummonCandidateBody, landedCommandProje
 import { Selection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
-import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
+import { flushPendingTcbNativeEdit, readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
 import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
 import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
@@ -1541,9 +1541,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       && !blurredBeforeUnmount
       && (imeGuard.isComposing() || (!view.isDestroyed && view.composing));
     if (!untouchedPersistent && !view.isDestroyed && !activeImeComposing) {
-      // Verify pending DOM batch against the captured trusted `beforeinput` envelope
-      // before reading `DOMObserver`, purging any untrusted DOM tamper while preserving
-      // finalized trusted user edits.
+      // Flush any trusted Android/ProseMirror `flushSoon()` deletion before checking
+      // DOM drift, then verify pending DOM batch against the captured trusted `beforeinput`
+      // envelope before reading `DOMObserver`.
+      flushPendingTcbNativeEdit(view);
       tcbDomEnvelope?.verifyDomBatchOrRecover(readEditableDomText(view.dom));
       flushViewDomObserver(view);
     }

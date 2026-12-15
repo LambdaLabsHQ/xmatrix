@@ -118,6 +118,49 @@ export function readEditableDomText(dom: HTMLElement): string {
 }
 
 const domInputTrackers = new WeakMap<HTMLElement, DomActiveInputTracker>();
+const domPendingNativeFlushers = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Flush any ProseMirror `DOMObserver.flushSoon()` batch (such as Android Chrome's
+ * 20ms deferred `deleteContentBackward` flush) while its trusted native input
+ * envelope is still active, before unmount verification or the next input turn.
+ */
+export function flushPendingTcbNativeEdit(view: EditorView | null | undefined): void {
+  if (!view || view.isDestroyed) return;
+  domPendingNativeFlushers.get(view.dom)?.();
+}
+
+type ProseMirrorDomObserverLike = {
+  readonly flushingSoon?: number;
+  readonly forceFlush?: () => void;
+  readonly flush?: () => void;
+};
+
+function getProseMirrorDomObserver(view: EditorView | null): ProseMirrorDomObserverLike | null {
+  if (!view || view.isDestroyed) return null;
+  return (view as EditorView & { domObserver?: ProseMirrorDomObserverLike }).domObserver ?? null;
+}
+
+function isTrustedDeletionInputType(inputType: string): boolean {
+  return inputType.startsWith("delete") && inputType !== "deleteCompositionText";
+}
+
+function isPureTextDeletion(prevText: string, nextText: string): boolean {
+  const prevNorm = normalizeDomSpaces(prevText);
+  const nextNorm = normalizeDomSpaces(nextText);
+  if (nextNorm.length > prevNorm.length) return false;
+  const { lcp, lcs } = computeWholeDocDiffBounds(prevNorm, nextNorm);
+  return lcp + lcs >= nextNorm.length;
+}
+
+// ProseMirror's Android `beforeinput(deleteContentBackward)` handler defers DOM
+// sync via `domObserver.flushSoon()` (20ms) and arms a 50ms fallback delete when
+// Chrome/Firefox Android fails to mutate after an uneditable node. Keep the
+// trusted delete envelope alive long enough for both timers (consumed immediately
+// on the first verified deletion transaction).
+const DEFERRED_NATIVE_DELETE_CLEAR_MS = 150;
+const DEFERRED_FLUSH_RECHECK_MS = 30;
+const MAX_DEFERRED_FLUSH_WAIT_MS = 250;
 
 export const tcbInputGuardPluginKey = new PluginKey("xmatrixTcbInputGuard");
 
@@ -347,6 +390,7 @@ interface PendingTrustedNativeInput {
   readonly preEditText: string;
   readonly selFrom: number;
   readonly selTo: number;
+  readonly capturedAt: number;
 }
 
 /**
@@ -501,8 +545,10 @@ function mapCaretAcrossWholeDocDiff(
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
   let pendingTrusted: PendingTrustedNativeInput | null = null;
   let pendingClearTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingClearDeferredBySyncDepth = false;
   let trustedSyncEventDepth = 0;
   let beforeInputConsumedInTurn = false;
+  let inSyntheticDeleteKeydown = false;
   let activeView: EditorView | null = null;
   // Tracks the contiguous flat text span written during an ongoing non-keydown
   // dictation turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()`
@@ -548,26 +594,56 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     }
   };
 
+  const flushPendingDeferredDomObserver = (liveView: EditorView | null) => {
+    if (!liveView || liveView.isDestroyed || !pendingTrusted) return;
+    const observer = getProseMirrorDomObserver(liveView);
+    if (!observer || (observer.flushingSoon ?? -1) < 0) return;
+    observer.forceFlush?.();
+  };
+
   // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
   // trusted browser envelope stays alive through DOM mutation and ProseMirror's
   // `MutationObserver` (`DOMObserver.flush`) microtask — including CJK `Input.insertText`
   // turns that fire `beforeinput` -> DOM mutate -> `input` without a preceding `keydown`.
-  const schedulePendingClear = (captured: PendingTrustedNativeInput) => {
+  // For deletion inputs (notably Android `deleteContentBackward`, where ProseMirror schedules
+  // `domObserver.flushSoon()` at 20ms and a fallback delete at 50ms), keep the envelope alive
+  // until the deferred flush completes or the bounded window expires.
+  const schedulePendingClear = (captured: PendingTrustedNativeInput, explicitDelayMs?: number) => {
     if (pendingClearTimer !== null) {
       clearTimeout(pendingClearTimer);
     }
+    pendingClearDeferredBySyncDepth = false;
+    const delayMs = explicitDelayMs ?? (
+      isTrustedDeletionInputType(captured.inputType)
+        ? DEFERRED_NATIVE_DELETE_CLEAR_MS
+        : 0
+    );
     pendingClearTimer = setTimeout(() => {
       pendingClearTimer = null;
+      if (
+        pendingTrusted === captured
+        && activeView
+        && !activeView.isDestroyed
+        && (getProseMirrorDomObserver(activeView)?.flushingSoon ?? -1) >= 0
+        && Date.now() - captured.capturedAt < MAX_DEFERRED_FLUSH_WAIT_MS
+      ) {
+        schedulePendingClear(captured, DEFERRED_FLUSH_RECHECK_MS);
+        return;
+      }
       beforeInputConsumedInTurn = false;
       if (endDictationOnTurnComplete) {
         endDictationOnTurnComplete = false;
         activeDictationSpan = null;
       }
-      if (pendingTrusted === captured && trustedSyncEventDepth === 0) {
-        pendingTrusted = null;
-        sawPlainKeydownInTurn = false;
+      if (pendingTrusted === captured) {
+        if (trustedSyncEventDepth === 0) {
+          pendingTrusted = null;
+          sawPlainKeydownInTurn = false;
+        } else {
+          pendingClearDeferredBySyncDepth = true;
+        }
       }
-    }, 0);
+    }, delayMs);
   };
 
   const onBeforeInput = (event: Event) => {
@@ -575,6 +651,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     const view = activeView;
     const liveView = view && !view.isDestroyed ? view : null;
     if (liveView && !isTargetOwnedByEditorDom(liveView.dom, event.target)) return;
+    flushPendingDeferredDomObserver(liveView);
     beforeInputConsumedInTurn = false;
     const ie = event as InputEvent;
     const range = liveView
@@ -598,6 +675,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       preEditText: liveView ? liveView.state.doc.textContent : "",
       selFrom: range.from,
       selTo: range.to,
+      capturedAt: Date.now(),
     };
     pendingTrusted = captured;
     schedulePendingClear(captured);
@@ -625,6 +703,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       if (!(target instanceof HTMLInputElement && target.type === "checkbox")) return;
     }
     if (event.type === "keydown") {
+      flushPendingDeferredDomObserver(activeView);
       const ke = event as KeyboardEvent;
       if (!ke.isComposing && ke.key !== "Process") {
         sawPlainKeydownInTurn = true;
@@ -668,6 +747,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+        capturedAt: Date.now(),
       };
       pendingTrusted = captured;
       schedulePendingClear(captured);
@@ -681,6 +761,9 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     view(editorView) {
       activeView = editorView;
       const dom = editorView.dom;
+      domPendingNativeFlushers.set(dom, () => {
+        flushPendingDeferredDomObserver(activeView);
+      });
       dom.addEventListener("beforeinput", onBeforeInput, true);
       dom.addEventListener("blur", onBlurResetDictation, true);
       const otherNativeEvents = [
@@ -709,11 +792,14 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
           activeView = null;
           pendingTrusted = null;
+          pendingClearDeferredBySyncDepth = false;
           activeDictationSpan = null;
           endDictationOnTurnComplete = false;
           sawPlainKeydownInTurn = false;
           trustedSyncEventDepth = 0;
           beforeInputConsumedInTurn = false;
+          inSyntheticDeleteKeydown = false;
+          domPendingNativeFlushers.delete(dom);
           dom.removeEventListener("beforeinput", onBeforeInput, true);
           dom.removeEventListener("blur", onBlurResetDictation, true);
           for (const evt of otherNativeEvents) {
@@ -723,12 +809,30 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       };
     },
     props: {
+      handleKeyDown(_view, event) {
+        if (
+          pendingTrusted
+          && isTrustedDeletionInputType(pendingTrusted.inputType)
+          && (event.key === "Backspace" || event.key === "Delete")
+        ) {
+          inSyntheticDeleteKeydown = true;
+          queueMicrotask(() => {
+            inSyntheticDeleteKeydown = false;
+          });
+        }
+        return false;
+      },
       handleDOMEvents: {
         keydown(view, event) {
           if (event.isTrusted && isTargetOwnedByEditorDom(view.dom, event.target)) {
             trustedSyncEventDepth += 1;
             setTimeout(() => {
               trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
+              if (trustedSyncEventDepth === 0 && pendingClearDeferredBySyncDepth && pendingClearTimer === null) {
+                pendingClearDeferredBySyncDepth = false;
+                pendingTrusted = null;
+                sawPlainKeydownInTurn = false;
+              }
             }, 0);
           }
           return false;
@@ -943,6 +1047,19 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             const viewRef = activeView;
             queueMicrotask(() => captureDictationRelativePositions(viewRef));
           }
+        } else if (
+          !isInputRuleTr
+          && trusted
+          && isTrustedDeletionInputType(trusted.inputType)
+          && !trusted.isComposing
+          && !inSyntheticDeleteKeydown
+          && !isPureTextDeletion(trusted.preEditText, tr.doc.textContent)
+        ) {
+          // A trusted native delete (`deleteContentBackward`, etc.) stays open across
+          // ProseMirror's deferred Android flush timers, so never let an unrelated
+          // text-inserting transaction piggyback on a no-op delete window.
+          callbacks.onRejectedTransaction?.("UNTRUSTED_TRANSACTION_REJECTED");
+          return false;
         } else if (
           endDictationOnTurnComplete
           || (trusted && (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")))
@@ -1429,6 +1546,10 @@ export function attachTcbDomInputEnvelope(
 
   const onBeforeInput = (e: InputEvent) => {
     if (!isTargetOwnedByEditorDom(dom, e.target)) return;
+    // If a prior trusted native deletion (e.g. Android `deleteContentBackward`) is still
+    // waiting on ProseMirror's 20ms `flushSoon()`, commit it into EditorState before
+    // comparing DOM vs authoritative text so rapid Backspace never looks like DOM tamper.
+    domPendingNativeFlushers.get(dom)?.();
     textInputToken = null;
     const authText = callbacks.readAuthoritativeText();
     const domText = readEditableDomText(dom);
