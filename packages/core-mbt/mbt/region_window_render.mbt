@@ -315,3 +315,75 @@ pub fn cold_start_list_paint_policy(
     confirmed: live_loaded || has_held_rows,
   }
 }
+
+///|
+pub(all) struct ColdStartOpenBundleAdmission {
+  admit_channel_metadata : Bool
+  admit_window_sidecars : Bool
+  admit_immutable_revisions : Bool
+  admit_page_documents : Bool
+}
+
+///|
+/// Formally verified fail-closed admission gate for cold-start persisted
+/// `ChannelOpenBundle` sidecars. Proves:
+///   - Any user/channel/space/revision mismatch or head regression denies ALL
+///     four sidecar categories (fail-closed; zero stale or cross-scope hydration).
+///   - Message-window sidecars (`pageEdits`, `agentLaunches`) are admitted ONLY
+///     when `entry_tail_seq == catalog_head_seq && bundle_tail_seq == entry_tail_seq`
+///     under the exact matching `content_revision`, so appended messages never
+///     inherit incomplete sidecar coverage.
+///   - Channel metadata, immutable historical revisions, and page documents
+///     require exact owner/channel/space/revision identity.
+#export_name("cold_start_open_bundle_admission")
+pub fn cold_start_open_bundle_admission(
+  owner_match : Bool,
+  channel_match : Bool,
+  space_match : Bool,
+  entry_revision : Int,
+  bundle_revision : Int,
+  catalog_revision : Int,
+  entry_tail_seq : Int,
+  bundle_tail_seq : Int,
+  catalog_head_seq : Int,
+) -> ColdStartOpenBundleAdmission where {
+  proof_require: entry_revision >= 0 &&
+    bundle_revision >= 0 &&
+    catalog_revision >= 0 &&
+    entry_tail_seq >= 0 &&
+    bundle_tail_seq >= 0 &&
+    catalog_head_seq >= 0,
+  proof_ensure: res => if owner_match &&
+    channel_match &&
+    space_match &&
+    entry_revision == catalog_revision &&
+    bundle_revision == entry_revision &&
+    entry_tail_seq <= catalog_head_seq {
+    res.admit_channel_metadata &&
+    res.admit_immutable_revisions &&
+    res.admit_page_documents &&
+    res.admit_window_sidecars ==
+    (entry_tail_seq == catalog_head_seq && bundle_tail_seq == entry_tail_seq)
+  } else {
+    !res.admit_channel_metadata &&
+    !res.admit_window_sidecars &&
+    !res.admit_immutable_revisions &&
+    !res.admit_page_documents
+  },
+} {
+  let base_ok = owner_match &&
+    channel_match &&
+    space_match &&
+    entry_revision == catalog_revision &&
+    bundle_revision == entry_revision &&
+    entry_tail_seq <= catalog_head_seq
+  let exact_tail = base_ok &&
+    entry_tail_seq == catalog_head_seq &&
+    bundle_tail_seq == entry_tail_seq
+  {
+    admit_channel_metadata: base_ok,
+    admit_window_sidecars: exact_tail,
+    admit_immutable_revisions: base_ok,
+    admit_page_documents: base_ok,
+  }
+}

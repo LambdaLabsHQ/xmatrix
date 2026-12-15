@@ -4891,6 +4891,30 @@ export function coldStartListPaintPolicy(i: {
   };
 }
 
+export interface ColdStartOpenBundleAdmission {
+  readonly admitChannelMetadata: boolean;
+  readonly admitWindowSidecars: boolean;
+  readonly admitImmutableRevisions: boolean;
+  readonly admitPageDocuments: boolean;
+}
+
+export function coldStartOpenBundleAdmission(i: {
+  readonly ownerMatch: boolean; readonly channelMatch: boolean; readonly spaceMatch: boolean;
+  readonly entryRevision: number; readonly bundleRevision: number; readonly catalogRevision: number;
+  readonly entryTailSeq: number; readonly bundleTailSeq: number; readonly catalogHeadSeq: number;
+}): ColdStartOpenBundleAdmission {
+  const raw = mbt.cold_start_open_bundle_admission(
+    i.ownerMatch, i.channelMatch, i.spaceMatch,
+    Math.max(0, Math.trunc(i.entryRevision)), Math.max(0, Math.trunc(i.bundleRevision)),
+    Math.max(0, Math.trunc(i.catalogRevision)), Math.max(0, Math.trunc(i.entryTailSeq)),
+    Math.max(0, Math.trunc(i.bundleTailSeq)), Math.max(0, Math.trunc(i.catalogHeadSeq)),
+  ) as { admit_channel_metadata: boolean; admit_window_sidecars: boolean; admit_immutable_revisions: boolean; admit_page_documents: boolean };
+  return {
+    admitChannelMetadata: raw.admit_channel_metadata, admitWindowSidecars: raw.admit_window_sidecars,
+    admitImmutableRevisions: raw.admit_immutable_revisions, admitPageDocuments: raw.admit_page_documents,
+  };
+}
+
 /** Independent history watermarks. An append need not change the revision. */
 export type ChannelFrameVersion = Readonly<{
   headSequence: number | null;

@@ -237,3 +237,31 @@ test("linear-time byte budget trimming keeps the newest fitting window with exac
   const actualJsonBytes = new TextEncoder().encode(JSON.stringify({ ...entry, encodedBytes: 0 })).length;
   assert.equal(entry.encodedBytes, actualJsonBytes);
 });
+
+test("build preserves revision-matched bounded openBundle and drops mismatched revisions", () => {
+  const matched = build({
+    contentRevision: 5,
+    openBundle: {
+      spaceId: "sp-1",
+      contentRevision: 5,
+      tailSequence: 4,
+      linkedPages: [{ pageId: "p-1", source: "edit", title: "Spec" }],
+      pageDocIds: ["p-1"],
+      pageRevisionRefs: [{ pageId: "p-1", revision: 2 }],
+    },
+  });
+  assert.ok(matched?.openBundle);
+  assert.equal(matched.openBundle.spaceId, "sp-1");
+  assert.deepEqual(matched.openBundle.pageDocIds, ["p-1"]);
+
+  const mismatched = build({
+    contentRevision: 5,
+    openBundle: {
+      spaceId: "sp-1",
+      contentRevision: 4,
+      tailSequence: 4,
+      linkedPages: [{ pageId: "p-1", source: "edit", title: "Spec" }],
+    },
+  });
+  assert.equal(mismatched?.openBundle, undefined);
+});

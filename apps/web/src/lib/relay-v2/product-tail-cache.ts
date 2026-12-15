@@ -16,10 +16,34 @@
  * known applied revision nothing is persisted and nothing is shown.
  */
 
+import type {
+  AgentInvocationQueryPage,
+  BlockEvaluationTraceRecord,
+  ChannelOpenBundlePageSummary,
+  PageCursorTrailEntry,
+  PageLink,
+  PageMessageEdit,
+} from "@xmatrix/protocol";
+
 export const PRODUCT_TAIL_CACHE_SCHEMA_VERSION = 2;
 export const PRODUCT_TAIL_CACHE_TOTAL_BUDGET_BYTES = 32 * 1024 * 1024;
 export const PRODUCT_TAIL_CACHE_CHANNEL_BUDGET_BYTES = 512 * 1024;
+export const PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES = 128 * 1024;
 export const PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT = 100;
+
+export interface PersistedChannelOpenBundle {
+  spaceId: string;
+  contentRevision: number;
+  tailSequence: number;
+  linkedPages?: PageLink[];
+  memoryCursorTrail?: PageCursorTrailEntry[];
+  pageSummaries?: Record<string, ChannelOpenBundlePageSummary>;
+  pageEdits?: { spaceId: string; messageIds: string[]; edits: PageMessageEdit[] };
+  agentLaunches?: { sourceMessageIds: string[]; page: AgentInvocationQueryPage };
+  evaluationTraces?: BlockEvaluationTraceRecord[];
+  pageDocIds?: string[];
+  pageRevisionRefs?: Array<{ pageId: string; revision: number }>;
+}
 
 interface TailCacheMessageAttachment {
   [key: string]: unknown;
@@ -45,6 +69,10 @@ export interface ProductTailCacheEntry {
   olderPositionCursor?: { readonly beforePosition: string; readonly beforeMessageId?: string };
   messages: ProductTailCacheMessage[];
   verifiedTail: Array<[string, number]>;
+  /** Optional revision-stamped sidecar snapshot hydrated on cold-start admission
+   * when ownership, channel, space, and contentRevision match (strictly excludes
+   * sensitive private connector results and mutable approval cards). */
+  openBundle?: PersistedChannelOpenBundle;
   cachedAt: number;
   lastAccessAt: number;
   encodedBytes: number;
@@ -81,6 +109,52 @@ function encodedByteLength(value: unknown): number {
   return UTF8_ENCODER.encode(JSON.stringify(value)).length;
 }
 
+function sanitizePersistedOpenBundle(
+  bundle: PersistedChannelOpenBundle | null | undefined,
+  contentRevision: number,
+  tailSequence: number,
+): PersistedChannelOpenBundle | undefined {
+  if (!bundle || typeof bundle.spaceId !== "string" || !bundle.spaceId) return undefined;
+  if (!safeCount(bundle.contentRevision) || bundle.contentRevision !== contentRevision) return undefined;
+  if (!safeCount(bundle.tailSequence) || bundle.tailSequence !== tailSequence) return undefined;
+  const base: PersistedChannelOpenBundle = {
+    spaceId: bundle.spaceId,
+    contentRevision,
+    tailSequence,
+    ...(Array.isArray(bundle.linkedPages) ? { linkedPages: bundle.linkedPages } : {}),
+    ...(Array.isArray(bundle.memoryCursorTrail) ? { memoryCursorTrail: bundle.memoryCursorTrail } : {}),
+    ...(bundle.pageSummaries && Object.keys(bundle.pageSummaries).length > 0
+      ? { pageSummaries: bundle.pageSummaries }
+      : {}),
+    ...(bundle.pageEdits && Array.isArray(bundle.pageEdits.messageIds)
+      ? { pageEdits: bundle.pageEdits }
+      : {}),
+    ...(bundle.agentLaunches && Array.isArray(bundle.agentLaunches.sourceMessageIds)
+      ? { agentLaunches: bundle.agentLaunches }
+      : {}),
+    ...(Array.isArray(bundle.evaluationTraces) ? { evaluationTraces: bundle.evaluationTraces } : {}),
+    ...(Array.isArray(bundle.pageDocIds) && bundle.pageDocIds.length > 0
+      ? { pageDocIds: [...new Set(bundle.pageDocIds)].slice(0, 24) }
+      : {}),
+    ...(Array.isArray(bundle.pageRevisionRefs) && bundle.pageRevisionRefs.length > 0
+      ? {
+        pageRevisionRefs: bundle.pageRevisionRefs
+          .filter((ref) => typeof ref?.pageId === "string" && ref.pageId.length > 0 && safeCount(ref.revision, 1))
+          .slice(0, 32),
+      }
+      : {}),
+  };
+  if (encodedByteLength(base) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return base;
+  // Drop heavier non-critical fields first before omitting the bundle altogether.
+  const withoutTraces: PersistedChannelOpenBundle = { ...base };
+  delete withoutTraces.evaluationTraces;
+  if (encodedByteLength(withoutTraces) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return withoutTraces;
+  const withoutLaunches: PersistedChannelOpenBundle = { ...withoutTraces };
+  delete withoutLaunches.agentLaunches;
+  if (encodedByteLength(withoutLaunches) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return withoutLaunches;
+  return undefined;
+}
+
 export interface BuildProductTailCacheEntryInput {
   userId: string;
   channelId: string;
@@ -88,6 +162,7 @@ export interface BuildProductTailCacheEntryInput {
   hasOlderMessages: boolean;
   olderPositionCursor?: { readonly beforePosition: string; readonly beforeMessageId?: string };
   verifiedTail?: ReadonlyMap<string, number>;
+  openBundle?: PersistedChannelOpenBundle | null;
   cachedAt: number;
   contentRevision: number;
 }
@@ -139,6 +214,7 @@ export function buildProductTailCacheEntry(
   for (const [messageId, sequence] of input.verifiedTail ?? []) {
     if (windowIds.has(messageId)) verifiedTail.push([messageId, sequence]);
   }
+  const openBundle = sanitizePersistedOpenBundle(input.openBundle, input.contentRevision, tailSequence);
   const envelopeShell = {
     schemaVersion: PRODUCT_TAIL_CACHE_SCHEMA_VERSION,
     userId: input.userId,
@@ -149,6 +225,7 @@ export function buildProductTailCacheEntry(
     ...(!trimmedForBudget && input.olderPositionCursor ? { olderPositionCursor: input.olderPositionCursor } : {}),
     messages: [],
     verifiedTail,
+    ...(openBundle ? { openBundle } : {}),
     cachedAt: input.cachedAt,
     lastAccessAt: input.cachedAt,
     encodedBytes: 0,

@@ -1,0 +1,282 @@
+import { test, expect, type Page } from "./fixtures";
+import { fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
+import {
+  E2E_CHANNEL,
+  E2E_DESKTOP_CONTEXT,
+  E2E_NOW,
+  E2E_SPACE,
+  E2E_USER_SENDER,
+  conversationOpened,
+  installWorkspaceStubs,
+  routeHumanSocket,
+} from "./workspace-fixtures";
+
+const PAGE_ID = "44444444-4444-4444-4444-444444444444";
+const SECTION_ID = "status";
+const AGENT_SENDER = {
+  kind: "agent" as const,
+  identityId: "agent:codex",
+  label: "codex",
+  instanceId: "ins-codex",
+  channelInstanceId: "1",
+  instanceLabel: "codex:1",
+  userId: "e2e-user",
+  email: "",
+};
+
+const PAGE_DOC_V2 = {
+  pageId: PAGE_ID,
+  spaceId: E2E_SPACE.id,
+  parentPageId: null,
+  title: "Release Handbook",
+  position: "V",
+  accessMode: "open" as const,
+  revision: 2,
+  headRevision: 2,
+  agentSuggestOnly: false,
+  governance: false,
+  publishedAt: null,
+  body: "# Release Handbook\n\n## Status\n\nBeta 73 verified green.\n",
+  canEdit: true,
+  updatedAt: E2E_NOW,
+  createdAt: E2E_NOW,
+  revisionInfo: {
+    revision: 2,
+    kind: "edit" as const,
+    basedOnRevision: 1,
+    createdAt: E2E_NOW,
+    authors: [{ kind: "agent" as const, id: "agent:codex", label: "codex" }],
+    conversationId: E2E_CHANNEL.id,
+  },
+};
+
+const PAGE_DOC_V1 = {
+  ...PAGE_DOC_V2,
+  revision: 1,
+  body: "# Release Handbook\n\n## Status\n\nBeta 72 pending check.\n",
+  revisionInfo: {
+    ...PAGE_DOC_V2.revisionInfo,
+    revision: 1,
+    basedOnRevision: null,
+  },
+};
+
+const REV5_MESSAGES = [
+  {
+    channelId: E2E_CHANNEL.id,
+    messageId: "cold-m1",
+    sequence: 1,
+    entityVersion: 1,
+    from: E2E_USER_SENDER,
+    sentAt: E2E_NOW,
+    body: `Check status in \`page:${PAGE_ID}#${SECTION_ID}\`.`,
+  },
+  {
+    channelId: E2E_CHANNEL.id,
+    messageId: "cold-m2",
+    sequence: 2,
+    entityVersion: 1,
+    from: AGENT_SENDER,
+    sentAt: new Date(Date.parse(E2E_NOW) + 1_000).toISOString(),
+    body: "Updated the Release Handbook after patrol.",
+  },
+];
+
+const REV5_BUNDLE = {
+  channelId: E2E_CHANNEL.id,
+  spaceId: E2E_SPACE.id,
+  evaluationTraces: [],
+  linkedPages: [
+    {
+      linkId: "link-1",
+      conversationId: E2E_CHANNEL.id,
+      pageId: PAGE_ID,
+      blockId: SECTION_ID,
+      source: "edit",
+      createdAt: E2E_NOW,
+      lastSeenAt: E2E_NOW,
+    },
+  ],
+  memoryCursorTrail: [],
+  pageSummaries: {
+    [PAGE_ID]: {
+      pageId: PAGE_ID,
+      title: PAGE_DOC_V2.title,
+      headRevision: 2,
+      sections: { [SECTION_ID]: "Status" },
+    },
+  },
+  pageDocuments: { [PAGE_ID]: PAGE_DOC_V2 },
+  pageRevisions: { [`${PAGE_ID}:1`]: PAGE_DOC_V1, [`${PAGE_ID}:2`]: PAGE_DOC_V2 },
+  pageEdits: {
+    spaceId: E2E_SPACE.id,
+    messageIds: ["cold-m2"],
+    edits: [
+      {
+        messageId: "cold-m2",
+        pageId: PAGE_ID,
+        title: PAGE_DOC_V2.title,
+        revisions: [{ revision: 2, basedOnRevision: 1 }],
+      },
+    ],
+  },
+  agentLaunches: { sourceMessageIds: ["cold-m1", "cold-m2"], page: { launches: [], nextCursor: null } },
+};
+
+async function expectFlowContentVisible(page: Page) {
+  await expect(page.locator('[id="message:cold-m2"]')).toBeVisible();
+  await expect(page.getByText("Beta 73 verified green.").first()).toBeVisible();
+  await expect(page.getByText("Release Handbook").first()).toBeVisible();
+  await conversationOpened(page);
+}
+
+async function seedPersistedFlowInIdb(page: Page) {
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [
+      {
+        ...E2E_CHANNEL,
+        messageCount: 2,
+        historyHeadSequence: 2,
+        updatedAt: E2E_NOW,
+        contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+      },
+    ],
+  });
+  await fixtureRule(page, {
+    id: "seed-rev5-open",
+    pattern: "**/api/xmatrix/channels/open",
+    method: "POST",
+    responder: {
+      kind: "static",
+      json: {
+        history: {
+          messages: REV5_MESSAGES,
+          hasMore: false,
+          historyHeadSequence: 2,
+          contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+        },
+        openBundle: REV5_BUNDLE,
+      },
+    },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expectFlowContentVisible(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await page.waitForTimeout(250);
+}
+
+test.use(E2E_DESKTOP_CONTEXT);
+
+test("cold-start reload hydrates persisted openBundle, Memory slice, and PageEditCard from IDB with 0 sidecar HTTP waits", async ({ page }) => {
+  await seedPersistedFlowInIdb(page);
+
+  await fixtureRule(page, {
+    id: "reload-open-deferred",
+    pattern: "**/api/xmatrix/channels/open",
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        history: {
+          messages: [],
+          hasMore: false,
+          historyHeadSequence: 2,
+          contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+        },
+      },
+    },
+  });
+  await fixtureRule(page, {
+    id: "reload-edits-deferred",
+    pattern: "**/api/xmatrix/channels/channel-general/page-message-edits**",
+    responder: { kind: "deferred", json: { edits: [] } },
+  });
+  await fixtureRule(page, {
+    id: "reload-pages-deferred",
+    pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${PAGE_ID}**`,
+    responder: { kind: "deferred", json: { page: PAGE_DOC_V2 } },
+  });
+
+  const t0 = Date.now();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expectFlowContentVisible(page);
+  const coldHydrateMs = Date.now() - t0;
+
+  expect(coldHydrateMs).toBeLessThan(5_000);
+  expect((await fixtureRequests(page, "reload-edits-deferred")).length).toBe(0);
+  expect((await fixtureRequests(page, "reload-pages-deferred")).length).toBe(0);
+});
+
+test("cold-start reload fails closed with zero stale frames when contentRevision advances offline", async ({ page }) => {
+  await seedPersistedFlowInIdb(page);
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [
+      {
+        ...E2E_CHANNEL,
+        messageCount: 2,
+        historyHeadSequence: 2,
+        updatedAt: new Date(Date.parse(E2E_NOW) + 5_000).toISOString(),
+        contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+      },
+    ],
+  });
+  const rev6Messages = [
+    REV5_MESSAGES[0]!,
+    { ...REV5_MESSAGES[1]!, entityVersion: 2, body: "Authoritative revision 6 patrol summary." },
+  ];
+  await fixtureRule(page, {
+    id: "rev6-open-deferred",
+    pattern: "**/api/xmatrix/channels/open",
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        history: {
+          messages: rev6Messages,
+          hasMore: false,
+          historyHeadSequence: 2,
+          contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+        },
+        openBundle: REV5_BUNDLE,
+      },
+    },
+  });
+
+  await page.addInitScript(() => {
+    const w = window as unknown as { __staleRev5Frames?: number };
+    w.__staleRev5Frames = 0;
+    const scan = () => {
+      const el = document.getElementById("message:cold-m2");
+      if (el && el.textContent?.includes("Updated the Release Handbook after patrol.")) {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (st.visibility !== "hidden" && st.display !== "none" && r.height > 0) {
+          w.__staleRev5Frames = (w.__staleRev5Frames ?? 0) + 1;
+        }
+      }
+      requestAnimationFrame(scan);
+    };
+    requestAnimationFrame(scan);
+  });
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "rev6-open-deferred")).length).toBeGreaterThan(0);
+  await page.waitForTimeout(120);
+  const staleFramesBeforeRelease = await page.evaluate(
+    () => (window as unknown as { __staleRev5Frames?: number }).__staleRev5Frames ?? 0,
+  );
+  expect(staleFramesBeforeRelease).toBe(0);
+
+  await releaseFixture(page, "rev6-open-deferred");
+  await expect(page.locator('[id="message:cold-m2"]').getByText("Authoritative revision 6 patrol summary.")).toBeVisible();
+  await conversationOpened(page);
+  const staleFramesAfterRelease = await page.evaluate(
+    () => (window as unknown as { __staleRev5Frames?: number }).__staleRev5Frames ?? 0,
+  );
+  expect(staleFramesAfterRelease).toBe(0);
+});

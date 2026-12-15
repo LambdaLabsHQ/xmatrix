@@ -2753,3 +2753,32 @@ test "frame requires the right visit, both watermarks, visible data and layout" 
   assert_eq(@core.decide_channel_frame(-2L, 2L, true, 81L, 2L, 0, true, true, false, false), 1)
   assert_eq(@core.decide_channel_frame(81L, -2L, true, 81L, 2L, 0, true, true, false, false), 1)
 }
+
+///|
+test "cold_start_open_bundle_admission enforces fail-closed revision and exact-tail sidecar rules" {
+  let exact = @core.cold_start_open_bundle_admission(true, true, true, 7, 7, 7, 120, 120, 120)
+  assert_eq(exact.admit_channel_metadata, true)
+  assert_eq(exact.admit_window_sidecars, true)
+  assert_eq(exact.admit_immutable_revisions, true)
+  assert_eq(exact.admit_page_documents, true)
+
+  let appended = @core.cold_start_open_bundle_admission(true, true, true, 7, 7, 7, 120, 120, 125)
+  assert_eq(appended.admit_channel_metadata, true)
+  assert_eq(appended.admit_window_sidecars, false)
+  assert_eq(appended.admit_immutable_revisions, true)
+  assert_eq(appended.admit_page_documents, true)
+
+  let rev_moved = @core.cold_start_open_bundle_admission(true, true, true, 7, 7, 8, 120, 120, 120)
+  assert_eq(rev_moved.admit_channel_metadata, false)
+  assert_eq(rev_moved.admit_window_sidecars, false)
+  assert_eq(rev_moved.admit_immutable_revisions, false)
+  assert_eq(rev_moved.admit_page_documents, false)
+
+  let wrong_owner = @core.cold_start_open_bundle_admission(false, true, true, 7, 7, 7, 120, 120, 120)
+  assert_eq(wrong_owner.admit_channel_metadata, false)
+  assert_eq(wrong_owner.admit_window_sidecars, false)
+
+  let bundle_rev_mismatch = @core.cold_start_open_bundle_admission(true, true, true, 7, 6, 7, 120, 120, 120)
+  assert_eq(bundle_rev_mismatch.admit_channel_metadata, false)
+  assert_eq(bundle_rev_mismatch.admit_window_sidecars, false)
+}
