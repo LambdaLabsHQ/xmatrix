@@ -1,0 +1,357 @@
+import type { QueryResultRow } from "pg";
+import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  parseChannelDocumentCommentPayload,
+  reanchorCommentSpan,
+} from "@xmatrix/protocol";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { databaseRequestContext } from "./context.js";
+import type { PreparedPostgresMessageRecord } from "./message-control.js";
+import { runMessageEditRowUpdate } from "./message-document-patch.js";
+import { storedMessagePreview } from "./message-preview.js";
+import { writeOutbox } from "./outbox.js";
+import { PostgresSpacePlacementDirectory } from "./placement.js";
+
+const MAX_INLINE_COMMENT_CANDIDATES = 200;
+const MAX_DOC_COMMENT_ANNOTATIONS = 200;
+
+interface InlineCommentCandidateRow extends QueryResultRow {
+  message_id: string;
+  channel_id: string;
+  timeline_sequence: string | number;
+  entity_version: string | number;
+  position: string | null;
+  parent_message_id: string | null;
+  sent_at: Date | string;
+  edited_at: Date | string | null;
+  author_kind: string;
+  author_id: string;
+  payload_bundle_base64: string;
+  body_hash: string | null;
+  sender_snapshot_digest: string | null;
+  record_digest: string | null;
+  codec_id: string | null;
+  payload_schema_version: string | number | null;
+  field_presence_base64: string | null;
+  record_encoded_bytes: string | number | null;
+  metadata_json: Record<string, unknown> | null;
+  search_rank_sequence: string | number | null;
+  message_kind: string | null;
+}
+
+export interface InlineCommentCandidate {
+  readonly messageId: string;
+  readonly channelId: string;
+  readonly sequence: number;
+  readonly entityVersion: number;
+  readonly position: string | null;
+  readonly parentMessageId: string | null;
+  readonly sentAt: string;
+  readonly editedAt: string | null;
+  readonly senderKind: string;
+  readonly senderId: string;
+  readonly messageKind: string;
+  readonly payloadBundleBase64: string;
+  readonly bodyHash: string | null;
+  readonly senderSnapshotDigest: string | null;
+  readonly recordDigest: string | null;
+  readonly codecId: string | null;
+  readonly payloadSchemaVersion: number | null;
+  readonly fieldPresenceBase64: string | null;
+  readonly recordEncodedBytes: number | null;
+  readonly metadata: Record<string, unknown> | null;
+  readonly searchRankSeq: string | number | null;
+}
+
+function isoString(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+function mapCandidate(row: InlineCommentCandidateRow): InlineCommentCandidate {
+  return {
+    messageId: row.message_id,
+    channelId: row.channel_id,
+    sequence: Number(row.timeline_sequence),
+    entityVersion: Number(row.entity_version),
+    position: row.position ?? null,
+    parentMessageId: row.parent_message_id ?? null,
+    sentAt: isoString(row.sent_at),
+    editedAt: row.edited_at === null ? null : isoString(row.edited_at),
+    senderKind: row.author_kind,
+    senderId: row.author_id,
+    messageKind: row.message_kind ?? "xmatrix.message.text",
+    payloadBundleBase64: row.payload_bundle_base64,
+    bodyHash: row.body_hash ?? null,
+    senderSnapshotDigest: row.sender_snapshot_digest ?? null,
+    recordDigest: row.record_digest ?? null,
+    codecId: row.codec_id ?? null,
+    payloadSchemaVersion: row.payload_schema_version === null ? null : Number(row.payload_schema_version),
+    fieldPresenceBase64: row.field_presence_base64 ?? null,
+    recordEncodedBytes: row.record_encoded_bytes === null ? null : Number(row.record_encoded_bytes),
+    metadata: row.metadata_json ?? null,
+    searchRankSeq: row.search_rank_sequence ?? null,
+  };
+}
+
+async function runInPlacedSpaceTransaction<T>(
+  database: AuthorityDatabase,
+  requestId: string,
+  operation: string,
+  spaceId: string,
+  work: (tx: DatabaseTransaction) => Promise<T>,
+  statement?: "single_read",
+): Promise<T> {
+  const placement = await new PostgresSpacePlacementDirectory(database).resolve(
+    { requestId, operation: `${operation}.placement` },
+    spaceId,
+  );
+  const ctx = databaseRequestContext({
+    requestId,
+    operation,
+    placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    ...(statement ? { statement } : {}),
+  });
+  return database.transaction(ctx, work);
+}
+
+/**
+ * Lists non-deleted, non-recalled messages placed under `targetMessageId` (or
+ * as siblings under `targetParentMessageId`) using `messages_channel_parent_idx`
+ * so Hub can re-anchor open ` ```comment ` blocks after editing the target.
+ */
+export async function listTargetInlineCommentCandidates(
+  database: AuthorityDatabase,
+  input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly targetMessageId: string;
+    readonly targetParentMessageId?: string | null;
+  },
+): Promise<InlineCommentCandidate[]> {
+  return runInPlacedSpaceTransaction(
+    database,
+    input.requestId,
+    "message.comment_reanchor_scan",
+    input.spaceId,
+    async (tx) => {
+      const parentId = input.targetParentMessageId?.trim() || null;
+      const rows = await tx.query<InlineCommentCandidateRow>({
+        name: "message_inline_comment_candidates_v1",
+        text: `SELECT message_id, channel_id, timeline_sequence, entity_version,
+            position, parent_message_id, sent_at, edited_at,
+            author_kind, author_id, message_kind, payload_bundle_base64,
+            body_hash, sender_snapshot_digest, record_digest,
+            codec_id, payload_schema_version, field_presence_base64,
+            record_encoded_bytes, metadata_json, search_rank_sequence
+          FROM data.messages
+          WHERE space_id = $1 AND channel_id = $2
+            AND container_kind = 'channel'
+            AND recalled_at IS NULL AND deleted_at IS NULL
+            AND payload_bundle_base64 IS NOT NULL
+            AND message_id <> $3
+            AND (parent_message_id = $3 OR ($4::text IS NOT NULL AND parent_message_id = $4))
+          ORDER BY timeline_sequence ASC
+          LIMIT ${MAX_INLINE_COMMENT_CANDIDATES}`,
+        values: [input.spaceId, input.channelId, input.targetMessageId, parentId],
+        maxRows: MAX_INLINE_COMMENT_CANDIDATES,
+      });
+      return rows.map(mapCandidate);
+    },
+    "single_read",
+  );
+}
+
+export interface ReanchorInlineCommentMessageResult {
+  readonly updated: boolean;
+  readonly entityVersion?: number;
+  readonly editedAt?: string;
+}
+
+/**
+ * System-level anchor metadata update for a ` ```comment ` message row whose
+ * target block was edited. Optimistically checks `expectedVersion`, preserves
+ * authorship, never wakes agents, and writes the standard message mutation
+ * ledger + outbox row so live subscribers stay strictly consistent.
+ */
+export async function updateInlineCommentAnchorMessage(
+  database: AuthorityDatabase,
+  input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly messageId: string;
+    readonly expectedVersion: number;
+    readonly prepared: PreparedPostgresMessageRecord;
+    readonly editedAt: string;
+  },
+): Promise<ReanchorInlineCommentMessageResult> {
+  return runInPlacedSpaceTransaction(
+    database,
+    input.requestId,
+    "message.comment_reanchor_update",
+    input.spaceId,
+    async (tx) => {
+    const locked = (await tx.query<QueryResultRow & {
+      entity_version: string | number;
+      timeline_sequence: string | number;
+      recalled_at: Date | string | null;
+      deleted_at: Date | string | null;
+    }>({
+      name: "message_inline_comment_reanchor_lock_v1",
+      text: `SELECT entity_version, timeline_sequence, recalled_at, deleted_at
+        FROM data.messages
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND container_kind = 'channel'
+        FOR UPDATE`,
+      values: [input.spaceId, input.channelId, input.messageId],
+      maxRows: 1,
+    }))[0];
+    if (
+      !locked
+      || locked.recalled_at !== null
+      || locked.deleted_at !== null
+      || Number(locked.entity_version) !== input.expectedVersion
+    ) {
+      return { updated: false };
+    }
+    const entityVersion = input.expectedVersion + 1;
+    const ok = await runMessageEditRowUpdate(tx, {
+      spaceId: input.spaceId,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      expectedVersion: input.expectedVersion,
+      entityVersion,
+      bodyHash: input.prepared.bodyHash,
+      senderSnapshotDigest: input.prepared.senderSnapshotDigest,
+      recordDigest: input.prepared.recordDigest,
+      now: input.editedAt,
+      prepared: input.prepared,
+      previewJson: storedMessagePreview(input.prepared.preview),
+    });
+    if (!ok) return { updated: false };
+
+    const resultPayload = {
+      messageId: input.messageId,
+      channelId: input.channelId,
+      sequence: Number(locked.timeline_sequence),
+      entityVersion,
+      editedAt: input.editedAt,
+      committedAt: input.editedAt,
+      bodyHash: input.prepared.bodyHash,
+      senderSnapshotDigest: input.prepared.senderSnapshotDigest,
+      recordDigest: input.prepared.recordDigest,
+    };
+    await tx.query({
+      name: "message_comment_reanchor_ledger_v1",
+      text: `INSERT INTO data.message_mutations
+        (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+         actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,'edit',$5::jsonb,'system','comment-reanchor',$6)`,
+      values: [
+        input.spaceId,
+        input.channelId,
+        input.messageId,
+        entityVersion,
+        JSON.stringify({ recordDigest: input.prepared.recordDigest, notifyAgents: false, commentReanchor: true }),
+        input.editedAt,
+      ],
+      maxRows: 0,
+    });
+    await writeOutbox(tx, {
+      name: "message_comment_reanchor_outbox_v1",
+      outboxId: `message:${input.spaceId}:${input.messageId}:${entityVersion}`,
+      spaceId: input.spaceId,
+      topic: "message",
+      aggregateKind: "message",
+      aggregateId: input.messageId,
+      aggregateSequence: entityVersion,
+      payload: resultPayload,
+      at: input.editedAt,
+    });
+    return { updated: true, entityVersion, editedAt: input.editedAt };
+  });
+}
+
+interface DocCommentAnnotationRow extends QueryResultRow {
+  annotation_id: string;
+  payload_json: Record<string, unknown>;
+}
+
+export interface ReanchorDocumentCommentAnnotationsInput {
+  readonly spaceId: string;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly previousBody: string;
+  readonly nextBody: string;
+  readonly now: string;
+}
+
+/**
+ * Re-anchors all open Phase 2 document comment annotations
+ * (`namespace = 'xmatrix.doc_comment.v1'`) attached to `messageId` after its
+ * body changed from `previousBody` to `nextBody`.
+ */
+export async function reanchorDocumentCommentAnnotationsInTx(
+  tx: DatabaseTransaction,
+  input: ReanchorDocumentCommentAnnotationsInput,
+): Promise<number> {
+  if (input.previousBody === input.nextBody) return 0;
+  const rows = await tx.query<DocCommentAnnotationRow>({
+    name: "message_doc_comment_annotations_lock_v1",
+    text: `SELECT annotation_id, payload_json
+      FROM data.message_annotations
+      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+        AND namespace = $4
+      FOR UPDATE`,
+    values: [input.spaceId, input.channelId, input.messageId, CHANNEL_DOCUMENT_COMMENT_NAMESPACE],
+    maxRows: MAX_DOC_COMMENT_ANNOTATIONS,
+  });
+  let updatedCount = 0;
+  for (const row of rows) {
+    const parsed = parseChannelDocumentCommentPayload(row.payload_json);
+    if (!parsed || parsed.status === "resolved") continue;
+    const range = parsed.charEnd > parsed.charStart
+      ? { start: parsed.charStart, end: parsed.charEnd }
+      : undefined;
+    const reanchored = reanchorCommentSpan({
+      previousBody: input.previousBody,
+      nextBody: input.nextBody,
+      range,
+      quote: parsed.quote,
+    });
+    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
+    const nextPayload: Record<string, unknown> = reanchored.status === "deleted"
+      ? { ...row.payload_json, charStart: 0, charEnd: 0 }
+      : {
+          ...row.payload_json,
+          charStart: reanchored.range!.start,
+          charEnd: reanchored.range!.end,
+          ...(reanchored.quote ? { quote: reanchored.quote } : {}),
+        };
+    await tx.query({
+      name: "message_doc_comment_annotation_reanchor_v1",
+      text: `UPDATE data.message_annotations
+        SET payload_json = $4::jsonb, version = version + 1,
+            updated_at = GREATEST(updated_at, $5::timestamptz)
+        WHERE space_id = $1 AND channel_id = $2 AND annotation_id = $3`,
+      values: [input.spaceId, input.channelId, row.annotation_id, JSON.stringify(nextPayload), input.now],
+      maxRows: 0,
+    });
+    updatedCount += 1;
+  }
+  return updatedCount;
+}
+
+export async function reanchorDocumentCommentAnnotations(
+  database: AuthorityDatabase,
+  input: ReanchorDocumentCommentAnnotationsInput & { readonly requestId: string },
+): Promise<number> {
+  if (input.previousBody === input.nextBody) return 0;
+  return runInPlacedSpaceTransaction(
+    database,
+    input.requestId,
+    "message.doc_comment_reanchor",
+    input.spaceId,
+    (tx) => reanchorDocumentCommentAnnotationsInTx(tx, input),
+  );
+}

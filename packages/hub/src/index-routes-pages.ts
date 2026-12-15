@@ -1424,6 +1424,17 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     await syncPagePrograms(c.env, { spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
       userId: authUser.agentRun?.ownerUserId ?? authUser.id });
     await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser);
+    if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
+      const notify = notifyWorkspaceResource(c.env, {
+        spaceId: c.req.param("spaceId")!,
+        resource: "page_comments",
+      }).catch(() => undefined);
+      try {
+        c.executionCtx.waitUntil(notify);
+      } catch {
+        // Unit tests often invoke Hono routes without an executionCtx.
+      }
+    }
     return { page: result.page, revision: result.revision };
   }));
 
@@ -1543,7 +1554,14 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         && resolvedAnchor.from !== null && typeof resolvedAnchor.from === "object" && !Array.isArray(resolvedAnchor.from)
         && resolvedAnchor.to !== null && typeof resolvedAnchor.to === "object" && !Array.isArray(resolvedAnchor.to),
       );
-      if (rawQuote && (!hasYjsPositions || !resolvedBlockId)) {
+      const hasRange = Boolean(
+        resolvedAnchor?.range
+        && Number.isSafeInteger(resolvedAnchor.range.start)
+        && Number.isSafeInteger(resolvedAnchor.range.end)
+        && resolvedAnchor.range.start >= 0
+        && resolvedAnchor.range.end > resolvedAnchor.range.start,
+      );
+      if (rawQuote && (!hasYjsPositions || !resolvedBlockId || !hasRange)) {
         const read = await repository(c.env).read({
           requestId: target.requestId,
           spaceId: target.spaceId,
@@ -1557,14 +1575,18 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
           ...(typeof body.contextAfter === "string" ? { contextAfter: body.contextAfter } : {}),
         });
         if (!located.ok) {
-          throw new PageControlError(located.code, located.status, located.error);
+          if (!hasYjsPositions || !resolvedBlockId) {
+            throw new PageControlError(located.code, located.status, located.error);
+          }
+        } else {
+          resolvedBlockId = resolvedBlockId || located.blockId;
+          resolvedAnchor = {
+            quote: hasYjsPositions && resolvedAnchor?.quote ? resolvedAnchor.quote : located.quote,
+            from: hasYjsPositions ? resolvedAnchor!.from : {},
+            to: hasYjsPositions ? resolvedAnchor!.to : {},
+            range: hasRange ? resolvedAnchor!.range : located.range,
+          };
         }
-        resolvedBlockId = located.blockId;
-        resolvedAnchor = {
-          quote: located.quote,
-          from: hasYjsPositions ? resolvedAnchor!.from : {},
-          to: hasYjsPositions ? resolvedAnchor!.to : {},
-        };
       }
       return repository(c.env).createComment({
         requestId: target.requestId,

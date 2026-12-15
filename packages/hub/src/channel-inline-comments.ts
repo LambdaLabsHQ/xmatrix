@@ -191,6 +191,7 @@ export type ResolvedPageCommentAnchor =
       readonly ok: true;
       readonly blockId: string;
       readonly quote: string;
+      readonly range: InlineCommentRange;
       readonly contextBefore?: string;
       readonly contextAfter?: string;
     }
@@ -516,6 +517,10 @@ export function resolvePageCommentAnchor(
     ok: true,
     blockId: matched.item.id,
     quote: matched.quote,
+    range: {
+      start: matched.item.start + matched.range.start,
+      end: matched.item.start + matched.range.end,
+    },
     ...(input.contextBefore ? { contextBefore: input.contextBefore } : {}),
     ...(input.contextAfter ? { contextAfter: input.contextAfter } : {}),
   };

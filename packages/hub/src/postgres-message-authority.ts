@@ -18,6 +18,9 @@ import {
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
   normalizeDocumentRecoveryOpIds,
+  listTargetInlineCommentCandidates,
+  reanchorDocumentCommentAnnotations,
+  updateInlineCommentAnchorMessage,
   readBatchChannelHistoryTails,
   readChannelDocumentWindows,
   readChannelEditedMessagesSince,
@@ -42,7 +45,7 @@ import {
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
+  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -1837,6 +1840,130 @@ function prepareUpdatedRelayRecord(
   });
 }
 
+async function reanchorTargetInlineComments(
+  authorityDatabase: AuthorityDatabase,
+  input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly targetMessageId: string;
+    readonly targetParentMessageId?: string | null;
+    readonly previousBody: string;
+    readonly nextBody: string;
+    readonly editedAt: string;
+  },
+): Promise<Record<string, unknown>[]> {
+  if (
+    !input.previousBody
+    || input.previousBody === input.nextBody
+    || parseInlineCommentBlock(input.previousBody)
+    || parseInlineCommentBlock(input.nextBody)
+  ) {
+    return [];
+  }
+  await reanchorDocumentCommentAnnotations(authorityDatabase, {
+    requestId: `${input.requestId}:doc-comments`.slice(0, 200),
+    spaceId: input.spaceId,
+    channelId: input.channelId,
+    messageId: input.targetMessageId,
+    previousBody: input.previousBody,
+    nextBody: input.nextBody,
+    now: input.editedAt,
+  }).catch((error: unknown) => {
+    captureServerErrorDiagnostic("message_edit.doc_comment_reanchor", error, {
+      channelId: input.channelId,
+      targetMessageId: input.targetMessageId,
+    });
+  });
+
+  const candidates = await listTargetInlineCommentCandidates(authorityDatabase, {
+    requestId: `${input.requestId}:comment-scan`.slice(0, 200),
+    spaceId: input.spaceId,
+    channelId: input.channelId,
+    targetMessageId: input.targetMessageId,
+    targetParentMessageId: input.targetParentMessageId,
+  }).catch((error: unknown) => {
+    captureServerErrorDiagnostic("message_edit.inline_comment_scan", error, {
+      channelId: input.channelId,
+      targetMessageId: input.targetMessageId,
+    });
+    return [];
+  });
+
+  const updatedFrames: Record<string, unknown>[] = [];
+  for (const commentRow of candidates) {
+    let commentBundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle>;
+    try {
+      commentBundle = decodeRelayV2MessagePayloadBundle(
+        base64UrlDecodeBytes(commentRow.payloadBundleBase64),
+      );
+    } catch {
+      continue;
+    }
+    const parsed = parseInlineCommentBlock(commentBundle.body);
+    if (!parsed || parsed.targetMessageId !== input.targetMessageId || parsed.status === "resolved") {
+      continue;
+    }
+    const reanchored = reanchorCommentSpan({
+      previousBody: input.previousBody,
+      nextBody: input.nextBody,
+      range: parsed.range,
+      quote: parsed.quote,
+    });
+    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
+    const nextCommentBody = reanchored.status === "deleted"
+      ? withInlineCommentAnchor(commentBundle.body, { clearRange: true })
+      : withInlineCommentAnchor(commentBundle.body, {
+          range: reanchored.range,
+          quote: reanchored.quote,
+        });
+    if (nextCommentBody === commentBundle.body) continue;
+    try {
+      const prepared = await prepareUpdatedRelayRecord(
+        commentRow as unknown as Record<string, unknown>,
+        {
+          messageId: commentRow.messageId,
+          channelId: input.channelId,
+          expectedEntityVersion: commentRow.entityVersion,
+          editedAt: input.editedAt,
+          body: nextCommentBody,
+          senderSnapshot: commentBundle.senderSnapshot,
+          ...(commentBundle.residual === undefined ? {} : { residual: commentBundle.residual }),
+        },
+      );
+      const stored = postgresPreparedMessage(prepared);
+      const persisted = await updateInlineCommentAnchorMessage(authorityDatabase, {
+        requestId: `${input.requestId}:comment:${commentRow.messageId}`.slice(0, 200),
+        spaceId: input.spaceId,
+        channelId: input.channelId,
+        messageId: commentRow.messageId,
+        expectedVersion: commentRow.entityVersion,
+        prepared: stored,
+        editedAt: input.editedAt,
+      });
+      if (!persisted.updated) continue;
+      updatedFrames.push({
+        ...postgresProductMessage({
+          ...(commentRow as unknown as Record<string, unknown>),
+          payloadBundleBase64: stored.payloadBundleBase64,
+          bodyHash: stored.bodyHash,
+          senderSnapshotDigest: stored.senderSnapshotDigest,
+          recordDigest: stored.recordDigest,
+          editedAt: persisted.editedAt ?? input.editedAt,
+        }),
+        entityVersion: persisted.entityVersion ?? commentRow.entityVersion + 1,
+      });
+    } catch (error: unknown) {
+      captureServerErrorDiagnostic("message_edit.inline_comment_reanchor", error, {
+        channelId: input.channelId,
+        targetMessageId: input.targetMessageId,
+        commentMessageId: commentRow.messageId,
+      });
+    }
+  }
+  return updatedFrames;
+}
+
 async function prepareEditedCandidate(
   env: Env,
   input: {
@@ -2027,7 +2154,7 @@ export async function postgresMessageMutation(
   input: Record<string, unknown>,
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {
-  const { commandId, actor, requestId, channelId, spaceId, messages } =
+  const { commandId, actor, requestId, channelId, spaceId, messages, authorityDatabase } =
     await postgresMessageCommandContextFromInput(env, input, "message-mutation", dependencies);
   let messageId = typeof input.messageId === "string" ? input.messageId.trim() : "";
   if (!messageId && family === "message-annotation" && input.action === "remove") {
@@ -2196,6 +2323,18 @@ export async function postgresMessageMutation(
           }),
           entityVersion: editResult.entityVersion,
         };
+        const reanchoredCommentMessages = bundle.body !== body
+          ? await reanchorTargetInlineComments(authorityDatabase, {
+              requestId,
+              spaceId,
+              channelId,
+              targetMessageId: messageId,
+              targetParentMessageId: typeof candidate.parentMessageId === "string" ? candidate.parentMessageId : null,
+              previousBody: bundle.body,
+              nextBody: body,
+              editedAt: typeof editResult.editedAt === "string" ? editResult.editedAt : editedAt,
+            })
+          : [];
         return {
           ...editResult,
           sentAt: String(candidate.sentAt),
@@ -2209,6 +2348,7 @@ export async function postgresMessageMutation(
           previousBody: bundle.body,
           ...(editNotifyDeferredToJev ? { editNotifyDeferredToJev: true } : {}),
           ...(liveRouting !== undefined ? { liveRouting } : {}),
+          ...(reanchoredCommentMessages.length > 0 ? { reanchoredCommentMessages } : {}),
           editedMessage,
         };
       }
@@ -2297,7 +2437,7 @@ export async function postgresApplyDocumentPatchBatch(
   input: PostgresApplyDocumentPatchBatchInput,
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {
-  const { commandId, actor, requestId, channelId, spaceId, messages } =
+  const { commandId, actor, requestId, channelId, spaceId, messages, authorityDatabase } =
     await postgresMessageCommandContextFromInput(env, { ...input }, "document-patch", dependencies);
   if (!Array.isArray(input.operations) || input.operations.length === 0) {
     throw new MessageAuthorityError("invalid_command", 400, "Document patch requires at least one operation");
@@ -2379,6 +2519,7 @@ export async function postgresApplyDocumentPatchBatch(
       const { liveRouting, ...receipt } = committed;
       const editedMessages: { message: Record<string, unknown>; previousBody: string }[] = [];
       const tombstoneMessages: Record<string, unknown>[] = [];
+      const reanchoredCommentMessages: Record<string, unknown>[] = [];
       for (const opResult of committed.operations) {
         const messageId = typeof opResult.messageId === "string" ? opResult.messageId : "";
         const entry = candidateByMessageId.get(messageId);
@@ -2395,7 +2536,22 @@ export async function postgresApplyDocumentPatchBatch(
             }),
             entityVersion: opResult.entityVersion,
           };
-          editedMessages.push({ message: editedMessage, previousBody: entry.previousBody ?? "" });
+          const nextBody = typeof editedMessage.body === "string" ? editedMessage.body : "";
+          const prevBody = entry.previousBody ?? "";
+          if (prevBody !== nextBody) {
+            const updatedComments = await reanchorTargetInlineComments(authorityDatabase, {
+              requestId: `${requestId}:${messageId}`.slice(0, 200),
+              spaceId,
+              channelId,
+              targetMessageId: messageId,
+              targetParentMessageId: typeof entry.candidate.parentMessageId === "string" ? entry.candidate.parentMessageId : null,
+              previousBody: prevBody,
+              nextBody,
+              editedAt: typeof opResult.editedAt === "string" ? opResult.editedAt : new Date().toISOString(),
+            });
+            reanchoredCommentMessages.push(...updatedComments);
+          }
+          editedMessages.push({ message: editedMessage, previousBody: prevBody });
         } else if (opResult.kind === "recall") {
           tombstoneMessages.push(buildTombstoneProductMessage(entry.candidate, {
             messageId,
@@ -2412,6 +2568,7 @@ export async function postgresApplyDocumentPatchBatch(
         fanoutSpaceId: spaceId,
         editedMessages,
         tombstoneMessages,
+        ...(reanchoredCommentMessages.length > 0 ? { reanchoredCommentMessages } : {}),
         ...(liveRouting !== undefined ? { liveRouting } : {}),
       };
     } catch (error) {

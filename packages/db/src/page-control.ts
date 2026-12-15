@@ -65,12 +65,7 @@ import {
   listConversationCursorTrailInTx,
   type InsertPageCursorTrailInput,
 } from "./page-cursor-trail.js";
-import {
-  createPageCommentInTx,
-  listPageCommentsInTx,
-  replyPageCommentInTx,
-  updatePageCommentInTx,
-} from "./page-comments.js";
+import { createPageCommentInTx, listPageCommentsInTx, reanchorPageCommentsInTx, replyPageCommentInTx, updatePageCommentInTx } from "./page-comments.js";
 import {
   importNotionPagesInTx,
   inspectNotionImportTargetInTx,
@@ -521,6 +516,8 @@ export interface PageCommit {
   storageMode?: "legacy" | "blocks";
   /** Authoritative post-commit active blocks for `storage_mode = 'blocks'` pages (Phase 3b-2 DO shard reconciliation). */
   activeBlocks?: readonly StoredPageBlock[];
+  /** Number of open in-place page comments whose anchor metadata updated during this commit. */
+  reanchoredCommentCount?: number;
 }
 
 interface AccessView { canRead: boolean; canEdit: boolean }
@@ -2057,6 +2054,7 @@ export class PostgresPageRepository {
       : await this.resolveCommitCursorAnchor(tx, spaceId, conversationIds, actor, input.cursorAnchor);
     await this.insertRevision(tx, spaceId, pageId, revision, revisionBody, authors, conversationIds,
       suggestion ? "suggestion" : input.kind, input.baseRevision, now, changedBlocks, resolvedCursorAnchor);
+    let reanchoredCommentCount = 0;
     if (!suggestion) {
       // Preserve canonical URLs for legacy published pages (`public_slug IS NULL`) before a body
       // edit changes their `# H1` title: Latin titles lock their derived slug, while non-Latin
@@ -2071,6 +2069,9 @@ export class PostgresPageRepository {
           WHERE space_id=$1 AND page_id=$2`,
         values: [spaceId, pageId, revision, now, targetStorageMode, legacyLockedSlug], maxRows: 0,
       });
+      if (headBody !== null && headBody !== text) {
+        reanchoredCommentCount = await reanchorPageCommentsInTx(tx, { spaceId, pageId, previousBody: headBody, nextBody: text, now });
+      }
     }
     const trailEntries: InsertPageCursorTrailInput[] = [];
     for (const conversationId of conversationIds) {
@@ -2107,6 +2108,7 @@ export class PostgresPageRepository {
       ...(editedBlocks.length > 0 ? { editedBlocks } : {}),
       storageMode: targetStorageMode,
       ...(activeBlocks ? { activeBlocks } : {}),
+      ...(reanchoredCommentCount > 0 ? { reanchoredCommentCount } : {}),
     };
   }
 

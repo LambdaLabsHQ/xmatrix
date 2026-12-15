@@ -593,6 +593,10 @@ export interface PageLinkAnchor {
   quote: string;
   from: unknown;
   to: unknown;
+  range?: {
+    start: number;
+    end: number;
+  };
 }
 
 export type PageCommentStatus = "open" | "resolving" | "resolved";
