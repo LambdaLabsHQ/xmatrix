@@ -47,6 +47,7 @@ export * from "./agent-message-execution.js";
 export * from "./admin-overview.js";
 export * from "./admin-operations.js";
 export * from "./human-profile-identity.js";
+export * from "./mention-boundary.js";
 export * from "./mention-address.js";
 export * from "./instance-address.js";
 export * from "./instance-run-key.js";

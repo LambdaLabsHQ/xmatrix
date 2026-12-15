@@ -242,10 +242,9 @@ export function isAutoSummonCandidateBody(body: string): boolean {
   ) {
     return false;
   }
-  const bareMentions = [...authored.matchAll(/(?:^|\s)([@＠][^\s]+)/gu)].map((match) => ({
-    start: (match.index ?? 0) + match[0].length - match[1]!.length,
-    end: (match.index ?? 0) + match[0].length,
-  }));
+  // Even an unfinished name, ordinal or declined question suppresses the
+  // implicit first-message chooser. Only the opening edge matters here.
+  const bareMentions = [...authored.matchAll(/[@＠](?=\S)/gu)].map(match => ({ start: match.index! }));
   if (filterOperationalMentions(authored, bareMentions).length > 0) return false;
   return true;
 }

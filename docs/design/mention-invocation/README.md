@@ -16,6 +16,27 @@ chip only when the complete expression matches the rendered text at that
 position. A Markdown text node ending early or decoding a character reference
 cannot create a new invocation or claim a receipt from another paragraph.
 
+## Address boundaries
+
+The TypeScript and Rust scanners share the Unicode sets in
+[the message grammar](../../../packages/protocol/src/message-interaction-grammar.json).
+Whitespace, paired punctuation and list separators can delimit an address.
+Han, hiragana, katakana, Thai, Lao, Khmer and Myanmar text may touch the
+address on either side. Numbers, domain suffixes and package paths do not
+provide a boundary. Keep an example in inline code when discussing a name.
+
+The Hub checks the original Markdown tree before acting. Strong and emphasis
+delimiters are transparent only at real node edges. In `**@cursor**、（@grok）`
+both names qualify. In `**@claude**？` the outer question mark still disqualifies
+the mention. A trailing ASCII `?` keeps its existing `reuse:idle` meaning.
+Code, block quotes, links and strikethrough stay inert. Eligibility still
+requires the sender's launch intent and the usual authorization.
+
+Keep conditions inside the formatting, as in `**@cursor model:gpt-5.4**`.
+Quote values containing delimiters, for example `@machine:"工作（主）"`.
+An address inside a quoted condition belongs to its value, even if the
+outer invocation is declined.
+
 An `@` on a page that calls a live Instance by name writes `@name:slot channel:<id>`: Instance names repeat across
 conversations, so the conversation is what says which one was called, to every reader and every Agent reading the
 page. The `@` menu names each Instance's conversation (`# name`) with its presence dot, says Busy for a busy one and
