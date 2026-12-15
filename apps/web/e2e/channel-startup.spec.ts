@@ -518,8 +518,8 @@ test("a desktop version check before sign-in keeps the original navigation", asy
     Object.assign(window, {
       __xmatrixDisableMockAuth: true,
       xmatrixDesktop: {
-        client: "desktop", platform: "darwin", version: "5.0.2",
-        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2" }),
+        client: "desktop", platform: "darwin", version: "5.1.16",
+        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.1.16" }),
         setBadge: async () => undefined, setTitle: async () => undefined,
         notify: async () => true, openExternal: async () => undefined,
         checkCliInstalled: async () => ({ installed: false }),
