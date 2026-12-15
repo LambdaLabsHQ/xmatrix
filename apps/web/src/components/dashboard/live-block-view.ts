@@ -388,8 +388,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     return true;
   };
 
-  const handleMentionEnter = (): boolean => {
-    if (isImeBusy()) return false;
+  const confirmEmptyInsert = (): boolean => propsRef.current.mode === "insert"
+    && session.boundBlockId === null
+    && currentMarkdown().trim().length === 0
+    && Boolean(propsRef.current.onEmptyEnter?.());
+
+  // Confirmation belongs to an explicit shortcut, never a paragraph edit.
+  const confirmOnEnter = (): boolean => {
     if (armedDeleteRef.current) {
       invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
       return true;
@@ -401,7 +406,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return true;
       }
     }
-    return landCommandOnEnter();
+    return landCommandOnEnter() || confirmEmptyInsert();
   };
 
   // `↵` on a line holding a command that has not landed lands it and keeps the
@@ -443,14 +448,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
 
   const handleSplitEnter = (): boolean => {
     if (isImeBusy()) return false;
-    if (
-      propsRef.current.mode === "insert"
-      && session.boundBlockId === null
-      && currentMarkdown().trim().length === 0
-      && propsRef.current.onEmptyEnter?.()
-    ) {
-      return true;
-    }
     if (propsRef.current.stagedAppendMarkdown && view.state.selection.empty && view.state.selection.from >= Selection.atEnd(view.state.doc).from) {
       if (insertStagedAppendAtEnd(view, "")) {
         scheduleAutoCommit(view);
@@ -841,8 +838,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       onKeyDown: (_view, event) => {
         if (imeGuard.handleKeyDown(event)) return false;
         if (isImeBusy()) return false;
-        if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
-        return completionRef.current.handleCompletionKeyDown(keyEvent(event));
+        if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen
+          && completionRef.current.handleCompletionKeyDown(keyEvent(event))) return true;
+        return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
+          && confirmOnEnter();
       },
     }),
     createTcbTokenPinPlugin(),
@@ -853,14 +852,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       "Mod-y": runRedo,
       "Mod-Enter": () => {
         if (isImeBusy()) return false;
-        if (
-          propsRef.current.mode === "insert"
-          && session.boundBlockId === null
-          && currentMarkdown().trim().length === 0
-          && propsRef.current.onEmptyEnter?.()
-        ) {
-          return true;
-        }
+        if (confirmEmptyInsert()) return true;
         commitIfDirty("shortcut", true);
         return true;
       },
@@ -911,7 +903,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         );
       },
       "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(pageSchema.nodes.list_item)),
-      Enter: handleMentionEnter,
       ArrowUp: () => handleVerticalNav("up"),
       ArrowDown: () => handleVerticalNav("down"),
       ArrowLeft: () => handleHorizontalNav("left"),
