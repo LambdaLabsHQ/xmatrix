@@ -502,6 +502,70 @@ test("the open app says it is offline while it is, and stops saying so when the 
   await expect(status).toHaveCount(0);
 });
 
+async function serveCachedBuild(page: Page) {
+  // A cached shell can be one deployment behind the Worker on a normal launch.
+  await page.route("**/app", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(
+      "<head>", '<head><meta name="xmatrix-build-id" content="previous-deploy">',
+    ) });
+  });
+}
+
+test("a desktop version check before sign-in keeps the original navigation", async ({ page }) => {
+  await serveCachedBuild(page);
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __xmatrixDisableMockAuth: true,
+      xmatrixDesktop: {
+        client: "desktop", platform: "darwin", version: "5.1.16",
+        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.1.16" }),
+        setBadge: async () => undefined, setTitle: async () => undefined,
+        notify: async () => true, openExternal: async () => undefined,
+        checkCliInstalled: async () => ({ installed: false }),
+        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+      },
+    });
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureRule(page, { id: "held-native", pattern: "**/api/xmatrix/native-session**",
+    responder: { kind: "deferred", json: { session: {
+      token: "test-jwt", refreshToken: "test-refresh", user: SIGNED_IN_SESSION.user,
+      hubUrl: "https://hub.example.test", relayUrl: "wss://hub.example.test",
+    } } } });
+  await fixtureJson(page, "early-version", "**/api/web-build", { buildId: "next-deploy" });
+  let documents = 0;
+  page.on("request", request => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+  });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "early-version")).length).toBeGreaterThan(0);
+  await expect(page.locator(".xmatrix-app-shell[aria-busy=true]")).toBeVisible();
+  expect(documents).toBe(1);
+  await releaseFixture(page, "held-native");
+  await expect(page.locator(".app-sidebar .app-list-create")).toBeEnabled();
+  expect(documents).toBe(1);
+});
+
+test("a late startup build check cannot restart an interactive desktop", async ({ page }) => {
+  await serveCachedBuild(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureRule(page, { id: "late-version", pattern: "**/api/web-build",
+    responder: { kind: "deferred", json: { buildId: "next-deploy" } } });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequests(page, "late-version")).length).toBe(1);
+  await page.locator(".app-sidebar .app-list-create").click();
+  const draft = page.getByTestId("new-conversation").getByLabel("What should happen");
+  await expect(draft).toBeFocused();
+  const opened = await page.evaluate(() => performance.timeOrigin);
+  await releaseFixture(page, "late-version");
+  // The deferred fetch and JSON parse finish in microtasks before the next paint.
+  await page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(draft).toBeFocused();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(opened);
+});
+
 test("an app start reports how long each stage took, once, when diagnostics are opted in", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   // An explicit opt-in on the account, answered by the Hub.
@@ -556,6 +620,7 @@ type ColdListFrameSample = {
   betaTop: number | null;
   alphaTop: number | null;
   pinWindow: boolean;
+  columnWidth: number;
 };
 
 async function installColdStartSidebarSampler(page: Page) {
@@ -568,12 +633,12 @@ async function installColdStartSidebarSampler(page: Page) {
     w.__coldListPinWindow = false;
     const sample = () => {
       const aside = document.querySelector(".app-sidebar");
-      if (aside) {
-        const hasSkeleton = Boolean(aside.querySelector('[role="status"][aria-label="Loading channels"]'));
-        const rows = Array.from(aside.querySelectorAll<HTMLElement>("[data-channel-row-id]"));
+      if (aside || w.__coldListFrames!.length) {
+        const hasSkeleton = Boolean(aside?.querySelector('[role="status"][aria-label="Loading channels"]'));
+        const rows = Array.from(aside?.querySelectorAll<HTMLElement>("[data-channel-row-id]") ?? []);
         const order = rows.map((el) => el.getAttribute("data-channel-row-id") ?? "").filter(Boolean);
-        const betaEl = aside.querySelector<HTMLElement>('[data-channel-row-id="channel-beta"]');
-        const alphaEl = aside.querySelector<HTMLElement>('[data-channel-row-id="channel-alpha"]');
+        const betaEl = aside?.querySelector<HTMLElement>('[data-channel-row-id="channel-beta"]');
+        const alphaEl = aside?.querySelector<HTMLElement>('[data-channel-row-id="channel-alpha"]');
         const betaTop = betaEl ? Math.round(betaEl.getBoundingClientRect().top) : null;
         const alphaTop = alphaEl ? Math.round(alphaEl.getBoundingClientRect().top) : null;
         w.__coldListFrames!.push({
@@ -582,6 +647,7 @@ async function installColdStartSidebarSampler(page: Page) {
           betaTop,
           alphaTop,
           pinWindow: Boolean(w.__coldListPinWindow),
+          columnWidth: document.querySelector(".app-message-surface")?.clientWidth ?? 0,
         });
       }
       if (w.__coldListFrames!.length < 400) requestAnimationFrame(sample);
@@ -630,8 +696,13 @@ async function expectPinnedSidebarOrderStable(
   }
 }
 
-test("reloading with cached space and pinned channels never flashes a skeleton or reorders pinned channels on cold start", async ({ page }) => {
-  const { alpha, beta, channels } = coldStartPinFixtures();
+for (const hasMemory of [true, false]) test(`desktop launch restores a long pinned list and conversation without blank frames or layout shifts (Memory=${hasMemory})`, async ({ page }) => {
+  const { alpha, beta } = coldStartPinFixtures();
+  if (hasMemory) await page.addInitScript(() => localStorage.setItem("xmatrix:desktop-sidebar-width", "372"));
+  // A short list never hands its cached rows off to the measured virtual list.
+  const channels = [alpha, beta, ...Array.from({ length: 38 }, (_, i) => ({
+    ...E2E_CHANNEL, id: `channel-older-${i}`, name: `Older ${i}`,
+  }))];
   await installRealAuthWorkspace(page);
   await fixtureJson(page, "signed-in-session", "**/api/auth/get-session**", SIGNED_IN_SESSION, { headers: SESSION_JWT_HEADERS });
   await fixtureJson(page, "pins-init", `**/api/xmatrix/spaces/${E2E_SPACE.id}/channel-view-preference**`, {
@@ -644,10 +715,18 @@ test("reloading with cached space and pinned channels never flashes a skeleton o
     responder: { kind: "channelCatalog", channels },
   });
 
-  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  await fixtureJson(page, "startup-pages", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: hasMemory ? [{ pageId: "home", parentPageId: null, title: "Home", position: "V" }] : [],
+  });
+  await fixtureJson(page, "beta-history", "**/api/xmatrix/channels/channel-beta/history**", {
+    messages: [{ messageId: "restored", channelId: beta.id, sequence: 1, from: E2E_USER_SENDER,
+      body: "Back in beta", sentAt: beta.updatedAt }], hasMore: false, historyHeadSequence: 1,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/beta--channel-beta", { waitUntil: "domcontentloaded" });
   const sidebar = page.locator(".app-sidebar");
   await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
   await expect(sidebar.getByText("alpha", { exact: true })).toBeVisible();
+  await expect(page.getByText("Back in beta", { exact: true })).toBeVisible();
   // Wait for sync startup mirror + pin cache persistence.
   await expect.poll(() => page.evaluate((spaceId) => ({
     mirror: Boolean(window.localStorage.getItem(`xmatrix-startup-catalog-mirror:v1:e2e-user:${spaceId}`)),
@@ -669,7 +748,7 @@ test("reloading with cached space and pinned channels never flashes a skeleton o
     responder: { kind: "channelCatalog", channels, held: true },
   });
 
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
   await expect.poll(async () => (await fixtureRequests(page, "held-session")).length).toBeGreaterThan(0);
   await expect(sidebar.getByText("beta", { exact: true })).toBeVisible();
   await releaseFixture(page, "held-session");
@@ -681,7 +760,13 @@ test("reloading with cached space and pinned channels never flashes a skeleton o
   await releaseFixture(page, "held-catalog");
   await page.waitForTimeout(300);
   await releaseFixture(page, "held-pins");
+  await expect(page.getByText("Back in beta", { exact: true })).toBeVisible();
   await expectPinnedSidebarOrderStable(page, beta.id, alpha.id, { zeroSkeleton: true });
+  const frames = await readColdStartSidebarFrames(page);
+  const firstRow = frames.findIndex(frame => frame.betaTop !== null);
+  expect(firstRow).toBeGreaterThanOrEqual(0);
+  expect.soft([...new Set(frames.map(frame => frame.columnWidth))]).toEqual([frames.at(-1)!.columnWidth]);
+  expect([...new Set(frames.slice(firstRow).map(frame => frame.betaTop))]).toEqual([frames.at(-1)!.betaTop]);
 });
 
 test("fresh cold start with 300ms delayed pin preferences never paints wrong unpinned order before jumping", async ({ page }) => {

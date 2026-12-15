@@ -13,13 +13,14 @@ import {
   DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX,
   DESKTOP_SIDEBAR_MAX_WIDTH_PX,
   DESKTOP_SIDEBAR_MIN_WIDTH_PX,
-  DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY,
-} from "./workspace-shell-constants";
-import { clampDesktopSidebarWidth, readStoredDesktopSidebarWidth } from "./workspace-shell-helpers";
+  clampDesktopSidebarWidth,
+  readStoredDesktopSidebarWidth,
+  saveDesktopSidebarWidth,
+} from "./desktop-sidebar-width";
 
 /** The desktop channel sidebar's width: stored per device, dragged or keyed. */
 export function useDesktopSidebarLayout() {
-  const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
+  const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(readStoredDesktopSidebarWidth);
 
   const [resizingDesktopSidebar, setResizingDesktopSidebar] = useState(false);
 
@@ -28,14 +29,10 @@ export function useDesktopSidebarLayout() {
     startWidth: number;
   } | null>(null);
 
-  useEffect(() => {
-    setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
-  }, []);
-
   const updateDesktopSidebarWidth = useCallback((value: number | ((current: number) => number)) => {
     setDesktopSidebarWidth((current) => {
       const next = clampDesktopSidebarWidth(typeof value === "function" ? value(current) : value);
-      window.localStorage.setItem(DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY, String(next));
+      saveDesktopSidebarWidth(next);
       return next;
     });
   }, []);

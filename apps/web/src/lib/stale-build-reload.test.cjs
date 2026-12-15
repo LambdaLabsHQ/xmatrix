@@ -265,3 +265,34 @@ test("startWebBuildMonitor reloads at start onto the live build when the page op
   assert.deepEqual(busy.events, ["fetch:build-2"]);
   busy.stop();
 });
+
+test("an update found before the desktop window is shown waits for a full hidden interval", async () => {
+  const timers = fakeTimers();
+  let hidden = true;
+  let notify;
+  let reloads = 0;
+  const stop = startWebBuildMonitor({
+    currentBuildId: "cached",
+    fetchBuildId: async () => "new",
+    canReloadOnStart: () => false,
+    canReloadQuietly: () => true,
+    isHidden: () => hidden,
+    isOnline: () => true,
+    subscribeVisibility: (listener) => { notify = listener; return () => {}; },
+    reload: () => { reloads++; },
+    storage: memoryStorage(),
+    ...timers,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 0);
+  assert.equal([...timers.timeouts.values()][0].ms, WEB_BUILD_HIDDEN_RELOAD_DELAY_MS);
+  hidden = false;
+  notify();
+  timers.fireAllTimeouts();
+  assert.equal(reloads, 0);
+  hidden = true;
+  notify();
+  timers.fireAllTimeouts();
+  assert.equal(reloads, 1);
+  stop();
+});
