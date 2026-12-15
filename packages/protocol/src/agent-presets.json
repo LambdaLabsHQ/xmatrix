@@ -426,11 +426,11 @@
       "update": {
         "unix": {
           "command": "sh",
-          "args": ["-c", "case \"$(opencode --version)\" in 'opencode v'*) exec opencode upgrade ;; *) if opencode upgrade --help 2>&1 | grep -q -- --major; then exec opencode upgrade --major; else opencode upgrade && exec opencode upgrade --major; fi ;; esac"]
+          "args": ["-c", "case \"$(opencode --version)\" in 'opencode v'*) exec opencode upgrade ;; *) if opencode upgrade --help 2>&1 | grep -q -- --major; then exec opencode upgrade --major; else opencode upgrade && if opencode upgrade --help 2>&1 | grep -q -- --major; then exec opencode upgrade --major; else exit 1; fi; fi ;; esac"]
         },
         "windows": {
           "command": "powershell",
-          "args": ["-NoProfile", "-Command", "if ((opencode --version) -like 'opencode v*') { opencode upgrade } elseif (((opencode upgrade --help 2>&1) -join \"`n\") -match '--major') { opencode upgrade --major } else { opencode upgrade; if ($LASTEXITCODE -eq 0) { opencode upgrade --major } }; exit $LASTEXITCODE"]
+          "args": ["-NoProfile", "-Command", "if ((opencode --version) -like 'opencode v*') { opencode upgrade } elseif (((opencode upgrade --help 2>&1) -join \"`n\") -match '--major') { opencode upgrade --major } else { opencode upgrade; if ($LASTEXITCODE -eq 0) { if (((opencode upgrade --help 2>&1) -join \"`n\") -match '--major') { opencode upgrade --major } else { exit 1 } } }; exit $LASTEXITCODE"]
         }
       },
       "uninstall": {
