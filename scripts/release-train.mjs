@@ -602,7 +602,7 @@ class ProductionEvidenceUnavailable extends Error {}
 
 // Include failed and in-flight tags: their immutable wave numbers are already occupied.
 // Use the same release ordering as stableWaveTarget, independent of newer beta tags.
-function stableBaseline(tagNames) {
+export function stableBaseline(tagNames) {
   const previous = releaseVersions(tagNames).find(isStable);
   return previous ? stableWaveTags(tagNames, previous).at(-1)?.tag ?? releaseTagForVersion(previous) : "none";
 }

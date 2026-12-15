@@ -124,7 +124,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const rustSave = parse(readRepoFile(".github/actions/rust-cli-kache-save/action.yml")).runs.steps;
 
   assert.equal(warm.name, "CI Cache Warm");
-  assert.deepEqual(warm.on.push.branches, ["main", "beta"]);
+  assert.deepEqual(warm.on.push.branches, ["beta"]);
   assert.equal(warm.permissions.contents, "read");
   assert.deepEqual(Object.keys(warm.permissions), ["contents"]);
   assert.ok(prune.on.workflow_run.workflows.includes("CI Cache Warm"));

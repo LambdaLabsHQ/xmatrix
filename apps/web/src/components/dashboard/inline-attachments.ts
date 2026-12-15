@@ -21,25 +21,48 @@ function pictureOfLine(line: string): { name: string; ref: string } | null {
   return match ? { name: match[1]!.replace(/\\([[\]\\])/gu, "$1"), ref: match[2]! } : null;
 }
 
+function visitImages(text: string, onImage: (node: Extract<Nodes, { type: "image" }>) => void) {
+  const visit = (node: Nodes) => {
+    if (node.type === "image") onImage(node);
+    if ("children" in node) for (const child of node.children) visit(child);
+  };
+  visit(parseMarkdown(text));
+}
+
+/** On unmount only discard images whose upload cannot finish. Keep literal
+ * examples, committed images and every other part of the original Markdown. */
+export function withoutPendingPictures(text: string, pending: ReadonlyMap<string, unknown>): string {
+  if (!pending.size || !text.includes("](attachment:")) return text;
+  const kept: string[] = [];
+  let cursor = 0;
+  visitImages(text, ({ url, position }) => {
+    if (!url.startsWith("attachment:") || !pending.has(url.slice("attachment:".length))) return;
+    const start = position?.start.offset;
+    const end = position?.end.offset;
+    if (start === undefined || end === undefined) return;
+    kept.push(text.slice(cursor, start));
+    cursor = end;
+  });
+  if (!cursor) return text;
+  kept.push(text.slice(cursor));
+  return kept.join("").replace(/\n{3,}/gu, "\n\n").trim();
+}
+
 /** The pictures a draft holds, by line. */
 export function draftPictures(text: string): DraftPicture[] {
   if (!text.includes("](attachment:")) return [];
   const lines = text.split("\n");
   const pictures: DraftPicture[] = [];
-  const visit = (node: Nodes) => {
-    if (node.type === "image" && node.position) {
-      const { start, end } = node.position;
-      const line = lines[start.line - 1]!;
-      // Only the composer's whole-line picture syntax is an editable block.
-      // Code, HTML and other literal contexts never produce image nodes.
-      if (start.column === 1 && end.line === start.line && end.column === line.length + 1) {
-        const picture = pictureOfLine(line);
-        if (picture) pictures.push({ line: start.line - 1, ...picture });
-      }
+  visitImages(text, ({ position }) => {
+    if (!position) return;
+    const { start, end } = position;
+    const line = lines[start.line - 1]!;
+    // Only the composer's whole-line picture syntax is an editable block.
+    if (start.column === 1 && end.line === start.line && end.column === line.length + 1) {
+      const picture = pictureOfLine(line);
+      if (picture) pictures.push({ line: start.line - 1, ...picture });
     }
-    if ("children" in node) for (const child of node.children) visit(child);
-  };
-  visit(parseMarkdown(text));
+  });
   return pictures;
 }
 
