@@ -254,11 +254,9 @@ export function segmentMentionBody(
     : null;
   const records = buildMessageInteractionRecords<MentionReadTarget>(
     { ...scope, sourceBody: text, nonOperationalRanges },
-    {
-      ...(resolveMentionIndex
-        ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
-        : {}),
-    },
+    resolveMentionIndex
+      ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
+      : undefined,
   );
   return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
 }
