@@ -4,6 +4,7 @@ import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey }
 import { useMemo } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { pageBlocks, type PageLink } from "@xmatrix/protocol";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -42,6 +43,7 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
     queryKey: xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, conversationId]),
     enabled: Boolean(token && user?.id && spaceId && conversationId),
     staleTime: 30_000,
+    ...flowLayoutRetention,
     refetchInterval: () => refetchUnlessHumanPush(30_000),
     retry: false,
     queryFn: ({ signal }) => pageApi.links(spaceId, token!, { conversationId }, signal).then((result) => result.links),
@@ -58,6 +60,7 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
       const query = currentPageDocumentQuery(identity, spaceId, pageId, token!);
       return {
         ...query,
+        ...flowLayoutRetention,
         enabled: Boolean(token),
         staleTime: olderPageHead(summaries[index], client.getQueryData(query.queryKey)) ? 0 : 30_000,
         refetchInterval: () => refetchUnlessHumanPush(30_000),

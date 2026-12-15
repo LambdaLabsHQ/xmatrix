@@ -318,6 +318,7 @@ async fn execute_leased_harness_action(
     let result = if matches!(
         action,
         machine_daemon_connection::HarnessAction::LoginStart
+            | machine_daemon_connection::HarnessAction::LoginStartAccount
             | machine_daemon_connection::HarnessAction::LoginFinish
             | machine_daemon_connection::HarnessAction::LoginCancel
             | machine_daemon_connection::HarnessAction::Logout
@@ -2082,6 +2083,7 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "machine_harness_release_v1",
     // The daemon parses and runs the `login_*` harness actions.
     "machine_harness_login_v1",
+    "machine_harness_login_account_v1",
     "machine_harness_login_start_cancel_v1",
     // The daemon parses and runs the `logout` harness action.
     "machine_harness_logout_v1",

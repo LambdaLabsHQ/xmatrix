@@ -130,7 +130,7 @@ async function expectFlowContentVisible(page: Page) {
   await conversationOpened(page);
 }
 
-async function seedPersistedFlowInIdb(page: Page) {
+async function seedPersistedFlowInIdb(page: Page, withNeighbor = false) {
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
@@ -142,6 +142,7 @@ async function seedPersistedFlowInIdb(page: Page) {
         updatedAt: E2E_NOW,
         contentAuthority: { protocolVersion: 1, contentRevision: 5 },
       },
+      ...(withNeighbor ? [{ ...E2E_CHANNEL, id: "channel-quiet", name: "quiet" }] : []),
     ],
   });
   await fixtureRule(page, {
@@ -169,6 +170,37 @@ async function seedPersistedFlowInIdb(page: Page) {
 }
 
 test.use(E2E_DESKTOP_CONTEXT);
+
+test("after half an hour away a verified Flow opens with its edit and Memory while refresh is pending", async ({ page }) => {
+  await page.clock.install();
+  await seedPersistedFlowInIdb(page, true);
+  await fixtureRule(page, {
+    id: "quiet-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", json: { history: { messages: [], hasMore: false, historyHeadSequence: 0 } } },
+  });
+  await page.locator('[data-channel-row-id="channel-quiet"]').click();
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await page.clock.fastForward(30 * 60_000);
+
+  // Hold every route that could otherwise hide an eviction. Reads must
+  // still revalidate in the background at their original stale times.
+  const requests = [
+    ["reopen", "**/api/xmatrix/channels/open"],
+    ["edits", "**/api/xmatrix/channels/channel-general/page-edits/query"],
+    ["links", "**/api/xmatrix/spaces/*/page-links**"],
+    ["trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**"],
+    ["pages", `**/api/xmatrix/spaces/*/pages/${PAGE_ID}**`],
+  ] as const;
+  for (const [id, pattern] of requests) {
+    await fixtureRule(page, { id, pattern, responder: { kind: "deferred", json: {} } });
+  }
+  await page.locator('[data-channel-row-id="channel-general"]').click();
+  await expectFlowContentVisible(page);
+  await expect(page.locator(".app-page-edits").first()).toBeVisible();
+  for (const id of ["edits", "links", "trail"]) {
+    await expect.poll(async () => (await fixtureRequests(page, id)).length).toBeGreaterThan(0);
+  }
+});
 
 test("cold-start reload hydrates persisted openBundle, Memory slice, and PageEditCard from IDB with 0 sidecar HTTP waits", async ({ page }) => {
   await seedPersistedFlowInIdb(page);

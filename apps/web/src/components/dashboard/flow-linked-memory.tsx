@@ -8,6 +8,7 @@ import {
   type PageCursorTrailEntry,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi } from "@/lib/pages/page-client";
@@ -72,6 +73,7 @@ function useConversationMemoryCursorTrail(
     ),
     enabled: Boolean(channelId && token && user?.id),
     staleTime: 15_000,
+    ...flowLayoutRetention,
     refetchInterval: () => refetchUnlessHumanPush(30_000),
     retry: false,
     queryFn: ({ signal }) => pageApi.conversationCursorTrail(channelId!, token!, signal),

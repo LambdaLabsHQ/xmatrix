@@ -39,6 +39,8 @@ export interface HarnessAutoUpdate {
  * Capture group 1 of `urlRegex`/`codeRegex` over the output, controls removed.
  */
 export interface HarnessLogin {
+  /** Distinguish a third-party connection from the harness's own account. */
+  label?: string;
   flow: "device_code" | "url_paste_code";
   start: HarnessCommand & { env?: Record<string, string> };
   urlRegex: string;
@@ -49,7 +51,7 @@ export interface HarnessLogin {
   terminal?: boolean;
   /** Exit status 0 means signed in, unless `signedInRegex` must also match its output.
    * Capture group 1 of `accountRegex` extracts the signed-in account label (e.g. email). */
-  status?: HarnessCommand & { signedInRegex?: string; accountRegex?: string };
+  status?: HarnessCommand & { signedInRegex?: string; accountRegex?: string; storedIntegration?: string };
   /** Official non-interactive sign-out command. Absent means no verified CLI sign-out. */
   logout?: HarnessCommand;
   notes?: string;
@@ -74,6 +76,8 @@ export interface HarnessManagement {
   autoUpdate: HarnessAutoUpdate;
   /** Absent means no official sign-in the daemon can drive remotely. */
   login?: HarnessLogin;
+  /** A separate first-party sign-in where the original login connects a provider. */
+  accountLogin?: HarnessLogin & Pick<HarnessManagement, "minimumVersion">;
   /**
    * How xMatrix may learn this harness's quota without an official interface.
    * `sign_in_grant`: by reading the harness's own local sign-in, only after
@@ -222,7 +226,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * `release` says the preset's official registry published a version this
  * machine has not seen: the daemon reads the registry itself and applies its
  * automatic-update policy.
- * `login_start` runs the preset's official sign-in and answers with its URL and
+ * `login_start` or `login_start_account` runs the preset's official sign-in and answers with its URL and
  * code; `login_finish` hands it the code the owner pasted (for `url_paste_code`)
  * and waits for it to finish; `login_cancel` ends it.
  * `logout` runs the preset's official non-interactive sign-out command (`login.logout`)
@@ -235,7 +239,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * no official quota interface (`management.quotaRead`).
  */
 export const HARNESS_ACTIONS = ["install", "update", "uninstall", "auto_update_on", "auto_update_off", "refresh", "release",
-  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off", "quota_reset"] as const;
+  "login_start", "login_start_account", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off", "quota_reset"] as const;
 export type HarnessAction = typeof HARNESS_ACTIONS[number];
 export const MACHINE_HARNESS_ACTION_CAPABILITY = "machine_harness_action_v1";
 /** Cursor updates must bind the vendor launcher, never an unrelated `agent` on PATH. */
@@ -246,6 +250,8 @@ export const MACHINE_HARNESS_UNINSTALL_CAPABILITY = "machine_harness_uninstall_v
 export const MACHINE_HARNESS_RELEASE_CAPABILITY = "machine_harness_release_v1";
 /** A daemon without it cannot parse a `login_*` command, so none is issued or leased to it. */
 export const MACHINE_HARNESS_LOGIN_CAPABILITY = "machine_harness_login_v1";
+/** Older daemons only know the original provider. Never silently change the selected account. */
+export const MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY = "machine_harness_login_account_v1";
 /** The daemon registers a starting login before its prompt can be cancelled. */
 export const MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY = "machine_harness_login_start_cancel_v1";
 /** A daemon without it cannot parse a `logout` command, so none is issued or leased to it. */
@@ -257,7 +263,7 @@ export const MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY = "machine_harness_quota_ac
 /** A daemon without it cannot parse a `quota_reset` command, so none is issued or leased to it. */
 export const MACHINE_HARNESS_QUOTA_RESET_CAPABILITY = "machine_harness_quota_reset_v1";
 export const HARNESS_QUOTA_ACCESS_ACTIONS: readonly HarnessAction[] = ["quota_access_on", "quota_access_off"];
-export const HARNESS_LOGIN_ACTIONS: readonly HarnessAction[] = ["login_start", "login_finish", "login_cancel"];
+export const HARNESS_LOGIN_ACTIONS: readonly HarnessAction[] = ["login_start", "login_start_account", "login_finish", "login_cancel"];
 /** A harness action no daemon claimed within this long expires and never runs later. */
 export const HARNESS_ACTION_CLAIM_TTL_MS = 10 * 60_000;
 /** The daemon ends an install or update process tree after this long. */
@@ -412,6 +418,8 @@ export function harnessActionAvailable(management: HarnessManagement | undefined
     case "release":
     case "update": return any(management.update);
     case "uninstall": return any(management.uninstall);
+    case "login_start_account":
+      return Boolean(management.login && management.accountLogin);
     case "login_start":
     case "login_finish":
     case "login_cancel":

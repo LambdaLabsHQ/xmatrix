@@ -443,7 +443,23 @@
           "args": ["-NoProfile", "-Command", "if ((opencode --version) -like 'opencode v*') { opencode uninstall --force } else { opencode uninstall --keep-config --keep-data --force }; exit $LASTEXITCODE"]
         }
       },
+      "accountLogin": {
+        "minimumVersion": { "program": "OpenCode", "version": "2.0.0" },
+        "flow": "device_code",
+        "start": {
+          "command": "opencode",
+          "args": ["auth", "login", "opencode", "--method", "device"]
+        },
+        "urlRegex": "(https://opencode\\.ai/console/\\S+)",
+        "codeRegex": "Enter code:\\s*([A-Za-z0-9-]+)",
+        "status": {
+          "command": "opencode",
+          "args": ["auth", "list", "--format", "json"],
+          "storedIntegration": "opencode"
+        }
+      },
       "login": {
+        "label": "ChatGPT",
         "flow": "device_code",
         "start": {
           "command": "opencode",

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { QueryClient } = require("@tanstack/react-query");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyChannelOpenBundleToCaches,
@@ -227,6 +227,24 @@ test("applyChannelOpenBundleToCaches hydrates Memory/Diff/Summary/PrivateConnect
 
   const mergedEdits = readBundledPageEdits(queryClient, "user-1", "ch-1", ["m8", "m10"]);
   assert.equal(mergedEdits?.edits.length, 2);
+});
+
+test("an idle linked document cannot outlive evidence of a newer head", (t) => {
+  const { boundIdleFlowLayout, flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+  const client = new QueryClient();
+  const unbind = boundIdleFlowLayout(client.getQueryCache());
+  t.after(() => { unbind(); client.clear(); });
+  const key = xmatrixQueryKeys.domain({ userId: "u" }, "page-document", ["s", "p"]);
+  const page = { pageId: "p", headRevision: 3, title: "Before", body: "Old" };
+  const observer = new QueryObserver(client, { ...flowLayoutRetention, queryKey: key, enabled: false, initialData: page });
+  const leave = observer.subscribe(() => {});
+  seedBundledPageSummaries(client, "u", "s", { p: { pageId: "p", headRevision: 4, title: "After" } });
+  assert.equal(client.getQueryData(key), page, "a mounted document is not withdrawn");
+  leave();
+  applyChannelOpenBundleToCaches(client, "u", { spaceId: "s", channelId: "c", pageDocuments: { p: page } });
+  client.removeQueries({ queryKey: pageReferenceSummaryQueryKey("u", "s", "p") });
+  assert.equal(client.getQueryData(key), undefined);
+  assert.equal(client.getQueryData(xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision", ["s", "p", 3])), page);
 });
 
 test("an older region can fill revision history without refreshing or replacing the shared current Page", () => {
