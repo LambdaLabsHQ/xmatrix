@@ -1,0 +1,1 @@
+xMatrix 5.1.14 brings faster Flow opening with cached Memory snapshots, a standalone workspace importer supporting Notion and eight other sources, standby AI collaborators in new Flows, and cleaner collaborative editing on desktop and mobile Web.
