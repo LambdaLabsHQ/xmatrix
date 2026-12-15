@@ -13,6 +13,16 @@ zero stale frames whenever the catalog `contentRevision` or head advances
 offline. Core-MBT and Web. To roll back, revert this change and ship a
 verified Web beta.
 
+## Unreleased — keep replies in place when a live question changes
+
+The CLI points an Agent back to its own answer when a writer revises the
+same question. It suggests a specific block only when the Run has one
+matching placement. The hint grants no write access. A rapid `edit:self`
+can now follow a streamed first answer before its receipt arrives without
+opening a second block. The queued edit retains the first block's ID if
+delivery falls back to HTTP. Existing Runs pick up the change on restart.
+Recovery is a verified CLI beta reverting this change.
+
 ## Unreleased — single-session batched Memory reads for Flow open bundles
 
 Opening a Flow with linked Memory pages and `PageEditCards` now batches
