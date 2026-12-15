@@ -13,6 +13,7 @@ const {
 } = require("./mention-invocation-scope.ts");
 const {
   adjacentInvocationSpanForDelete,
+  collectLiveBlockInvocationSegments,
   computeInvocationSpanRemovalRange,
   computeLiveBlockInvocationSpans,
   invocationSpanTargetSummary,
@@ -44,6 +45,17 @@ function makeLaunch(overrides = {}) {
     ...overrides,
   };
 }
+
+test("the editor preserves only the literal launch and its receipt when Markdown entities decode", () => {
+  const rawBody = "😀 @clau&#100;e\n\n**@claude**？\n\n@claude&#63;\n\n&amp; @claude review";
+  const text = editableMarkdownOf(markdownToPageDoc(rawBody));
+  const launch = makeLaunch({ sourceMention: "@claude", targetName: "claude" });
+  const scope = buildMentionReadMessageScope({ rawBody, displayBody: text, launches: [launch] });
+  const spans = collectLiveBlockInvocationSegments(text, scope);
+  assert.deepEqual(spans.map(({ start, segment }) => [start, segment.text, segment.launch?.launchId]), [
+    [text.lastIndexOf("@claude"), "@claude", launch.launchId],
+  ]);
+});
 
 test("unlanded @agent stays editable dashed command; landed @agent renders live invocation span even with caret at span.to", () => {
   const md = "帮我查一下 @antigravity";
