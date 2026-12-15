@@ -19,6 +19,7 @@ import {
 import { expandPageEditsScope } from "./timeline-view-model";
 
 export const MAX_HOT_DEPARTED_FLOWS = 6;
+const DEPARTED_EDIT_SETTLE_MS = 150;
 
 export interface WatchDepartedFlowEditsOptions {
   readonly spaceId?: string | null;
@@ -60,6 +61,7 @@ export function prefetchVerifiedOpeningPageEdits(input: {
     retry: false,
     queryFn: async ({ signal }) => {
       const response = await readMessagePageEdits(channelId, ids, token, signal);
+      signal.throwIfAborted();
       const contentRevision = parseChannelContentRevision(response.contentAuthority);
       if (contentRevision !== revision || !Array.isArray(response.edits)) {
         throw new Error("Unconfirmed edit window");
@@ -93,6 +95,7 @@ export function watchDepartedFlowEdits(
   const trailKey = xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]);
   const hadTrail = client.getQueryData(trailKey) !== undefined;
   const until = Date.now() + flowLayoutRetention.gcTime;
+  let firstRefresh = true;
   let nextRead = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refresh = () => {
@@ -106,7 +109,10 @@ export function watchDepartedFlowEdits(
     const missingEdits = !hasVerifiedOpeningPageEdits(client, userId, channelId, scope.revision, scope.ids)
       && !client.getQueryState(scope.queryKey);
     if (!missingTrail && !missingEdits) return;
-    nextRead = Date.now() + PAGE_EDITS_STALE_MS;
+    // Allow one follow-up if another push overtakes the first read.
+    // Subsequent reads keep the sustained one-per-minute limit.
+    if (!firstRefresh) nextRead = Date.now() + PAGE_EDITS_STALE_MS;
+    firstRefresh = false;
     if (missingTrail) void client.prefetchQuery({
       ...flowLayoutRetention,
       queryKey: trailKey,
@@ -130,8 +136,7 @@ export function watchDepartedFlowEdits(
     if (changed !== channelId) return;
     clearTimeout(timer);
     if (!book.has(channelId) || Date.now() >= until) return;
-    // Coalesce bursts and bound a busy Flow to one refresh per minute.
-    timer = setTimeout(refresh, Math.max(3_000, nextRead - Date.now()));
+    timer = setTimeout(refresh, Math.max(DEPARTED_EDIT_SETTLE_MS, nextRead - Date.now()));
   });
   return () => { clearTimeout(timer); unsubscribe(); };
 }
@@ -187,6 +192,7 @@ export function createRecentFlowEditSyncPool(input: {
         stopOne(oldest);
       }
     },
+    has: (channelId: string) => watchers.has(channelId),
     size: () => watchers.size,
     dispose() {
       for (const stop of watchers.values()) stop();
