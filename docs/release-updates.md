@@ -2,7 +2,7 @@
 
 ## Unreleased — keep Flow edits and removals on save failure
 
-Web Flow keeps unsaved text and removals visible with retry and discard controls. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
+Web Flow keeps unsaved text and removals visible with retry and discard controls. Undoing to the opening words survives an earlier save, and an old tab’s failure cannot erase a newer pending edit. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
 
 ## Unreleased — canonicalize remaining xmatrix.page login, docs, and mobile advisory defaults
 
