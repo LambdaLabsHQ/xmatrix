@@ -43,10 +43,7 @@ import {
   timestampMs,
 } from "./workspace-shell-helpers-extra";
 
-import {
-  noteChannelContentRevision,
-  parseChannelContentRevision,
-} from "@/lib/relay-v2/channel-content-revision";
+import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import {
 } from "@/components/dashboard/human-profile-editor";
 import {
@@ -552,7 +549,6 @@ function parseChannelHistoryPayload(
     throw new Error("Channel history response is missing pagination coverage");
   }
   const contentRevision = parseChannelContentRevision(data.contentAuthority);
-  noteChannelContentRevision(channelId, contentRevision);
   const principalAckedSequence = validChannelReadSequence(data.principalAckedSequence);
   const principalFreshInkReadState = normalizeChannelFreshInkReadState(data.principalFreshInkReadState);
   const rawPageEdits = data.pageEdits as { spaceId?: unknown; messageIds?: unknown; edits?: unknown } | undefined;

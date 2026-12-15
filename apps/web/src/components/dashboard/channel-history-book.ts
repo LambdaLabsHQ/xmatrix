@@ -1,7 +1,8 @@
 import { historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
-import { warmedHistoryWindow } from "./channel-history-warmup";
+import { noteChannelContentRevision } from "../../lib/relay-v2/channel-content-revision";
 import { sameValue } from "../../lib/same-value";
+import { warmedHistoryWindow } from "./channel-history-warmup";
 import {
   compactChannelHistoryWindow,
   earlierPositionCursor,
@@ -157,6 +158,12 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         : options?.resetOlderPositionCursor
           ? false
           : (held?.olderBoundaryUnverified ?? false);
+      // Parsing a delta (or a speculative page) does not apply its edits.
+      // Publishing the revision early lets the next socket edit skip a gap
+      // and makes the pending rebuild look stale.
+      if (typeof options?.contentRevision === "number") {
+        noteChannelContentRevision(channelId, nextContentRevision);
+      }
       if (
         held
         && held.hasOlderMessages === older

@@ -76,6 +76,11 @@ test("a delayed resume page removes a missed deletion but keeps text sent after 
   await page.waitForTimeout(1_100);
   await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
   await expect.poll(async () => (await fixtureRequests(page, "resume-page")).length).toBeGreaterThan(0);
+  const caption = "The new caption";
+  socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
+    contentAuthority: { protocolVersion: 1, contentRevision: 3 },
+    message: { ...upload, body: upload.body + "\n\n" + caption, editedAt: message(3).sentAt, entityVersion: 2 } });
+  await expect(timeline).toContainText(caption);
   for (const sequence of [3, 4]) {
     socket.send({ type: "channel_message_received", message: message(sequence) });
     await expect(timeline).toContainText(message(sequence).body);
@@ -85,6 +90,7 @@ test("a delayed resume page removes a missed deletion but keeps text sent after 
   await expect(timeline.locator("video")).toHaveCount(2);
   await expect(timeline).toContainText(message(3).body);
   await expect(timeline).toContainText(message(4).body);
+  await expect(timeline).toContainText(caption);
 });
 
 test("mobile list refreshes on foreground without waiting for a socket reconnect", async ({ page }) => {

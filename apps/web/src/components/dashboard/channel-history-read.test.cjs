@@ -6,6 +6,11 @@ const { createHistoryBook } = require("./channel-history-book.ts");
 const { startChannelHistoryRead } = require("./channel-history-read.ts");
 const { createTailContiguity } = require("./tail-contiguity.ts");
 
+const { noteChannelContentRevision, clearChannelContentRevision } = require("../../lib/relay-v2/channel-content-revision.ts");
+
+// Each harness represents a separate workspace session.
+test.afterEach(() => clearChannelContentRevision());
+
 const row = (channelId, sequence, body = `m${sequence}`) => ({
   messageId: `${channelId}-${sequence}`,
   channelId,
@@ -181,7 +186,6 @@ test("explicit window eviction enters loading state immediately instead of expos
 
 test("incremental catch-up that detects contentRevision drift rebuilds atomically via replaceChannelHistoryWindow so hard-deleted rows vanish", async () => {
   const restore = installWindowStubs();
-  const { noteChannelContentRevision, clearChannelContentRevision } = require("../../lib/relay-v2/channel-content-revision.ts");
   try {
     noteChannelContentRevision("ch-1", 1);
     const harness = makeReadHarness({
@@ -207,7 +211,6 @@ test("incremental catch-up that detects contentRevision drift rebuilds atomicall
     assert.ok(!harness.loadingEvents.includes(true));
     harness.cleanup?.();
   } finally {
-    clearChannelContentRevision("ch-1");
     restore();
   }
 });

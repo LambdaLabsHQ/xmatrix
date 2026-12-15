@@ -63,8 +63,7 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
     if (!token || !isFocused(channelId)) return;
     void (async () => {
       try {
-        // The HTTP reader records the response revision when it parses the page.
-        // Capture the revision of the rows already on screen before that read.
+        // Compare against what was on screen when this recovery started.
         const heldRevision = latestChannelContentRevision(channelId);
         const knownHead = current.channelsRef.current.find((item) => item.id === channelId)
           ?.historyHeadSequence ?? 0;
