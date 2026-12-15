@@ -427,12 +427,15 @@ function InlineCommentEntryBody({
     );
   }
   return (
-    <>
+    <CollapsibleCommentBody
+      contentKey={entry.body}
+      cursors={cursorNodes}
+      className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]"
+    >
       {renderBody && effectiveBody !== undefined
         ? (effectiveBody ? renderBody(effectiveBody) : null)
         : entry.renderedBody}
-      {cursorNodes}
-    </>
+    </CollapsibleCommentBody>
   );
 }
 
@@ -643,20 +646,15 @@ export function InlineCommentThreadCard({
                 <span className="text-[11px] text-muted-foreground">发送中…</span>
               )}
             </div>
-            <CollapsibleCommentBody
-              contentKey={entry.body}
-              className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]"
-            >
-              <MessagePicturesContext.Provider value={drawPicture}>
-                <InlineCommentEntryBody
-                  commentId={commentId}
-                  entry={entry}
-                  entryCursors={entryCursors}
-                  renderBody={renderBody}
-                  onCursorClick={onCursorClick}
-                />
-              </MessagePicturesContext.Provider>
-            </CollapsibleCommentBody>
+            <MessagePicturesContext.Provider value={drawPicture}>
+              <InlineCommentEntryBody
+                commentId={commentId}
+                entry={entry}
+                entryCursors={entryCursors}
+                renderBody={renderBody}
+                onCursorClick={onCursorClick}
+              />
+            </MessagePicturesContext.Provider>
             {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
               <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
                 <span className={statusInkClass("alert")}>
