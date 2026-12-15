@@ -2381,6 +2381,10 @@ export const MessageRow = memo(function MessageRow({
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
+                // A deliberate caption clear is a body edit. An upload without
+                // new text still keeps the previous body, as do held commands.
+                const clearsCaption = !trimmed && !hasEditAttachments && meta.rawText?.trim() === ""
+                  && Boolean(message.attachments?.length && meta.baseBody?.trim());
                 const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
@@ -2396,7 +2400,7 @@ export const MessageRow = memo(function MessageRow({
                     });
                   }
                 } else if (
-                  (trimmed || hasEditAttachments) && (
+                  (trimmed || hasEditAttachments || clearsCaption) && (
                     trimmed !== (optimisticCrdtBody ?? committedDisplayBody)
                     || meta.notifyAgents === true
                     || hasEditAttachments
