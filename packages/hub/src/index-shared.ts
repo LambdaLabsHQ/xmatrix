@@ -32,10 +32,11 @@ import {
 import {
   InvalidAuthTokenError,
   readBearerToken,
-  verifyAuthToken,
+  verifySignedAuthTokenOnly,
   type AgentRunPrincipal,
   type AuthUser,
 } from "./auth";
+import { accountIdentityRevoked } from "./account-identity-status";
 export { betterAuthRouteGroup, logBetterAuthHandlerMetrics } from "./auth-observability";
 import {
   machineDaemonCommandPrincipal,
@@ -348,25 +349,51 @@ export function parseCliRedirectUri(value: string | null): URL | null {
 }
 
 export async function requireAuth(request: Request, env: Env) {
-  const internal = internalCallerOf(request);
-  if (internal) return internal;
-  const token = readBearerToken(request.headers.get("authorization"));
-  if (!token) {
-    throw new AuthFailure("Missing bearer token");
-  }
+  const auth = await requireSignedAuthWithRevocation(request, env);
+  await auth.assertNotRevoked();
+  return auth.user;
+}
 
+/**
+ * Verifies the signed bearer token + route policy synchronously/locally and
+ * starts the PostgreSQL account revocation check in parallel. Callers MUST
+ * await `assertNotRevoked()` before emitting any response (fail-closed),
+ * overlapping revocation with read-only DB work to save one serial PG RTT.
+ */
+export async function requireSignedAuthWithRevocation(
+  request: Request,
+  env: Env,
+): Promise<{ readonly user: AuthUser; readonly assertNotRevoked: () => Promise<void> }> {
+  const internal = internalCallerOf(request);
+  if (internal) return { user: internal, assertNotRevoked: async () => {} };
+  const token = readBearerToken(request.headers.get("authorization"));
+  if (!token) throw new AuthFailure("Missing bearer token");
+  let user: AuthUser;
+  let skipRevocationCheck = false;
   try {
-    const user = await verifyAuthToken(token, env);
-    if (user.agentRun && !agentRunHttpRouteAllowed(request, user.agentRun)) {
-      throw new AuthFailure("This API is not available to Agent run principals");
-    }
-    return user;
+    ({ user, skipRevocationCheck } = await verifySignedAuthTokenOnly(token, env));
   } catch (error) {
-    if (error instanceof InvalidAuthTokenError) {
-      throw new AuthFailure(error.message);
-    }
+    if (error instanceof InvalidAuthTokenError) throw new AuthFailure(error.message);
     throw error;
   }
+  if (user.agentRun && !agentRunHttpRouteAllowed(request, user.agentRun)) {
+    throw new AuthFailure("This API is not available to Agent run principals");
+  }
+  if (skipRevocationCheck) return { user, assertNotRevoked: async () => {} };
+  const ownerId = user.agentRun?.ownerUserId ?? user.id;
+  // Attach rejection handler immediately so early route errors never trigger unhandledRejection.
+  const revocationPromise = accountIdentityRevoked(env, ownerId).then(
+    (revoked) => ({ ok: true as const, revoked }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  return {
+    user,
+    assertNotRevoked: async () => {
+      const outcome = await revocationPromise;
+      if (!outcome.ok) throw outcome.error;
+      if (outcome.revoked) throw new AuthFailure("Invalid or expired auth token");
+    },
+  };
 }
 
 export async function requireMachineDaemonAuth(

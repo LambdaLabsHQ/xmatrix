@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — overlap account revocation and collapse open-bundle SQL round trips
+
+Hub hot channel read endpoints (`POST /api/channels/open`, `POST /api/channels/tails`,
+and `GET /api/channels/:channelId/history`) now overlap PostgreSQL account-revocation
+checks with read-only DB queries (still failing closed before emitting any response),
+avoid double JSON parsing on Agent history reads, reuse resolved Space placement in
+open-bundle page reads, collapse human Wave-1/Wave-2 actor+capability+window/seed
+checks into single SQL statements, switch `/health/postgres` to lock-free
+`single_read`, and expose `Server-Timing` headers for live latency verification.
+DB and Hub only; no schema migration. To roll back, revert this change and deploy a
+verified Hub beta.
+
 ## Unreleased — recover an expired sign-in during the first Chrome extension save
 
 When the Hub refuses a message with HTTP 401, the embedded app asks the

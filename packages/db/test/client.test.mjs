@@ -851,13 +851,18 @@ test("infrastructure health carries the selected physical shard without inventin
   });
   assert.equal(health.shardId, "shard-0");
   assert.equal(observations[0].shardId, "shard-0");
-  const contextQuery = fake.calls.find((call) => call.kind === "query" && opening(call.input));
-  assert.match(contextQuery.input, /set_config\('xmatrix\.request_id', 'health-request', true\)/u);
-  assert.match(contextQuery.input, /set_config\('xmatrix\.space_id', '', true\)/u,
-    "health must not synthesize a Space id");
-  assert.match(contextQuery.input, /set_config\('xmatrix\.shard_id', 'shard-0', true\)/u);
-  assert.match(contextQuery.input, /set_config\('xmatrix\.placement_epoch', '', true\)/u);
-  assert.doesNotMatch(contextQuery.input, /space_placement/u,
+  const queries = fake.calls.filter((call) => call.kind === "query");
+  assert.equal(queries.length, 1, "health should run as a single statement without BEGIN or COMMIT");
+  const contextQuery = queries[0].input;
+  assert.match(contextQuery.text, /set_config\('xmatrix\.request_id', \$5, true\)/u);
+  assert.match(contextQuery.text, /set_config\('xmatrix\.space_id', \$7, true\)/u);
+  assert.match(contextQuery.text, /set_config\('xmatrix\.shard_id', \$8, true\)/u);
+  assert.match(contextQuery.text, /set_config\('xmatrix\.placement_epoch', \$9, true\)/u);
+  assert.equal(contextQuery.values[4], "health-request");
+  assert.equal(contextQuery.values[6], "", "health must not synthesize a Space id");
+  assert.equal(contextQuery.values[7], "shard-0");
+  assert.equal(contextQuery.values[8], "");
+  assert.doesNotMatch(contextQuery.text, /space_placement/u,
     "an unplaced transaction takes no placement fence");
 });
 
