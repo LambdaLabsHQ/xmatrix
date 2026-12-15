@@ -10,6 +10,7 @@ import { collaborativeSelectionBackground } from "../dashboard/collaborative-sel
 import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { Face } from "../dashboard/face";
 import { findVerticalScrollContainer } from "./cursor-motion";
+import { CURSOR_FLAG_FADE } from "./page-cursor-dom";
 import {
   computeLocalHumanCursorLayout,
   LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX,
@@ -97,8 +98,7 @@ function revealUnderPointer(
   left: number, top: number, width: number, height: number,
 ) {
   const inside = pointer.x >= left && pointer.x < left + width && pointer.y >= top && pointer.y < top + height;
-  const opacity = inside ? "0" : "";
-  if (flag.style.opacity !== opacity) flag.style.opacity = opacity;
+  flag.toggleAttribute("data-pointer-over", inside);
 }
 
 /**
@@ -374,8 +374,8 @@ export function useLocalHumanCursorController(params: {
       const pillEl = pillRef.current;
       if (pillEl) {
         if (lastPillTransition !== transitionValue) {
-          pillEl.style.transition = reducedMotion ? "none" : transitionValue === "none"
-            ? "opacity 120ms" : `${transitionValue}, opacity 120ms`;
+          if (transitionValue === "none") pillEl.style.removeProperty("--cursor-glide");
+          else pillEl.style.setProperty("--cursor-glide", transitionValue);
           lastPillTransition = transitionValue;
         }
         pillEl.style.transform = `translate3d(${layout.pillLeft}px, ${layout.pillTop}px, 0)`;
@@ -520,7 +520,7 @@ export function useLocalHumanCursorController(params: {
       pointerRef.current = { x: event.clientX, y: event.clientY };
       revealUnderPointer(flag, pointerRef.current, rect.left, rect.top, rect.width, rect.height);
     };
-    const clear = () => { pointerRef.current = null; flag.style.opacity = ""; };
+    const clear = () => { pointerRef.current = null; flag.removeAttribute("data-pointer-over"); };
     const releaseTouch = (event: PointerEvent) => { if (event.pointerType !== "mouse") clear(); };
     const doc = flag.ownerDocument;
     doc.addEventListener("pointermove", reveal, { passive: true });
@@ -569,6 +569,7 @@ export function useLocalHumanCursorController(params: {
         ref={pillRef}
         data-local-human-cursor-flag="true"
         className={cn(
+          CURSOR_FLAG_FADE,
           "absolute left-0 top-0 inline-flex h-[24px] max-w-[min(18rem,100%)] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
           (!visible || hideFlag || !label) && "hidden",
         )}
