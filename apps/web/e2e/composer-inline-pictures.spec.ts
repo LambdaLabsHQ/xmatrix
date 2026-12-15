@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page } from "./fixtures";
 import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibilityProbe } from "./image-visibility-probe";
+import { videoFixture } from "./recorded-video";
 import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
@@ -80,8 +81,36 @@ test("attaching pictures inserts inline references and sends attachments cleanly
     expect.objectContaining({ name: "red.png", attachmentId: expect.any(String) }),
     expect.objectContaining({ name: "blue.png", attachmentId: expect.any(String) }),
   ]);
-  expect(sent.body).toContain(`![red.png](attachment:${sent.attachments[0]!.attachmentId})`);
-  expect(sent.body).toContain(`![blue.png](attachment:${sent.attachments[1]!.attachmentId})`);
+  // Draft IDs stay on the bindings. The sent paragraph names each picture
+  // by its one-based position, including adjacent pictures on one line.
+  const ids = sent.attachments.map(item => item.attachmentId);
+  expect(new Set(ids).size).toBe(2);
+  expect(sent.body).toMatch(/^Before[ \t]*\n\n!\[red\.png\]\(attachment:1\)!\[blue\.png\]\(attachment:2\)$/u);
+  for (const id of ids) expect(sent.body).not.toContain(id);
+});
+
+test("two videos keep their order and words typed while both uploads are in flight", async ({ page }) => {
+  const composer = await openComposer(page, [], { holdUploadIntent: true });
+  await composer.click();
+  await page.locator('input[type="file"]').first().setInputFiles([
+    { name: "portrait.webm", mimeType: "video/webm", buffer: videoFixture({ width: 1080, height: 1920 }) },
+    { name: "landscape.webm", mimeType: "video/webm", buffer: videoFixture({ width: 1920, height: 1080 }) },
+  ]);
+  await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(2);
+  const words = "Keep the opening and trim the second clip.";
+  await page.keyboard.type(words);
+  await expect(composer).toContainText(words);
+  await releaseFixture(page, "picture-intent");
+  await expect(composer.getByTestId("live-block-inline-video")).toHaveCount(2);
+  await expect(composer).toContainText(words);
+  await composer.press("ControlOrMeta+Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
+    body: `![portrait.webm](attachment:1)![landscape.webm](attachment:2)\n\n${words}`,
+    attachments: [
+      expect.objectContaining({ name: "portrait.webm", mimeType: "video/webm" }),
+      expect.objectContaining({ name: "landscape.webm", mimeType: "video/webm" }),
+    ],
+  })]);
 });
 
 // A message draws the pictures its words name where they were put, adjacent ones as one row; others stay under it.
