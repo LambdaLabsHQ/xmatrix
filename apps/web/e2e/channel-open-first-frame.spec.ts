@@ -379,6 +379,49 @@ test.describe("desktop", () => {
     });
   }
 
+  test("a delayed first animation frame keeps the last screen until the list attaches", async ({ page }) => {
+    await page.clock.install();
+    const newest = await openUnevenGeneral(page, 60);
+    await fixtureJson(page, "delay-other", "**/api/xmatrix/channels/channel-quiet/history**", {
+      messages: [{ ...unevenHistory(1)[0], channelId: "channel-quiet", messageId: "other" }],
+      hasMore: false,
+    });
+    await openQuietConversation(page);
+    await expect(page.locator('[id="message:other"]')).toBeVisible();
+    await conversationOpened(page);
+    await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+
+    // Pause the app's frame callbacks while wall-clock timers keep firing,
+    // as when a busy or background tab has not mounted the virtual list yet.
+    const resume = await page.evaluateHandle(() => {
+      const request = window.requestAnimationFrame;
+      const cancel = window.cancelAnimationFrame;
+      const held = new Map<number, FrameRequestCallback>();
+      let id = 0;
+      window.requestAnimationFrame = (callback) => {
+        held.set(--id, callback);
+        return id;
+      };
+      window.cancelAnimationFrame = (key) => {
+        if (!held.delete(key)) cancel.call(window, key);
+      };
+      return () => {
+        window.requestAnimationFrame = request;
+        window.cancelAnimationFrame = cancel;
+        for (const callback of held.values()) requestAnimationFrame(callback);
+      };
+    });
+    await clickConversationRow(page, "channel-general");
+    const last = page.locator(`[id="${newest}"]`);
+    await expect(last).toBeVisible();
+    await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toHaveCount(0);
+    // Advance timers past the old one-second deadline without running a frame.
+    await page.clock.fastForward(1_200);
+    expect(await last.isVisible()).toBe(true);
+    await resume.evaluate((release) => release());
+    await expectNewestMessageInEveryOpenFrame(page, newest);
+  });
+
   test("a populated conversation still opening after the scroll grace keeps its rows in place", async ({ page }) => {
     let clock = Date.now();
     await page.clock.setFixedTime(new Date(clock));
