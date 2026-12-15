@@ -16,7 +16,7 @@ import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-u
 import { attachTcbDomInputEnvelope, clearTokenAnchor, createTcbInputGuardPlugin, createTcbTokenPinPlugin, dispatchPinnedCompletionFromLiveAnchor, flatTextOffsetOfProseMirrorPos, pinTokenAnchor, proseMirrorPosOfFlatTextOffset, sealKernelTransaction, sealKeymapCommands } from "./tcb-editor-input-bridge";
 import { buildProgramsMap, programChips, programsKey } from "@/components/pages/page-program-chips";
 import { activeTextblockSnapshot, createMarkdownBlockComposerField, createTextblockCompletionField, planTextblockCompletionEdit } from "@/components/document/document-textblock-completion";
-import { buildSharedFormattingBindings, buildSharedMarkdownPlugins, buildSharedYjsCursorPlugins, createSharedDocumentNodeViews, documentRemoteChanges, remoteChangesKey, taskPlanLivePlugin } from "@/components/document/document-editor-plugins";
+import { buildSharedFormattingBindings, buildSharedMarkdownPlugins, buildSharedYjsCursorPlugins, createSharedDocumentNodeViews, documentRemoteChanges, remoteChangesKey, taskPlanLiveKey, taskPlanLivePlugin } from "@/components/document/document-editor-plugins";
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
@@ -37,7 +37,7 @@ import { decideCrdtAttach, detectActiveMentionQuery, editableMarkdownOf, isLiveB
 import { caretLineHoldsEditingCommand, commandFenceDecorations, liveBlockCommandState, type LiveBlockCommandState } from "./live-block-command-state";
 import { buildMentionReadMessageScope } from "./mention-read-chip";
 import { adjacentInvocationSpanForDelete, computeInvocationSpanRemovalRange, computeLiveBlockInvocationSpans, selectionEntersInvocationSpan, stepIntoInvocationSpan, type LiveBlockInvocationSpan } from "./live-block-invocation-spans";
-import { createLiveBlockCollaborativeOverlayPlugin, resolveLiveBlockTaskPlanState } from "./live-block-collaborative-decorations";
+import { createLiveBlockCollaborativeOverlayPlugin, liveBlockCollaborativeOverlayKey, resolveLiveBlockTaskPlanState } from "./live-block-collaborative-decorations";
 import { registerLiveBlockEditorView } from "./live-block-view-registry";
 import { buildInitialDoc, detectLiveMediaKind, isAtVisualBoundary, resolveInitialSelection, resolveStaticInitialSelection, sameStringSet, type DocSnapshot } from "./live-block-editor-utils";
 import { armPointerDownEditIntent, clearPointerDownEditIntent, isCrossDocumentPointerIntent } from "./live-block-dom-helpers";
@@ -1077,7 +1077,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           .setMeta("liveBlockSync", true),
       );
     }
-    if (hadFocus) {
+    if (hadFocus && !view.hasFocus()) {
       if (channelEditFocusPreventScroll(
         propsRef.current.mode === "edit",
         propsRef.current.initialCaret?.kind === "coords"
@@ -1106,7 +1106,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const decision = isLaggingCrdtVersion
       ? { action: "defer" as const, reason: "awaiting_http_sync" as const }
       : decideCrdtAttach({
-          composing: isImeBusy(),
+          composing: isImeBusy() || imeGuard.isInputProtected(view),
           committing: writeLoop.isInFlight() || uploadingCountRef.current > 0,
           lastUserInputAt: session.lastUserInputAt,
           now: Date.now(),
@@ -1199,6 +1199,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }
     // The transport checks immediately, even before the EditorView mounts.
     session.crdtSession.bindComposingGate(imeGuard.isBusy);
+    session.crdtSession.bindInboundDeferGate(() => imeGuard.isInputProtected());
     return session.crdtSession;
   };
 
@@ -1540,6 +1541,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         setTableToolbarPos(null);
         delete _view.dom.dataset.liveBlockFocused;
         setEditorFocused(false);
+        imeGuard.releaseInputProtection(_view);
         propsRef.current.onFocusChange?.(false);
         session.pendingBlurCommit = true;
         // While a pointer press is in flight outside this editor, defer
@@ -1554,7 +1556,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
     // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
     dispatchTransaction(this: EditorView, transaction: Transaction) {
-      if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey, externalWorkingCursorsKey])) {
+      if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey, externalWorkingCursorsKey, liveBlockCollaborativeOverlayKey, taskPlanLiveKey])) {
         return;
       }
       const applied = applyDocumentTransaction(this, transaction);
@@ -2022,6 +2024,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const sessionToRelease = session.crdtSession;
     session.crdtSession = null;
     sessionToRelease.bindComposingGate(null);
+    sessionToRelease.bindInboundDeferGate(null);
     const shouldDrainFlush = session.flushedBeforeDestroy || sessionToRelease.hasPendingFlush;
     if (
       crdtPoolRef

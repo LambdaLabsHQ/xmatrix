@@ -548,6 +548,16 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       }
       syncUiAfterIme(activeView);
     },
+    onInputIdle: (activeView, deferredMetas) => {
+      if (dismissed) return;
+      crdtSession?.flushDeferredInbound();
+      if (deferredMetas.length > 0) {
+        dispatchDeferredImeMetas(activeView, deferredMetas);
+      }
+      if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+        scheduleCrdtAttach();
+      }
+    },
   });
   imeGuardRef.current = imeGuard;
   const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);
@@ -1585,6 +1595,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       pendingBlurCommit = false;
       imeGuard.destroy();
       crdtSession?.bindComposingGate(null);
+      crdtSession?.bindInboundDeferGate(null);
       const flushed = commitIfDirty("blur", propsRef.current.mode === "insert" && boundBlockId === null);
       if (flushed && isCrdtActive()) {
         flushedBeforeDestroy = true;
@@ -1607,6 +1618,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       }
       if (!activeImeComposing) {
         crdtSession?.bindComposingGate(null);
+        crdtSession?.bindInboundDeferGate(null);
       }
     }
     deferredCommitAfterIme = null;

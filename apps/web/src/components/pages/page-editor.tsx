@@ -418,7 +418,7 @@ const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 export type PageEditorSession = Pick<
   PageLiveSession,
   "doc" | "awareness" | "fragment" | "synced" | "on" | "bindComposingGate" | "flushComposingUpdates"
->;
+> & Partial<Pick<PageLiveSession, "bindInboundDeferGate" | "flushDeferredInbound">>;
 
 export interface PageEditorProps {
   session: PageEditorSession;
@@ -1038,12 +1038,19 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       onBareImeKeySettled: syncAfterIme,
       onSettled: (activeView, deferredMetas) => {
         session.flushComposingUpdates();
+        session.flushDeferredInbound?.();
+        dispatchDeferredImeMetas(activeView, deferredMetas);
+        syncAfterIme(activeView);
+      },
+      onInputIdle: (activeView, deferredMetas) => {
+        session.flushDeferredInbound?.();
         dispatchDeferredImeMetas(activeView, deferredMetas);
         syncAfterIme(activeView);
       },
     });
     imeGuardRef.current = imeGuard;
-    session.bindComposingGate(() => imeGuard.isComposing());
+    session.bindComposingGate(() => imeGuard.isBusy());
+    session.bindInboundDeferGate?.(() => imeGuard.isInputProtected());
 
     const handleKeyDown = (_view: EditorView, event: KeyboardEvent) => {
       if (imeGuard.isBusy(_view)) return false;
@@ -1191,6 +1198,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
             return false;
           }
           imeGuard.settleNow(blurred);
+          imeGuard.releaseInputProtection(blurred);
           showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred), linkDraftRef.current !== null));
           return false;
         },
@@ -1275,6 +1283,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       }
       imeGuard.destroy();
       session.bindComposingGate(null);
+      session.bindInboundDeferGate?.(null);
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       pendingEditableSyncRef.current = null;
       resized.disconnect();
@@ -1485,7 +1494,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     // `NEW_PAGE_ID -> pageId` materialization never toggles contenteditable mid-composition.
     const current = view.current;
     if (!current || lastAppliedEditableRef.current === canEdit) return;
-    if (imeGuardRef.current?.isBusy(current) ?? current.composing) {
+    if (imeGuardRef.current?.isInputProtected(current) ?? current.composing) {
       pendingEditableSyncRef.current = canEdit;
       return;
     }

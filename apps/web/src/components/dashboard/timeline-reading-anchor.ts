@@ -82,15 +82,16 @@ function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | n
   return readingRowContentElement(row);
 }
 
-function captureReadingAnchorSnapshot(root: HTMLElement): ReadingAnchorSnapshot | null {
+function captureReadingAnchorSnapshot(root: HTMLElement, preferredRow?: HTMLElement | null): ReadingAnchorSnapshot | null {
   const rootRect = root.getBoundingClientRect();
   const rootTop = rootRect.top;
   const rootBottom = typeof rootRect.bottom === "number" ? rootRect.bottom : Number.POSITIVE_INFINITY;
   const scrollTop = root.scrollTop;
   const activeElement = root.ownerDocument?.activeElement as HTMLElement | null | undefined;
-  const focusedRow = activeElement && typeof activeElement.closest === "function"
-    ? activeElement.closest<HTMLElement>("[id^='message:']")
-    : null;
+  const focusedRow = preferredRow
+    ?? (activeElement && typeof activeElement.closest === "function"
+      ? activeElement.closest<HTMLElement>("[id^='message:']")
+      : null);
   if (focusedRow && root.contains(focusedRow)) {
     const content = readingRowContentElement(focusedRow);
     const rect = content.getBoundingClientRect();
@@ -366,9 +367,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (readingDesiredRef.current) startUnifiedSession("reading");
     };
 
-    const captureCurrent = (): AnchorState | null => {
+    const captureCurrent = (preferredRow?: HTMLElement | null): AnchorState | null => {
       clearIdleRecapture();
-      const snap = captureReadingAnchorSnapshot(root);
+      const snap = captureReadingAnchorSnapshot(root, preferredRow);
       if (!snap) {
         state = null;
         return null;
@@ -667,7 +668,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const now = performance.now();
       if (event.type === "pointerdown") pointerHeld = true;
       if (event.type === "touchstart" || event.type === "touchmove") touchHeld = true;
-      if (SCROLLING_MOVES_NO_ROWS) {
+      if (SCROLLING_MOVES_NO_ROWS && event.type !== "keydown") {
         iosInputUntilRef.current = Math.max(iosInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
         if (isPrepend) {
           releasePrepend();
@@ -718,12 +719,27 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       captureCurrent();
     }
 
-    const stopFollowing = followTimelineLayout(root, state?.rowId ?? "", reconcileLayout, isPrepend ? "full" : "reading");
+    let stopFollowing = followTimelineLayout(root, state?.rowId ?? "", reconcileLayout, isPrepend ? "full" : "reading");
+    const onFocusIn = (event: FocusEvent) => {
+      if (isPrepend || activeModeRef.current !== "reading") return;
+      const target = event.target as HTMLElement | null;
+      const focusedRow = target && typeof target.closest === "function"
+        ? target.closest<HTMLElement>("[id^='message:']")
+        : null;
+      if (!focusedRow || !root.contains(focusedRow)) return;
+      const prevRowId = state?.rowId ?? "";
+      const nextState = captureCurrent(focusedRow);
+      if (nextState && nextState.rowId !== prevRowId) {
+        stopFollowing();
+        stopFollowing = followTimelineLayout(root, nextState.rowId, reconcileLayout, "reading");
+      }
+    };
     // Attach scroll listener in capture phase on `root.parentElement` (when present) so
     // `onScroll` runs strictly BEFORE Virtuoso's target-phase scroll listener mutates the
     // DOM via `flushSync` — keeping `getBoundingClientRect()` a 0ms cached layout read.
     const scrollListenTarget: HTMLElement = root.parentElement ?? root;
     scrollListenTarget.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    root.addEventListener("focusin", onFocusIn);
     const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
     for (const event of inputEvents) root.addEventListener(event, onUserInput, { passive: true });
     const ownerWindow = root.ownerDocument?.defaultView;
@@ -792,6 +808,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       gateway.dispose();
       stopFollowing();
       scrollListenTarget.removeEventListener("scroll", onScroll, true);
+      root.removeEventListener("focusin", onFocusIn);
       for (const event of inputEvents) root.removeEventListener(event, onUserInput);
       ownerWindow?.removeEventListener("pointerup", onPointerRelease);
       ownerWindow?.removeEventListener("pointercancel", onPointerRelease);
