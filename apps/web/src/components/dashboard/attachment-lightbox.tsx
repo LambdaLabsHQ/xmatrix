@@ -41,7 +41,7 @@ export function AttachmentLightbox({
   };
   return createPortal(
     <div ref={rootRef} className="app-attachment-lightbox fixed inset-0 z-50 flex items-center justify-center p-3 text-white shadow-none [mask-image:none]! [clip-path:none]! sm:p-5"
-      role="presentation" onMouseDown={closeOnSurround} onClick={contain} onPointerDown={contain} onPointerUp={contain}
+      role="presentation" onMouseDown={closeOnSurround} onClick={contain} onPointerDown={contain} onPointerMove={contain} onPointerUp={contain}
       onTouchStart={contain} onTouchMove={contain} onTouchEnd={contain} onWheel={contain} onContextMenu={contain}
       onKeyDown={(event) => {
         contain(event);
@@ -83,10 +83,9 @@ function gallerySlides(images: readonly GalleryImage[], index: number): Slide[] 
   ];
 }
 
-function GallerySlide({ slide, current, zoomed, register, onReady }: {
+function GallerySlide({ slide, current, register, onReady }: {
   slide: Slide;
   current: boolean;
-  zoomed: boolean;
   register: (key: string, element: HTMLImageElement | null) => void;
   onReady: (key: string) => void;
 }) {
@@ -106,7 +105,7 @@ function GallerySlide({ slide, current, zoomed, register, onReady }: {
   useLayoutEffect(() => { if (phase === "ready" && current) onReady(key); }, [phase, current, key, onReady]);
 
   return (
-    <div className={cn("app-image-viewer-slide absolute inset-0 flex items-center justify-center overflow-hidden p-3 sm:p-5", current && "z-[1]")}
+    <div className={cn("app-image-viewer-slide absolute inset-0 flex items-center justify-center overflow-hidden [contain:strict] p-3 sm:p-5", current && "z-[1]")}
       style={offset === 0 ? undefined : { transform: `translate3d(calc(${offset} * (100% + ${SLIDE_GAP}px)), 0, 0)` }}
       aria-hidden={current ? undefined : true}>
       {phase === "loading" && <MediaSkeleton label="Loading image" announce={current} className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)]" />}
@@ -117,7 +116,7 @@ function GallerySlide({ slide, current, zoomed, register, onReady }: {
           onLoad={() => setLoadState({ src: image.src, phase: "ready" })}
           onError={() => setLoadState({ src: image.src, phase: "failed" })}
           className={cn("app-attachment-lightbox-image block max-h-full max-w-full select-none overflow-visible! rounded-none! bg-transparent object-contain shadow-none! backdrop-blur-none [mask-image:none]!",
-            current && !zoomed && "cursor-zoom-in", phase !== "ready" && "app-loading-image-pending pointer-events-none! absolute! inset-0! m-0! size-full! max-h-none! text-transparent! opacity-0!")} />
+            current && "cursor-zoom-in group-data-[zoomed=true]/viewer:[cursor:inherit]", phase !== "ready" && "app-loading-image-pending pointer-events-none! absolute! inset-0! m-0! size-full! max-h-none! text-transparent! opacity-0!")} />
       ) : null}
     </div>
   );
@@ -131,17 +130,19 @@ export function ImageGalleryLightbox({
   const chromeRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const zoomOutRef = useRef<HTMLButtonElement | null>(null);
+  const zoomReadoutRef = useRef<HTMLButtonElement | null>(null);
   const live = useRef<ImageViewerState>({ images, activeId, onActiveChange, onClose, originFor });
   const [imageElements] = useState(() => new Map<string, HTMLImageElement>());
-  const [zoom, setZoom] = useState({ zoomed: false, percent: 100 });
   const [viewer] = useState(() => createImageViewer({
     viewport: () => viewportRef.current,
     track: () => trackRef.current,
     backdrop: () => backdropRef.current,
     chrome: () => chromeRef.current,
+    zoomOut: () => zoomOutRef.current,
+    zoomReadout: () => zoomReadoutRef.current,
     images: imageElements,
     state: () => live.current,
-    zoomChanged: setZoom,
   }));
 
   useLayoutEffect(() => { live.current = { images, activeId, onActiveChange, onClose, originFor }; });
@@ -203,14 +204,13 @@ export function ImageGalleryLightbox({
             count < 2 && "pointer-coarse:hidden",
           )}>
             <div className="flex items-center gap-0.5 pointer-coarse:hidden">
-              <button type="button" title="Zoom out" aria-label="Zoom out" disabled={!zoom.zoomed} onClick={() => viewer.zoomBy(1 / ZOOM_STEP)}
+              <button ref={zoomOutRef} type="button" title="Zoom out" aria-label="Zoom out" disabled onClick={() => viewer.zoomBy(1 / ZOOM_STEP)}
                 className="flex size-8 items-center justify-center rounded-full transition hover:bg-white/15 disabled:pointer-events-none disabled:opacity-40">
                 <Minus className="size-4" />
               </button>
-              <button type="button" title={zoom.zoomed ? "Fit to screen" : "Actual size"}
-                aria-label={zoom.zoomed ? `Zoom ${zoom.percent}%, fit to screen` : `Zoom ${zoom.percent}%, actual size`}
+              <button ref={zoomReadoutRef} type="button" title="Actual size" aria-label="Zoom 100%, actual size"
                 onClick={viewer.toggleActualSize} className="h-8 min-w-14 rounded-full px-2 tabular-nums transition hover:bg-white/15">
-                {zoom.percent}%
+                100%
               </button>
               <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => viewer.zoomBy(ZOOM_STEP)}
                 className="flex size-8 items-center justify-center rounded-full transition hover:bg-white/15">
@@ -221,10 +221,10 @@ export function ImageGalleryLightbox({
           </div>
         </>
       }>
-      <div ref={viewportRef} className={cn("app-attachment-lightbox-zoom fixed inset-0 overflow-hidden [contain:layout_style] touch-none select-none shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]!", zoom.zoomed && "cursor-grab active:cursor-grabbing")}>
+      <div ref={viewportRef} className="app-attachment-lightbox-zoom group/viewer fixed inset-0 overflow-hidden [contain:layout_style] touch-none select-none shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]! data-[zoomed=true]:cursor-grab data-[zoomed=true]:active:cursor-grabbing">
         <div ref={trackRef} className="app-image-viewer-track absolute inset-0">
           {slides.map((slide) => (
-            <GallerySlide key={slide.key} slide={slide} current={slide.offset === 0} zoomed={zoom.zoomed} register={register} onReady={viewer.imageReady} />
+            <GallerySlide key={slide.key} slide={slide} current={slide.offset === 0} register={register} onReady={viewer.imageReady} />
           ))}
         </div>
       </div>
