@@ -157,6 +157,16 @@ the work offers the model/effort (when chosen) and location Jev chose. When
 environments of one harness mix empty and non-empty model lists, only declared
 models enter the model decision; the selected environment must offer that model.
 
+For OpenCode, a new registration can offer models before its first Instance
+starts. When the Space has no recent session catalog for that owner, machine
+and harness, the Hub can read the same installation's native model IDs from
+the online daemon's [inventory](../harness-management.md). These observations
+expire after 24 hours. Completion, selection and validation of the author's
+`model:` use the same IDs. A recent session catalog stands on its own,
+including a withdrawal. The inventory provides no default, aliases, effort
+levels or grants. A custom launcher with different settings still requires
+a session report. Older daemons continue to supply session catalogs alone.
+
 Runtime model reports must persist both the sanitized `models` catalog and its
 Hub-stamped `modelsObservedAt` on the Instance row. The routing reader consumes
 that durable observation across Runs of the same owner/machine/harness tuple.

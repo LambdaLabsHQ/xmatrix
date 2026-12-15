@@ -1,3 +1,4 @@
+import { RECENT_MODEL_RANK_SQL, inventoryModelCatalog, inventoryPreferredModel } from "./registration-model-catalog.js";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
@@ -482,9 +483,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
         await this.machineName(key.ownerUserId, key.machineId, dir);
       }
+      const inventoryModel = await inventoryPreferredModel(dir, key, input.preferredModel);
       const intent = await db.transaction({ requestId: input.commandId, operation: "registration.launch.stage",
         placement: this.placement }, async tx => {
-        const source = await this.source(tx, input, dir);
+        const source = await this.source(tx, input, dir, inventoryModel);
       await tx.query({ name: "registration_launch_command_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
       values: [input.actorUserId,input.commandId], maxRows: 1 });
@@ -573,7 +575,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         const launch = await this.launchSettings(input, allocation.environmentVersion, dir);
         // An `ask` launch needs a daemon that shows permission requests instead of answering them.
         const workspace = await this.workspace(input, launch?.access === "ask", dir);
-        return await this.commit(db, dir, input, intent, allocation, workspace, launch);
+        return await this.commit(db, dir, input, intent, allocation, workspace, launch, inventoryModel);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
         // Only a definite domain rejection can abort, and only while no Run exists.
@@ -655,10 +657,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** Undefined when no message carries the invocation. */
-  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase = this.directory) {
+  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, inventoryModel?: RoutingModelOption) {
     if (input.sourceMessageId === undefined) {
       if (input.launchConditions) await this.validateConditions(tx, input,
-        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory);
+        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, inventoryModel);
       return undefined;
     }
     const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: input.key.spaceId, channelId: input.channelId,
@@ -695,7 +697,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
     }
     const options = selectionLaunchConditions(input.body, selection);
-    await this.validateConditions(tx, input, options, directory);
+    await this.validateConditions(tx, input, options, directory, inventoryModel);
     return source;
   }
 
@@ -703,7 +705,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * catalog this registration last reported. Selection already required a fresh
    * catalog; this only proves the launch is the model the author wrote, so a
    * replay after the catalog aged still matches. */
-  private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string): Promise<boolean> {
+  private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string, inventoryModel?: RoutingModelOption): Promise<boolean> {
     const keyValues = [input.key.spaceId, input.key.ownerUserId, input.key.machineId, input.key.harness];
     // Writing `modelsObservedAt` stamps `instances.updated_at`, so probing the
     // last 48 hours via `instances_updated_at_idx` avoids detoasting every
@@ -718,6 +720,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
       ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
     values: keyValues, maxRows: 1 });
+    if (inventoryModel && !routingModelCatalogObservation(recent[0]?.models, recent[0]?.observed_at, Date.now())) {
+      return routingModelOptionNamed(inventoryModel, written);
+    }
     const rows = recent.length ? recent : await tx.query({ name: "registration_launch_preferred_model_v1", text: `SELECT i.presentation_json->'models' AS models,
         i.presentation_json->>'modelsObservedAt' AS observed_at
       FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
@@ -734,12 +739,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private async validateConditions(tx: DatabaseTransaction, input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
-    directory: AuthorityDatabase = this.directory) {
+    directory: AuthorityDatabase, inventoryModel?: RoutingModelOption) {
     const tags = options.tags;
     const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine, directory);
     // A written model rides on the runtime default only as the catalog model it named.
     const writtenModelPreferred = tags.model !== undefined && input.preferredModel !== undefined &&
-      await this.preferredModelNamed(tx, input, tags.model);
+      await this.preferredModelNamed(tx, input, tags.model, inventoryModel);
     if (options.error || (input.useRuntimeDefaultModel && tags.model && !writtenModelPreferred) || (tags.repo && input.workspaceReference !== `repo:${repoSummonReference(tags.repo)}`) ||
         (tags.pwd && input.workspaceReference === undefined) ||
         (tags.machine && !machineOk) ||
@@ -841,9 +846,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   private async commit(database: AuthorityDatabase, directory: AuthorityDatabase, input: LaunchRequest, staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
-    launch: AgentRegistrationLaunch | undefined) {
+    launch: AgentRegistrationLaunch | undefined, inventoryModel?: RoutingModelOption) {
     return database.transaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
-      const source = await this.source(tx, input, directory);
+      const source = await this.source(tx, input, directory, inventoryModel);
       // Workspace values are checked against the selected registered reference,
       // never resolved from a caller-supplied path or repository name.
       const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
@@ -1818,15 +1823,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
     const [observed, latencies, allWorkspaces, allDaemons, allFacts, replies] = await Promise.all([
       modelReads.query({
-        name: "registration_launch_model_catalog_v10", text: `WITH requested AS MATERIALIZED (
+        name: "registration_launch_model_catalog_v11", text: `WITH requested AS MATERIALIZED (
             SELECT owner,machine,harness
             FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
           ),
           recent_instances AS MATERIALIZED (
             SELECT binding.owner_user_id,binding.machine_id,binding.harness,i.instance_id,
-              CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
-                THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-                  THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+              ${RECENT_MODEL_RANK_SQL} AS models_ts,
               CASE WHEN jsonb_typeof(p.models)='array'
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.models) AS m WHERE m->'isDefault'='true'::jsonb)
                 THEN TRUE ELSE FALSE END AS models_has_default,
@@ -2076,7 +2079,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const directories = workspaces.filter(row => workspaceReferences.includes(String(row.workspace_id)));
 
       const observation = observedByCandidate.get(candidateKey);
-      const modelCatalog = routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
+      const harnessInventory = daemonHarnessInventory(daemon);
+      const modelCatalog = observation?.models == null && daemonCapable(daemon, "registration_native_model_v1")
+        ? inventoryModelCatalog(candidate.key.harness, environment, harnessInventory)
+        : routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
       const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
         ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
             observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;
@@ -2096,7 +2102,6 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const unansweredAt = observation?.unanswered_at ? new Date(observation.unanswered_at).toISOString() : undefined;
       const machineUnansweredAt = daemon.machine_unanswered_at
         ? new Date(daemon.machine_unanswered_at as string | Date).toISOString() : undefined;
-      const harnessInventory = daemonHarnessInventory(daemon);
       const harnessEntry = harnessInventory?.items.find(item => item.id === candidate.key.harness);
       const uninstalled = harnessEntry?.installed === false;
       const inventoryObservedMs = harnessInventory && harnessEntry ? harnessItemObservedAt(harnessInventory, harnessEntry) : Number.NaN;

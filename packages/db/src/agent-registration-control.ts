@@ -1,4 +1,5 @@
-import { agentLaunchAccess, agentPresetById, harnessParameterObservation, machineResourceObservation, hasControlCharacter,
+import { RECENT_MODEL_RANK_SQL, inventoryModelCatalog } from "./registration-model-catalog.js";
+import { parseHarnessInventory, agentLaunchAccess, agentPresetById, harnessParameterObservation, machineResourceObservation, hasControlCharacter,
   routingModelOptionNamed, spaceMemberCreationDecision } from "@xmatrix/protocol";
 import { ACTIVE_RUN_STATUS_SQL, digestCanonicalCloneCborV1, parseSpaceAgentRegistrationKey, parseSpaceAgentConfiguration,
   registrationLimitsWithin, spaceConfigurationResources,
@@ -366,11 +367,9 @@ export class PostgresAgentRegistrationRepository {
       // distinguishes a member's empty page from a nonmember without a lock.
       // The catalog lists model choices, not the workspace and capability
       // grants or the instructions used to launch a Run.
-      const result = await tx.query({ name: "registration_catalog_page_v11", text: `WITH recent AS MATERIALIZED (
+      const result = await tx.query({ name: "registration_catalog_page_v12", text: `WITH recent AS MATERIALIZED (
         SELECT binding.owner_user_id,binding.machine_id,binding.harness,i.instance_id,
-          CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
-            THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-              THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+          ${RECENT_MODEL_RANK_SQL} AS models_ts,
           CASE WHEN jsonb_typeof(p.models)='array'
             AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.models) AS m WHERE m->'isDefault'='true'::jsonb)
             THEN TRUE ELSE FALSE END AS models_has_default,
@@ -490,11 +489,13 @@ export class PostgresAgentRegistrationRepository {
         // No fresh observation stays absent.
         const parameterObservation = harnessParameterObservation(catalogParameters(row), row.parameters_observed_at,
           row.parameter_model, models, Date.now());
+        const sessionModels = catalogModels(row);
         return { ...parameterObservation,
           key, displayName: String(row.display_name), version: Number(row.version),
           // With no declared models the runtime's catalog stays whole; the environment pass below narrows it.
-          modelCatalog: routingModelCatalogObservation(catalogModels(row), row.catalog_observed_at, Date.now())?.value
-            .filter(model => !models.length || models.includes(model.model)),
+          modelCatalog: Array.isArray(sessionModels)
+            ? (routingModelCatalogObservation(sessionModels, row.catalog_observed_at, Date.now())?.value ?? [])
+              .filter(model => !models.length || models.includes(model.model)) : undefined,
           ownerName: String(row.owner_name || "Space member"), machineName: "Registered machine", models,
           routingReady: row.current_owner !== null && row.grant_state === "active" && row.policy_state === "enabled" &&
             configuration.routing?.enabled === true && (configuration.routing.models.length === 0 ||
@@ -517,9 +518,9 @@ export class PostgresAgentRegistrationRepository {
     // while it is current.
     const labels = await this.database.transaction({ requestId: input.requestId, operation: "registration.machine-labels",
       statement: "single_read" },
-      tx => tx.query({ name: "registration_catalog_machine_labels_v13", text: `SELECT
+      tx => tx.query({ name: "registration_catalog_machine_labels_v14", text: `SELECT
         requested.owner,requested.machine,requested.harness,machine.name,machine.auto_assign,
-        e.declaration_json,daemon.online,daemon.last_seen_at,daemon.resources,daemon.platform,daemon.native_models,
+        e.declaration_json,daemon.online,daemon.last_seen_at,daemon.resources,daemon.platform,daemon.native_models,daemon.inventory,
         ${registrationQuotaColumns("quota")}
         FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
         LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=requested.owner
@@ -532,6 +533,9 @@ export class PostgresAgentRegistrationRepository {
           -- The OS the machine's daemon last reported, shown with its row.
           (array_agg(metadata_json->>'platform' ORDER BY updated_at DESC)
             FILTER (WHERE metadata_json->>'platform' IS NOT NULL))[1] AS platform,
+          CASE WHEN count(*) FILTER (WHERE status='online')=1 THEN
+            (array_agg(metadata_json->'harnesses') FILTER (WHERE requested.harness='opencode'
+              AND status='online' AND capabilities_json ? 'registration_native_model_v1'))[1] END AS inventory,
           -- Whether its online daemon starts a runtime on a model from the runtime's own catalog.
           bool_or(status='online' AND capabilities_json ? 'registration_native_model_v1') AS native_models
           FROM data.machine_daemons WHERE owner_user_id=requested.owner AND machine_id=requested.machine) daemon ON TRUE
@@ -541,17 +545,19 @@ export class PostgresAgentRegistrationRepository {
     return { ...page, registrations: page.registrations.map(row => {
       const label = labels.find(label => label.owner === row.key.ownerUserId && label.machine === row.key.machineId && label.harness === row.key.harness);
       const environment = label?.declaration_json ? parseStoredAgentRegistrationEnvironment(label.declaration_json) : null;
+      const catalog = row.modelCatalog ?? (row.routingReady && label?.inventory
+        ? inventoryModelCatalog(row.key.harness, environment, parseHarnessInventory(label.inventory)) : undefined);
       // The physical environment bounds the Space's models exactly as a launch does.
       const declared = row.models.filter(model => environment?.models.includes(model));
       // A machine whose owner declared no models runs the Space's models from
       // the runtime's own catalog, on a daemon that switches to one (as a launch does).
       const fromCatalog = environment && !environment.models.length && label?.native_models === true
-        ? row.models.filter(model => row.modelCatalog?.some(option => routingModelOptionNamed(option, model))) : [];
+        ? row.models.filter(model => catalog?.some(option => routingModelOptionNamed(option, model))) : [];
       const models = [...declared, ...fromCatalog];
       // With no declared models the runtime's default model is the one that runs and its efforts stay
       // selectable; a daemon that switches the runtime to a catalog model offers the whole catalog.
-      const nativeModels = !row.models.length && label?.native_models === true && Boolean(row.modelCatalog?.length);
-      const reported = row.modelCatalog?.filter(model => row.models.length
+      const nativeModels = !row.models.length && label?.native_models === true && Boolean(catalog?.length);
+      const reported = catalog?.filter(model => row.models.length
         ? models.some(name => name === model.model || routingModelOptionNamed(model, name))
         : nativeModels || model.model === row.parameterModel);
       const blocker: AgentRegistrationSummary["routingBlocker"] = !environment ? "owner_environment_missing"
@@ -568,7 +574,7 @@ export class PostgresAgentRegistrationRepository {
         ? registrationLiveQuota(reading, windows, account) : {};
       const resolved = environment ? agentLaunchAccess(environment.launch, agentPresetById(row.key.harness)) : undefined;
       const access = resolved ? { ...resolved.access, confirmed: resolved.confirmed } : undefined;
-      return { ...row, ...(access ? { access } : {}), models, modelCatalog: reported, ...(nativeModels ? { nativeModels: true as const } : {}), routingReady: !blocker, ...(blocker ? { routingBlocker: blocker } : {}),
+      return { ...row, ...(access ? { access } : {}), models, modelCatalog: reported?.length ? reported : undefined, ...(nativeModels ? { nativeModels: true as const } : {}), routingReady: !blocker, ...(blocker ? { routingBlocker: blocker } : {}),
         machineName: String(label?.name || row.machineName),
         live: { machine: { online: label?.online === true, ...(lastSeenAt ? { lastSeenAt } : {}),
           ...(resources ? { resources } : {}), ...(platform ? { platform } : {}),
