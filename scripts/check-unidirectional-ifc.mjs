@@ -534,6 +534,31 @@ function branchContainsEarlyExit(node) {
   return found;
 }
 
+function isPrimitiveTypeNode(tn) {
+  if (!tn) return false;
+  switch (tn.kind) {
+    case ts.SyntaxKind.StringKeyword:
+    case ts.SyntaxKind.NumberKeyword:
+    case ts.SyntaxKind.BooleanKeyword:
+    case ts.SyntaxKind.VoidKeyword:
+    case ts.SyntaxKind.UndefinedKeyword:
+    case ts.SyntaxKind.NullKeyword:
+    case ts.SyntaxKind.NeverKeyword:
+    case ts.SyntaxKind.BigIntKeyword:
+    case ts.SyntaxKind.SymbolKeyword:
+    case ts.SyntaxKind.LiteralType:
+      return true;
+    case ts.SyntaxKind.ArrayType:
+      return isPrimitiveTypeNode(tn.elementType);
+    case ts.SyntaxKind.UnionType:
+      return tn.types.every(isPrimitiveTypeNode);
+    case ts.SyntaxKind.ParenthesizedType:
+      return isPrimitiveTypeNode(tn.type);
+    default:
+      return false;
+  }
+}
+
 function isNonDownstreamExprNode(node) {
   switch (node.kind) {
     case ts.SyntaxKind.StringLiteral:
@@ -1292,7 +1317,14 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
         if (sym) markWriteCap(sym, `${node.name.text}()`);
       }
       if (ts.isParameter(node) || ts.isVariableDeclaration(node)) {
-        let dt = isDownstreamType(node.name);
+        const skipNameTypeCheck =
+          isPrimitiveTypeNode(node.type)
+          || (ts.isVariableDeclaration(node)
+            && !node.type
+            && ts.isIdentifier(node.name)
+            && Boolean(node.initializer)
+            && isNonDownstreamExprNode(node.initializer));
+        let dt = skipNameTypeCheck ? null : isDownstreamType(node.name);
         if (!dt && node.initializer && (!ts.isIdentifier(node.name) || node.type)) {
           dt = isDownstreamType(node.initializer);
         }

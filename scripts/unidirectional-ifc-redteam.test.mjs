@@ -2759,10 +2759,12 @@ test("Flow history ports reject raw setters and unauthorized writers even throug
       const copy = { ...alias };
       declare const key: keyof typeof alias;
       alias[key]();
+      declare const maybeKey: number | keyof typeof alias;
+      (alias as typeof alias & Record<number, unknown>)[maybeKey];
     `],
   ]);
   assert.deepEqual(historyPortViolations(files), [
-    ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8],
+    ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8], ["cache.ts", 10],
   ]);
 });
 

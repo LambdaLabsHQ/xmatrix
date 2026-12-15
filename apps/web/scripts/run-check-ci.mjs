@@ -27,11 +27,12 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_FILE = fileURLToPath(import.meta.url);
 const DEFAULT_WEB_DIR = path.resolve(path.dirname(SCRIPT_FILE), "..");
 const DEFAULT_REPO_ROOT = path.resolve(DEFAULT_WEB_DIR, "../..");
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
 const ESLINTCACHE_FILENAME = ".eslintcache";
 const IFC_PASS_FILENAME = "ifc-pass.json";
+const VIRTUAL_DTS_DIRNAME = ".xmatrix-web-check-virtual-dts";
 const CACHE_FILENAMES = [META_FILENAME, TSBUILDINFO_FILENAME, ESLINTCACHE_FILENAME, IFC_PASS_FILENAME];
 const ESLINT_TARGET = "src/**/*.{ts,tsx}";
 const HUB_BOUNDARY_FILES = [
@@ -300,18 +301,128 @@ export function writeWebCheckCacheMeta(cacheState) {
   return true;
 }
 
+function formatTsDiagnostics(ts, diagnostics, cwd) {
+  return ts.formatDiagnostics(diagnostics, {
+    getCanonicalFileName: (fileName) => fileName,
+    getCurrentDirectory: () => cwd,
+    getNewLine: () => "\n",
+  });
+}
+
+/**
+ * Runs incremental Web typechecking with in-memory `.d.ts` signature tracking.
+ *
+ * Plain `tsc --noEmit --incremental` inherits `declaration: true` from
+ * `tsconfig.base.json`, leaves every file stuck in `affectedFilesPendingEmit`,
+ * and records zero `.d.ts` signatures (`signature === version`), causing any
+ * 1-line body edit in a shared component to re-typecheck the whole app.
+ *
+ * Enabling `emitDeclarationOnly` with a custom `writeFile` that persists only
+ * `tsconfig.tsbuildinfo` (discarding `.d.ts` output in memory) lets TypeScript
+ * record real declaration signatures and stop invalidation cascades on
+ * implementation-only edits while keeping exact `tsc --noEmit` diagnostics
+ * parity (config, options, global, syntactic, and semantic diagnostics only).
+ *
+ * @testonly
+ */
+export async function runIncrementalTypecheck({
+  webDir = DEFAULT_WEB_DIR,
+  tsBuildInfoPath,
+}) {
+  // Lazy-load TypeScript so lightweight `--fingerprint` / `--check-dirty` CLI
+  // hooks stay ~40ms instead of paying ~400ms to load the compiler.
+  const { default: ts } = await import("typescript");
+  const normalizedWebDir = path.resolve(webDir);
+  const normalizedBuildInfoPath = path.resolve(tsBuildInfoPath);
+  const configPath = path.join(normalizedWebDir, "tsconfig.json");
+  const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
+  if (readResult.error) {
+    return {
+      ok: false,
+      diagnostics: [readResult.error],
+      formatted: formatTsDiagnostics(ts, [readResult.error], normalizedWebDir),
+    };
+  }
+  const parsed = ts.parseJsonConfigFileContent(
+    readResult.config,
+    ts.sys,
+    normalizedWebDir,
+    {
+      noEmit: false,
+      emitDeclarationOnly: true,
+      declaration: true,
+      declarationMap: false,
+      sourceMap: false,
+      incremental: true,
+      tsBuildInfoFile: normalizedBuildInfoPath,
+      outDir: path.join(normalizedWebDir, VIRTUAL_DTS_DIRNAME),
+    },
+    configPath,
+  );
+  const host = ts.createIncrementalCompilerHost(parsed.options);
+  const origWriteFile = host.writeFile.bind(host);
+  host.writeFile = (fileName, data, writeByteOrderMark, onError, sourceFiles) => {
+    if (path.resolve(fileName) === normalizedBuildInfoPath) {
+      mkdirSync(path.dirname(normalizedBuildInfoPath), { recursive: true });
+      origWriteFile(fileName, data, writeByteOrderMark, onError, sourceFiles);
+    }
+  };
+  const oldProgram = ts.readBuilderProgram(parsed.options, host);
+  const builder = ts.createEmitAndSemanticDiagnosticsBuilderProgram(
+    parsed.fileNames,
+    parsed.options,
+    host,
+    oldProgram,
+    parsed.projectReferences,
+  );
+  const diagnostics = [
+    ...parsed.errors,
+    ...builder.getConfigFileParsingDiagnostics(),
+    ...builder.getOptionsDiagnostics(),
+    ...builder.getGlobalDiagnostics(),
+    ...builder.getSyntacticDiagnostics(),
+    ...builder.getSemanticDiagnostics(),
+  ];
+  if (diagnostics.length > 0) {
+    return {
+      ok: false,
+      diagnostics,
+      formatted: formatTsDiagnostics(ts, diagnostics, normalizedWebDir),
+    };
+  }
+  // Persist `tsconfig.tsbuildinfo` only when typechecking succeeded. Any
+  // declaration-emit-only diagnostic (e.g. TS4023) is intentionally non-fatal
+  // for `tsc --noEmit` parity; TypeScript falls back to the file's full source
+  // version as its signature for such files (fail-closed).
+  builder.emit(undefined, host.writeFile);
+  return {
+    ok: true,
+    diagnostics: [],
+    formatted: "",
+  };
+}
+
 /** @testonly */
 export function buildCheckToolInvocations({ webDir = DEFAULT_WEB_DIR, cacheState }) {
   const tscBin = path.join(webDir, "node_modules", "typescript", "bin", "tsc");
   const eslintBin = path.join(webDir, "node_modules", "eslint", "bin", "eslint.js");
-  const tscArgs = cacheState?.enabled
-    ? ["--noEmit", "--incremental", "--tsBuildInfoFile", cacheState.tsBuildInfoPath]
-    : ["--noEmit"];
   const eslintArgs = cacheState?.enabled
     ? ["--cache", "--cache-strategy", "content", "--cache-location", cacheState.eslintCachePath, ESLINT_TARGET]
     : [ESLINT_TARGET];
   return {
-    tsc: { command: process.execPath, args: [tscBin, ...tscArgs] },
+    tsc: cacheState?.enabled
+      ? {
+          command: process.execPath,
+          args: [
+            SCRIPT_FILE,
+            "--typecheck",
+            "--web-dir",
+            path.resolve(webDir),
+            "--tsbuildinfo",
+            cacheState.tsBuildInfoPath,
+          ],
+        }
+      : { command: process.execPath, args: [tscBin, "--noEmit"] },
     eslint: { command: process.execPath, args: [eslintBin, ...eslintArgs] },
     ifc: { command: process.execPath, args: [path.resolve(webDir, "../../scripts/check-unidirectional-ifc.mjs")] },
   };
@@ -358,6 +469,19 @@ function parseFlagValue(argv, flag) {
 async function main(argv = process.argv.slice(2)) {
   const cacheDir = parseFlagValue(argv, "--dir") ?? resolveWebCheckCacheDir();
   const useGithubOutput = argv.includes("--github-output");
+
+  if (argv.includes("--typecheck")) {
+    const webDir = parseFlagValue(argv, "--web-dir") ?? DEFAULT_WEB_DIR;
+    const tsBuildInfoPath = parseFlagValue(argv, "--tsbuildinfo");
+    if (!tsBuildInfoPath) {
+      throw new Error("--typecheck requires --tsbuildinfo <path>");
+    }
+    const result = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+    if (result.formatted) {
+      process.stderr.write(result.formatted);
+    }
+    process.exit(result.ok ? 0 : 1);
+  }
 
   if (argv.includes("--fingerprint")) {
     const fingerprint = fingerprintWebCheckCache(cacheDir);
