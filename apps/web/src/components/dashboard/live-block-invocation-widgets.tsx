@@ -120,7 +120,7 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
   if (entries.length === 0 || !scope || !segmentsByKey) return null;
 
   return (
-    <MentionReadMessageScopeProvider scope={scope}>
+    <MentionReadMessageScopeProvider scope={scope} presegmented>
       {entries.map((entry) => {
         const segment = segmentsByKey.get(entry.target);
         if (!segment) return null;
