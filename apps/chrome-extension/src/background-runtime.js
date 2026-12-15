@@ -11,6 +11,7 @@ import {
   listSpaces,
   readConnectorCredentials,
   saveConnectorCredentials,
+  sameSession,
   sendMessage,
   freshAccessToken,
   hubUrl,
@@ -74,22 +75,20 @@ export function initBackgroundRuntime({
       const { session } = await chrome.storage.local.get("session");
       return session ?? null;
     },
-    set(session) {
-      pendingWrite = pendingWrite.then(() => (session
-        ? chrome.storage.local.set({ session })
-        : chrome.storage.local.remove("session")));
-      return pendingWrite;
+    set(session, expected) {
+      // Check inside the write queue. A sign-out or a new sign-in can finish
+      // while a panel or outbox renewal is waiting on the network.
+      const write = pendingWrite.then(async () => {
+        if (expected && !sameSession(await store.get(), expected)) return false;
+        if (session) await chrome.storage.local.set({ session });
+        else await chrome.storage.local.remove("session");
+        return true;
+      });
+      pendingWrite = write.catch(() => undefined);
+      return write;
     },
   };
 
-  // One renewal at a time: a second caller waits for the first one's token.
-  let inFlight = Promise.resolve();
-  function serial(call) {
-    const run = inFlight.then(call);
-    inFlight = run.catch(() => undefined);
-    return run;
-  }
-  // Calls with a valid token run at once; only a renewal takes the queue.
   const authed = (call) => withSession(deps, store, call);
 
   // ---- Sign-in: the person approves in a tab, so the panel may lose focus meanwhile.
@@ -754,18 +753,18 @@ export function initBackgroundRuntime({
       let session = await store.get();
       if (!session) return null;
       if (renew || tokenExpiresAt(session.token) - now() <= 10 * 60 * 1000) {
-        if (!(await serial(() => freshAccessToken(deps, store, renew ? Infinity : undefined)))) return null;
+        const token = await freshAccessToken(deps, store, renew ? Infinity : undefined, session);
+        if (!token) return null;
         session = await store.get();
+        if (session?.token !== token) return null;
       }
       return session ? { token: session.token, user: session.user ?? null } : null;
     },
-    rememberAccount({ user }) {
+    async rememberAccount({ user }) {
       const account = accountFrom(user);
-      return serial(async () => {
-        const session = await store.get();
-        if (!session || !account || (session.user?.id && session.user.id !== account.id)) return;
-        await store.set({ ...session, user: account });
-      });
+      const session = await store.get();
+      if (!session || !account || (session.user?.id && session.user.id !== account.id)) return;
+      await store.set({ ...session, user: account }, session);
     },
     takePassages,
     async rememberPageThread({ tabId, path, title, href, recordRecent = true }) {

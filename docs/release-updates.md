@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — recover an expired sign-in during the first Chrome extension save
+
+When the Hub refuses a message with HTTP 401, the embedded app asks the
+extension worker to renew the session. It can retry once for the same account
+with the original message ID and body. The worker shares concurrent renewals
+and discards late results after sign-out or an account change. The browser
+cookie path is unchanged. Verify with the packaged Chromium side panel and
+worker tests. Recovery is a CI-validated revert and a rebuilt extension.
+
 ## Unreleased — enforce single-copy conservation across live-block attachment commits
 
 Web `buildNewConversationSendSnapshotSync` now preserves the pre-normalization
