@@ -18,7 +18,7 @@ import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
 import { configureChannel, getChannel } from "./spaces";
-import { buildSpaceFlowSubscriptionValue, seedSpaceFlowFeedBlock } from "./space-flow-subscription";
+import { buildSpaceFlowSubscriptionValue, notifySubscribedSpaceFlowSnapshot } from "./space-flow-subscription";
 import { subscribeRunToPullRequest } from "./github-pull-request-subscription";
 import { subscribeRunToWorkflowRun, WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
 import type { Env } from "./types";
@@ -720,9 +720,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (actor instanceof Response) return actor;
     const body = (await c.req.json().catch(() => ({}))) as {
       enabled?: unknown;
-      underMessageId?: unknown;
-      afterMessageId?: unknown;
-      anchorMessageId?: unknown;
     };
     const enabled = forcedEnabled !== undefined
       ? forcedEnabled
@@ -732,14 +729,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (typeof enabled !== "boolean") {
       return c.json({ error: "enabled must be a boolean", code: "invalid_space_flow_subscription" }, 400);
     }
-    const placement = parsePlacementAnchors(
-      {
-        afterMessageId: body.afterMessageId,
-        underMessageId: body.underMessageId ?? body.anchorMessageId,
-      },
-      false,
-    );
-    if (!placement.ok) return c.json({ error: placement.error, code: "invalid_placement_anchor" }, 400);
     const ownerUserId = actor.run ? actor.run.ownerUserId : authUser.id;
     const at = new Date().toISOString();
     const commandId = productCommandId(c.req.raw, enabled ? "space-flows-subscribe" : "space-flows-unsubscribe");
@@ -756,25 +745,22 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       : undefined;
     const spaceId = actor.run?.spaceId
       ?? (typeof configuredChannel?.spaceId === "string" ? configuredChannel.spaceId : undefined);
-    let blockMessageId: string | undefined;
+    let wokenInstanceIds: string[] = [];
     if (enabled && spaceId) {
-      const seeded = await seedSpaceFlowFeedBlock(c.env, {
+      const notified = await notifySubscribedSpaceFlowSnapshot(c.env, {
         commandId,
         spaceId,
         channelId,
-        actorUserId: ownerUserId,
         at,
-        ...(placement.underMessageId ? { underMessageId: placement.underMessageId } : {}),
-        ...(placement.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
       });
-      blockMessageId = seeded.blockMessageId;
+      wokenInstanceIds = notified.wokenInstanceIds;
     }
     return c.json({
       ok: true,
       enabled,
       subscription: enabled ? "subscribed" : "unsubscribed",
       spaceFlowSubscription: nextValue,
-      ...(blockMessageId ? { blockMessageId } : {}),
+      wokenInstanceIds,
       channel: configured.channel,
     });
   };

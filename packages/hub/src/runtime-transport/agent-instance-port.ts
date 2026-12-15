@@ -480,7 +480,7 @@ export class AgentInstanceRuntimeTransport {
     options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
   ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
     const read = this.backend.readDocumentWindows;
-    if (read && isDocumentEdit(input) &&
+    if (read && isDocumentEdit(input) && spaceFlowFeedFactOf(input.metadata) === undefined &&
         (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
       const recipients = new Set<string>();
       for (const [, session] of this.sockets.entries()) {
@@ -567,7 +567,10 @@ export class AgentInstanceRuntimeTransport {
       matched += 1;
       if (input.deliveryKind === "update") {
         try {
-          this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
+          const isSpaceFlowSignal = spaceFlowFeedFactOf(message.metadata) !== undefined;
+          if (!isSpaceFlowSignal) {
+            this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
+          }
           delivered += 1;
           recordConnectedInstance(session);
           // A terminal update on a subscribed fact block wakes the explicit
