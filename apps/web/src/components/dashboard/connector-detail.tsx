@@ -261,17 +261,12 @@ export function ConnectorDetailPage({
           </ConnectorSection>
         ) : null}
         {connector.id === "notion" ? (
-          <ConnectorSection title="Migrate workspace to xMatrix" testId="notion-connector-migration"
-            note="Import your entire Notion workspace directly into a new xMatrix Space or merge into an existing Space, preserving hierarchy, databases, internal links, and attachments.">
+          <ConnectorSection title="Import from Notion" testId="notion-connector-migration"
+            note="Authorize Notion independently of the current Space, select pages, then choose whether to create a new Space or merge into an existing one.">
             <NotionMigrationPanel
-              key={`${spaceId}:${configured ? "connected" : "unconnected"}`}
               token={token}
               userId={userId}
               spaces={spaces}
-              defaultSourceSpaceId={configured ? spaceId : undefined}
-              defaultTargetSpaceId={spaceId}
-              defaultSourceTab={configured ? "api" : "zip"}
-              defaultTargetMode="new_space"
               onOpenSpacePages={onOpenSpacePages}
             />
           </ConnectorSection>

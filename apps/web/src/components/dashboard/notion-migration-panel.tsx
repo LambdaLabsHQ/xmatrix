@@ -1,7 +1,15 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, FileArchive, FolderPlus, Layers, Loader2, RefreshCw, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderPlus,
+  Layers,
+  Loader2,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
 import type {
   NotionDiscoveredItem,
   NotionMigrationAccessMode,
@@ -12,147 +20,275 @@ import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Input } from "@/components/ui/input";
 import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import {
+  clearPendingNotionImportSession,
   discoverAllNotionItems,
   previewNotionExportFiles,
+  readPendingNotionImportSession,
   runNotionApiMigration,
   runNotionExportMigration,
+  startNotionImportOAuth,
   type NotionMigrationProgress,
+  type PendingNotionImportSession,
 } from "@/lib/notion-migration-client";
 import type { UnpackedNotionExport } from "@/lib/notion-zip-reader";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { spaceRoleFor } from "./workspace-shell-recovered";
 
-type SourceTab = "api" | "zip";
-type TargetMode = "new_space" | "existing_space";
+type DestinationChoice = "new_space" | "existing_space" | null;
+
+type PreparedImportSource =
+  | {
+    readonly kind: "oauth";
+    readonly session: PendingNotionImportSession;
+    readonly workspaceName: string;
+    readonly items: readonly NotionDiscoveredItem[];
+    readonly pageCount: number;
+    readonly databaseCount: number;
+  }
+  | {
+    readonly kind: "zip";
+    readonly unpacked: UnpackedNotionExport;
+    readonly workspaceName: string;
+    readonly pageCount: number;
+    readonly databaseCount: number;
+    readonly assetCount: number;
+  };
+
+function readInitialCancellationNotice(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("notionImport") !== "cancelled") return false;
+    url.searchParams.delete("notionImport");
+    const search = url.searchParams.toString();
+    window.history.replaceState(window.history.state, "", `${url.pathname}${search ? `?${search}` : ""}${url.hash}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function consumeReadyQueryParam(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("notionImport") !== "ready") return;
+    url.searchParams.delete("notionImport");
+    const search = url.searchParams.toString();
+    window.history.replaceState(window.history.state, "", `${url.pathname}${search ? `?${search}` : ""}${url.hash}`);
+  } catch {
+    // Ignore history errors in restricted frames.
+  }
+}
 
 export function NotionMigrationPanel({
   token,
   userId,
   spaces,
-  defaultSourceSpaceId,
-  defaultTargetSpaceId,
-  defaultSourceTab,
-  defaultTargetMode = "new_space",
   onOpenSpacePages,
 }: {
   readonly token?: string;
   readonly userId: string;
   readonly spaces: readonly SerializedSpace[];
-  /** Space whose connected Notion integration is pre-selected for online API import. */
-  readonly defaultSourceSpaceId?: string;
-  readonly defaultTargetSpaceId?: string;
-  readonly defaultSourceTab?: SourceTab;
-  readonly defaultTargetMode?: TargetMode;
   readonly onOpenSpacePages?: (space: SerializedSpace) => void;
 }) {
-  const adminSpaces = spaces.filter((s) => {
+  const writableSpaces = spaces.filter((s) => {
     const role = spaceRoleFor(s, userId);
-    return role === "owner" || role === "admin";
+    return role === "owner" || role === "admin" || role === "member";
   });
 
-  const [sourceTab, setSourceTab] = useState<SourceTab>(defaultSourceTab ?? (defaultSourceSpaceId ? "api" : "zip"));
-  const [apiAuthMode, setApiAuthMode] = useState<"connector" | "token">(defaultSourceSpaceId ? "connector" : "token");
-  const [sourceSpaceId, setSourceSpaceId] = useState<string>(defaultSourceSpaceId ?? adminSpaces[0]?.id ?? "");
-  const [notionToken, setNotionToken] = useState("");
-  const [discovered, setDiscovered] = useState<{ workspaceName: string | null; items: readonly NotionDiscoveredItem[] } | null>(null);
-  const [discovering, setDiscovering] = useState(false);
+  const [authorizing, setAuthorizing] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanLabel, setScanLabel] = useState("Reading authorized Notion pages…");
+  const [cancelledNotice, setCancelledNotice] = useState<boolean>(() => readInitialCancellationNotice());
+  const [source, setSource] = useState<PreparedImportSource | null>(null);
+  const [emptyAuthMessage, setEmptyAuthMessage] = useState<string | null>(null);
 
-  const [zipPreview, setZipPreview] = useState<{
-    unpacked: UnpackedNotionExport;
-    workspaceName: string;
-    pageCount: number;
-    databaseCount: number;
-    assetCount: number;
-    fileNames: string[];
-  } | null>(null);
-  const [parsingZip, setParsingZip] = useState(false);
-
-  const [targetMode, setTargetMode] = useState<TargetMode>(defaultTargetMode);
+  // Destination is chosen strictly AFTER content is authorized/loaded — never pre-selected
+  // to the current Space and never auto-creating a Space before the user clicks Import.
+  const [destination, setDestination] = useState<DestinationChoice>(null);
   const [newSpaceName, setNewSpaceName] = useState("");
-  const [targetSpaceId, setTargetSpaceId] = useState<string>(defaultTargetSpaceId ?? adminSpaces[0]?.id ?? "");
+  const [targetSpaceId, setTargetSpaceId] = useState("");
   const [wrapInRootTitle, setWrapInRootTitle] = useState("");
   const [accessMode, setAccessMode] = useState<NotionMigrationAccessMode>("open");
   const [onDuplicate, setOnDuplicate] = useState<NotionMigrationConflictPolicy>("skip");
 
-  // Stable idempotency key per migration attempt so retrying after a network drop returns to the same new Space.
-  const importKeyRef = useRef<string>(crypto.randomUUID());
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<NotionMigrationProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const importKeyRef = useRef<string>(`notion-web-${crypto.randomUUID()}`);
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hydratedSessionRef = useRef<string | null>(null);
 
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<NotionMigrationProgress | null>(null);
+  const resetSessionKey = () => {
+    importKeyRef.current = `notion-web-${crypto.randomUUID()}`;
+  };
 
-  const selectedTargetSpace = adminSpaces.find((s) => s.id === targetSpaceId);
-  const targetIsShared = targetMode === "existing_space" && (selectedTargetSpace?.members.length ?? 0) > 1;
-
-  function resetSessionKey() {
-    importKeyRef.current = crypto.randomUUID();
+  function resetToIdle() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    clearPendingNotionImportSession();
+    hydratedSessionRef.current = null;
+    setScanning(false);
+    setRunning(false);
+    setSource(null);
+    setEmptyAuthMessage(null);
+    setDestination(null);
+    setNewSpaceName("");
+    setTargetSpaceId("");
+    setWrapInRootTitle("");
+    setProgress(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    resetSessionKey();
   }
 
-  async function handleZipFiles(fileList: FileList | null) {
-    const files = fileList ? Array.from(fileList).filter((f) => f.name.toLowerCase().endsWith(".zip")) : [];
-    if (files.length === 0) return;
-    setParsingZip(true);
-    setError(null);
-    setProgress(null);
-    resetSessionKey();
-    try {
-      const preview = await previewNotionExportFiles(files);
-      setZipPreview({ ...preview, fileNames: files.map((f) => f.name) });
-      if (!newSpaceName.trim()) setNewSpaceName(preview.workspaceName);
-      if (targetMode === "existing_space" && !wrapInRootTitle.trim()) setWrapInRootTitle(preview.workspaceName);
-    } catch (err) {
-      setZipPreview(null);
-      setError(userErrorMessage(err, "That didn't work"));
-    } finally {
-      setParsingZip(false);
-    }
-  }
+  // On mount (or after returning from Notion OAuth), automatically load a read-only preview
+  // from the sealed session stored in sessionStorage — without creating any Space.
+  useEffect(() => {
+    if (!token) return;
+    consumeReadyQueryParam();
+    const pending = readPendingNotionImportSession();
+    if (!pending || hydratedSessionRef.current === pending.importSession) return;
+    hydratedSessionRef.current = pending.importSession;
 
-  async function handleDiscover() {
-    if (!token || discovering) return;
-    setDiscovering(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setCancelledNotice(false);
     setError(null);
+    setEmptyAuthMessage(null);
     setProgress(null);
-    resetSessionKey();
-    try {
-      const result = await discoverAllNotionItems({
-        token,
-        sourceSpaceId: apiAuthMode === "connector" ? sourceSpaceId : undefined,
-        notionToken: apiAuthMode === "token" ? notionToken.trim() : undefined,
-      });
-      setDiscovered(result);
+    setDestination(null);
+    setTargetSpaceId("");
+    setScanning(true);
+    setScanLabel("Reading selected Notion pages…");
+
+    void discoverAllNotionItems({
+      token,
+      importSession: pending.importSession,
+      signal: controller.signal,
+      onPage: (count) => setScanLabel(`Reading selected Notion pages (${count} found)…`),
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      const wsName = result.workspaceName || pending.workspaceName || "Notion Workspace";
       if (result.items.length === 0) {
-        setError("No Notion pages or databases are shared with this integration yet. Share pages with your integration in Notion and scan again.");
-      } else if (result.workspaceName && !newSpaceName.trim()) {
-        setNewSpaceName(result.workspaceName);
+        clearPendingNotionImportSession();
+        setSource(null);
+        setEmptyAuthMessage("No Notion pages were selected during authorization. Click Import from Notion to select pages.");
+        return;
+      }
+      const databaseCount = result.items.filter((item) => item.kind === "database").length;
+      const pageCount = result.items.length - databaseCount;
+      setSource({
+        kind: "oauth",
+        session: pending,
+        workspaceName: wsName,
+        items: result.items,
+        pageCount,
+        databaseCount,
+      });
+      setNewSpaceName(wsName);
+      resetSessionKey();
+    }).catch((err: unknown) => {
+      if (controller.signal.aborted) return;
+      clearPendingNotionImportSession();
+      hydratedSessionRef.current = null;
+      setError(userErrorMessage(err, "That didn't work"));
+    }).finally(() => {
+      if (abortRef.current === controller) abortRef.current = null;
+      setScanning(false);
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [token]);
+
+  async function handleStartNotionOAuth() {
+    if (!token || authorizing || scanning || running) return;
+    setAuthorizing(true);
+    setCancelledNotice(false);
+    setEmptyAuthMessage(null);
+    setError(null);
+    try {
+      const desktop = getDesktopBridge();
+      const returnPath = `${window.location.pathname}${window.location.search}`;
+      const { url } = await startNotionImportOAuth({
+        token,
+        returnOrigin: window.location.origin,
+        returnPath,
+        ...(desktop ? { returnTo: "desktop" as const } : {}),
+      });
+      if (desktop) {
+        await desktop.openExternal(url);
+        setAuthorizing(false);
+      } else {
+        window.location.assign(url);
       }
     } catch (err) {
-      setDiscovered(null);
       setError(userErrorMessage(err, "That didn't work"));
-    } finally {
-      setDiscovering(false);
+      setAuthorizing(false);
     }
   }
 
-  async function handleRun(retrySameKey: boolean) {
-    if (!token || running) return;
+  async function handleZipFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setCancelledNotice(false);
+    setEmptyAuthMessage(null);
+    setError(null);
+    setProgress(null);
+    setDestination(null);
+    setTargetSpaceId("");
+    setScanning(true);
+    setScanLabel("Reading Notion export archive…");
+    clearPendingNotionImportSession();
+    resetSessionKey();
+    try {
+      const preview = await previewNotionExportFiles([...files]);
+      setSource({
+        kind: "zip",
+        unpacked: preview.unpacked,
+        workspaceName: preview.workspaceName,
+        pageCount: preview.pageCount,
+        databaseCount: preview.databaseCount,
+        assetCount: preview.assetCount,
+      });
+      setNewSpaceName(preview.workspaceName);
+    } catch (err) {
+      setSource(null);
+      setError(userErrorMessage(err, "That didn't work"));
+    } finally {
+      setScanning(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function handleRunImport(retrySameKey: boolean) {
+    if (!token || !source || !destination || running) return;
+    if (destination === "existing_space" && !targetSpaceId) return;
     if (!retrySameKey && progress?.phase === "done" && progress.failed.length === 0) {
       resetSessionKey();
     }
     const repairSourceKeys = retrySameKey && progress?.failed.length
       ? new Set(progress.failed.map((f) => f.sourceKey).filter((k): k is string => Boolean(k)))
       : undefined;
+
     const targetConfig = {
-      mode: targetMode,
-      spaceName: targetMode === "new_space" ? (newSpaceName.trim() || zipPreview?.workspaceName || discovered?.workspaceName || "Notion Workspace") : undefined,
+      mode: destination,
+      spaceName: destination === "new_space"
+        ? (newSpaceName.trim() || source.workspaceName || "Notion Workspace")
+        : undefined,
       importKey: importKeyRef.current,
-      spaceId: targetMode === "existing_space" ? targetSpaceId : undefined,
+      spaceId: destination === "existing_space" ? targetSpaceId : undefined,
       parentPageId: null,
-      wrapInRootTitle: targetMode === "existing_space" && wrapInRootTitle.trim() ? wrapInRootTitle.trim() : undefined,
-      accessMode: targetMode === "existing_space" ? accessMode : "open",
+      wrapInRootTitle: destination === "existing_space" && wrapInRootTitle.trim()
+        ? wrapInRootTitle.trim()
+        : undefined,
+      accessMode: destination === "existing_space" ? accessMode : ("open" as const),
       onDuplicate,
       ...(repairSourceKeys && repairSourceKeys.size > 0 ? { repairSourceKeys } : {}),
     };
@@ -163,44 +299,26 @@ export function NotionMigrationPanel({
     setError(null);
 
     try {
-      if (sourceTab === "zip") {
-        if (!zipPreview) {
-          setError("Choose one or more Notion Markdown & CSV .zip export files first.");
-          return;
-        }
-        await runNotionExportMigration({
+      const finalProgress = source.kind === "zip"
+        ? await runNotionExportMigration({
           token,
-          unpacked: zipPreview.unpacked,
-          defaultWorkspaceName: zipPreview.workspaceName,
+          unpacked: source.unpacked,
+          defaultWorkspaceName: source.workspaceName,
+          target: targetConfig,
+          onProgress: setProgress,
+          signal: controller.signal,
+        })
+        : await runNotionApiMigration({
+          token,
+          importSession: source.session.importSession,
+          initialItems: source.items,
+          workspaceName: source.workspaceName,
           target: targetConfig,
           onProgress: setProgress,
           signal: controller.signal,
         });
-      } else {
-        let scan = discovered;
-        if (!scan) {
-          scan = await discoverAllNotionItems({
-            token,
-            sourceSpaceId: apiAuthMode === "connector" ? sourceSpaceId : undefined,
-            notionToken: apiAuthMode === "token" ? notionToken.trim() : undefined,
-            signal: controller.signal,
-          });
-          setDiscovered(scan);
-        }
-        if (scan.items.length === 0) {
-          setError("No authorized Notion pages or databases were found.");
-          return;
-        }
-        await runNotionApiMigration({
-          token,
-          sourceSpaceId: apiAuthMode === "connector" ? sourceSpaceId : undefined,
-          notionToken: apiAuthMode === "token" ? notionToken.trim() : undefined,
-          initialItems: scan.items,
-          workspaceName: scan.workspaceName,
-          target: targetConfig,
-          onProgress: setProgress,
-          signal: controller.signal,
-        });
+      if (finalProgress.failed.length === 0) {
+        clearPendingNotionImportSession();
       }
     } catch (err) {
       setError(userErrorMessage(err, "That didn't work"));
@@ -210,318 +328,273 @@ export function NotionMigrationPanel({
     }
   }
 
-  const canStart = Boolean(token) && !running && !parsingZip && !discovering && (
-    sourceTab === "zip"
-      ? Boolean(zipPreview && zipPreview.pageCount > 0)
-      : (apiAuthMode === "connector" ? Boolean(sourceSpaceId) : notionToken.trim().length > 0)
-  ) && (targetMode === "new_space" || Boolean(targetSpaceId));
-
+  const selectedExistingSpace = writableSpaces.find((s) => s.id === targetSpaceId) ?? null;
+  const targetIsShared = Boolean(selectedExistingSpace && selectedExistingSpace.members.length > 1);
+  const canStartImport = Boolean(token) && Boolean(source) && !running && !scanning && (
+    destination === "new_space"
+      ? newSpaceName.trim().length > 0
+      : destination === "existing_space"
+        ? Boolean(targetSpaceId)
+        : false
+  );
   const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
 
   return (
-    <div className="space-y-5" data-testid="notion-migration-panel">
-      {/* Source Mode Switch */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => { setSourceTab("api"); setError(null); }}
-          className={actionClass({ variant: sourceTab === "api" ? "primary" : "secondary", size: "sm" })}
-          disabled={running}
-        >
-          <Layers className="size-3.5" />
-          Connected Notion (API)
-        </button>
-        <button
-          type="button"
-          onClick={() => { setSourceTab("zip"); setError(null); }}
-          className={actionClass({ variant: sourceTab === "zip" ? "primary" : "secondary", size: "sm" })}
-          disabled={running}
-        >
-          <FileArchive className="size-3.5" />
-          Notion Export (.zip)
-        </button>
-      </div>
+    <div className="space-y-4" data-testid="notion-migration-panel">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        multiple
+        disabled={running || scanning}
+        onChange={(event) => void handleZipFiles(event.target.files)}
+        className="sr-only"
+        data-testid="notion-zip-file-input"
+      />
 
-      {/* Source Input */}
-      {sourceTab === "zip" ? (
-        <div className="space-y-3 rounded-lg border border-border/70 bg-background/60 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-sm font-medium">Notion Markdown &amp; CSV Export (.zip)</p>
-              <p className="text-xs text-muted-foreground">
-                In Notion: Settings → Export all workspace content → Markdown &amp; CSV. Nested or split Part ZIPs are supported.
-              </p>
-            </div>
+      {/* Stage 1: Clean single-button entry (Space-independent) */}
+      {!source && !scanning ? (
+        <div className="space-y-3" data-testid="notion-import-idle">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={running || parsingZip}
+              disabled={!token || authorizing}
+              onClick={() => void handleStartNotionOAuth()}
+              className={actionClass({ variant: "primary" })}
+              data-testid="notion-import-connect-btn"
+            >
+              {authorizing ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Layers className="size-4" />}
+              {authorizing ? "Opening Notion…" : "Import from Notion"}
+            </button>
+          </div>
+          <div>
+            <button
+              type="button"
+              disabled={!token || authorizing}
               onClick={() => fileInputRef.current?.click()}
-              className={actionClass({ variant: "secondary", size: "sm" })}
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+              data-testid="notion-import-zip-trigger"
             >
-              {parsingZip ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
-              {zipPreview ? "Choose different ZIP" : "Select .zip file(s)"}
+              <Upload className="size-3.5" />
+              Or upload a Notion .zip export
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".zip,application/zip"
-              multiple
-              className="hidden"
-              data-testid="notion-export-zip-input"
-              onChange={(event) => void handleZipFiles(event.target.files)}
-            />
           </div>
-          {zipPreview ? (
-            <div className="rounded-md bg-muted/40 px-3 py-2 text-xs text-foreground">
-              <span className="font-medium">{zipPreview.workspaceName}</span>
-              {" · "}
-              {zipPreview.pageCount} pages
-              {zipPreview.databaseCount > 0 ? ` (${zipPreview.databaseCount} databases)` : ""}
-              {zipPreview.assetCount > 0 ? ` · ${zipPreview.assetCount} attachments` : ""}
-              {zipPreview.unpacked.zipCount > 1 ? ` · ${zipPreview.unpacked.zipCount} ZIP archives merged` : ""}
-            </div>
+          {cancelledNotice ? (
+            <p className={noticeClass("settled", "text-xs")} data-testid="notion-import-cancelled-notice">
+              Notion authorization was cancelled. No Space was created.
+            </p>
           ) : null}
-        </div>
-      ) : (
-        <div className="space-y-3 rounded-lg border border-border/70 bg-background/60 p-4">
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            {adminSpaces.length > 0 ? (
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="radio"
-                  name="notion-api-auth"
-                  checked={apiAuthMode === "connector"}
-                  disabled={running}
-                  onChange={() => { setApiAuthMode("connector"); setDiscovered(null); }}
-                />
-                Use Space&apos;s Notion connection
-              </label>
-            ) : null}
-            <label className="flex items-center gap-1.5">
-              <input
-                type="radio"
-                name="notion-api-auth"
-                checked={apiAuthMode === "token"}
-                disabled={running}
-                onChange={() => { setApiAuthMode("token"); setDiscovered(null); }}
-              />
-              Use Notion integration token
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {apiAuthMode === "connector" && adminSpaces.length > 0 ? (
-              <select
-                value={sourceSpaceId}
-                disabled={running || discovering}
-                onChange={(event) => { setSourceSpaceId(event.target.value); setDiscovered(null); }}
-                aria-label="Source Space with Notion connection"
-                className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm"
-              >
-                {adminSpaces.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
-              </select>
-            ) : (
-              <Input
-                type="password"
-                value={notionToken}
-                disabled={running || discovering}
-                onChange={(event) => { setNotionToken(event.target.value); setDiscovered(null); }}
-                placeholder="ntn_... or secret_..."
-                aria-label="Notion integration token"
-                className="h-9 min-w-0 flex-1 font-mono text-xs"
-              />
-            )}
-            <button
-              type="button"
-              disabled={running || discovering || (apiAuthMode === "connector" ? !sourceSpaceId : !notionToken.trim())}
-              onClick={() => void handleDiscover()}
-              className={actionClass({ variant: "secondary", size: "sm" })}
-            >
-              {discovering ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-              Scan Notion
-            </button>
-          </div>
-
-          {discovered ? (
-            <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-foreground">
-              <span className="font-medium">{discovered.workspaceName || "Notion workspace"}</span>
-              {" · "}
-              {discovered.items.length} items found via search (nested child pages and database rows are also traversed automatically during import).
+          {emptyAuthMessage ? (
+            <p className={noticeClass("attention", "text-xs")} data-testid="notion-import-empty-notice">
+              {emptyAuthMessage}
             </p>
           ) : null}
         </div>
-      )}
+      ) : null}
 
-      {/* Destination: New Space OR Merge into Existing Space */}
-      <div className="space-y-3 rounded-lg border border-border/70 bg-background/60 p-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Destination</p>
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="notion-target-mode"
-              checked={targetMode === "new_space"}
-              disabled={running}
-              onChange={() => { setTargetMode("new_space"); resetSessionKey(); }}
-            />
-            Import into a new Space
-          </label>
-          {adminSpaces.length > 0 ? (
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="notion-target-mode"
-                checked={targetMode === "existing_space"}
-                disabled={running}
-                onChange={() => { setTargetMode("existing_space"); resetSessionKey(); }}
-              />
-              Merge into an existing Space
-            </label>
-          ) : null}
-        </div>
-
-        {targetMode === "new_space" ? (
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground" htmlFor="notion-new-space-name">New Space name</label>
-            <Input
-              id="notion-new-space-name"
-              value={newSpaceName}
-              disabled={running}
-              onChange={(event) => setNewSpaceName(event.target.value)}
-              placeholder={zipPreview?.workspaceName || discovered?.workspaceName || "My Notion Space"}
-              className="h-9 text-sm"
-            />
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground" htmlFor="notion-existing-space">Target Space</label>
-                <select
-                  id="notion-existing-space"
-                  value={targetSpaceId}
-                  disabled={running}
-                  onChange={(event) => setTargetSpaceId(event.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
-                >
-                  {adminSpaces.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground" htmlFor="notion-wrap-root">Optional wrapper root page</label>
-                <Input
-                  id="notion-wrap-root"
-                  value={wrapInRootTitle}
-                  disabled={running}
-                  onChange={(event) => setWrapInRootTitle(event.target.value)}
-                  placeholder="Leave empty to merge at top level"
-                  className="h-9 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground" htmlFor="notion-visibility">Imported page visibility</label>
-                <select
-                  id="notion-visibility"
-                  value={accessMode}
-                  disabled={running}
-                  onChange={(event) => setAccessMode(event.target.value === "restricted" ? "restricted" : "open")}
-                  className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
-                >
-                  <option value="open">Open to Space members</option>
-                  <option value="restricted">Restricted to me only (recommended for private exports)</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground" htmlFor="notion-duplicate-policy">If previously imported</label>
-                <select
-                  id="notion-duplicate-policy"
-                  value={onDuplicate}
-                  disabled={running}
-                  onChange={(event) => setOnDuplicate(event.target.value === "update" ? "update" : "skip")}
-                  className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
-                >
-                  <option value="skip">Skip already imported pages</option>
-                  <option value="update">Update changed pages (keeps history)</option>
-                </select>
-              </div>
-            </div>
-
-            {targetIsShared && accessMode === "open" ? (
-              <p className={noticeClass("attention", "flex items-start gap-2 text-xs")}>
-                <AlertTriangle className={statusInkClass("attention", "mt-0.5 size-3.5 shrink-0")} />
-                <span>
-                  This Space has multiple members. Notion full exports may include private teamspaces; switch visibility to{" "}
-                  <strong>Restricted to me only</strong> if you want to review imported pages before sharing.
-                </span>
-              </p>
-            ) : null}
-          </div>
-        )}
-      </div>
-
-      {/* Actions */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={!canStart}
-          onClick={() => void handleRun(false)}
-          className={actionClass({ variant: "primary" })}
-          data-testid="notion-migration-start-btn"
-        >
-          {running ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <FolderPlus className="size-4" />}
-          {running
-            ? "Importing…"
-            : targetMode === "new_space"
-              ? "Import into new Space"
-              : "Merge into Space"}
-        </button>
-        {running ? (
+      {/* Stage 2: Read-only preview scan (zero Space created) */}
+      {scanning ? (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-4 py-3 text-sm" data-testid="notion-import-scanning">
+          <span className="inline-flex items-center gap-2 text-foreground">
+            <AnimatedIcon icon={Loader2} className="size-4 animate-spin text-muted-foreground" />
+            {scanLabel}
+          </span>
           <button
             type="button"
-            onClick={() => abortRef.current?.abort()}
+            onClick={resetToIdle}
             className={actionClass({ variant: "secondary" })}
           >
             Cancel
           </button>
-        ) : null}
-        {!running && progress && (progress.failed.length > 0 || error) ? (
-          <button
-            type="button"
-            onClick={() => void handleRun(true)}
-            className={actionClass({ variant: "secondary" })}
-            data-testid="notion-migration-retry-btn"
-          >
-            <RefreshCw className="size-4" />
-            Retry into same Space
-          </button>
-        ) : null}
-        {!running && progress?.targetSpace && onOpenSpacePages ? (
-          <button
-            type="button"
-            onClick={() => onOpenSpacePages(progress.targetSpace!)}
-            className={actionClass({ variant: "primary" })}
-            data-testid="notion-migration-open-space-btn"
-          >
-            <CheckCircle2 className="size-4" />
-            Open {progress.targetSpace.name}
-          </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
+
+      {/* Stage 3: Preview ready -> User explicitly chooses destination (side-by-side, no preselection) */}
+      {source && !scanning && !progress ? (
+        <div className="space-y-4 rounded-lg border border-border/70 p-4" data-testid="notion-import-preview">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-foreground">{source.workspaceName}</p>
+              <p className="text-xs text-muted-foreground">
+                {source.kind === "zip"
+                  ? `${source.pageCount} page(s), ${source.databaseCount} database(s), and ${source.assetCount} attachment(s) ready to import.`
+                  : `${source.pageCount} page(s) and ${source.databaseCount} database(s) authorized. Nested child pages and database rows will also be included.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetToIdle}
+              className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+              data-testid="notion-migration-cancel-preview-btn"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-muted-foreground">Choose where to import</p>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={destination === "new_space"}
+                onClick={() => setDestination("new_space")}
+                data-testid="notion-dest-new-space"
+                className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${
+                  destination === "new_space"
+                    ? "border-foreground bg-muted/40"
+                    : "border-border/80 hover:border-foreground/40"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <FolderPlus className="size-4" />
+                  Create a new Space
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Import into a brand-new xMatrix Space.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={writableSpaces.length === 0}
+                aria-pressed={destination === "existing_space"}
+                onClick={() => setDestination("existing_space")}
+                data-testid="notion-dest-existing-space"
+                className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  destination === "existing_space"
+                    ? "border-foreground bg-muted/40"
+                    : "border-border/80 hover:border-foreground/40"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <Layers className="size-4" />
+                  Merge into an existing Space
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {writableSpaces.length > 0
+                    ? "Add pages into a Space without altering existing content."
+                    : "No existing Spaces yet."}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {destination === "new_space" ? (
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-new-space-name">
+                New Space name
+              </label>
+              <Input
+                id="notion-new-space-name"
+                value={newSpaceName}
+                onChange={(event) => setNewSpaceName(event.target.value)}
+                placeholder="Notion Workspace"
+                data-testid="notion-new-space-name-input"
+              />
+            </div>
+          ) : null}
+
+          {destination === "existing_space" ? (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-target-space">
+                  Target Space
+                </label>
+                <select
+                  id="notion-target-space"
+                  value={targetSpaceId}
+                  onChange={(event) => setTargetSpaceId(event.target.value)}
+                  className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
+                  data-testid="notion-target-space-select"
+                >
+                  <option value="">Choose a Space…</option>
+                  {writableSpaces.map((space) => (
+                    <option key={space.id} value={space.id}>{space.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <details className="rounded-md border border-border/60 px-3 py-2 text-xs">
+                <summary className="cursor-pointer font-medium text-muted-foreground">
+                  Merge options
+                </summary>
+                <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-wrap-root">
+                      Optional root folder page
+                    </label>
+                    <Input
+                      id="notion-wrap-root"
+                      value={wrapInRootTitle}
+                      onChange={(event) => setWrapInRootTitle(event.target.value)}
+                      placeholder="Leave blank to place at top level"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-duplicate-policy">
+                      If already imported
+                    </label>
+                    <select
+                      id="notion-duplicate-policy"
+                      value={onDuplicate}
+                      onChange={(event) => setOnDuplicate(event.target.value === "update" ? "update" : "skip")}
+                      className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
+                    >
+                      <option value="skip">Skip already imported pages</option>
+                      <option value="update">Update changed pages (keeps history)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-access-mode">
+                      Imported page visibility
+                    </label>
+                    <select
+                      id="notion-access-mode"
+                      value={accessMode}
+                      onChange={(event) => setAccessMode(event.target.value === "restricted" ? "restricted" : "open")}
+                      className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
+                    >
+                      <option value="open">Open to Space members</option>
+                      <option value="restricted">Restricted to me only (private review first)</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+
+              {targetIsShared && accessMode === "open" ? (
+                <p className={noticeClass("attention", "flex items-start gap-2 text-xs")}>
+                  <AlertTriangle className={statusInkClass("attention", "mt-0.5 size-3.5 shrink-0")} />
+                  <span>
+                    This Space has multiple members. Switch visibility under <strong>Merge options</strong> to{" "}
+                    <strong>Restricted to me only</strong> if you want to review imported pages before sharing.
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={!canStartImport}
+              onClick={() => void handleRunImport(false)}
+              className={actionClass({ variant: "primary" })}
+              data-testid="notion-migration-start-btn"
+            >
+              <FolderPlus className="size-4" />
+              {destination === "existing_space" ? "Merge into Space" : "Import"}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs font-medium text-destructive">{error}</p>
       ) : null}
 
-      {/* Progress & Honest Summary */}
+      {/* Stage 4: Progress & Honest Summary */}
       {progress ? (
-        <div className="space-y-2 rounded-lg border border-border/70 bg-muted/30 p-3 text-xs" data-testid="notion-migration-progress">
+        <div className="space-y-3 rounded-lg border border-border/70 bg-muted/30 p-3.5 text-xs" data-testid="notion-migration-progress">
           <div className="flex items-center justify-between gap-2">
             <span className={noticeClass(progress.failed.length > 0 ? "attention" : "settled", "font-medium")}>
               {progress.detail}
@@ -565,6 +638,49 @@ export function NotionMigrationPanel({
               </ul>
             </details>
           ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {running ? (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className={actionClass({ variant: "secondary" })}
+              >
+                Cancel
+              </button>
+            ) : null}
+            {!running && (progress.failed.length > 0 || error) ? (
+              <button
+                type="button"
+                onClick={() => void handleRunImport(true)}
+                className={actionClass({ variant: "secondary" })}
+                data-testid="notion-migration-retry-btn"
+              >
+                <RefreshCw className="size-4" />
+                Retry into same Space
+              </button>
+            ) : null}
+            {!running && progress.targetSpace && onOpenSpacePages ? (
+              <button
+                type="button"
+                onClick={() => onOpenSpacePages(progress.targetSpace!)}
+                className={actionClass({ variant: "primary" })}
+                data-testid="notion-migration-open-space-btn"
+              >
+                <CheckCircle2 className="size-4" />
+                Open {progress.targetSpace.name}
+              </button>
+            ) : null}
+            {!running ? (
+              <button
+                type="button"
+                onClick={resetToIdle}
+                className={actionClass({ variant: "secondary" })}
+              >
+                Import another
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </div>
