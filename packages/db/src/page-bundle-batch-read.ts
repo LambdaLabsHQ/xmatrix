@@ -253,7 +253,12 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
   const candidateIds = [...new Set([...seed.trailPageIds, ...seed.links.map((row) => row.page_id)])];
   if (candidateIds.length === 0) return { spaceId: input.spaceId, entries: [], links: [] };
   const tree = await input.loadTree(candidateIds);
-  const accessiblePages = new Map(tree.map((row) => [row.page_id, input.pageMetaOf(row)]));
+  const candidateSet = new Set(candidateIds);
+  const accessiblePages = new Map<string, { title: string; headRevision: number }>();
+  for (const row of tree) {
+    if (!candidateSet.has(row.page_id)) continue;
+    accessiblePages.set(row.page_id, input.pageMetaOf(row));
+  }
   const entries = seed.trailPageIds.some((id) => accessiblePages.has(id))
     ? await input.loadTrail(accessiblePages)
     : [];

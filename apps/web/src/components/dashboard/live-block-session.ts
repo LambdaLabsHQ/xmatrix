@@ -1577,7 +1577,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
         const persistedOnUnmount = activePendingUploads.size > 0 && currentMdOnUnmount.includes("](attachment:")
           ? currentMdOnUnmount
-              .replace(/!\[[^\]]*\]\(attachment:([^\s()]+)\)/gu, (match, refId: string) => (
+              .replace(/!\[[^[\]]*\]\(attachment:([^\s()]+)\)/gu, (match, refId: string) => (
                 activePendingUploads.has(refId) ? "" : match
               ))
               .replace(/\n{3,}/gu, "\n\n")

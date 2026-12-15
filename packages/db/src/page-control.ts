@@ -1523,7 +1523,7 @@ export class PostgresPageRepository {
           tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxTrailCandidatePages: 500,
           onRole: (role, ok) => { actor = this.humanReadActor(input.principal, role, ok); },
           loadTree: (ids) => this.accessibleTree(tx, spaceId, actor, ids, ids),
-          pageMetaOf: (row) => ({ title: this.summary(row).title, headRevision: Number(row.head_revision) }),
+          pageMetaOf: (row) => ({ title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) }),
           loadTrail: (accessiblePages) => listConversationCursorTrailInTx(tx, {
             spaceId, conversationId, accessiblePages, ...(input.trailLimit !== undefined ? { limit: input.trailLimit } : {}),
           }),
