@@ -295,3 +295,19 @@ test("launch context carries contentRevision, snapshotAt, snapshotFromSequence, 
   assert.ok(typeof context.snapshotAt === "string" && Number.isFinite(Date.parse(context.snapshotAt)));
   assert.deepEqual(context.editedVersions, { m2: 3 });
 });
+
+test("a restart can place a changed passage older than the launch transcript without moving its watermark", async () => {
+  const source = message("early", 1, "Ana", "Changed", { entityVersion: 3, parentMessageId: "root" });
+  const context = await readLaunchContext({
+    channelId: "c1", startedForId: "early", readAt: READ_AT,
+    history: async () => ({ messages: [message("later", 320, "Bob", "X".repeat(200_000))], hasMore: true }),
+    about: async () => null,
+    documentWindow: async id => id === "early" ? [source, message("adjacent", 2, "Bo", "Existing passage")] : [],
+  });
+  assert.equal(context.throughSequence, 320);
+  assert.equal(context.snapshotFromSequence, 320);
+  assert.equal(context.startedFor.messageId, "early");
+  assert.match(context.startedForPrompt, /Existing passage/);
+  assert.match(context.startedForPrompt, /after:early/);
+  assert.doesNotMatch(context.startedForPrompt, /under:early/);
+});

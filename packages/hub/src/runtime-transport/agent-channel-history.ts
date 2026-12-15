@@ -2,7 +2,7 @@ import type {
   AgentInstanceClientMessage,
   AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
-import { renderAgentTurnMessage } from "../agent-turn-message";
+import { isDocumentEdit, loadDocumentWindows, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
 import {
   compareMessagePosition,
   crossChannelReplyRelay,
@@ -136,8 +136,13 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
   constructor(private readonly dependencies: {
     read: ReadAgentChannelHistory;
     readEditedSince?: ReadAgentChannelEditedSince;
+    readDocumentWindows?: ReadDocumentWindows;
     serializeAgent(session: Readonly<AgentInstanceRuntimeSession>): SerializedAgent;
   }) {}
+
+  get readDocumentWindows() {
+    return this.dependencies.readDocumentWindows;
+  }
 
   async join(
     session: Readonly<AgentInstanceRuntimeSession>,
@@ -560,13 +565,19 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
         frames.push({
           type: "channel_message_received",
           message: wakeMessage,
-          prompt: renderAgentTurnMessage(wakeMessage, recipient, new Date().toISOString()),
           ackRequired: true,
           interruptRequested: true,
           ...(resolvedWake.version !== currentVersion ? { wakeEntityVersion: resolvedWake.version } : {}),
           ...(resolvedWake.steerAllowed ? { steerAllowed: true as const } : {}),
         });
       }
+    }
+    const wakes = frames.filter(frame => frame.type === "channel_message_received");
+    const documents = await loadDocumentWindows(this.readDocumentWindows, channelId, recipient.agentId,
+      wakes.map(frame => frame.message.messageId));
+    for (const frame of wakes) {
+      frame.prompt = renderAgentTurnMessage(frame.message,
+        { ...recipient, document: documents.get(frame.message.messageId) }, new Date().toISOString());
     }
     return { frames, truncated, ...(truncated && cursor ? { nextCursor: cursor } : {}) };
   }
@@ -655,8 +666,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
       return [{
         type: "channel_history_replay" as const,
         message,
-        prompt: renderAgentTurnMessage(message,
-          { agentId: session.principal.agentId, instanceId: session.run.instanceId }, new Date().toISOString()),
+        prompt: "",
         ackRequired: true,
         ...(deliveryIntent === "context" ? { deliveryIntent } : {}),
         ...(metric.mode === "join_birth" ? {} : {
@@ -667,6 +677,13 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
         }),
       }];
     });
+    const documents = await loadDocumentWindows(this.readDocumentWindows, channelId, recipient.agentId,
+      frames.filter(frame => frame.deliveryIntent !== "context" && isDocumentEdit(frame.message))
+        .map(frame => frame.message.messageId));
+    for (const frame of frames) {
+      frame.prompt = renderAgentTurnMessage(frame.message,
+        { ...recipient, document: documents.get(frame.message.messageId) }, new Date().toISOString());
+    }
     const sequences = page.messages
       .map((entry) => entry.sequence)
       .filter((value): value is number => Number.isSafeInteger(value));
