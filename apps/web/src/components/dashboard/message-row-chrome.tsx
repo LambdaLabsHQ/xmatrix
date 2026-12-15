@@ -128,7 +128,7 @@ export function MessageTimelineSkeleton({
     <div
       className={cn(
         "app-message-timeline-skeleton pointer-events-none flex h-full flex-col justify-end overflow-hidden [&>.app-message-skeleton-row]:flex-none",
-        short ? cn("app-message-timeline-skeleton-short justify-start", TIMELINE_TOP_PADDING_CLASS_NAME) : "pt-0!",
+        short ? cn("app-message-timeline-skeleton-short justify-start", !compactLayout && TIMELINE_TOP_PADDING_CLASS_NAME) : "pt-0!",
       )}
       role="status"
       aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}
