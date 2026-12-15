@@ -247,19 +247,18 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     () => (entries?.length ? extractEditedMemorySlices(entries) : []),
     [entries],
   );
-  // Warm the PagesSurface + editor chunks & AST lazily once an edit card is on screen so the
-  // very first click on "Open page ↗" lands synchronously in milliseconds.
+  // Restoring a cached card can warm code and parsed text locally. Opening a
+  // live session costs a request per page, so wait for intent in warmPageForOpen.
   useEffect(() => {
     if (!entries?.length) return;
     const warm = () => {
       preloadPageChunks();
-      documentSessionPool?.prewarmDocument(edit.pageId);
       const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
       documentSessionPool?.pool.warmParsedDoc(cached?.body ?? latestPage?.body);
     };
     const timer = window.setTimeout(warm, 80);
     return () => window.clearTimeout(timer);
-  }, [documentSessionPool, edit.pageId, entries?.length, latestPage?.body, pageDocumentKey, queryClient]);
+  }, [documentSessionPool, entries?.length, latestPage?.body, pageDocumentKey, queryClient]);
   // A page the reader cannot open, or an edit that changed nothing visible, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
   if (!failed && read.loading) return <span hidden data-flow-layout-pending />;
