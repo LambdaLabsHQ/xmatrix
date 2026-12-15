@@ -1774,7 +1774,7 @@ export function parseOrcaExport(
     };
 
     const ingestWorktree = (worktreeRec: Record<string, unknown>, wtIdx: number, fallbackProject: string) => {
-      const wtId = firstString(worktreeRec, ["id", "name", "displayName", "branch"]) || `${basenamePosix(clean).replace(/\.json$/iu, "")}-${wtIdx}`;
+      const wtId = firstString(worktreeRec, ["worktreeId", "id", "name", "displayName", "branch"]) || `${basenamePosix(clean).replace(/\.json$/iu, "")}-${wtIdx}`;
       const wtTitle = firstString(worktreeRec, ["title", "displayName", "name", "branch"]) || wtId;
       const project = firstString(asRecord(worktreeRec.project), ["name"])
         || firstString(worktreeRec, ["repoName", "repo", "project", "repository"])

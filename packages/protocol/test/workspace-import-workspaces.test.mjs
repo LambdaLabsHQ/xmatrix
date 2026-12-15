@@ -441,7 +441,7 @@ test("native CLI/SDK envelopes: Orca CommandResultOutput/AgentReadResult and Raf
         ok: true,
         result: {
           worktree: {
-            id: "wt-9",
+            worktreeId: "wt-9",
             displayName: "Fix OAuth",
             branch: "fix/oauth",
             rootPath: "/repo/wt-9",
@@ -457,6 +457,7 @@ test("native CLI/SDK envelopes: Orca CommandResultOutput/AgentReadResult and Raf
   const termPage = orca.pages.find((p) => p.sourceKey === "orca:session:orca-sess-term-2");
   const wtPage = orca.pages.find((p) => p.title === "Fix OAuth");
   assert.ok(chatPage && termPage && wtPage, "all 3 native Orca CLI outputs parsed");
+  assert.equal(wtPage.sourceKey, "orca:worktree:wt-9:0");
   assert.ok(
     chatPage.rawBody.indexOf("Step one without timestamp") < chatPage.rawBody.indexOf("Step two with timestamp")
       && chatPage.rawBody.indexOf("Step two with timestamp") < chatPage.rawBody.indexOf("Step three still third"),
