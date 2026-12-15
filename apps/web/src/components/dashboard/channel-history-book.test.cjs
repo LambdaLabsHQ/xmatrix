@@ -415,7 +415,7 @@ test("a blocked write never blocks another row and an overlapping edit requires 
 test("a late disk read cannot restore an edit over a newer, already settled intent", async () => {
   const { createFlowEditMemory } = require("./flow-edit-memory.ts");
   let resolve;
-  const outbox = { read: () => new Promise(done => { resolve = done; }), put: async () => {}, remove: async () => {} };
+  const outbox = { read: () => new Promise(done => { resolve = done; }), put: async () => {}, settle: async () => {} };
   const memory = createFlowEditMemory("me", null, outbox);
   const loaded = memory.recover();
   const base = row("a", 1);
@@ -424,4 +424,44 @@ test("a late disk read cannot restore an edit over a newer, already settled inte
   resolve([{ ...edit(base, "older"), op: "previous" }]);
   assert.deepEqual(await loaded, []);
   assert.equal(memory.hasChanges(), false);
+});
+
+test("editing back to the opening words is an intent, even while the first save is in flight", () => {
+  const book = createHistoryBook(limits);
+  const base = { ...row("a", 1), entityVersion: 1 };
+  book.merge("a", [base]);
+  const first = book.beginChange(edit(base, "intermediate"));
+  const undo = book.beginChange(edit(base, base.body));
+  book.merge("a", [{ ...base, body: "intermediate", entityVersion: 2 }]);
+  first.acknowledge();
+  assert.equal(book.document("a").messages[0].body, base.body);
+  undo.acknowledge();
+  assert.equal(book.localChange("a", base.messageId).failure, "conflict");
+  assert.equal(book.document("a").messages[0].body, base.body);
+});
+
+test("an old tab's failure and discard cannot replace or erase a new tab's pending intent", async () => {
+  const { createFlowEditMemory } = require("./flow-edit-memory.ts");
+  const disk = new Map();
+  const outbox = {
+    read: async () => [...disk.values()],
+    put: async (block, op, payload) => disk.set(block, payload),
+    settle: async (block, op, failed) => {
+      if (disk.get(block)?.op === op) failed ? disk.set(block, failed) : disk.delete(block);
+    },
+  };
+  const open = () => createFlowEditMemory("me", null, outbox);
+  const a = open(), b = open(), base = row("a", 1);
+  const older = a.publish(edit(base, "older"));
+  const latest = b.publish(edit(base, "new words", { commandId: "cmd", diffPreviousBody: "before", recoveryOpIds: ["recovery"] }));
+  b.fail(latest);
+  a.fail(older, "denied");
+  a.forget("a", base.messageId);
+  const reopened = open();
+  await reopened.recover();
+  const recovered = reopened.get("a", base.messageId);
+  assert.equal(recovered?.body, "new words");
+  assert.equal(recovered.commandId, "cmd");
+  assert.equal(recovered.diffPreviousBody, "before");
+  assert.deepEqual(recovered.recoveryOpIds, ["recovery"]);
 });
