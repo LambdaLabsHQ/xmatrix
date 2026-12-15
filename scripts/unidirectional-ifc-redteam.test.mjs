@@ -2364,3 +2364,32 @@ test("TS IFC gate rejects conditional UI-state cutoff of unidirectional stream h
     [],
   );
 });
+
+test("Flow history ports reject raw setters and unauthorized writers even through aliases", () => {
+  const files = new Map([
+    ["dashboard/channel-history-book.ts", `
+      export function createHistoryBook() {
+        return { get() {}, replacePage() {}, mergePage() {}, set() {} };
+      }
+    `],
+    ["dashboard/use-workspace-shell-state.ts", `
+      import { createHistoryBook } from "./channel-history-book";
+      export const book = createHistoryBook();
+      book.replacePage();
+    `],
+    ["cache.ts", `
+      import { book as alias } from "./dashboard/use-workspace-shell-state";
+      alias.get();
+      const { replacePage: replace } = alias;
+      const merge = alias["mergePage"];
+      const copy = { ...alias };
+      declare const key: keyof typeof alias;
+      alias[key]();
+    `],
+  ]);
+  const { ifcViolations } = analyzeInMemoryTs(files, { checkPurity: false });
+  assert.deepEqual(ifcViolations.filter(v => v.code === "HISTORY_BOOK_PORT")
+    .map(v => [path.basename(v.file), v.line]), [
+    ["channel-history-book.ts", 2], ["cache.ts", 4], ["cache.ts", 5], ["cache.ts", 6], ["cache.ts", 8],
+  ]);
+});

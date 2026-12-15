@@ -12,6 +12,7 @@ import {
   mergeCommandResults,
   type CommandResult,
 } from "@xmatrix/protocol";
+import { historyRowOutranks } from "./channel-history-warmup";
 import { dateTimeFormat, formatInstant, formatZonedDateTime } from "./time-display";
 import { isSameHumanEditor, type CoEditActorIdentity } from "./coedit-inline-trace";
 
@@ -29,6 +30,8 @@ type ChannelHistoryLike = SequencedHistoryEntry & {
   movedAt?: string;
   movedBy?: unknown;
   commandResult?: CommandResult;
+  recalledAt?: string | null;
+  deletedAt?: string | null;
 };
 
 // The Hub publishes a move (including a revert) as a complete placement.
@@ -312,7 +315,7 @@ export function commandResultHistoryMessage<
   const annotationId = metadata?.annotationId;
   if (typeof messageId !== "string" || typeof annotationId !== "string" || !messageId || !annotationId) return undefined;
   const held = messages.find((message) => message.messageId === messageId);
-  if (!held || held.recalledAt) return undefined;
+  if (!held || held.recalledAt || held.deletedAt) return undefined;
   return { ...held, commandResult: mergeCommandResult(held.commandResult, annotationId, metadata?.payload) };
 }
 
@@ -336,7 +339,7 @@ export function editedHistoryMessage<
   edit: T,
 ): T | undefined {
   const held = messages.find((message) => message.messageId === edit.messageId);
-  if (!held || held.recalledAt) return undefined;
+  if (!held || held.recalledAt || held.deletedAt) return undefined;
   // Moving an unedited block only sets movedAt. Text updates after a move
   // carry its existing movedAt, so compare like timestamps for older clients.
   const move = edit.movedAt && (edit.movedAt !== held.movedAt || edit.editedAt === held.editedAt);
@@ -353,6 +356,7 @@ export function editedHistoryMessage<
     typeof edit.entityVersion === "number" && Number.isSafeInteger(edit.entityVersion) && edit.entityVersion >= 1
       ? edit.entityVersion
       : undefined;
+  if (heldVersion !== undefined && incomingVersion === undefined) return undefined;
   if (heldVersion !== undefined && incomingVersion !== undefined) {
     if (incomingVersion < heldVersion) return undefined;
     if (
@@ -425,27 +429,15 @@ const HUB_JUDGMENTS = [
 
 function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): T {
   const recallWinner = historyMergeRecallWinner(
-    Boolean((held as { recalledAt?: string }).recalledAt),
-    Boolean((incoming as { recalledAt?: string }).recalledAt),
+    Boolean(held.recalledAt || held.deletedAt),
+    Boolean(incoming.recalledAt || incoming.deletedAt),
   );
   if (recallWinner === "incoming_recalled") return incoming;
   // A recall is final: a page read before it reached the Hub does not bring the message back.
   if (recallWinner === "held_recalled") return held;
   // An older edit or stale history read must never roll a newer confirmed edit
   // back to an earlier body/version.
-  const heldMeta = held as { entityVersion?: unknown; editedAt?: unknown };
-  const incomingMeta = incoming as { entityVersion?: unknown; editedAt?: unknown };
-  const heldVersion = typeof heldMeta.entityVersion === "number" ? heldMeta.entityVersion : undefined;
-  const incomingVersion = typeof incomingMeta.entityVersion === "number" ? incomingMeta.entityVersion : undefined;
-  const heldEditedMs = typeof heldMeta.editedAt === "string" ? Date.parse(heldMeta.editedAt) : Number.NaN;
-  const incomingEditedMs = typeof incomingMeta.editedAt === "string" ? Date.parse(incomingMeta.editedAt) : Number.NaN;
-  const incomingIsOlderEdit =
-    (heldVersion !== undefined && incomingVersion !== undefined && incomingVersion < heldVersion)
-    || (
-      (heldVersion === undefined || incomingVersion === undefined)
-      && Number.isFinite(heldEditedMs)
-      && (!Number.isFinite(incomingEditedMs) || incomingEditedMs < heldEditedMs)
-    );
+  const incomingIsOlderEdit = historyRowOutranks(held, incoming);
   if (incomingIsOlderEdit) {
     const heldRecord = held as Record<string, unknown>;
     const newerContent: Record<string, unknown> = {};

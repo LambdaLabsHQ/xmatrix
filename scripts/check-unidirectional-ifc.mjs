@@ -34,13 +34,14 @@
  *        `break`/`continue`**, AND **downstream-controlled callback selection**
  *        (`const cb = proj.hasText ? cbA : cbB; cb();`).
  *      - **Real production discovery**: scans all production `.ts`/`.tsx` files under
- *        `apps/web/src/components/{dashboard,pages}` (not a hardcoded 4-file list).
+ *        `apps/web/src/components/{dashboard,document,pages}` (not a hardcoded 4-file list).
  */
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { checkHistoryBookPorts } from "./check-history-book-ports.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1336,7 +1337,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   // Final pass: flag ANY explicit OR implicit flow (including early-return `pc`,
   // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
   // and fail-closed non-convergence!)
-  const violations = [];
+  const violations = checkHistoryBookPorts(program);
   const seenKey = new Set();
 
   if (changed) {
@@ -1759,6 +1760,7 @@ function runRepoCheck() {
   const scanDirs = [
     path.join(rootDir, "apps/web/src/components/dashboard"),
     path.join(rootDir, "apps/web/src/components/pages"),
+    path.join(rootDir, "apps/web/src/components/document"),
   ];
   const productionFiles = [];
   for (const dir of scanDirs) walkTsFiles(dir, productionFiles);
@@ -1775,12 +1777,18 @@ function runRepoCheck() {
     ts.sys,
     path.dirname(webTsConfigPath),
   );
-  const program = ts.createProgram(productionFiles, {
+  // Include adapters outside the editor directories in the HistoryBook port check.
+  const webFiles = [];
+  walkTsFiles(path.join(rootDir, "apps/web/src"), webFiles);
+  const program = ts.createProgram(webFiles, {
     ...parsed.options,
     noEmit: true,
     skipLibCheck: true,
   });
 
+  if (!webFiles.some(file => file.replaceAll("\\", "/").endsWith("/dashboard/channel-history-book.ts"))) {
+    throw new Error("HistoryBook owner missing from web check");
+  }
   const purityViolations = analyzePurity(program, pureFiles);
   const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles);
   const all = [...purityViolations, ...ifcViolations];
@@ -1794,7 +1802,7 @@ function runRepoCheck() {
   }
 
   console.log(
-    `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production dashboard/pages module(s) scanned).`,
+    `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production dashboard/document/pages module(s) scanned).`,
   );
 }
 

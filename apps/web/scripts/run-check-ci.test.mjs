@@ -113,11 +113,13 @@ test("buildCheckToolInvocations passes incremental/cache flags only when cache i
     webDir,
     cacheState: prepareWebCheckCache({ cacheDir: null, repoRoot: root, webDir }),
   });
+  assert.equal(path.basename(disabled.ifc.args[0]), "check-unidirectional-ifc.mjs");
   assert.deepEqual(disabled.tsc.args.slice(1), ["--noEmit"]);
   assert.deepEqual(disabled.eslint.args.slice(1), ["src/**/*.{ts,tsx}"]);
 
   const enabledState = prepareWebCheckCache({ cacheDir, repoRoot: root, webDir });
   const enabled = buildCheckToolInvocations({ webDir, cacheState: enabledState });
+  assert.deepEqual(enabled.ifc, disabled.ifc);
   assert.deepEqual(enabled.tsc.args.slice(1), [
     "--noEmit",
     "--incremental",
