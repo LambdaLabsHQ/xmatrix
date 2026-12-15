@@ -15,6 +15,11 @@ test("documentation corpus shards form an exact disjoint partition of docs", () 
   const single = documentationCorpusShardPages(0, 1).map((url) => url.href);
   assert.equal(new Set(all).size, all.length, "no doc file may appear in multiple shards");
   assert.deepEqual([...all].sort(), [...single].sort(), "4 shards must cover every doc file exactly once");
+  assert.equal(
+    all.some((href) => href.includes("/docs/releases/")),
+    false,
+    "authored release notes under docs/releases/ stay out of the protocol corpus",
+  );
 });
 
 test("documentation corpus shard 1 of 4 converts once to canonical form and then stays put", () => {

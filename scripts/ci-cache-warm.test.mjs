@@ -102,6 +102,13 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     hubPackages: false,
     hubFiles: false,
   });
+  assert.deepEqual(cacheWarmTargets(["docs/releases/5.1.18/web.md", "docs/releases/README.md"]), {
+    node: false,
+    web: false,
+    rust: false,
+    hubPackages: false,
+    hubFiles: false,
+  });
 
   assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: false }), []);
   assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: true }), [
@@ -125,6 +132,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
 
   assert.equal(warm.name, "CI Cache Warm");
   assert.deepEqual(warm.on.push.branches, ["beta"]);
+  assert.deepEqual(warm.on.push["paths-ignore"], ["docs/releases/**"]);
   assert.equal(warm.permissions.contents, "read");
   assert.deepEqual(Object.keys(warm.permissions), ["contents"]);
   assert.ok(prune.on.workflow_run.workflows.includes("CI Cache Warm"));

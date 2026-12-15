@@ -12,9 +12,11 @@ import {
   composeReleaseNotes,
   generatedBetaReleaseNotes,
   githubRetryDelayMs,
+  isReleaseNotesDocPath,
   plainStoreText,
   playStoreReleaseNotes,
   validateReleaseNotePart,
+  validateReleaseNotePaths,
 } from "./release-notes.mjs";
 
 // These protect publication content and its transaction boundary. The train's
@@ -173,4 +175,59 @@ test("publication keeps authored changes before the receipt and rejects forged c
   for (const notes of ["", "<!-- xmatrix-release-transaction:other:1 -->", "x".repeat(100_001)]) {
     assert.throws(() => composeReleaseNotes({ notes, receipt: "receipt" }), /bounded text/u);
   }
+});
+
+test("isReleaseNotesDocPath allowlists only release-notes Markdown under docs/releases/", () => {
+  for (const allowed of [
+    "docs/releases/README.md",
+    "docs/releases/4.16.0.md",
+    "docs/releases/5.1.17/web.md",
+    "docs/releases/5.1.17/summary.md",
+    "docs/releases/5.1.17/notes.md",
+    "./docs/releases/5.1.17/cli.md",
+    "docs\\releases\\5.1.17\\ios.md",
+  ]) {
+    assert.equal(isReleaseNotesDocPath(allowed), true, allowed);
+  }
+  for (const refused of [
+    "docs/releases/5.1.17/unknown.md",
+    "docs/releases/5.1.17/script.mjs",
+    "docs/releases/5.1.17-beta.1/web.md",
+    "docs/releases/extra.md",
+    "docs/releases/5.1.17/nested/web.md",
+    "docs/guide/getting-started.md",
+    "scripts/release-notes.mjs",
+  ]) {
+    assert.equal(isReleaseNotesDocPath(refused), false, refused);
+  }
+});
+
+test("validateReleaseNotePaths validates touched version directories and fails closed on invalid files", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "xmatrix-notes-paths-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "docs/releases/5.2.0"), { recursive: true });
+  writeFileSync(path.join(root, "docs/releases/5.2.0/web.md"), "- Faster release notes PRs.\n");
+
+  assert.deepEqual(
+    validateReleaseNotePaths(root, [
+      "docs/releases/README.md",
+      "docs/releases/5.2.0/web.md",
+      "docs/releases/5.1.99/web.md",
+      "apps/web/src/app.tsx",
+    ]),
+    ["5.2.0"],
+  );
+
+  writeFileSync(path.join(root, "docs/releases/5.2.0/web.md"), "# Bad H1\n\nNope.\n");
+  assert.throws(
+    () => validateReleaseNotePaths(root, ["docs/releases/5.2.0/web.md"]),
+    /must not start with a top-level '# ' heading/u,
+  );
+
+  writeFileSync(path.join(root, "docs/releases/5.2.0/web.md"), "- Valid again.\n");
+  writeFileSync(path.join(root, "docs/releases/unexpected.mjs"), "console.log(1);\n");
+  assert.throws(
+    () => validateReleaseNotePaths(root, ["docs/releases/unexpected.mjs"]),
+    /Unsupported release notes file/u,
+  );
 });

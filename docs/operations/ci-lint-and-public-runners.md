@@ -102,10 +102,17 @@ identifies the request by its workflow path. The request's run-name replaces
 `workflow_run.name` with the train title, so the workflow title is not the
 event name. The stamp proof is the same release-commit check the gate runs
 before checkout.
-Public Snapshot CI stays unrecorded.
+Public Snapshot CI stays unrecorded. Pull requests that change only allowlisted
+release-notes Markdown under `docs/releases/` (`scripts/release-notes.mjs`)
+skip build, test, duplicate-scan, CodeQL, and cache-warm partitions—running only
+release-notes format validation in `changes` and the public-repo `deny-scan`—and
+`scripts/ci-ledger.mjs` derives its tree key without `docs/releases/` (failing
+closed to the raw Git tree if any non-allowlisted entry appears under that
+directory) so merging release notes does not invalidate prior CI ledger proof.
 
 Protocol Markdown round-trip coverage keeps every Markdown file under `docs/`
-and the focused syntax cases. The documentation corpus is split into four
+except `docs/releases/` (which is validated directly by
+`scripts/release-notes.mjs`) and the focused syntax cases. The documentation corpus is split into four
 strided test files, so the runner parses its shards in parallel instead of one
 file reading the whole corpus as the Node lane's tail; every page still belongs
 to exactly one shard. Each input and its canonical form are parsed once; the
