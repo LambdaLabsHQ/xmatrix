@@ -60,7 +60,7 @@ import {
   buildInlineBlockCommitInput,
   DocumentComposeActionsContext,
   DocumentJumpToTail,
-  isLeadingSuppressedTailBlock,
+  splitLiveTailRows,
   isTimelineItemSuppressedByLiveInsert,
   resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
@@ -1112,6 +1112,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
+    editorIndex,
     liveInstanceById,
     stalledInstanceIds,
     filteredBlockAliases,
@@ -1132,7 +1133,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       isFilteredOut: (m) => Boolean(
         m.recalledAt
         || continuedTurnFailures.has(m.id)
-        || isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)
+        || isTimelineItemSuppressedByLiveInsert(m, inlineInsertOwner.suppressedIds)
         || isHostedCommentItem(m, inlineComments.hostedMessageIds),
       ),
     });
@@ -1171,13 +1172,15 @@ export const MessageTimeline = memo(function MessageTimeline({
       evaluationTraces,
     });
 
+    const { items, editorIndex } = splitLiveTailRows(projection.visibleRows, suppressedClientMessageIds);
     const sharedRows = (heldRowsRef.current = shareByKey(
       heldRowsRef.current,
-      [...projection.visibleRows],
+      items,
       (row) => row.id,
     ));
     return {
       rows: sharedRows,
+      editorIndex,
       liveInstanceById,
       stalledInstanceIds,
       filteredBlockAliases: blockAliases,
@@ -1301,29 +1304,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   const emptyTailSlotRef = useRef<HTMLElement | null>(null);
   const openingTailSlotRef = useRef<HTMLDivElement | null>(null);
   const virtuosoTailSlotRef = useRef<HTMLDivElement | null>(null);
-  const leadingSuppressedTail = useMemo(
-    () =>
-      Boolean(tailDraftHost)
-      && isLeadingSuppressedTailBlock({
-        timeline,
-        suppressedTailIds: suppressedClientMessageIds,
-        inlineSuppressedIds: inlineInsertOwner.suppressedIds,
-        continuedTurnFailures,
-        hostedCommentMessageIds: inlineComments.hostedMessageIds,
-      }),
-    [
-      continuedTurnFailures,
-      inlineComments.hostedMessageIds,
-      inlineInsertOwner.suppressedIds,
-      suppressedClientMessageIds,
-      tailDraftHost,
-      timeline,
-    ],
-  );
-
-  // The first auto-saved editor stays mounted above incoming replies. It still
-  // owns that block, but it is no longer the place to write at the end.
-  const editorAboveReplies = leadingSuppressedTail && rows.length > 0;
+  const leadingSuppressedTail = Boolean(tailDraftHost && editorIndex === 0);
+  const editorAboveReplies = Boolean(tailDraftHost && editorIndex >= 0 && editorIndex < rows.length);
+  // Reparenting a focused contenteditable cancels native IME composition, even
+  // with moveBefore. Leave the editor where typing began. For a follow-up,
+  // render only the new suffix after it until the editor releases its row.
+  const listRows = useMemo(() => editorAboveReplies && !leadingSuppressedTail
+    ? rows.slice(0, editorIndex) : rows, [editorAboveReplies, editorIndex, leadingSuppressedTail, rows]);
+  const rowsAfterEditor = useMemo(() => rows.slice(listRows.length), [listRows.length, rows]);
   const hasEditorAtEnd = Boolean(effectiveTailSlot && !editorAboveReplies);
   const timelineListKey = channel?.id || "channel";
   // Once a channel has settled at 0 visible rows (either genuinely empty or
@@ -1369,7 +1357,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Inline selections always open at the tail. Mount its final host directly.
   const skipTailOpening =
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
-    || leadingSuppressedTail
+    || leadingSuppressedTail || editorAboveReplies
     || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
   const stableRowKeyById = useMemo(() => {
     const state = stableFoldKeyRef.current;
@@ -2533,6 +2521,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     for (const [cid, seq] of computeExposedHighWater(items, channel?.id)) stableOnMessageExposed(cid, seq);
   });
+
+  // Virtuoso's itemsRendered excludes the footer. Count a saved reply there
+  // only once it actually enters the scrollport, just like a visible list row.
+  useEffect(() => {
+    const footer = messagesEndRef.current;
+    if (!rowsAfterEditor.length || !footer || !timelineScrollRoot) return;
+    const byId = new Map(rowsAfterEditor.map((row) => [row.id, row]));
+    const observer = new IntersectionObserver((entries) => {
+      const exposed = entries.filter((entry) => entry.isIntersecting)
+        .map((entry) => ({ data: byId.get(entry.target.getAttribute(TIMELINE_ROW_ID_ATTRIBUTE) ?? "") }));
+      for (const [cid, seq] of computeExposedHighWater(exposed, channel?.id)) stableOnMessageExposed(cid, seq);
+    }, { root: timelineScrollRoot });
+    for (const row of footer.querySelectorAll(`[${TIMELINE_ROW_ID_ATTRIBUTE}]`)) observer.observe(row);
+    return () => observer.disconnect();
+  }, [channel?.id, messagesEndRef, rowsAfterEditor, stableOnMessageExposed, timelineScrollRoot]);
 
   const launchedMentions = invocationQueryData?.launches;
   const mentionIndexRef = useRef<MentionReadIndex | null>(null);
@@ -3748,6 +3751,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       opening ||
       settling ||
       !tailInList ||
+      editorAboveReplies ||
       prev.channelId !== channelId ||
       rows.length <= prev.count ||
       !newestRowId ||
@@ -3815,7 +3819,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     timer = window.setTimeout(() => pinTailInView(), 80);
     timer2 = window.setTimeout(() => pinTailInView(), 220);
     return cancelPendingTailPin;
-  }, [channel?.id, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
+  }, [channel?.id, editorAboveReplies, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
     readingAnchor.setReadingMode(false);
@@ -4157,8 +4161,12 @@ export const MessageTimeline = memo(function MessageTimeline({
       />
     ) : null
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
+  const editorReplies = useMemo(() => rowsAfterEditor.length
+    ? rowsAfterEditor.map((row, index) => renderTimelineRow(nextTimelineFirstItemIndex + listRows.length + index, row))
+    : null, [listRows.length, nextTimelineFirstItemIndex, renderTimelineRow, rowsAfterEditor]);
   const sharedTimelineFooterTrailing = useMemo(() => (
     <>
+      {editorReplies}
       {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
         const presented = resolveRemoteDraftPresentation(draft);
         return (
@@ -4186,7 +4194,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         </div>
       )}
     </>
-  ), [remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, showUnjoinedTailNotice]);
+  ), [editorReplies, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, showUnjoinedTailNotice]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
@@ -4213,8 +4221,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
   const timelineHeightEstimates = useMemo(
-    () => rows.map((row) => openingMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)),
-    [openingMeasure?.rowHeights, rows, stableTimelineItemKey],
+    () => listRows.map((row) => openingMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)),
+    [openingMeasure?.rowHeights, listRows, stableTimelineItemKey],
   );
   const rowEntryById = useMemo(
     () => (openingHosts.size > 0
@@ -4431,7 +4439,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {(hasTimelineContent || keepListForTailHandover) && !holdOpeningList && (!opening || keepListForTailHandover || (!openingHoldActive && openingVirtuosoReadyKey === timelineListKey)) && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
-                    skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
+                    skipAnimationFrameInResizeObserver data={listRows} firstItemIndex={nextTimelineFirstItemIndex}
                     initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
