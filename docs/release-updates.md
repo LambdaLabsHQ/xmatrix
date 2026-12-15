@@ -1,15 +1,24 @@
 # Release Updates
 
-## Unreleased — zero-flash cold-start Flow list and pin stability
+## Unreleased — zero-flash cold-start Flow list, pin stability, and reopen cache freshness
 
 Cold-starting the app hydrates the active Space's cached Flow list and
 pinned order synchronously before first paint using the same filtering,
 pinning, and sorting as the signed-in view, avoiding Frame-0 skeleton
-flashes, blank virtual-list frames, and pinned-channel reordering when
-preference reads are delayed. Hover and mobile pointer-down preloads also
-refresh stale or sparse cached tails immediately, and behind-catalog
-switches skip the 900 ms socket grace window. Core-MBT and Web. To roll
-back, revert this change and ship a verified Web beta.
+flashes, blank virtual-list frames, skeleton-content frame collisions, and
+pinned-channel reordering when preference reads are delayed. Hover and
+mobile pointer-down preloads refresh stale or sparse cached tails
+immediately, behind-catalog switches skip the 900 ms socket grace window,
+and live block edits, unchanged focus replies, and history-book compaction
+preserve `contentRevision` and `historyHeadSequence` so recently opened
+Flows reopen without redundant refetches. Core-MBT and Web. To roll back,
+revert this change and ship a verified Web beta.
+
+## Unreleased — translucent cursor labels on hover
+
+Web cursor labels for people and agents fade to half opacity over 200 ms on
+hover and return to full opacity on exit. Reduced motion skips the animation.
+Revert the Web change and redeploy to restore the previous fade.
 
 ## Unreleased — isolate standalone CLI tests
 

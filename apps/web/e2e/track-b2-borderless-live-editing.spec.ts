@@ -1,7 +1,7 @@
 import { expect, test } from "./fixtures";
 import { draftValue, setDraftSelection } from "./composer-draft";
 import { fixtureJson, fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
-import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
+import { channelHistory, expectCursorHover, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
   E2E_MOBILE_CONTEXT,
@@ -621,11 +621,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(localGeom.dx).toBeLessThanOrEqual(0.75);
     expect(localGeom.dy).toBeLessThanOrEqual(0.75);
 
-    const box = (await localFlag.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(localFlag).toHaveCSS("opacity", "0");
-    await moveTo("Home");
-    await expect(localFlag).toHaveCSS("opacity", "1");
+    await expectCursorHover(localFlag, () => moveTo("Home"));
     await page.mouse.move(0, 0);
 
     // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.

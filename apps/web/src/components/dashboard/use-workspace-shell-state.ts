@@ -2289,7 +2289,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (spaces.length === 0) return;
     // `/app?channel=<id>`, what a tapped notification opens, names its
     // conversation without a space; that conversation decides the space.
-    if (routeSpaceId || routeInfo.legacyChannelId) {
+    // Explicit space-less views (`/app?view=team`, `/app/team`, `/app?view=apps`)
+    // must keep their destination instead of redirecting to Flow.
+    const liveRoute = appRouteInfo(currentBrowserLocation());
+    if (routeSpaceId || routeInfo.legacyChannelId || routeInfo.view !== "messages" || liveRoute.view !== "messages") {
       workingSpaceRedirectedRef.current = true;
       return;
     }
@@ -2305,7 +2308,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const nextPath = `${spaceAppPath(target, spaces)}/channels`;
     replaceBrowserPath(nextPath);
     setBrowserPath(nextPath);
-  }, [routeInfo.legacyChannelId, routeSpaceId, spaces, workingSpaceId, workingSpaceLoaded]);
+  }, [routeInfo.legacyChannelId, routeInfo.view, routeSpaceId, spaces, workingSpaceId, workingSpaceLoaded]);
 
   /* Persist the working workspace whenever the user settles in a space
      (explicit switch or channel deep-link), write-through to local + cloud. */
@@ -2339,7 +2342,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // The Pages view's URL also names the open page and the conversation open
     // beside it, so the pair can be shared.
     const viewPath = appViewPath(selectedChannel, view, currentSpaceId, spaces);
-    const preservesReturn = view === "admin" || view === "settings" || view === "apps";
+    const preservesReturn = view === "admin" || view === "settings" || view === "apps" || view === "team";
     const location = preservesReturn ? currentLoginReturnPath() : currentBrowserLocation();
     // Beside a page, the address is what names the conversation: opening and
     // closing one change it, and the selection follows it (also on Back).

@@ -70,6 +70,16 @@ export interface NotionDiscoveredItem {
   readonly lastEditedTime: string | null;
 }
 
+export type NotionImportOAuthCompleteResponse =
+  | { readonly cancelled: true; readonly redirect: string }
+  | {
+    readonly cancelled: false;
+    readonly importSession: string;
+    readonly workspaceId: string | null;
+    readonly workspaceName: string | null;
+    readonly redirect: string;
+  };
+
 export interface NotionMigrationTreeNode {
   readonly sourceKey: string;
   readonly parentSourceKey: string | null;
