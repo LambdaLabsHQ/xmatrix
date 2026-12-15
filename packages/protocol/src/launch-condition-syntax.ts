@@ -1,3 +1,4 @@
+import { trimTrailingChar } from "@xmatrix/core-mbt";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { CONDITION_DELIMITER_SOURCE, isMentionOpenBoundary } from "./mention-boundary.js";
 import { INTERACTION_CONDITION_FIELDS_SOURCE, MESSAGE_INTERACTION_LIMITS, matchInteractionGrammar } from "./message-interaction-grammar.js";
@@ -50,7 +51,7 @@ export function* launchConditionWords(body: string, from: number, mentionStart?:
     if (openedByUnderscore && rawValue.endsWith("_")) {
       // The single AST pass below verifies that the suffix really closes
       // emphasis. Interior underscores remain part of the condition.
-      const trimmed = rawValue.replace(/_+$/u, "");
+      const trimmed = trimTrailingChar(rawValue, "_");
       if (trimmed.length) {
         itemEnd -= rawValue.length - trimmed.length;
         rawValue = trimmed;
