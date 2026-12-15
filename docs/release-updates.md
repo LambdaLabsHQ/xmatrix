@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased — zero-RTT cold-start Flow bundle and Memory snapshot hydration
+
+Web now persists each Flow's non-sensitive opening bundle (Memory links,
+cursor trail, page summaries, Memory edit cards, and referenced Memory
+documents and immutable revision snapshots) alongside the durable tail cache
+in IndexedDB, gated by a Z3-proved `cold_start_open_bundle_admission` oracle
+in `@xmatrix/core-mbt`. Reloading or cold-starting into an unchanged Flow
+hydrates prose, inline Memory slices, and Memory edit cards synchronously
+before first paint with zero sidecar HTTP waits, while failing closed with
+zero stale frames whenever the catalog `contentRevision` or head advances
+offline. Core-MBT and Web. To roll back, revert this change and ship a
+verified Web beta.
+
 ## Unreleased — faster returns to Flows with Memory edits
 
 Web reuses the comparison between two cached Memory revisions when

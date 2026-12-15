@@ -34,6 +34,11 @@ import {
   latestChannelContentRevision,
   noteChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
+import {
+  applyChannelOpenBundleToCaches,
+  buildAdmittedOpenBundleFromDisk,
+  snapshotPersistedOpenBundleFromCaches,
+} from "./channel-open-bundle-cache";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { parseAppMentions } from "./mention-complete";
 import { replaceChannel } from "./workspace-admin-views";
@@ -44,7 +49,7 @@ import {
   PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS,
   type OutgoingMessage,
 } from "./workspace-shell-modules";
-import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
+import type { ChannelMessage, ChannelSnapshot, PageDocument } from "@xmatrix/protocol";
 
 function sharedToOutgoing(row: SharedOutgoingMessage): OutgoingMessage {
   return {
@@ -150,6 +155,9 @@ export function useWorkspaceShellTailCache(deps: {
   const productTailCacheStoreRef = useRef<ProductTailCacheStore | null>(null);
   const productTailCacheUserIdRef = useRef<string | null>(null);
   const productTailCacheCandidatesRef = useRef<Map<string, ProductTailCacheEntry>>(new Map());
+  const productTailCachePageBundleCandidatesRef = useRef<
+    Map<string, { pageDocuments: Record<string, PageDocument>; pageRevisions: Record<string, PageDocument> }>
+  >(new Map());
   const productTailCacheHydratedStampsRef = useRef<
     Map<string, { appliedContentRevision: number }>
   >(new Map());
@@ -247,6 +255,30 @@ export function useWorkspaceShellTailCache(deps: {
       const contentRevision = latestChannelContentRevision(channelId) ??
         channelCatalogContentRevision(channel);
       if (contentRevision === undefined) return { ready: false, entry: null };
+      let tailSequence = 0;
+      for (const message of cached.messages) {
+        if (typeof message.sequence === "number" && Number.isSafeInteger(message.sequence) && message.sequence > tailSequence) {
+          tailSequence = message.sequence;
+        }
+      }
+      const bundleSnapshot = channel.spaceId && tailSequence > 0
+        ? snapshotPersistedOpenBundleFromCaches({
+          queryClient,
+          userId,
+          spaceId: channel.spaceId,
+          channelId,
+          contentRevision,
+          tailSequence,
+          messages: cached.messages,
+        })
+        : null;
+      if (bundleSnapshot && (bundleSnapshot.docs.length > 0 || bundleSnapshot.revisions.length > 0)) {
+        void productTailCacheStoreRef.current?.putPageBundleSnapshots(
+          channel.spaceId,
+          bundleSnapshot.docs,
+          bundleSnapshot.revisions,
+        );
+      }
       return {
         ready: true,
         entry: buildProductTailCacheEntry({
@@ -255,6 +287,7 @@ export function useWorkspaceShellTailCache(deps: {
           messages: cached.messages as unknown as ProductTailCacheMessage[],
           hasOlderMessages: cached.hasOlderMessages,
           olderPositionCursor: cached.olderPositionCursor,
+          openBundle: bundleSnapshot?.openBundle,
           cachedAt: Date.now(),
           contentRevision,
         }),
@@ -343,11 +376,13 @@ export function useWorkspaceShellTailCache(deps: {
   const purgeProductTailCacheChannel = useCallback((channelId?: string) => {
     if (channelId === undefined) {
       productTailCacheCandidatesRef.current.clear();
+      productTailCachePageBundleCandidatesRef.current.clear();
       productTailCacheHydratedStampsRef.current.clear();
       productTailCacheGapRef.current.clear();
       persistQueue.purge();
     } else {
       productTailCacheCandidatesRef.current.delete(channelId);
+      productTailCachePageBundleCandidatesRef.current.delete(channelId);
       productTailCacheHydratedStampsRef.current.delete(channelId);
       productTailCacheGapRef.current.delete(channelId);
       persistQueue.purge(channelId);
@@ -374,6 +409,7 @@ export function useWorkspaceShellTailCache(deps: {
     broadcastRef.current = null;
     productTailCacheStoreRef.current = null;
     productTailCacheCandidatesRef.current = new Map();
+    productTailCachePageBundleCandidatesRef.current = new Map();
     productTailCacheHydratedStampsRef.current = new Map();
     productTailCacheGapRef.current = new Map();
     persistQueue.cancelTimers();
@@ -504,12 +540,55 @@ export function useWorkspaceShellTailCache(deps: {
       } else if (cachedCatalog.length > 0) {
         setCachedCatalogChannels((current) => (current.length > 0 ? current : sortChannels(cachedCatalog)));
       }
+      const preloadEntryPageSnapshots = async (entry: ProductTailCacheEntry) => {
+        const persistedBundle = entry.openBundle;
+        if (
+          !persistedBundle?.spaceId
+          || ((persistedBundle.pageDocIds?.length ?? 0) === 0 && (persistedBundle.pageRevisionRefs?.length ?? 0) === 0)
+        ) {
+          return;
+        }
+        if (productTailCachePageBundleCandidatesRef.current.has(entry.channelId)) return;
+        const knownHeads: Record<string, number> = {};
+        for (const [pageId, summary] of Object.entries(persistedBundle.pageSummaries ?? {})) {
+          if (typeof summary?.headRevision === "number") knownHeads[pageId] = summary.headRevision;
+        }
+        const pageSnapshots = await store.readPageBundleSnapshots(
+          persistedBundle.spaceId,
+          persistedBundle.pageDocIds ?? [],
+          persistedBundle.pageRevisionRefs ?? [],
+          knownHeads,
+        );
+        if (life.signal.aborted) return;
+        productTailCachePageBundleCandidatesRef.current.set(entry.channelId, pageSnapshots);
+      };
       if (activeEntry) {
+        await preloadEntryPageSnapshots(activeEntry);
+        if (life.signal.aborted) return;
         productTailCacheCandidatesRef.current.set(activeEntry.channelId, activeEntry);
         setProductTailCacheAdmissionInput((current) => current + 1);
       }
       const entries = await store.readAll();
       if (life.signal.aborted) return;
+      const currentSelectedId = selectedChannelIdRef.current;
+      const snapshotCandidates = entries
+        .filter(
+          (entry) =>
+            !historyBook.has(entry.channelId)
+            && !productTailCachePageBundleCandidatesRef.current.has(entry.channelId)
+            && Boolean(entry.openBundle?.spaceId)
+            && ((entry.openBundle?.pageDocIds?.length ?? 0) > 0 || (entry.openBundle?.pageRevisionRefs?.length ?? 0) > 0),
+        )
+        .sort((left, right) => {
+          if (left.channelId === currentSelectedId) return -1;
+          if (right.channelId === currentSelectedId) return 1;
+          return right.cachedAt - left.cachedAt;
+        })
+        .slice(0, 6);
+      if (snapshotCandidates.length > 0) {
+        await Promise.all(snapshotCandidates.map((entry) => preloadEntryPageSnapshots(entry)));
+        if (life.signal.aborted) return;
+      }
       for (const entry of entries) {
         if (!historyBook.has(entry.channelId)) {
           productTailCacheCandidatesRef.current.set(entry.channelId, entry);
@@ -579,7 +658,12 @@ export function useWorkspaceShellTailCache(deps: {
   // catalog's content watermark moves past what the cached window had applied.
   // Candidates for channels absent from the current `channels` array (other
   // Spaces or later catalog pages) are kept intact rather than deleted.
-  useEffect(() => {
+  // Admission runs in `useLayoutEffect` (before `startChannelHistoryRead`'s
+  // `useLayoutEffect` and before first paint) so an already-loaded IDB candidate
+  // hydrates `historyBook` + `openBundle` caches synchronously the instant the
+  // catalog row arrives, avoiding a redundant full `POST /api/channels/open`
+  // or Frame-0 skeleton flash on cold-start reloads.
+  useLayoutEffect(() => {
     const store = productTailCacheStoreRef.current;
     const userId = productTailCacheUserIdRef.current;
     if (!store || !userId || channels.length === 0) return;
@@ -619,11 +703,17 @@ export function useWorkspaceShellTailCache(deps: {
       if (admission.decision === "closed") continue;
       productTailCacheCandidatesRef.current.delete(channelId);
       if (admission.decision === "purge") {
+        productTailCachePageBundleCandidatesRef.current.delete(channelId);
         void store.delete(channelId);
         continue;
       }
-      if (historyBook.has(channelId)) continue;
+      if (historyBook.has(channelId)) {
+        productTailCachePageBundleCandidatesRef.current.delete(channelId);
+        continue;
+      }
       const messages = admission.entry.messages as unknown as ChannelMessage[];
+      const preloadedPageSnapshots = productTailCachePageBundleCandidatesRef.current.get(channelId);
+      productTailCachePageBundleCandidatesRef.current.delete(channelId);
       const commitHydrated = () => {
         if (historyBook.has(channelId) || productTailCacheUserIdRef.current !== userId) return false;
         const currentChannel = lookupChannelRef.current(channelId);
@@ -631,9 +721,67 @@ export function useWorkspaceShellTailCache(deps: {
         if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
           return false;
         }
-        // Preserve persisted authoritative `olderPositionCursor` when the disk
-        // entry was not budget-trimmed, avoiding a second serial position-order
-        // history fetch right after `afterSequence` revalidation.
+        const persistedBundle = admission.entry.openBundle;
+        const catalogRevision = currentRevision ?? entry.appliedContentRevision;
+        const catalogHeadSeq = typeof currentChannel.historyHeadSequence === "number"
+          ? currentChannel.historyHeadSequence
+          : admission.entry.tailSequence;
+        if (persistedBundle) {
+          const admittedBundle = buildAdmittedOpenBundleFromDisk({
+            userId,
+            entryUserId: admission.entry.userId,
+            channelId,
+            entryChannelId: admission.entry.channelId,
+            spaceId: currentChannel.spaceId,
+            entryRevision: admission.entry.appliedContentRevision,
+            catalogRevision,
+            entryTailSeq: admission.entry.tailSequence,
+            catalogHeadSeq,
+            persisted: persistedBundle,
+            pageDocuments: preloadedPageSnapshots?.pageDocuments,
+            pageRevisions: preloadedPageSnapshots?.pageRevisions,
+          });
+          if (admittedBundle) {
+            applyChannelOpenBundleToCaches(queryClient, userId, admittedBundle, admission.entry.appliedContentRevision);
+            if (
+              !preloadedPageSnapshots
+              && ((persistedBundle.pageDocIds?.length ?? 0) > 0 || (persistedBundle.pageRevisionRefs?.length ?? 0) > 0)
+            ) {
+              const knownHeads: Record<string, number> = {};
+              for (const [pageId, summary] of Object.entries(persistedBundle.pageSummaries ?? {})) {
+                if (typeof summary?.headRevision === "number") knownHeads[pageId] = summary.headRevision;
+              }
+              void store.readPageBundleSnapshots(
+                currentChannel.spaceId,
+                persistedBundle.pageDocIds ?? [],
+                persistedBundle.pageRevisionRefs ?? [],
+                knownHeads,
+              ).then((snapshots) => {
+                if (productTailCacheUserIdRef.current !== userId) return;
+                if (
+                  Object.keys(snapshots.pageDocuments).length === 0
+                  && Object.keys(snapshots.pageRevisions).length === 0
+                ) {
+                  return;
+                }
+                applyChannelOpenBundleToCaches(
+                  queryClient,
+                  userId,
+                  {
+                    channelId,
+                    spaceId: currentChannel.spaceId,
+                    pageDocuments: snapshots.pageDocuments,
+                    pageRevisions: snapshots.pageRevisions,
+                  },
+                  admission.entry.appliedContentRevision,
+                );
+              });
+            }
+          }
+        }
+        // Preserve persisted authoritative `olderPositionCursor` and exact
+        // `historyHeadSequence` when the disk entry was not budget-trimmed,
+        // avoiding a second serial position-order history fetch or stale-head hold.
         historyBook.set(
           channelId,
           messages,
@@ -644,6 +792,7 @@ export function useWorkspaceShellTailCache(deps: {
               ? { olderPositionCursor: admission.entry.olderPositionCursor }
               : {}),
             contentRevision: entry.appliedContentRevision,
+            historyHeadSequence: admission.entry.tailSequence,
           },
         );
         productTailCacheHydratedStampsRef.current.set(channelId, {
