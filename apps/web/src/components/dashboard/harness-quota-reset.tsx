@@ -13,6 +13,7 @@ import {
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Button } from "@/components/ui/button";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { noticeClass } from "@/components/ui/status-tone";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
@@ -197,9 +198,7 @@ function OwnerResetControl({
       </div>
       {view.blocker && <p className="text-xs text-muted-foreground">{view.blocker}</p>}
       {mutation.isError && (
-        <p role="status" className={noticeClass("alert", "rounded-lg p-3")}>
-          {userErrorMessage(mutation.error, "Couldn't send that to the machine")}
-        </p>
+        <ErrorNotice variant="banner" error={mutation.error} action="Couldn't send that to the machine" />
       )}
       {mutation.isSuccess && (
         <p role="status" className={noticeClass("settled", "rounded-lg p-3")}>

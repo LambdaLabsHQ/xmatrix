@@ -10,9 +10,9 @@ import {
 } from "@xmatrix/protocol";
 
 import { Button } from "@/components/ui/button";
-import { noticeClass } from "@/components/ui/status-tone";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
+import { UserFacingProblem } from "@/lib/user-facing-error";
 
 import { CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader } from "./centered-dialog-shell";
 import { queueHarnessAction, readHarnessAction } from "./machine-harness-api";
@@ -199,8 +199,7 @@ export function HarnessQuotaAccess({ target, token, userId, hasReading = false, 
           </Button>)}
       </div>
       {view.canChange && view.blocker && <p className="text-xs text-muted-foreground">{view.blocker}</p>}
-      {change.isError && <p role="status" className={noticeClass("alert", "rounded-lg p-3")}>
-        {userErrorMessage(change.error, "Couldn't send that to the machine")}</p>}
+      {change.isError && <ErrorNotice variant="banner" error={change.error} action="Couldn't send that to the machine" />}
       {asking && <QuotaAccessConsent program={view.program} lacking={view.lacking} machineName={target.machineName} busy={change.isPending}
         onAnswer={(allow) => { setAsking(false); if (allow) run(true); }} />}
     </div>
@@ -239,8 +238,7 @@ export function QuotaAccessSettings({ token, userId }: { token: string; userId: 
               </li>
             ))}
           </ul>}
-        {change.isError && <p role="status" className={noticeClass("alert", "rounded-lg p-3")}>
-          {userErrorMessage(change.error, "Couldn't send that to the machine")}</p>}
+        {change.isError && <ErrorNotice variant="banner" error={change.error} action="Couldn't send that to the machine" />}
         <p className="text-xs text-muted-foreground">On the computer itself: <code>xmatrix config quotaAccess &lt;cursor|opencode&gt; off</code></p>
       </div>
     </ToolDetailSection>

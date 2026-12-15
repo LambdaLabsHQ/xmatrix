@@ -7,7 +7,7 @@ import { Loader2 } from "lucide-react";
 import { APP_VIEW_SELECTION_FIELDS, HARNESS_PROFILE_DESCRIPTION_LIMIT, WEB_PROXY_ROUTES, type AgentRegistrationSummary } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
-import { noticeClass } from "@/components/ui/status-tone";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
@@ -83,7 +83,7 @@ export function HarnessProfileSection({ registration, token, onSaved }: {
             onChange={(event) => { setDraft(event.target.value); saved.reset(); }}
             className="w-full border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
-          {error && <p role="alert" className={noticeClass("alert", "rounded-lg p-3")}>{error}</p>}
+          {error && <ErrorSlip message={error} />}
           <div className="flex flex-wrap items-center gap-2">
             <p className="min-w-0 flex-1 text-xs text-muted-foreground">
               {copy.applies(harness)}

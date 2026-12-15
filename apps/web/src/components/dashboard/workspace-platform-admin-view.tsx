@@ -142,7 +142,7 @@ export function AdminReadState({ error, loading, hasData, emptyTitle, emptyBody,
   }
   return (
     <>
-      <ErrorNotice error={error} action="Couldn't load platform data" className={noticeClass("alert", "mb-4 rounded-lg px-4 py-3")} />
+      <ErrorNotice variant="banner" error={error} action="Couldn't load platform data" className="mb-4" />
       {hasData ? children : loading ? (
         <AdminDataSkeleton kind={skeleton} />
       ) : (
