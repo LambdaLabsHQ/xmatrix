@@ -23,6 +23,7 @@ const globalTimers: Timers = {
 
 export function createChannelSidecarRefresh(
   refresh: (kind: ChannelSidecarKind, channelId: string) => void,
+  isWarming: (channelId: string) => boolean,
   windowMs: number = CHANNEL_SIDECAR_REFRESH_WINDOW_MS,
   timers: Timers = globalTimers,
 ) {
@@ -45,6 +46,17 @@ export function createChannelSidecarRefresh(
       if (!channelId) return;
       const key = `${kind}\u0000${channelId}`;
       const held = windows.get(key);
+      // A recently departed Flow already batches reads in its watcher.
+      // Invalidate before that watcher reads the new revision. A trailing
+      // invalidation could discard the verified answer just before return.
+      if (isWarming(channelId)) {
+        if (held) {
+          timers.clearTimeout(held.handle);
+          windows.delete(key);
+        }
+        refresh(kind, channelId);
+        return;
+      }
       if (held) {
         held.pending = true;
         return;

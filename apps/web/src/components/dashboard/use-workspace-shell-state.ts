@@ -1777,6 +1777,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   useEffect(() => startHumanRelay({
     productTailCacheGapRef, productTailCacheHydratedStampsRef, channelLive,
+    isWarmingFlow: (channelId) => recentFlowSyncPoolRef.current?.has(channelId) ?? false,
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
     invalidateAgentTraceChannels, clearChannelHistory, invalidateStaleChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
