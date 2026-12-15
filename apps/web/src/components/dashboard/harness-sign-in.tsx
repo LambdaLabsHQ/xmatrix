@@ -5,8 +5,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, ExternalLink, Loader2, LogIn, LogOut } from "lucide-react";
 import {
-  MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY,
-  agentPresetById, parseHarnessInventory,
+  MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY,
+  agentPresetById, harnessTooOld, parseHarnessInventory,
   type AgentRegistrationSummary, type HarnessAction, type HarnessActionStatus,
 } from "@xmatrix/protocol";
 
@@ -104,16 +104,28 @@ export function harnessSignInView(input: {
   const { registration, userId } = input;
   const preset = agentPresetById(registration.key.harness);
   const login = preset?.management?.login;
+  const accountLogin = preset?.management?.accountLogin;
   const owner = Boolean(userId && registration.key.ownerUserId === userId);
   const daemon = input.daemons?.find((item) => item.machineId === registration.key.machineId && item.status === "online");
   const capabilities = daemon?.metadata.capabilities;
   const capable = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_CAPABILITY);
   const logoutCapable = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY);
   const item = parseHarnessInventory(daemon?.metadata.harnesses)?.items.find((entry) => entry.id === registration.key.harness);
+  const accountVersion = harnessTooOld(accountLogin, item?.version);
+  const accountBlocker = !accountLogin || !capable ? undefined
+    : !capabilities.includes(MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY)
+      ? `Update this machine's xMatrix daemon to connect your ${preset?.displayName} account.`
+      : accountVersion ? `Update ${accountVersion.program} to ${accountVersion.minimumVersion} or later to connect your account.`
+        : undefined;
   const account = item?.installed && item.login !== "signed_out" ? item.loginAccount : undefined;
   return {
     visible: owner && (Boolean(login) || Boolean(account)),
     canSignIn: Boolean(login),
+    accountBlocker,
+    signInOptions: accountLogin ? [
+      { account: true, label: preset?.displayName },
+      { account: false, label: login?.label },
+    ] : [{ account: false, label: undefined }],
     canSignOut: owner && Boolean(login?.logout),
     canCancelStart: Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY),
     program: preset?.displayName ?? registration.key.harness,
@@ -194,10 +206,11 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
   const logoutStatus = useHarnessActionStatus(userId, token, run.logout, waitState === "expired");
 
   const queue = useMutation({
-    mutationFn: async (input: { step: Step; code?: string }) => {
+    mutationFn: async (input: { step: Step; code?: string; account?: boolean }) => {
       const daemon = view.daemon;
       if (!daemon?.machineId) throw new UserFacingProblem("This machine is offline.", true);
-      const action: HarnessAction = input.step === "logout" ? "logout" : `login_${input.step}`;
+      const action: HarnessAction = input.step === "start" && input.account ? "login_start_account"
+        : input.step === "logout" ? "logout" : `login_${input.step}`;
       const result = await queueHarnessAction(token, daemon.machineId, daemon.hostId, registration.key.harness,
         action, AbortSignal.timeout(30_000), input.code);
       return { ...input, controlId: result.controlId };
@@ -265,11 +278,16 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
             <span className="text-muted-foreground"> · {view.account ? `on ${registration.machineName}` : `its own account on ${registration.machineName}`}</span>
           </p>}
           {view.canSignIn && !prompt && <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" disabled={busy || Boolean(view.blocker)}
-              onClick={() => { setSignOutArmed(false); queue.mutate({ step: "start" }); }}>
-              {starting ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <LogIn />}
-              {starting ? "Starting sign-in…" : operation && !isLogoutOp ? "Sign-in pending" : view.state === "signed_in" ? "Sign in again" : signInLabel}
-            </Button>
+            {view.signInOptions.map(({ account, label }) => {
+              const selected = Boolean(queue.variables?.account) === account;
+              return <Button key={label ?? "default"} size="sm" variant="outline"
+                disabled={busy || Boolean(view.blocker || (account && view.accountBlocker))}
+                onClick={() => { setSignOutArmed(false); queue.mutate({ step: "start", account }); }}>
+                {selected && starting ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <LogIn />}
+                {selected && starting ? "Starting sign-in…" : selected && operation && !isLogoutOp ? "Sign-in pending"
+                  : label ? `Sign in with ${label}` : view.state === "signed_in" ? "Sign in again" : signInLabel}
+              </Button>;
+            })}
             {showSignOut && <Button size="sm" variant={signOutArmed ? "destructive" : "ghost"}
               disabled={busy || Boolean(view.signOutBlocker)}
               title={view.signOutBlocker}
@@ -302,6 +320,7 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
               : `The machine has not returned a ${opKind} result yet.`}
         </p>}
         {view.blocker && <p className="text-xs text-muted-foreground">{view.blocker}</p>}
+        {!view.blocker && view.accountBlocker && !prompt && <p className="text-xs text-muted-foreground">{view.accountBlocker}</p>}
         {showSignOut && !view.blocker && view.signOutBlocker && <p className="text-xs text-muted-foreground">{view.signOutBlocker}</p>}
         {prompt?.verificationUri && (
           <div className="space-y-2">

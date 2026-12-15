@@ -1,4 +1,4 @@
-import { RECENT_MODEL_RANK_SQL, inventoryModelCatalog, inventoryPreferredModel } from "./registration-model-catalog.js";
+import { RECENT_MODEL_RANK_SQL, beforeOpenCodeSignIn, inventoryModelCatalog, inventoryPreferredModel, type InventorySelection } from "./registration-model-catalog.js";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
@@ -657,7 +657,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** Undefined when no message carries the invocation. */
-  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, inventoryModel?: RoutingModelOption) {
+  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, inventoryModel?: InventorySelection) {
     if (input.sourceMessageId === undefined) {
       if (input.launchConditions) await this.validateConditions(tx, input,
         parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, inventoryModel);
@@ -705,7 +705,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * catalog this registration last reported. Selection already required a fresh
    * catalog; this only proves the launch is the model the author wrote, so a
    * replay after the catalog aged still matches. */
-  private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string, inventoryModel?: RoutingModelOption): Promise<boolean> {
+  private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string, inventoryModel?: InventorySelection): Promise<boolean> {
     const keyValues = [input.key.spaceId, input.key.ownerUserId, input.key.machineId, input.key.harness];
     // Writing `modelsObservedAt` stamps `instances.updated_at`, so probing the
     // last 48 hours via `instances_updated_at_idx` avoids detoasting every
@@ -720,8 +720,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
       ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
     values: keyValues, maxRows: 1 });
-    if (inventoryModel && !routingModelCatalogObservation(recent[0]?.models, recent[0]?.observed_at, Date.now())) {
-      return routingModelOptionNamed(inventoryModel, written);
+    if (beforeOpenCodeSignIn(input.key.harness, recent[0]?.observed_at, inventoryModel?.signedInAt)) {
+      return Boolean(inventoryModel?.model && routingModelOptionNamed(inventoryModel.model, written));
+    }
+    if (inventoryModel?.model && !routingModelCatalogObservation(recent[0]?.models, recent[0]?.observed_at, Date.now())) {
+      return routingModelOptionNamed(inventoryModel.model, written);
     }
     const rows = recent.length ? recent : await tx.query({ name: "registration_launch_preferred_model_v1", text: `SELECT i.presentation_json->'models' AS models,
         i.presentation_json->>'modelsObservedAt' AS observed_at
@@ -739,7 +742,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private async validateConditions(tx: DatabaseTransaction, input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
-    directory: AuthorityDatabase, inventoryModel?: RoutingModelOption) {
+    directory: AuthorityDatabase, inventoryModel?: InventorySelection) {
     const tags = options.tags;
     const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine, directory);
     // A written model rides on the runtime default only as the catalog model it named.
@@ -846,7 +849,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   private async commit(database: AuthorityDatabase, directory: AuthorityDatabase, input: LaunchRequest, staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
-    launch: AgentRegistrationLaunch | undefined, inventoryModel?: RoutingModelOption) {
+    launch: AgentRegistrationLaunch | undefined, inventoryModel?: InventorySelection) {
     return database.transaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
       const source = await this.source(tx, input, directory, inventoryModel);
       // Workspace values are checked against the selected registered reference,
@@ -2080,9 +2083,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
       const observation = observedByCandidate.get(candidateKey);
       const harnessInventory = daemonHarnessInventory(daemon);
-      const modelCatalog = observation?.models == null && daemonCapable(daemon, "registration_native_model_v1")
-        ? inventoryModelCatalog(candidate.key.harness, environment, harnessInventory)
-        : routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
+      const signedInAt = (daemon.metadata_json as Record<string, unknown> | undefined)?.opencodeSignedInAt;
+      const currentSession = observation?.models != null &&
+        !beforeOpenCodeSignIn(candidate.key.harness, observation.observed_at, signedInAt);
+      const modelCatalog = currentSession
+        ? routingModelCatalogObservation(observation.models, observation.observed_at, Date.now())?.value
+        : daemonCapable(daemon, "registration_native_model_v1")
+          ? inventoryModelCatalog(candidate.key.harness, environment, harnessInventory, signedInAt) : undefined;
       const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
         ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
             observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;

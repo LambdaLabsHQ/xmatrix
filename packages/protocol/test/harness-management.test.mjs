@@ -238,16 +238,17 @@ test("sign-in is offered exactly for presets with an official headless sign-in",
   assert.equal(parseHarnessActionResult({ presetId: "codex", action: "quota_reset", status: "succeeded", outputTail: "Quota reset applied." },
     { requestId, presetId: "codex", action: "quota_reset" }).status, "succeeded");
   for (const preset of AGENT_PRESETS) {
-    const login = preset.management.login;
-    if (!login) continue;
-    assert.ok(["device_code", "url_paste_code"].includes(login.flow), preset.id);
-    assert.ok(preset.launcherNames.includes(login.start.command) || login.start.command === preset.runtime, preset.id);
-    if (login.logout) {
-      assert.ok(preset.launcherNames.includes(login.logout.command) || login.logout.command === preset.runtime, preset.id);
-      assert.ok(Array.isArray(login.logout.args) && login.logout.args.length > 0, preset.id);
-    }
-    for (const pattern of [login.urlRegex, login.codeRegex, login.rejectedRegex, login.status?.signedInRegex, login.status?.accountRegex]) {
-      if (pattern) assert.doesNotThrow(() => new RegExp(pattern.replace(/^\(\?[a-z]+\)/u, "")), `${preset.id}: ${pattern}`);
+    for (const login of [preset.management.login, preset.management.accountLogin]) {
+      if (!login) continue;
+      assert.ok(["device_code", "url_paste_code"].includes(login.flow), preset.id);
+      assert.ok(preset.launcherNames.includes(login.start.command) || login.start.command === preset.runtime, preset.id);
+      if (login.logout) {
+        assert.ok(preset.launcherNames.includes(login.logout.command) || login.logout.command === preset.runtime, preset.id);
+        assert.ok(Array.isArray(login.logout.args) && login.logout.args.length > 0, preset.id);
+      }
+      for (const pattern of [login.urlRegex, login.codeRegex, login.rejectedRegex, login.status?.signedInRegex, login.status?.accountRegex]) {
+        if (pattern) assert.doesNotThrow(() => new RegExp(pattern.replace(/^\(\?[a-z]+\)/u, "")), `${preset.id}: ${pattern}`);
+      }
     }
   }
 });

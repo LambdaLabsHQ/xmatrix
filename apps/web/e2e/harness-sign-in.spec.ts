@@ -13,6 +13,7 @@ const daemon = {
   connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(), daemonVersion: "0.16.900",
   metadata: { platform: "linux", capabilities: ["machine_harness_action_v1", "machine_harness_login_v1", "machine_harness_login_start_cancel_v1", "machine_harness_logout_v1"],
     harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items: [
+      { id: "opencode", installed: true, probeStatus: "ok", version: "2.5.1", login: "signed_in" },
       { id: "codex", installed: true, probeStatus: "ok", version: "0.159.2", login: "signed_out" },
       { id: "claude", installed: true, probeStatus: "ok", version: "2.1.292", login: "signed_in" },
     ] } },
@@ -27,15 +28,16 @@ function registration(harness: string, displayName: string) {
   };
 }
 
-async function openAgent(page: Parameters<typeof installWorkspaceStubs>[0], name: string, canCancelStart = true, canLogout = true) {
-  const registrations = [registration("codex", "codex-studio"), registration("claude", "claude-studio")];
+async function openAgent(page: Parameters<typeof installWorkspaceStubs>[0], name: string, canCancelStart = true, canLogout = true, canConnectAccount = false) {
+  const registrations = [registration("codex", "codex-studio"), registration("claude", "claude-studio"),
+    registration("opencode", "opencode-studio")];
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{ ...daemon, metadata: { ...daemon.metadata,
-    capabilities: daemon.metadata.capabilities.filter((capability) =>
+    capabilities: [...daemon.metadata.capabilities, ...(canConnectAccount ? ["machine_harness_login_account_v1"] : [])].filter((capability) =>
       (canCancelStart || capability !== "machine_harness_login_start_cancel_v1") &&
       (canLogout || capability !== "machine_harness_logout_v1")) } }] });
   await fixtureJson(page, "sign-in-catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?quota=refresh)?$/, {
     registrations,
-    capabilities: ["claude", "codex"].map((harness) => ({ harness, models: [],
+    capabilities: ["claude", "codex", "opencode"].map((harness) => ({ harness, models: [],
       locations: registrations.filter((item) => item.key.harness === harness) })),
   });
   await fixtureRule(page, { id: "sign-in-issue", pattern: "**/api/xmatrix/machine-daemons/harness-actions", method: "POST",
@@ -46,6 +48,23 @@ async function openAgent(page: Parameters<typeof installWorkspaceStubs>[0], name
   await page.locator('[data-testid="agent-row"]').filter({ hasText: name }).click();
   await page.getByTestId("fleet-cell-open-agent").click();
   return page.locator(".app-tool-detail").getByTestId("harness-sign-in");
+}
+
+for (const [provider, action] of [["OpenCode", "login_start_account"], ["ChatGPT", "login_start"]] as const) {
+  test(`OpenCode connects ${provider} only when the machine supports it`, async ({ page }) => {
+    const native = provider === "OpenCode";
+    const section = await openAgent(page, "opencode-studio", true, true, native);
+    if (!native) {
+      await expect(section.getByRole("button", { name: "Sign in with OpenCode" })).toBeDisabled();
+      await expect(section).toContainText("Update this machine's xMatrix daemon");
+    }
+    await fixtureJson(page, "sign-in-start", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(START)}`, {
+      controlId: START, presetId: "opencode", action, status: "running" });
+    await section.getByRole("button", { name: `Sign in with ${provider}` }).click();
+    await expect.poll(() => fixtureRequestBodies(page, "sign-in-issue")).toEqual([
+      { machineId: MACHINE, hostId: "host-studio", presetId: "opencode", action },
+    ]);
+  });
 }
 
 test("a device-code sign-in shows its link and code, then waits for the browser on its own", async ({ page }) => {

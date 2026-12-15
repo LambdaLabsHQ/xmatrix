@@ -3,7 +3,7 @@ import { hostnameMetadata } from "./hostname-metadata.js";
 import type { QueryResultRow } from "pg";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import {
-  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
+  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
   parseHarnessInventory, parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest, parseRoutingQuotaProbeResponse,
   QuotaProbeValidationError,
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
@@ -1295,6 +1295,12 @@ export class PostgresMachineControlRepository {
     // and preserve a newer stored inventory/resource snapshot when a fresh connect omits them.
     const existingMetadata = input.current?.metadata_json && typeof input.current.metadata_json === "object" &&
       !Array.isArray(input.current.metadata_json) ? input.current.metadata_json as Record<string, unknown> : undefined;
+    // A remote account change is recorded by the Hub on completion. A
+    // reconnect can neither manufacture it nor restore pre-login catalogs.
+    delete body.opencodeSignedInAt;
+    if (existingMetadata?.opencodeSignedInAt && Object.keys(body).length > 0) {
+      body.opencodeSignedInAt = existingMetadata.opencodeSignedInAt;
+    }
     const existingHarnesses = parseHarnessInventory(existingMetadata?.harnesses);
     if (body.harnesses !== undefined) {
       const harnesses = parseHarnessInventory(body.harnesses);
@@ -1412,6 +1418,8 @@ export class PostgresMachineControlRepository {
           MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, "Update this machine's daemon before updating Cursor"],
         [payload.action === "uninstall", "machine_harness_uninstall_v2",
           MACHINE_HARNESS_UNINSTALL_CAPABILITY, "Update this machine's daemon before uninstalling harnesses"],
+        [payload.action === "login_start_account", "machine_harness_login_account_v1",
+          MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY, "Update this machine's daemon to connect the harness account"],
         [HARNESS_LOGIN_ACTIONS.includes(payload.action as never), "machine_harness_login_v1",
           MACHINE_HARNESS_LOGIN_CAPABILITY, "Update this machine's daemon before signing in to harnesses from here"],
         [payload.action === "logout", "machine_harness_logout_v1",
@@ -1762,7 +1770,7 @@ export class PostgresMachineControlRepository {
     const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
     const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
     const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
-    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v15", text: `SELECT
+    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v16", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
         THEN command.payload_json || jsonb_build_object(
@@ -1787,6 +1795,7 @@ export class PostgresMachineControlRepository {
           (command.payload_json->>'action'<>'uninstall' OR $8::boolean) AND
           (command.payload_json->>'action'<>'release' OR $9::boolean) AND
           (command.payload_json->>'action' NOT LIKE 'login%' OR $10::boolean) AND
+          (command.payload_json->>'action'<>'login_start_account' OR $21::boolean) AND
           (command.payload_json->>'action'<>'check' OR $15::boolean) AND
           (command.payload_json->>'action' NOT LIKE 'quota_access%' OR $16::boolean) AND
           (command.payload_json->>'action'<>'logout' OR $19::boolean) AND
@@ -1803,7 +1812,8 @@ export class PostgresMachineControlRepository {
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_LOG_EXCERPT_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_CODEX_VOICE_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY),
-        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY)],
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY),
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY)],
     maxRows: 5 });
     const commands = [];
     for (const row of rows) {

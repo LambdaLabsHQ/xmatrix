@@ -1,4 +1,4 @@
-import { RECENT_MODEL_RANK_SQL, inventoryModelCatalog } from "./registration-model-catalog.js";
+import { RECENT_MODEL_RANK_SQL, beforeOpenCodeSignIn, inventoryModelCatalog } from "./registration-model-catalog.js";
 import { parseHarnessInventory, agentLaunchAccess, agentPresetById, harnessParameterObservation, machineResourceObservation, hasControlCharacter,
   routingModelOptionNamed, spaceMemberCreationDecision } from "@xmatrix/protocol";
 import { ACTIVE_RUN_STATUS_SQL, digestCanonicalCloneCborV1, parseSpaceAgentRegistrationKey, parseSpaceAgentConfiguration,
@@ -476,7 +476,7 @@ export class PostgresAgentRegistrationRepository {
       };
       const catalogModels = sharedCatalog("catalog_models_digest", "catalog_models");
       const catalogParameters = sharedCatalog("catalog_parameters_digest", "catalog_parameters");
-      const registrations: AgentRegistrationSummary[] = current.map(row => {
+      const registrations = current.map((row): AgentRegistrationSummary & { catalogObservedAt: unknown } => {
         const key = parseSpaceAgentRegistrationKey({ spaceId: input.spaceId, ownerUserId: row.owner_user_id,
           machineId: row.machine_id, harness: row.harness });
         const configuration = parseSpaceAgentConfiguration(row.configuration_json);
@@ -490,7 +490,7 @@ export class PostgresAgentRegistrationRepository {
         const parameterObservation = harnessParameterObservation(catalogParameters(row), row.parameters_observed_at,
           row.parameter_model, models, Date.now());
         const sessionModels = catalogModels(row);
-        return { ...parameterObservation,
+        return { ...parameterObservation, catalogObservedAt: row.catalog_observed_at,
           key, displayName: String(row.display_name), version: Number(row.version),
           // With no declared models the runtime's catalog stays whole; the environment pass below narrows it.
           modelCatalog: Array.isArray(sessionModels)
@@ -518,9 +518,9 @@ export class PostgresAgentRegistrationRepository {
     // while it is current.
     const labels = await this.database.transaction({ requestId: input.requestId, operation: "registration.machine-labels",
       statement: "single_read" },
-      tx => tx.query({ name: "registration_catalog_machine_labels_v14", text: `SELECT
+      tx => tx.query({ name: "registration_catalog_machine_labels_v15", text: `SELECT
         requested.owner,requested.machine,requested.harness,machine.name,machine.auto_assign,
-        e.declaration_json,daemon.online,daemon.last_seen_at,daemon.resources,daemon.platform,daemon.native_models,daemon.inventory,
+        e.declaration_json,daemon.online,daemon.last_seen_at,daemon.resources,daemon.platform,daemon.native_models,daemon.inventory,daemon.signed_in_at,
         ${registrationQuotaColumns("quota")}
         FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
         LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=requested.owner
@@ -533,6 +533,7 @@ export class PostgresAgentRegistrationRepository {
           -- The OS the machine's daemon last reported, shown with its row.
           (array_agg(metadata_json->>'platform' ORDER BY updated_at DESC)
             FILTER (WHERE metadata_json->>'platform' IS NOT NULL))[1] AS platform,
+          max(metadata_json->>'opencodeSignedInAt') FILTER (WHERE requested.harness='opencode' AND status='online') AS signed_in_at,
           CASE WHEN count(*) FILTER (WHERE status='online')=1 THEN
             (array_agg(metadata_json->'harnesses') FILTER (WHERE requested.harness='opencode'
               AND status='online' AND capabilities_json ? 'registration_native_model_v1'))[1] END AS inventory,
@@ -542,11 +543,13 @@ export class PostgresAgentRegistrationRepository {
         ${currentRegistrationQuotaJoin("quota")}`,
       values: [JSON.stringify(page.registrations.map(row => ({ owner: row.key.ownerUserId,
         machine: row.key.machineId, harness: row.key.harness })))], maxRows: limit }));
-    return { ...page, registrations: page.registrations.map(row => {
+    return { ...page, registrations: page.registrations.map(({ catalogObservedAt, ...row }) => {
       const label = labels.find(label => label.owner === row.key.ownerUserId && label.machine === row.key.machineId && label.harness === row.key.harness);
       const environment = label?.declaration_json ? parseStoredAgentRegistrationEnvironment(label.declaration_json) : null;
-      const catalog = row.modelCatalog ?? (row.routingReady && label?.inventory
-        ? inventoryModelCatalog(row.key.harness, environment, parseHarnessInventory(label.inventory)) : undefined);
+      const sessionCatalog = beforeOpenCodeSignIn(row.key.harness, catalogObservedAt, label?.signed_in_at)
+        ? undefined : row.modelCatalog;
+      const catalog = sessionCatalog ?? (row.routingReady && label?.inventory
+        ? inventoryModelCatalog(row.key.harness, environment, parseHarnessInventory(label.inventory), label.signed_in_at) : undefined);
       // The physical environment bounds the Space's models exactly as a launch does.
       const declared = row.models.filter(model => environment?.models.includes(model));
       // A machine whose owner declared no models runs the Space's models from
