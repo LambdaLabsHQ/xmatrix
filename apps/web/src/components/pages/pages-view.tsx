@@ -51,7 +51,18 @@ import {
   type PageCollaboratorRow,
 } from "./page-details-model";
 import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
-import { CursorInstancePopover, type CursorInstanceDetails } from "@/components/dashboard/cursor-instance-popover";
+import {
+  CursorInstancePopover,
+  type CursorInstanceDetails,
+  type CursorPopoverMobileAnchor,
+} from "@/components/dashboard/cursor-instance-popover";
+import {
+  MobileCursorRail,
+  useMobileCaretPositions,
+  useMobileInspectedCaretHighlight,
+  type MobileCursorRailItem,
+} from "@/components/dashboard/mobile-cursor-rail";
+import { buildMobileRailAnchorPoint } from "@/components/dashboard/mobile-cursor-rail-layout";
 import type { HandoffActionResult } from "@/components/dashboard/handoff-candidates";
 import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
@@ -398,6 +409,7 @@ function PagesView({
   const [anchorTops, setAnchorTops] = useState<ReadonlyMap<string, number>>(new Map());
   const observer = useRef<ResizeObserver | null>(null);
   const articleElement = useRef<HTMLElement | null>(null);
+  const [articleNode, setArticleNode] = useState<HTMLElement | null>(null);
   const docColumn = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
   const needsScrollViewportRef = useRef(false);
@@ -432,6 +444,7 @@ function PagesView({
       articleElement.current.removeEventListener("pointerdown", markUserScrolledDuringFocus);
     }
     articleElement.current = article;
+    setArticleNode(article);
     if (!article) return;
     observer.current = new ResizeObserver(() => {
       readViewportNow();
@@ -911,12 +924,17 @@ function PagesView({
   const [inspectedCursor, setInspectedCursor] = useState<{
     readonly channelId?: string;
     readonly point: { readonly x: number; readonly y: number };
+    readonly mobileAnchor?: CursorPopoverMobileAnchor;
     readonly details: CursorInstanceDetails;
   } | null>(null);
   useEffect(() => {
     setInspectedCursor(null);
   }, [pageId]);
-  const inspectPageAgentCursor = useCallback((info: { readonly clientId: number; readonly point: { readonly x: number; readonly y: number } }) => {
+  const inspectPageAgentCursor = useCallback((info: {
+    readonly clientId: number;
+    readonly point: { readonly x: number; readonly y: number };
+    readonly mobileAnchor?: CursorPopoverMobileAnchor;
+  }) => {
     const matched = present.find((entry) => entry.clientId === info.clientId);
     const u = matched?.state.user;
     if (!matched || !u || u.kind !== "agent") return;
@@ -925,6 +943,7 @@ function PagesView({
     setInspectedCursor({
       ...(conversationId ? { channelId: conversationId } : {}),
       point: info.point,
+      ...(info.mobileAnchor ? { mobileAnchor: info.mobileAnchor } : {}),
       details: {
         instanceId: run?.instanceId ?? u.id ?? u.name,
         name: run?.name ?? u.name,
@@ -950,6 +969,88 @@ function PagesView({
       },
     });
   }, []);
+  const jumpToCollaboratorRef = useRef<(key: string) => void>(() => {});
+  const mobilePageRailEnabled = phone && mode === "page" && drawn;
+  const inspectedMobilePageActorKey = mobilePageRailEnabled && inspectedCursor
+    ? (inspectedCursor.mobileAnchor?.actorKey ?? `agent:${inspectedCursor.details.instanceId}`)
+    : null;
+  useMobileInspectedCaretHighlight(mobilePageRailEnabled ? articleNode : null, inspectedMobilePageActorKey);
+
+  const mobilePagePresentSignature = useMemo(
+    () => (mobilePageRailEnabled ? present.map((p) => `${p.clientId}:${p.state.idle ? 0 : 1}:${p.state.activity ?? ""}`).join("|") : ""),
+    [mobilePageRailEnabled, present],
+  );
+  const mobilePageCaretPositions = useMobileCaretPositions(
+    articleNode,
+    mobilePageRailEnabled,
+    mobilePagePresentSignature,
+  );
+  const mobilePageRailEntries = useMemo(() => {
+    if (!mobilePageRailEnabled) return [];
+    const seen = new Set<string>();
+    const items: Array<{ readonly item: MobileCursorRailItem; readonly clientId: number; readonly collaboratorKey: string }> = [];
+    for (const entry of present) {
+      const u = entry.state.user;
+      if (!u?.name?.trim()) continue;
+      const actorKind: "agent" | "user" = u.kind === "agent" ? "agent" : "user";
+      const actorId = u.id?.trim() || u.name.trim();
+      const actorKey = `${actorKind}:${actorId}`;
+      if (seen.has(actorKey)) continue;
+      seen.add(actorKey);
+      const measured = mobilePageCaretPositions.get(actorKey);
+      if (!measured) continue;
+      const active = !entry.state.idle;
+      items.push({
+        clientId: entry.clientId,
+        collaboratorKey: `${actorKind}:${actorId.toLowerCase()}`,
+        item: {
+          actorKey,
+          actorKind,
+          actorId,
+          name: u.name.trim(),
+          face: presentFace(entry.state),
+          color: u.color?.trim() || "#888888",
+          active,
+          statusText: typeof entry.state.activity === "string" ? entry.state.activity : undefined,
+          blockId: entry.state.block,
+          direction: measured.direction,
+          targetY: measured.targetY,
+          priority: active ? (actorKind === "agent" ? 4 : 3) : 1,
+        },
+      });
+    }
+    return items;
+  }, [mobilePageCaretPositions, mobilePageRailEnabled, present, presentFace]);
+
+  const mobilePageRailItems = useMemo(
+    () => mobilePageRailEntries.map((entry) => entry.item),
+    [mobilePageRailEntries],
+  );
+
+  const handleMobilePageRailJump = useCallback(
+    (item: MobileCursorRailItem) => {
+      setInspectedCursor(null);
+      const entry = mobilePageRailEntries.find((candidate) => candidate.item.actorKey === item.actorKey);
+      if (entry) jumpToCollaboratorRef.current(entry.collaboratorKey);
+    },
+    [mobilePageRailEntries],
+  );
+
+  const handleMobilePageRailInspect = useCallback(
+    (item: MobileCursorRailItem, event: React.MouseEvent<HTMLButtonElement>) => {
+      if (inspectedMobilePageActorKey === item.actorKey) {
+        setInspectedCursor(null);
+        return;
+      }
+      if (item.actorKind !== "agent") return;
+      const entry = mobilePageRailEntries.find((candidate) => candidate.item.actorKey === item.actorKey);
+      if (!entry) return;
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
+      inspectPageAgentCursor({ clientId: entry.clientId, ...anchor });
+    },
+    [inspectPageAgentCursor, inspectedMobilePageActorKey, mobilePageRailEntries],
+  );
+
   const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
   const getPageOutlineHeadings = useCallback(() => {
     const root = docColumn.current?.querySelector<HTMLElement>(drawn ? ".ProseMirror.page-document" : "[data-testid='page-preview']");
@@ -1616,6 +1717,8 @@ function PagesView({
 
   const suggestedBy = suggesting.count > 0 && suggesting.author ? suggesting.author : null;
   needsScrollViewportRef.current = Boolean(suggestedBy);
+  jumpToCollaboratorRef.current = jumpToCollaborator;
+
   const { suggestionMark } = projectPageViewport({
     active: mode === "page",
     drawn,
@@ -1790,6 +1893,7 @@ function PagesView({
             <CursorInstancePopover
               channelId={inspectedCursor.channelId}
               point={inspectedCursor.point}
+              mobileAnchor={inspectedCursor.mobileAnchor}
               details={inspectedCursor.details}
               onClose={() => setInspectedCursor(null)}
               {...(inspectedCursor.channelId
@@ -1877,7 +1981,7 @@ function PagesView({
             />
           )}
           <article ref={measureArticle} className={phone
-            ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y px-6 pt-3 pb-6"
+            ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y pl-6 pr-[2.375rem] pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
               {notice && <p className={noticeClass("attention", "mb-3 rounded-md px-3 py-2 text-sm")}>{notice}</p>}
@@ -1991,6 +2095,14 @@ function PagesView({
               )}
             </div>
           </article>
+          {mobilePageRailEnabled && (
+            <MobileCursorRail
+              items={mobilePageRailItems}
+              inspectedActorKey={inspectedMobilePageActorKey}
+              onJump={handleMobilePageRailJump}
+              onInspect={handleMobilePageRailInspect}
+            />
+          )}
         </div>
     </DocumentSurface>
     </InvocationInspectorProvider>

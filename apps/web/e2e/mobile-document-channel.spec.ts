@@ -83,37 +83,38 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
 
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
 
-  // Waiting blocks never stack a left vertical bar or typing state, and surface the waiting cursor flag cleanly.
+  // Waiting blocks never stack a left vertical bar or typing state; prose shows only the
+  // pure caret while the waiting avatar sits in the fixed-X right column.
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-typing="true"]')).toHaveCount(0);
-  await expect(bottomRow.locator('[data-working-cursor-flag="true"]')).toContainText("在等你 · 批准发布");
+  await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await expect(bottomRow.locator('[data-working-cursor-flag="true"]')).toBeHidden();
 
-  // Off-viewport pure solid-color cursor flag appears above with crisp avatar without auto-jumping the reader.
-  const aboveCounter = page.getByTestId("working-cursor-edge-above");
-  await expect(aboveCounter).toBeVisible();
-  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
-  await expect(aboveCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
-  await expect(aboveCounter).toContainText("正在改 · 工作光标");
-  const abovePillStyle = await aboveCounter.locator(".app-offscreen-edge-pill").first().evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { bg: cs.backgroundColor, color: cs.color };
-  });
-  expect(abovePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
-  expect(abovePillStyle.color).toBe("rgb(255, 255, 255)");
+  // Separate top/bottom edge pill rails are retired on mobile; off-viewport and in-view
+  // avatars share the single fixed-X right column with flat paper styling (zero shadow).
+  await expect(page.getByTestId("working-cursor-edge-above")).toHaveCount(0);
+  const mobileRail = page.getByTestId("mobile-cursor-rail");
+  await expect(mobileRail).toBeVisible();
+  const aboveAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${editorInstanceId}"]`);
+  const waitingAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${waiterInstanceId}"]`);
+  await expect(aboveAvatar).toBeVisible();
+  await expect(aboveAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "above");
+  await expect(waitingAvatar).toBeVisible();
+  await expect(waitingAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
+  await expect(waitingAvatar).toHaveAttribute("data-waiting-on-viewer", "true");
+  expectNoShadow(await aboveAvatar.evaluate((el) => getComputedStyle(el).boxShadow));
   await page.screenshot({ path: testInfo.outputPath("mobile-02-active-waiting.png") });
 
-  // 3. Tapping the off-viewport solid-color cursor pill jumps directly to the edited block.
-  await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).tap();
+  // 3. Tapping the off-viewport right-rail avatar jumps directly to the edited block.
+  await aboveAvatar.tap();
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
-  const belowEdge = page.getByTestId("working-cursor-edge-below");
-  await expect(belowEdge).toBeVisible();
-  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(1);
-  await expect(belowEdge.locator(".app-offscreen-edge-pill")).toHaveCount(1);
-  await expect(belowEdge).toContainText("在等你 · 批准发布");
-  await expect(belowEdge.locator(`[data-offscreen-actor="agent:${waiterInstanceId}"]`)).toHaveAttribute("data-waiting-on-viewer", "true");
+  await expect(page.getByTestId("working-cursor-edge-below")).toHaveCount(0);
+  await expect(waitingAvatar).toBeVisible();
+  await expect(waitingAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "below");
+  await expect(waitingAvatar).toHaveAttribute("data-waiting-on-viewer", "true");
   // Jumping onto a block that already has an active collaborative caret must not stack
   // an outer inset bar or legacy working-cursor side line.
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
@@ -296,9 +297,9 @@ test("mobile long jump keeps row height stable (0px shift) and an adjacent tap l
 
   emitMobileCursor(send, space.agents[0]!.instances[0]!, jumpTargetId, "editing", "远跳稳定性", 8_000);
 
-  const aboveCounter = page.getByTestId("working-cursor-edge-above");
-  await expect(aboveCounter).toBeVisible();
-  await aboveCounter.tap();
+  const aboveRailAvatar = page.getByTestId("mobile-cursor-rail").locator('[data-mobile-cursor-rail-direction="above"]').first();
+  await expect(aboveRailAvatar).toBeVisible();
+  await aboveRailAvatar.tap();
 
   const targetRow = page.locator(`[id="message:${jumpTargetId}"]`);
   await expect(targetRow).toBeVisible();

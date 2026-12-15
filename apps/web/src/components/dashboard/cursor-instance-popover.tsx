@@ -21,6 +21,12 @@ import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { mergePersistedAndLiveSteps, workTallyLine } from "./work-activity-summary";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import { memberPresence } from "./workspace-shell-presence";
+import {
+  computeMobilePaperAnchorLayout,
+  MOBILE_CURSOR_AVATAR_SIZE_PX,
+  type MobilePaperAnchorLayout,
+} from "./mobile-cursor-rail-layout";
+import { cn } from "@/lib/utils";
 
 export interface CursorInstanceDetails {
   readonly instanceId: string;
@@ -48,9 +54,16 @@ const ACTION_BUTTON_CLASS =
  * collaborative cursor flag (active or parked/idle). Holds live work steps,
  * diff stats, metadata, and Trace / Mention / Interrupt / Handoff / Stop controls.
  */
+export interface CursorPopoverMobileAnchor {
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly actorKey?: string;
+}
+
 export const CursorInstancePopover = memo(function CursorInstancePopover({
   channelId,
   point,
+  mobileAnchor,
   details,
   onClose,
   onOpenConversation,
@@ -61,6 +74,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
 }: {
   channelId?: string;
   point: { x: number; y: number };
+  mobileAnchor?: CursorPopoverMobileAnchor;
   details: CursorInstanceDetails;
   onClose: () => void;
   onOpenConversation?: () => void;
@@ -113,6 +127,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const [stopArmed, setStopArmed] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [mobileLayout, setMobileLayout] = useState<MobilePaperAnchorLayout | null>(null);
 
   const detailsFaceHarness = details.face.kind === "agent" ? details.face.harness : null;
   const handoffOptions = useMemo(
@@ -132,16 +147,31 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   );
 
   useLayoutEffect(() => {
-    const width = Math.min(POPOVER_WIDTH, Math.max(220, window.innerWidth - EDGE * 2));
     const height = ref.current?.offsetHeight ?? 160;
+    if (mobileAnchor) {
+      const next = computeMobilePaperAnchorLayout({
+        anchorCenterX: mobileAnchor.centerX,
+        anchorCenterY: mobileAnchor.centerY,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        popoverHeight: height,
+      });
+      setMobileLayout(next);
+      setPosition({ left: next.left, top: next.top, width: next.width });
+      return;
+    }
+    setMobileLayout(null);
+    const width = Math.min(POPOVER_WIDTH, Math.max(220, window.innerWidth - EDGE * 2));
     const left = Math.max(EDGE, Math.min(point.x, window.innerWidth - width - EDGE));
     const below = point.y + 8 + height + EDGE <= window.innerHeight;
     setPosition({ left, top: below ? point.y + 8 : Math.max(EDGE, point.y - height - 8), width });
-  }, [point.x, point.y, steps.length, handoffOpen]);
+  }, [mobileAnchor, point.x, point.y, steps.length, handoffOpen]);
+
+  const earRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     const stopDismiss = listenForOverlayDismissal((event) => {
-      if (event.target instanceof Node && ref.current?.contains(event.target)) return;
+      if (event.target instanceof Node && (ref.current?.contains(event.target) || earRef.current?.contains(event.target))) return;
       onClose();
     }, onClose);
     let scrollArmed = false;
@@ -184,32 +214,116 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const caretColor = details.color ?? resolveWorkingCursorColor({ kind: "agent", id: details.instanceId, name: details.name });
   const showSteps = steps.length > 0 || (isBusy && isPhase && Boolean(progress));
 
+  const earFillClass =
+    "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_35%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
+
   return createPortal(
-    <div
-      ref={ref}
-      data-testid="cursor-instance-popover"
-      data-cursor-instance={details.instanceId}
-      className="fixed z-[var(--z-popover,60)]"
-      style={{
-        left: position?.left ?? point.x,
-        top: position?.top ?? point.y,
-        width: position?.width ?? POPOVER_WIDTH,
-        visibility: position ? "visible" : "hidden",
-      }}
-    >
-      <PaperPopover role="dialog" aria-label={`Details for ${details.name}`} className="space-y-2.5 p-3 text-left text-xs">
-        <div className="flex items-center gap-2">
-          <Face of={details.face} size="sm" shape="circle" showKindBadge={false} className="shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <p className="truncate text-[13px] font-semibold text-foreground">{details.name}</p>
-              <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
+    <>
+      {mobileAnchor && mobileLayout && (
+        <button
+          ref={earRef}
+          type="button"
+          data-testid="cursor-popover-paper-ear"
+          data-ear-placement={mobileLayout.placement}
+          data-cursor-instance={details.instanceId}
+          aria-label={`Close details for ${details.name}`}
+          onClick={onClose}
+          style={{
+            left: mobileLayout.earLeft,
+            top: mobileLayout.earTop,
+            width: mobileLayout.earWidth,
+            height: mobileLayout.earHeight,
+          }}
+          className={cn(
+            "fixed z-[var(--z-popover,60)] cursor-pointer border-0 p-0 shadow-none focus-visible:outline-2 focus-visible:outline-primary [-webkit-tap-highlight-color:transparent]",
+            earFillClass,
+            mobileLayout.placement === "below"
+              ? "rounded-t-[17px] rounded-b-none"
+              : "rounded-b-[17px] rounded-t-none",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              background: mobileLayout.placement === "below"
+                ? "radial-gradient(circle at 0 0, transparent 10px, color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 35%, var(--app-panel-paper, oklch(0.976 0.005 85))) 10.5px)"
+                : "radial-gradient(circle at 0 100%, transparent 10px, color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 35%, var(--app-panel-paper, oklch(0.976 0.005 85))) 10.5px)",
+            }}
+            className={cn(
+              "pointer-events-none absolute -left-[10px] size-[10px]",
+              mobileLayout.placement === "below" ? "bottom-[2px]" : "top-[2px]",
+            )}
+          />
+          <span
+            style={{
+              left: Math.round(mobileAnchor.centerX - mobileLayout.earLeft - MOBILE_CURSOR_AVATAR_SIZE_PX / 2),
+              top: Math.round(mobileAnchor.centerY - mobileLayout.earTop - MOBILE_CURSOR_AVATAR_SIZE_PX / 2),
+              width: MOBILE_CURSOR_AVATAR_SIZE_PX,
+              height: MOBILE_CURSOR_AVATAR_SIZE_PX,
+              borderColor: caretColor,
+            }}
+            className="pointer-events-none absolute inline-flex items-center justify-center rounded-full border-2 bg-white shadow-none"
+          >
+            <Face
+              of={details.face}
+              size="xs"
+              shape="circle"
+              showKindBadge={false}
+              glass={false}
+              className="size-[18px]! shrink-0 rounded-full shadow-none [&_.identity-avatar-face]:!size-[18px]"
+            />
+          </span>
+        </button>
+      )}
+      <div
+        ref={ref}
+        data-testid="cursor-instance-popover"
+        data-cursor-instance={details.instanceId}
+        data-mobile-anchor-placement={mobileLayout?.placement}
+        className="fixed z-[var(--z-popover,60)]"
+        style={{
+          left: position?.left ?? point.x,
+          top: position?.top ?? point.y,
+          width: position?.width ?? POPOVER_WIDTH,
+          visibility: position ? "visible" : "hidden",
+        }}
+      >
+        <PaperPopover
+          role="dialog"
+          aria-label={`Details for ${details.name}`}
+          className={cn(
+            "space-y-2.5 p-3 text-left text-xs",
+            mobileLayout?.placement === "below" && "rounded-tr-none",
+            mobileLayout?.placement === "above" && "rounded-br-none",
+          )}
+        >
+          <div className="flex items-center gap-2">
+            <span
+              style={mobileAnchor ? { borderColor: caretColor } : undefined}
+              className={cn(
+                "inline-flex shrink-0 items-center justify-center rounded-full",
+                mobileAnchor && "size-[26px] border-2 bg-white p-[1.5px]",
+              )}
+            >
+              <Face
+                of={details.face}
+                size={mobileAnchor ? "xs" : "sm"}
+                shape="circle"
+                showKindBadge={false}
+                glass={false}
+                className="shrink-0 shadow-none"
+              />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <p className="truncate text-[13px] font-semibold text-foreground">{details.name}</p>
+                <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
+              </div>
+              <p className="truncate text-[11px] tabular-nums text-muted-foreground" title={statusLine}>
+                {statusLine}
+              </p>
             </div>
-            <p className="truncate text-[11px] tabular-nums text-muted-foreground" title={statusLine}>
-              {statusLine}
-            </p>
           </div>
-        </div>
 
         {showSteps && (
           <div
@@ -313,8 +427,9 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
           )}
         </div>
         )}
-      </PaperPopover>
-    </div>,
+        </PaperPopover>
+      </div>
+    </>,
     document.body,
   );
 });
