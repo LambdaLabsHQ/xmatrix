@@ -457,6 +457,13 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_anchor_transform_edit(anchor_start: MoonBit.Int,
+                                              anchor_end: MoonBit.Int,
+                                              edit_start: MoonBit.Int,
+                                              del_len: MoonBit.Int,
+                                              ins_len: MoonBit.Int,
+                                              old_len: MoonBit.Int): any;
+
 export function comment_crystallize_transition(current_status: MoonBit.Int,
                                                caller_is_agent: MoonBit.Bool,
                                                mode: MoonBit.Int,

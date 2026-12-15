@@ -221,7 +221,7 @@ type ReadingFocusDescriptor,
 } from "./message-row-selection-hooks";
 import {
 commentItemIdentity,
-findAnchorQuoteRange,parseReductionRequestBlock,type CommentDraftAnchor,
+parseReductionRequestBlock,resolveLiveCommentAnchorRange,type CommentDraftAnchor,
 type ReductionAnchorReference
 } from "./reduction-request";
 import { parsePresentedRoutingDecision,RoutingDecisionBoard } from "./routing-decision-board";
@@ -1857,7 +1857,12 @@ export const MessageRow = memo(function MessageRow({
     const matched: ReductionAnchorReference[] = [];
     const unmatched: string[] = [];
     for (const anchor of openReductionAnchors) {
-      const span = findAnchorQuoteRange(displayBody, anchor.quote, anchor.range);
+      const span = resolveLiveCommentAnchorRange({
+        body: displayBody,
+        quote: anchor.quote,
+        range: anchor.range,
+        previousBody: message.previousBody,
+      });
       if (!span) {
         unmatched.push(anchor.commentMessageId);
         continue;
@@ -1878,7 +1883,7 @@ export const MessageRow = memo(function MessageRow({
       matchedAnchors: matched,
       unmatchedAnchorIds: unmatched,
     };
-  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
+  }, [displayBody, editing, hasCardBody, message.previousBody, openReductionAnchors, recalled]);
   const readCommentBodyRef = useRef<HTMLDivElement | null>(null);
   const readInlineComments = useReadInlineCommentLayout({
     containerRef: readCommentBodyRef,
@@ -2337,6 +2342,7 @@ export const MessageRow = memo(function MessageRow({
               collaborativeSelections={liveCollaborativeSelections}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
               commentAnchors={openReductionAnchors}
+              commentPreviousBody={message.previousBody}
               renderCommentSlot={renderInlineCommentSlot}
               onStartComment={
                 onStartInlineComment && message.messageId

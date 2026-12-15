@@ -1,6 +1,11 @@
 import type { QueryResultRow } from "pg";
 import {
+  locateQuoteRangeForReanchor,
+  pageBlockAt,
   pageCommentTransition,
+  pageSection,
+  reanchorCommentSpan,
+  type InlineCommentRange,
   type PageComment,
   type PageCommentReply,
   type PageCommentStatus,
@@ -262,4 +267,88 @@ export async function updatePageCommentInTx(
     maxRows: 1,
   }))[0]!;
   return commentOf(row);
+}
+
+/**
+ * Re-anchors all open in-place comments on a Memory Page when its Markdown
+ * changes from `previousBody` to `nextBody`, keeping `anchor_json.range`,
+ * `anchor_json.quote`, and `block_id` aligned with the new text.
+ */
+export interface ReanchorPageCommentsInput {
+  readonly spaceId: string;
+  readonly pageId: string;
+  readonly previousBody: string;
+  readonly nextBody: string;
+  readonly now: string;
+}
+
+export async function reanchorPageCommentsInTx(
+  tx: DatabaseTransaction,
+  input: ReanchorPageCommentsInput,
+): Promise<number> {
+  if (input.previousBody === input.nextBody) return 0;
+  const rows = await tx.query<PageCommentRow>({
+    name: "page_comments_reanchor_lock_v1",
+    text: `SELECT ${COMMENT_COLUMNS} FROM data.page_comments
+      WHERE space_id=$1 AND page_id=$2 AND status <> 'resolved'
+      FOR UPDATE`,
+    values: [input.spaceId, input.pageId],
+    maxRows: MAX_PAGE_COMMENTS,
+  });
+  let updatedCount = 0;
+  for (const row of rows) {
+    const anchor = row.anchor_json;
+    if (!anchor) continue;
+    let initialRange: InlineCommentRange | undefined = anchor.range;
+    if (!initialRange && anchor.quote && row.block_id) {
+      const section = pageSection(input.previousBody, row.block_id);
+      if (section) {
+        const local = locateQuoteRangeForReanchor(
+          input.previousBody.slice(section.start, section.end),
+          anchor.quote,
+        );
+        if (local) {
+          initialRange = { start: section.start + local.start, end: section.start + local.end };
+        }
+      }
+    }
+    const reanchored = reanchorCommentSpan({
+      previousBody: input.previousBody,
+      nextBody: input.nextBody,
+      range: initialRange,
+      quote: anchor.quote,
+    });
+    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
+
+    let nextAnchor: PageLinkAnchor;
+    let nextBlockId = row.block_id;
+    if (reanchored.status === "deleted") {
+      const { range: _dropped, ...rest } = anchor;
+      nextAnchor = rest;
+    } else {
+      nextAnchor = {
+        ...anchor,
+        quote: reanchored.quote ?? anchor.quote,
+        ...(reanchored.range ? { range: reanchored.range } : {}),
+      };
+      if (reanchored.range) {
+        const mappedBlock = pageBlockAt(input.nextBody, reanchored.range.start);
+        if (mappedBlock) nextBlockId = mappedBlock;
+      }
+    }
+
+    const nextAnchorJson = JSON.stringify(nextAnchor);
+    if (nextBlockId === row.block_id && nextAnchorJson === JSON.stringify(anchor)) continue;
+
+    await tx.query({
+      name: "page_comment_reanchor_update_v1",
+      text: `UPDATE data.page_comments
+        SET block_id=$4, anchor_json=$5::jsonb, updated_at=GREATEST(updated_at, $6::timestamptz)
+        WHERE space_id=$1 AND page_id=$2 AND comment_id=$3`,
+      values: [input.spaceId, input.pageId, row.comment_id, nextBlockId, nextAnchorJson, input.now],
+      maxRows: 0,
+    });
+    updatedCount += 1;
+  }
+  return updatedCount;
 }

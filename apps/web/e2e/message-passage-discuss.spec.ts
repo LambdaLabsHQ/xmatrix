@@ -1240,3 +1240,88 @@ test("selecting prose across a mounted comment anchors only the host paragraphs"
   await expect.poll(async () => (await fixtureRequestBodies(page, "cross-card"))[0]?.body)
     .toContain(`quote: First point. Second point.\nrange: 0:${body.length}`);
 });
+
+test("inline comment stays anchored on newly edited text instead of falling to the bottom of the block", async ({ page }) => {
+  const originalBody = [
+    "- **Agent Router 头部大户**（`lirikego@gmail.com`）：昨夜调 1 次 `claude-fable-5-2`（Key `deepseek-v4.1-flash`），3h 前",
+    "",
+    "## 推进中",
+    "",
+    "底部说明段落：这条文字必须在评论下面。",
+  ].join("\n");
+  const patchedBody = originalBody.replace("（Key `deepseek-v4.1-flash`）", "");
+  const start = originalBody.indexOf("夜调 1 次");
+  const end = originalBody.indexOf("，3h 前");
+  const base = { channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER };
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      ...base,
+      messageId: "m-reanchor",
+      sequence: 1,
+      sentAt: E2E_NOW,
+      body: patchedBody,
+      previousBody: originalBody,
+    },
+    {
+      ...base,
+      messageId: "c-reanchor",
+      sequence: 2,
+      parentMessageId: "m-reanchor",
+      sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+      body: `\`\`\`comment\ntarget: m-reanchor\nquote: 夜调 1 次 claude-fable-5-2（Key deepseek-v4.1-flash）\nrange: ${start}:${end}\n\`\`\`\n到底是哪个模型？`,
+    },
+  ]);
+
+  const row = page.locator("#message\\:m-reanchor");
+  const card = row.locator("[data-comment-card-id='c-reanchor']");
+  const highlight = row.locator("[data-comment-id='c-reanchor']");
+  const bottomParagraph = row.getByText("底部说明段落：这条文字必须在评论下面。");
+
+  await expect(card).toBeVisible();
+  await expect(highlight.first()).toBeVisible();
+  await expect(bottomParagraph).toBeVisible();
+
+  // In Read mode, the comment must remain highlighted on the surviving text and positioned strictly ABOVE the bottom paragraph.
+  const highlightText = (await highlight.allInnerTexts()).join("");
+  expect(highlightText).toContain("claude-fable-5-2");
+  const [cardBox, bottomBox] = await Promise.all([card.boundingBox(), bottomParagraph.boundingBox()]);
+  expect(cardBox && bottomBox && cardBox.y < bottomBox.y).toBe(true);
+
+  // Entering live edit mode by clicking prose (outside the comment card) keeps the comment inline above the bottom paragraph.
+  await bottomParagraph.click();
+  const editor = row.locator(".ProseMirror");
+  await expect(editor).toBeVisible();
+  await expect(editor.locator("[data-comment-card-id='c-reanchor']")).toBeVisible();
+  await expect(editor.locator("[data-comment-id='c-reanchor']").first()).toBeVisible();
+  const [editCardBox, editBottomBox] = await Promise.all([
+    editor.locator("[data-comment-card-id='c-reanchor']").boundingBox(),
+    editor.getByText("底部说明段落：这条文字必须在评论下面。").boundingBox(),
+  ]);
+  expect(editCardBox && editBottomBox && editCardBox.y < editBottomBox.y).toBe(true);
+
+  // Editing text directly inside the highlighted phrase in LiveBlockEditor keeps the comment pinned on the edited text.
+  await editor.evaluate((el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = node.textContent?.indexOf("claude-fable-5-2") ?? -1;
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + "claude-fable-5-2".length);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      return;
+    }
+  });
+  await page.keyboard.type("gemini-4-neon");
+  await expect(editor).toContainText("gemini-4-neon");
+  await expect(editor.locator("[data-comment-id='c-reanchor']").first()).toBeVisible();
+  const updatedHighlight = (await editor.locator("[data-comment-id='c-reanchor']").allInnerTexts()).join("");
+  expect(updatedHighlight).toContain("gemini-4-neon");
+  const [afterEditCardBox, afterEditBottomBox] = await Promise.all([
+    editor.locator("[data-comment-card-id='c-reanchor']").boundingBox(),
+    editor.getByText("底部说明段落：这条文字必须在评论下面。").boundingBox(),
+  ]);
+  expect(afterEditCardBox && afterEditBottomBox && afterEditCardBox.y < afterEditBottomBox.y).toBe(true);
+});

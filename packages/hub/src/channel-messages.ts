@@ -600,6 +600,7 @@ export async function channelMessageCommand(
     const {
       tombstoneMessage,
       editedMessage,
+      reanchoredCommentMessages,
       fanoutSpaceId,
       previousBody,
       liveRouting,
@@ -713,6 +714,22 @@ export async function channelMessageCommand(
           ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
       );
+      if (Array.isArray(reanchoredCommentMessages) && reanchoredCommentMessages.length > 0) {
+        await broadcastMessageUpdateFrames(
+          env,
+          channelId,
+          reanchoredCommentMessages as Record<string, unknown>[],
+          "Inline comment reanchor",
+          scope,
+          [],
+          {
+            wakeAllLiveAgents: false,
+            attentionTargetInstanceIds: [],
+            contentAuthority: contentAuthorityFromReceipt(receipt),
+            ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
+          },
+        );
+      }
       const launchRejections: MessageLaunchRejection[] = [];
       let presencePromise: Promise<typeof presence> | null = null;
       const ensurePresence = () => {
@@ -968,12 +985,15 @@ export async function applyChannelDocumentPatchBatch(
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, async (scope) => {
     const result = await postgresApplyDocumentPatchBatch(env, input, scope);
-    const { editedMessages, tombstoneMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
+    const { editedMessages, tombstoneMessages, reanchoredCommentMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
     const edits = Array.isArray(editedMessages)
       ? editedMessages as { message: Record<string, unknown>; previousBody: string }[]
       : [];
     const tombstones = Array.isArray(tombstoneMessages)
       ? tombstoneMessages as Record<string, unknown>[]
+      : [];
+    const reanchoredComments = Array.isArray(reanchoredCommentMessages)
+      ? reanchoredCommentMessages as Record<string, unknown>[]
       : [];
     const updateFrames: Record<string, unknown>[] = [
       ...edits.map(({ message, previousBody }) => {
@@ -983,6 +1003,7 @@ export async function applyChannelDocumentPatchBatch(
           : message;
       }),
       ...tombstones,
+      ...reanchoredComments,
     ];
     const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
     await broadcastMessageUpdateFrames(

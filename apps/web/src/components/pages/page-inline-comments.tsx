@@ -24,6 +24,13 @@ import {
   resolveProseMirrorInlineCommentPlacement,
   type ProseMirrorCommentMeasurementTarget,
 } from "@/components/dashboard/prosemirror-inline-comment-layout";
+import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
+import {
+  advanceTrackedCommentAnchorRange,
+  findAnchorQuoteRange,
+  type AnchorTextRange,
+  type TrackedCommentAnchorState,
+} from "@/components/dashboard/reduction-request";
 import type { CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import {
   collectPageCommentAwarenessCursors,
@@ -42,7 +49,12 @@ const DRAFT_COMMENT_ID = "__page_comment_draft__";
 export interface PageInlineCommentDraft {
   readonly draftId?: number;
   readonly blockId: string;
-  readonly anchor: { readonly quote: string; readonly from: unknown; readonly to: unknown };
+  readonly anchor: {
+    readonly quote: string;
+    readonly from: unknown;
+    readonly to: unknown;
+    readonly range?: AnchorTextRange;
+  };
   readonly text: string;
 }
 
@@ -65,7 +77,7 @@ interface InlineSlotEntry {
   readonly isDraft: boolean;
   readonly blockId: string;
   readonly quote: string;
-  readonly anchor: { readonly from: unknown; readonly to: unknown } | null;
+  readonly anchor: { readonly from: unknown; readonly to: unknown; readonly range?: AnchorTextRange } | null;
   readonly comment?: PageComment;
 }
 
@@ -148,26 +160,83 @@ function resolveInlineEntryRange(
   state: EditorState,
   fragment: Y.XmlFragment,
   entry: InlineSlotEntry,
+  markdownCache?: { readonly doc: DocNode; body?: string },
+  anchorTracker?: Map<string, TrackedCommentAnchorState>,
 ): { from: number; to: number } | null {
   const { doc } = state;
+  const readBody = (): string => {
+    if (markdownCache) {
+      markdownCache.body ??= editableMarkdownOf(markdownCache.doc);
+      return markdownCache.body;
+    }
+    return editableMarkdownOf(doc);
+  };
+  const anchorSignature = `${entry.quote}\u0000${entry.anchor?.range?.start ?? ""}:${entry.anchor?.range?.end ?? ""}`;
   const rawFrom = entry.anchor ? anchorPosition(state, fragment, entry.anchor.from) : null;
   const rawTo = entry.anchor ? anchorPosition(state, fragment, entry.anchor.to) : null;
   if (rawFrom !== null && rawTo !== null && rawFrom < rawTo && rawTo <= doc.content.size) {
+    if (anchorTracker) {
+      const body = readBody();
+      const liveText = doc.textBetween(rawFrom, rawTo, "\n", " ").trim();
+      const matched = liveText ? findAnchorQuoteRange(body, liveText, entry.anchor?.range) : null;
+      if (matched) {
+        anchorTracker.set(entry.id, { signature: anchorSignature, baseBody: body, baseRange: matched });
+      }
+    }
     return { from: rawFrom, to: rawTo };
   }
   const quote = entry.quote.trim();
+  const body = readBody();
+  if (entry.anchor?.range) {
+    const byRange = anchorTracker
+      ? advanceTrackedCommentAnchorRange(anchorTracker, {
+          id: entry.id,
+          body,
+          quote,
+          range: entry.anchor.range,
+        })
+      : findAnchorQuoteRange(body, quote, entry.anchor.range);
+    if (byRange) {
+      const from = proseMirrorPosOfMarkdownOffset(doc, byRange.start, body);
+      const to = proseMirrorPosOfMarkdownOffset(doc, byRange.end, body);
+      if (from < to && to <= doc.content.size) return { from, to };
+    }
+  }
   if (!quote) return null;
+  let sectionMatch: { from: number; to: number } | null = null;
   if (entry.blockId) {
     const blocks = pageDocBlocks(doc);
     const blockIdx = blocks.findIndex((item) => item.id === entry.blockId);
     if (blockIdx !== -1) {
       const startPos = blocks[blockIdx]!.pos;
       const endPos = blocks[blockIdx + 1]?.pos ?? doc.content.size;
-      const scoped = findQuoteRangeInSection(doc, quote, startPos, endPos);
-      if (scoped) return scoped;
+      sectionMatch = findQuoteRangeInSection(doc, quote, startPos, endPos);
     }
   }
-  return findQuoteRangeInSection(doc, quote, 0, doc.content.size);
+  const exactPm = sectionMatch ?? findQuoteRangeInSection(doc, quote, 0, doc.content.size);
+  if (exactPm) {
+    if (anchorTracker) {
+      const matched = findAnchorQuoteRange(body, quote, entry.anchor?.range);
+      if (matched) {
+        anchorTracker.set(entry.id, { signature: anchorSignature, baseBody: body, baseRange: matched });
+      }
+    }
+    return exactPm;
+  }
+  if (anchorTracker) {
+    const tracked = advanceTrackedCommentAnchorRange(anchorTracker, {
+      id: entry.id,
+      body,
+      quote,
+      range: entry.anchor?.range,
+    });
+    if (tracked) {
+      const from = proseMirrorPosOfMarkdownOffset(doc, tracked.start, body);
+      const to = proseMirrorPosOfMarkdownOffset(doc, tracked.end, body);
+      if (from < to && to <= doc.content.size) return { from, to };
+    }
+  }
+  return null;
 }
 
 /**
@@ -180,12 +249,14 @@ export function buildPageInlineCommentDecorations(
   mounts: readonly InlineSlotMount[],
   focusedCommentId: string | null,
   visualLinePosById: ReadonlyMap<string, number>,
+  anchorTracker?: Map<string, TrackedCommentAnchorState>,
 ): DecorationSet {
   if (mounts.length === 0) return DecorationSet.empty;
   const { doc } = state;
+  const markdownCache: { readonly doc: DocNode; body?: string } = { doc };
   const decorations: Decoration[] = [];
   for (const { entry, element } of mounts) {
-    const resolvedRange = resolveInlineEntryRange(state, fragment, entry);
+    const resolvedRange = resolveInlineEntryRange(state, fragment, entry, markdownCache, anchorTracker);
     const placement = resolveProseMirrorInlineCommentPlacement(
       doc,
       resolvedRange,
@@ -280,7 +351,13 @@ export function usePageInlineComments(input: {
         isDraft: false,
         blockId: item.blockId,
         quote: item.anchor?.quote ?? "",
-        anchor: item.anchor ? { from: item.anchor.from, to: item.anchor.to } : null,
+        anchor: item.anchor
+          ? {
+              from: item.anchor.from,
+              to: item.anchor.to,
+              ...(item.anchor.range ? { range: item.anchor.range } : {}),
+            }
+          : null,
         comment: item,
       }));
     if (!draft) return openComments;
@@ -292,7 +369,11 @@ export function usePageInlineComments(input: {
         isDraft: true,
         blockId: draft.blockId,
         quote: draft.anchor.quote,
-        anchor: { from: draft.anchor.from, to: draft.anchor.to },
+        anchor: {
+          from: draft.anchor.from,
+          to: draft.anchor.to,
+          ...(draft.anchor.range ? { range: draft.anchor.range } : {}),
+        },
       },
     ];
   }, [draft, handlers?.comments]);
@@ -391,6 +472,7 @@ export function usePageInlineComments(input: {
   const [alignments, setAlignments] = useState<ReadonlyMap<string, InlineCommentAnchorAlignment>>(() => new Map());
   const mountsRef = useRef<readonly InlineSlotMount[]>([]);
   const visualLinePosRef = useRef<ReadonlyMap<string, number>>(new Map());
+  const anchorTrackerRef = useRef<Map<string, TrackedCommentAnchorState>>(new Map());
   const focusedRef = useRef<string | null>(focusedCommentId);
   focusedRef.current = focusedCommentId;
   const pendingMeasureAfterImeRef = useRef(false);
@@ -401,10 +483,12 @@ export function usePageInlineComments(input: {
   }, []);
 
   const measureInlineSlots = useCallback((activeView: EditorView) => {
+    const markdownCache: { readonly doc: DocNode; body?: string } = { doc: activeView.state.doc };
     const targets: ProseMirrorCommentMeasurementTarget[] = mountsRef.current.map(({ entry, element }) => ({
       id: entry.id,
       element,
-      resolveRange: (targetView) => resolveInlineEntryRange(targetView.state, fragment, entry),
+      resolveRange: (targetView) =>
+        resolveInlineEntryRange(targetView.state, fragment, entry, markdownCache, anchorTrackerRef.current),
     }));
     if (targets.length === 0 || activeView.isDestroyed) return;
     if (activeView.composing) {
@@ -496,6 +580,7 @@ export function usePageInlineComments(input: {
         currentMounts,
         currentFocused,
         currentLinePos,
+        anchorTrackerRef.current,
       );
       decorationCacheRef.current = {
         doc: state.doc,
