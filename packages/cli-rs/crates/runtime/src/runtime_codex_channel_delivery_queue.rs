@@ -179,7 +179,7 @@ impl InboundChannelMessage {
         {
             let (placement, source) = anchor.marker();
             text.push_str(&format!(
-                "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place. For new material here use ⟦doc {placement}:{source}⟧.",
+                "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
                 self.channel_id
             ));
         }

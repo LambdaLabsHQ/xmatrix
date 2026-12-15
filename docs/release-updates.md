@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — preserve chronological frontier order in Channel prompts and restore full downstream review on edits
+
+Channel prompts (`channel-contract-marked.md`, `channel-turn-marked.md`, `channel-contract.md`), CLI runtime turn/live-sync nudges (`final_reply_instruction`, Antigravity/Grok notes, `LiveSyncWatchdog`), and Hub `[xMatrix document placement]` now clearly separate frontier in-place evolution from chronological progression: Agents evolve their active block in place while no newer turns follow it, move forward at the current frontier instead of back-patching older blocks above newer follow-ups, and only update earlier blocks in place when an earlier passage is edited. When a block is edited, `readChannelDocumentWindows` (`packages/db/src/message-document-window.ts`) and `renderAgentTurnMessage` (`packages/hub/src/agent-turn-message.ts`) now deliver full downstream passages in position order (up to 80 downstream blocks / 24K chars before truncating) so Agents can audit downstream structural and factual consistency, and anchor edited root prompts beneath their matching `xmatrix-summon:<id>` block so replies stay below the summon chip. Hub and CLI only; no schema or wire migration. Verify with `agent-turn-message.test.mjs`, `postgres-machine-daemon-port.test.mjs`, `xmatrix-cli-core` and `xmatrix-cli-runtime` tests. To roll back, revert this change and deploy verified Hub and CLI betas.
+
 ## Unreleased — Flow collaborator previews
 
 When a collaborator edits a paragraph, Web displays their temporary text and
