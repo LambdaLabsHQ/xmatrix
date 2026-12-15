@@ -28,6 +28,26 @@ test("a link to the retired Schedules view opens Pages and drops its selection",
   assert.equal(viewSelectionPath("/app/lambda/pages", "/app/lambda/automation?schedule=abc"), "/app/lambda/pages");
 });
 
+test("cold-start space-less Team and Apps routes keep their view and return flags", () => {
+  for (const [location, expectedView] of [
+    ["/app/team", "team"],
+    ["/app/team?space=new&notionImport=ready", "team"],
+    ["/app/team?space=new&notionImport=cancelled", "team"],
+    ["/app?view=team&space=new&notionImport=ready", "team"],
+    ["/app/apps", "apps"],
+    ["/app/apps?connector=notion&notionImport=ready", "apps"],
+    ["/app?view=apps&connector=notion&notionImport=cancelled", "apps"],
+  ]) {
+    const info = appRouteInfo(location);
+    assert.equal(info.view, expectedView, location);
+    assert.equal(info.spaceKey, null, location);
+  }
+  const teamReturn = adminViewPath("/app/lambda/team", "/app/space-id/team?space=new&notionImport=ready");
+  const teamQuery = new URL(teamReturn, "https://xmatrix.test").searchParams;
+  assert.equal(teamQuery.get("space"), "new");
+  assert.equal(teamQuery.get("notionImport"), "ready");
+});
+
 /* `/billing` kept writing the retired `item` field after #1203, so Stripe
    Checkout returned people to Settings › Account. A view's selection field
    is named only in protocol APP_VIEW_SELECTION_FIELDS; every address and

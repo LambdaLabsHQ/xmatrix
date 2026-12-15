@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
+import { channelHistory, expectCursorHover, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { conversationOpened, E2E_CHANNEL } from "./workspace-fixtures";
 
 for (const width of [390, 1360]) {
@@ -71,18 +71,23 @@ for (const width of [390, 1360]) {
       expect(Math.abs(metrics.rise - metrics.half)).toBeLessThan(1);
       expect(metrics.inside).toBe(true);
       if (width > 600) {
+        await expectCursorHover(flag, () => page.mouse.move(0, 0));
+        await page.emulateMedia({ reducedMotion: "reduce" });
         await page.mouse.move(metrics.centerX, metrics.centerY);
-        await expect.poll(() => flag.evaluate(el => Number(getComputedStyle(el).opacity))).toBeLessThan(0.2);
-        await page.mouse.move(0, 0);
-        await expect(flag).toHaveCSS("opacity", "1");
-      }
-      if (width < 600) {
+        await expect(flag).toHaveCSS("transition-duration", "0s");
+        await expect(flag).toHaveCSS("opacity", "0.5");
+        await page.mouse.down();
+        await expect(flag).toHaveCSS("opacity", "0.5");
+        const pressed = (await flag.boundingBox())!;
+        expect(Math.abs(pressed.y + pressed.height / 2 - metrics.centerY)).toBeLessThan(1);
+        await page.mouse.up();
+      } else {
         await page.touchscreen.tap(metrics.centerX, metrics.centerY);
-        const details = page.getByTestId("cursor-instance-popover");
-        await expect(details).toBeVisible();
-        await page.keyboard.press("Escape");
-        await expect(details).toHaveCount(0);
       }
+      const details = page.getByTestId("cursor-instance-popover");
+      await expect(details).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(details).toHaveCount(0);
       setActivity("idle");
       await expect(flag).toHaveCount(0);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

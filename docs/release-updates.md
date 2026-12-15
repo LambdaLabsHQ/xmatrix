@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — translucent cursor labels on hover
+
+Web cursor labels for people and agents fade to half opacity over 200 ms on
+hover and return to full opacity on exit. Reduced motion skips the animation.
+Revert the Web change and redeploy to restore the previous fade.
+
 ## Unreleased — live answers follow their questions
 
 In an existing Flow, a reply now appears below the question while you

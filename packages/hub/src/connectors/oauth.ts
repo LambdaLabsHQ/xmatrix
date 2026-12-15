@@ -212,7 +212,7 @@ export async function verifyOAuthState(env: Env, state: string):
   const client = oauthClient(env, providerId);
   if (!client) return undefined;
   const claims = await verifyOAuthStateClaims(state, client.clientSecret);
-  if (!claims || claims.providerId !== client.manifest.id || typeof claims.spaceId !== "string" ||
+  if (!claims || claims.purpose !== undefined || claims.providerId !== client.manifest.id || typeof claims.spaceId !== "string" ||
       typeof claims.userId !== "string" || ((client.manifest.oauth.pkce || ["discord", "stripe"].includes(client.manifest.id)) && !validPkceClaims(client, claims))) return undefined;
   const snapshot = claims.connectionSnapshot as { connectionVersion: number; credentialVersion: number; connectionGeneration: string } | undefined;
   if (["discord", "x", "stripe"].includes(client.manifest.id) && (!snapshot || !Number.isSafeInteger(snapshot.connectionVersion) || snapshot.connectionVersion < 1 ||

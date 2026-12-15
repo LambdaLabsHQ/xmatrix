@@ -28,6 +28,7 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   isTimelineNearBottom,
+  observeTimelineContentResize,
   scrollTimelineToBottom,
   useStableCallback,
 } from "./workspace-shell-helpers";
@@ -2712,10 +2713,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     let rafId = 0;
     let lastReported = 0;
     // Track the reader's position before content grows. A single reply can
-    // add more than a screenful, so testing proximity after layout is too late.
+    // add more than a screenful, so testing proximity after layout is too late;
+    // only disengage when the reader actually scrolls upward.
     let followQuote = true;
+    let lastScrollTop = scrollRoot.scrollTop;
     const onScroll = () => {
-      followQuote = isTimelineNearBottom(scrollRoot);
+      const currentScrollTop = scrollRoot.scrollTop;
+      if (isTimelineNearBottom(scrollRoot)) {
+        followQuote = true;
+      } else if (currentScrollTop < lastScrollTop - 2) {
+        followQuote = false;
+      }
+      lastScrollTop = currentScrollTop;
     };
     const report = () => {
       rafId = 0;
@@ -2732,12 +2741,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       }
       if (stagedQuoteRef.current && followQuote && root.scrollHeight > root.scrollTop + root.clientHeight + 1) {
         scrollTimelineToBottom(root, endEl);
+        lastScrollTop = root.scrollTop;
       }
     };
     const schedule = () => {
       if (!rafId) rafId = window.requestAnimationFrame(report);
     };
     schedule();
+    const stopContentResize = observeTimelineContentResize(scrollRoot, schedule);
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
     ro?.observe(scrollRoot);
     if (messagesEndRef.current) ro?.observe(messagesEndRef.current);
@@ -2747,6 +2758,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return () => {
       scrollRoot.removeEventListener("scroll", onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
+      stopContentResize();
       ro?.disconnect();
       mo?.disconnect();
     };
