@@ -221,7 +221,6 @@ import type { WorkspaceShellState } from "./use-workspace-shell-state";
 import { spaceMemberCanCreate } from "./space-member-permissions";
 import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import {
   OLDER_HISTORY_FETCH_TIMEOUT_MS,
   olderHistoryQueryScopeKey,
@@ -1944,7 +1943,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // A create receipt confirms existence. History could already have arrived
         // if the create was recovered, so only seed an actually empty Channel.
         if (committed.historyHeadSequence === 0 && !s.historyBook.has(committed.id)) {
-          s.historyBook.set(committed.id, [], false);
+          s.historyBook.merge(committed.id, [], false);
           recordHistoryTailBase(committed.id);
           applyChannelOpenBundleToCaches(queryClient, userId, {
             channelId: committed.id,
@@ -2849,6 +2848,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         seekMessages,
         // Preserve any already-known older flag when merging into a live tail.
         Boolean(s.historyBook.get(channelId)?.hasOlderMessages) || nextHasOlderMessages,
+        true, undefined, seekPage.contentRevision,
       );
       setHistoryError(null);
       // Force the jump layout effect to re-run after the seek page lands.
@@ -2888,7 +2888,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channelId = channel.id;
     const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
     const contentRevision = olderHistoryQueryScopeKey(
-      latestChannelContentRevision(channelId)
+      s.historyBook.get(channelId)?.contentRevision
         ?? (typeof channel.contentAuthority?.contentRevision === "number"
           ? channel.contentAuthority.contentRevision
           : undefined),
@@ -3999,13 +3999,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             allAttachments,
           );
         }
-        if (optimisticUpdateNeeded && previousHeld) {
-          mergeAndRememberChannelHistory(channelId, [{
-            ...previousHeld,
-            body: normalized.body,
-            ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
-          }], undefined, false);
-        }
+        const rollback = optimisticUpdateNeeded && previousHeld
+          ? s.historyBook.optimistic(channelId, previousHeld, {
+              body: normalized.body,
+              ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
+            })
+          : undefined;
         try {
           let resolvedAttachments = allAttachments;
           if (newAttachments.length && channel) {
@@ -4082,15 +4081,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           }
           return resolvedUpdated;
         } catch (err) {
-          if (optimisticUpdateNeeded && previousHeld) {
-            const currentHeld = s.historyBook.get(channelId)?.messages;
-            if (currentHeld) {
-              const restored = currentHeld.map((entry) => (
-                entry.messageId === messageId && entry.body === normalized.body ? previousHeld : entry
-              ));
-              s.historyBook.set(channelId, restored, s.historyBook.get(channelId)?.hasOlderMessages);
-            }
-          }
+          rollback?.();
           throw err;
         }
       },
@@ -4112,14 +4103,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const heldMessages = s.historyBook.get(channelId)?.messages;
         const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
         const optimisticRecalledAt = new Date().toISOString();
-        if (previousHeld && !previousHeld.recalledAt) {
-          mergeAndRememberChannelHistory(
-            channelId,
-            [{ ...previousHeld, body: "", recalledAt: optimisticRecalledAt }],
-            undefined,
-            false,
-          );
-        }
+        const rollback = previousHeld && !previousHeld.recalledAt
+          ? s.historyBook.optimistic(channelId, previousHeld, { body: "", recalledAt: optimisticRecalledAt })
+          : undefined;
         try {
           if (options?.crdtFlushed) {
             try {
@@ -4153,15 +4139,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               : {}),
           });
         } catch (err) {
-          if (previousHeld) {
-            const currentHeld = s.historyBook.get(channelId)?.messages;
-            if (currentHeld) {
-              const restored = currentHeld.map((entry) => (
-                entry.messageId === messageId && entry.recalledAt === optimisticRecalledAt ? previousHeld : entry
-              ));
-              s.historyBook.set(channelId, restored, s.historyBook.get(channelId)?.hasOlderMessages);
-            }
-          }
+          rollback?.();
           throw err;
         }
       },
