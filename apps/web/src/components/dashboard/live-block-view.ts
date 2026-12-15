@@ -168,6 +168,12 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     insertInlineMediaAtCaret([{ src, alt }]);
   };
 
+  // Attachment numbers follow picker order across overlapping uploads. Files
+  // already in the draft keep their positions before this view's selections.
+  const selectionOrder = new WeakMap<ChannelAttachment, number>();
+  let nextSelection = 0;
+  const bySelection = (a: ChannelAttachment, b: ChannelAttachment) =>
+    (selectionOrder.get(a) ?? -1) - (selectionOrder.get(b) ?? -1);
   let onUploadsDrained: () => void = () => {};
   const uploadFiles = (files: readonly File[]) => {
     const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
@@ -200,6 +206,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }
 
     for (const { file, pending } of entries) {
+      const order = nextSelection++;
       const updatePending = (patch: Partial<Pick<PendingLiveUpload, "status" | "progress" | "width" | "height">>) => {
         const live = pendingUploadsRef.current.get(pending.id);
         if (!live || live.controller.signal.aborted || session.dismissed) return;
@@ -276,7 +283,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (uploadedKind === "image" || uploadedKind === "video") {
           knownUploadedImagesRef.current.set(mergedUploaded.id, mergedUploaded);
         }
-        const nextAttached = [...attachedFilesRef.current, mergedUploaded];
+        selectionOrder.set(mergedUploaded, order);
+        const nextAttached = [...attachedFilesRef.current, mergedUploaded].sort(bySelection);
         attachedFilesRef.current = nextAttached;
         setAttachedFiles(nextAttached);
         if ((uploadedKind === "image" || uploadedKind === "video") && !view.isDestroyed) {
@@ -1599,7 +1607,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           const nextAttached = [
             ...currentAttached.filter((item) => !removedImageIds.has(item.id)),
             ...restoredImages,
-          ];
+          ].sort(bySelection);
           attachedFilesRef.current = nextAttached;
           setAttachedFiles(nextAttached);
         }

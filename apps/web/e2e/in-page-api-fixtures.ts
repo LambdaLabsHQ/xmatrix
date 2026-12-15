@@ -72,6 +72,8 @@ export type FixtureResponder =
   /** Mirror the Hub-selected scoped upload path from an upload-intent body. */
   | {
       kind: "relayV2UploadIntent";
+      /** Match one file independently of the order its upload starts. */
+      forContentHash?: string;
       /** Answer only once the spec calls `releaseFixture(page, id)`, as `deferred` does. */
       held?: boolean;
     }
@@ -545,6 +547,8 @@ function installInterceptor({
           // request before logging it as evidence of a particular prewarm.
           if (rule.responder.kind === "static" && rule.responder.forChannelId !== undefined
             && JSON.parse(body || "{}").channelId !== rule.responder.forChannelId) continue;
+          if (rule.responder.kind === "relayV2UploadIntent" && rule.responder.forContentHash !== undefined
+            && JSON.parse(body || "{}").contentHash !== rule.responder.forContentHash) continue;
           store.log.push({ id: rule.id, method, url: url.href, body });
           persistLog();
 
