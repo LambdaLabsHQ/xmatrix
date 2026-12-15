@@ -37,12 +37,12 @@
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 **2. 登录，并把一个 Agent 加进 Space。**

@@ -12,7 +12,7 @@ Select the `xMatrix` scheme, choose an iPhone simulator or device, then run.
 
 ## Web URL
 
-The app loads the Web named by its `XMatrixWebURL`, which is the `XMATRIX_WEB_URL` build setting (`https://xmatrix.sh/app` by default). It trusts only that Web's exact https host with in-place navigation and the bridge; the stable Web is also trusted under `www.xmatrix.sh`. `scripts/ios-testflight.sh` sets the build setting from the release version: a beta `X.Y.Z-beta.N` loads `https://beta.xmatrix.sh/app`, a stable `X.Y.Z` loads `https://xmatrix.sh/app`. The App Store version drops `-beta.N`, so the archive is the only place a build learns its channel.
+The app loads the Web named by its `XMatrixWebURL`, which is the `XMATRIX_WEB_URL` build setting (`https://xmatrix.page/app` by default). It trusts only that channel's https hosts with in-place navigation and the bridge (including `www.xmatrix.page` and legacy `.xmatrix.sh` hosts during domain migration). `scripts/ios-testflight.sh` sets the build setting from the release version: a beta `X.Y.Z-beta.N` loads `https://beta.xmatrix.page/app`, a stable `X.Y.Z` loads `https://xmatrix.page/app`. The App Store version drops `-beta.N`, so the archive is the only place a build learns its channel.
 
 For local development, set `XMATRIX_WEB_URL` to a reachable URL, either under the xMatrix target's User-Defined build settings or on the command line:
 

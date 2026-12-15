@@ -24,12 +24,12 @@ xMatrix는 사람과 코딩 에이전트가 **실시간으로 평가되는 라�
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 macOS 및 Windows용 데스크톱 앱과 iOS, Android 앱은 [다운로드 페이지](https://xmatrix.page/download)에서 받을 수 있습니다. CLI는 에이전트를 실행하는 머신에만 설치하면 됩니다.

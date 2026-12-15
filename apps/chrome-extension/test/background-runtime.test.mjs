@@ -72,6 +72,7 @@ function createChromeHarness({
   permissionsGranted = false,
   executeScriptImpl,
   manifestKey = "DEV_KEY",
+  hubOrigin = "https://hub.example",
 } = {}) {
   const extId = "xmatrix-ext-id";
   const extBase = `chrome-extension://${extId}/`;
@@ -111,7 +112,7 @@ function createChromeHarness({
       id: extId,
       getManifest: () => ({
         version: "2.3.4",
-        host_permissions: ["https://hub.example/*"],
+        host_permissions: [`${hubOrigin}/*`],
         ...(manifestKey ? { key: manifestKey } : {}),
       }),
       getURL: (rel) => `${extBase}${rel}`,
@@ -499,7 +500,7 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
     },
     "POST /api/auth/extension/session": async (req) => {
       if (req.body?.silent === false || !cookieSignedIn) {
-        return { body: { signedIn: false, loginUrl: "https://xmatrix.sh/login" } };
+        return { body: { signedIn: false, loginUrl: "https://xmatrix.page/login" } };
       }
       return { body: { signedIn: true, token: renewedToken, refreshToken: "refresh-cookie", user: { id: "u1", name: "Alice" } } };
     },
@@ -548,7 +549,7 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
   // Interactive sign-in after explicit sign-out opens Web /login with PKCE + switch_account=1.
   const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
   assert.deepEqual(started.response, { ok: true, value: { pending: true } });
-  const signInTab = h.tabs.find((t) => t.url.startsWith("https://xmatrix.sh/login"));
+  const signInTab = h.tabs.find((t) => t.url.startsWith("https://xmatrix.page/login"));
   assert.ok(signInTab, "opened Web /login popup tab");
   const loginUrl = new URL(signInTab.url);
   assert.equal(loginUrl.searchParams.get("extension_auth"), "1");
@@ -1162,4 +1163,24 @@ test("askPrepare keeps rich HTML strictly in memory and askClearPassage enforces
   assert.equal(h.storageSession.data["ask:55"], undefined);
   const readAfterClear = await h.sendRuntime({ type: "askPassage" }, h.extSender(tab));
   assert.equal(readAfterClear.response.value, null);
+});
+
+test("interactive sign-in fallback maps legacy .sh Hub hosts to canonical .page login URLs", async () => {
+  for (const [hubOrigin, expectedPrefix] of [
+    ["https://xmatrix-hub.xmatrix.sh", "https://xmatrix.page/login"],
+    ["https://beta-hub.xmatrix.sh", "https://beta.xmatrix.page/login"],
+    ["https://hub.xmatrix.page", "https://xmatrix.page/login"],
+    ["https://beta-hub.xmatrix.page", "https://beta.xmatrix.page/login"],
+  ]) {
+    const { fetchFn } = createHubFetch({
+      "POST /api/auth/extension/session": async () => ({ body: { signedIn: false } }),
+    });
+    const h = createChromeHarness({ hubOrigin });
+    bootRuntime(h, { fetch: fetchFn });
+
+    const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
+    assert.deepEqual(started.response, { ok: true, value: { pending: true } });
+    const signInTab = h.tabs.find((t) => t.url.startsWith(expectedPrefix));
+    assert.ok(signInTab, `${hubOrigin} should fall back to ${expectedPrefix}, got ${h.tabs.map((t) => t.url).join(", ")}`);
+  }
 });

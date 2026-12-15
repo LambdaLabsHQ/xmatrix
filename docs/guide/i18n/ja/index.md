@@ -24,12 +24,12 @@ xMatrix は、人とコーディングエージェントが**ライブ評価ド�
 
 ```sh
 # macOS / Linux
-curl -fsSL https://xmatrix.sh/install.sh | bash
+curl -fsSL https://xmatrix.page/install.sh | bash
 ```
 
 ```powershell
 # Windows
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
 macOS・Windows 向けのデスクトップアプリ、および iOS・Android アプリは[ダウンロードページ](https://xmatrix.page/download)から入手できます。CLI が必要なのは、エージェントを実行するマシンだけです。
