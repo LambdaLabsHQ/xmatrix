@@ -78,6 +78,7 @@ import {
 import {
   CHANNEL_CATALOG_FETCH_TOTAL_TIMEOUT_MS,
   runWorkspaceFetchWithRetry,
+  runIdempotentMutationFetchWithRetry,
   workspaceAttemptSignal,
 } from "@/components/dashboard/workspace-refresh-policy";
 
@@ -857,6 +858,8 @@ export async function updateChannelMessage(
   messageId: string,
   body: string,
   options?: {
+    commandId?: string;
+    current?: () => boolean;
     notifyAgents?: boolean;
     baseBody?: string;
     diffPreviousBody?: string;
@@ -864,19 +867,25 @@ export async function updateChannelMessage(
     recoveryOpIds?: readonly string[];
   },
 ): Promise<ChannelMessageEditReceipt> {
-  const res = await hubReadResponse({
-    hubPath: HUB_ROUTES.channel_message(channelId, messageId),
-    webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
-    token,
-    method: "PATCH",
-    body: {
-      body,
-      ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
-      ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
-      ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
-      ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
-      ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
-    },
+  const commandId = options?.commandId ?? crypto.randomUUID();
+  const res = await runIdempotentMutationFetchWithRetry(() => {
+    if (options?.current && !options.current()) throw new DOMException("Superseded edit", "AbortError");
+    return hubReadResponse({
+      headers: { "x-xmatrix-idempotency-key": commandId },
+      signal: workspaceAttemptSignal(),
+      hubPath: HUB_ROUTES.channel_message(channelId, messageId),
+      webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
+      token,
+      method: "PATCH",
+      body: {
+        body,
+        ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+        ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
+        ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
+        ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
+        ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
+      },
+    });
   });
 
   return requireMessageResponse(res) as Promise<ChannelMessageEditReceipt>;
@@ -886,21 +895,22 @@ export async function recallChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
-  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number },
+  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number; readonly current?: () => boolean },
 ): Promise<ChannelMessage> {
   const basePath = WEB_PROXY_ROUTES.channel_message(channelId, messageId);
   const url = options?.expectedEntityVersion !== undefined
     ? `${basePath}?expectedEntityVersion=${encodeURIComponent(String(options.expectedEntityVersion))}`
     : basePath;
-  const res = await xmatrixRawResponse(url, {
-    method: "DELETE",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options?.commandId ? { "x-xmatrix-idempotency-key": options.commandId } : {}),
-    },
-    cache: "no-store",
+  const commandId = options?.commandId ?? crypto.randomUUID();
+  const res = await runIdempotentMutationFetchWithRetry(() => {
+    if (options?.current && !options.current()) throw new DOMException("Superseded removal", "AbortError");
+    return xmatrixRawResponse(url, {
+      method: "DELETE",
+      signal: workspaceAttemptSignal(),
+      headers: { Authorization: `Bearer ${token}`, "x-xmatrix-idempotency-key": commandId },
+      cache: "no-store",
+    });
   });
-
   return requireMessageResponse(res);
 }
 

@@ -8,16 +8,23 @@ const state = "use-workspace-shell-state.ts";
 const actions = "use-workspace-shell-actions.ts";
 const read = "channel-history-read.ts";
 const relay = "human-relay.ts";
-const readOnly = new Set(["get", "messages", "snapshot", "has", "channelIds", "subscribe"]);
+const readOnly = new Set(["get", "messages", "snapshot", "hasLocalChanges", "has", "channelIds", "subscribe"]);
 const writers = new Map([
-  ["applyPage", [state, "use-channel-history-warmup.ts"]],
+  ["applyPage", [state]],
+  ["warmPage", ["use-channel-history-warmup.ts"]],
   ["baseAtRead", [read, state]],
   ["confirmHead", [relay]],
   ["applySocketUpdate", [relay]],
   ["hydrate", ["use-workspace-shell-tail-cache.ts"]],
   ["mergePeer", [state]],
   ["merge", [state, actions, read]],
-  ["optimistic", [actions]],
+  ["document", [state, actions]],
+  ["localChange", [actions]],
+  ["recoverChanges", [state]],
+  ["beginChange", [actions]],
+  ["recordFlush", ["workspace-message-row.tsx"]],
+  ["settleFlush", ["use-channel-block-yjs-pool.ts"]],
+  ["discardChange", [actions]],
   ["invalidate", [state]],
   ["delete", [state, read]],
   ["pin", [state]],

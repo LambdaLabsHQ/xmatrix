@@ -203,7 +203,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/leave", PNoBody, (p) => HUB_ROUTES.channel_leave(p.channelId), WEB_POST],
   ["channels/:channelId/messages", P, (p) => HUB_ROUTES.channel_messages(p.channelId)],
   ["channels/:channelId/messages/:messageId", {
-    PATCH: true,
+    PATCH: { requestHeaders: ["x-xmatrix-idempotency-key"] },
     DELETE: {
       fixedBody: "{}",
       requestHeaders: ["x-xmatrix-idempotency-key"],

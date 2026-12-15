@@ -19,6 +19,8 @@ book.applyPage({ ...snapshotFields(page), contentRevision: 999 }, "rebuild");
 snapshotFields(page).messages.splice(0);
 // @ts-expect-error an edit cannot replace the whole window
 book.applyPage(edit, "rebuild");
+// @ts-expect-error background read-ahead also requires complete channel-bound coverage
+book.warmPage(book.messages("a"));
 // @ts-expect-error a page cannot stand in for an individual update
 book.applySocketUpdate(page);
 // @ts-expect-error a caller cannot choose the legacy deletion boundary

@@ -227,6 +227,9 @@ export type GitHubSlipEntry =
   | { kind: "workflow_run"; item: TimelineItem };
 
 export type TimelineItem = {
+  localFailure?: import("./flow-edit-memory").FlowFailure;
+  conflictingBody?: string;
+  localSave?: "saving" | "flushing" | "failed";
   id: string;
   messageId?: string;
   channelId?: string;

@@ -253,11 +253,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const nativeNotifiedMessageIdsRef = useRef<Set<string>>(new Set());
 
   const historyBook = useMemo(() => createHistoryBook({ maxMessages: CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
-    maxChannels: CHANNEL_HISTORY_CACHE_MAX_CHANNELS, maxAgeMs: CHANNEL_HISTORY_CACHE_MAX_AGE_MS }),
+    maxChannels: CHANNEL_HISTORY_CACHE_MAX_CHANNELS, maxAgeMs: CHANNEL_HISTORY_CACHE_MAX_AGE_MS, accountId: authenticatedUserId }),
   // One book per account: another account's rows are never in the book being read.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   [authenticatedUserId]);
-
+  useEffect(() => { void historyBook.recoverChanges(); }, [historyBook]);
 
   const relayPushConnectedRef = useRef(false);
 
@@ -752,14 +751,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const workingSpaceRedirectedRef = useRef(false);
 
   // The open conversation's rows are its window in the book: there is no copy to keep in step.
-  const history = useSyncExternalStore(historyBook.subscribe, () => historyBook.messages(selectedChannelId),
+  const history = useSyncExternalStore(historyBook.subscribe, () => historyBook.document(selectedChannelId)?.messages ?? EMPTY_CHANNEL_HISTORY,
     () => EMPTY_CHANNEL_HISTORY);
   const hasOlderMessages = useSyncExternalStore(historyBook.subscribe,
     () => historyBook.get(selectedChannelId)?.hasOlderMessages ?? false, () => false);
   const olderPositionCursor = useSyncExternalStore(historyBook.subscribe,
     () => historyBook.get(selectedChannelId)?.olderPositionCursor, () => undefined);
   /** The rows of the Channel the timeline presents. */
-  const presentedHistory = useCallback(() => historyBook.messages(historyChannelIdRef.current), [historyBook]);
+  const presentedHistory = useCallback(() => historyBook.document(historyChannelIdRef.current)?.messages ?? EMPTY_CHANNEL_HISTORY, [historyBook]);
 
   const [historyCacheRevision, setHistoryCacheRevision] = useState(0);
 
@@ -1001,7 +1000,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string,
     options?: { readonly removeMessageId?: string },
   ): void => {
-    if (selectedChannelIdRef.current !== channelId || !historyBook.has(channelId)) {
+    if (!historyBook.has(channelId) || (selectedChannelIdRef.current !== channelId && !historyBook.hasLocalChanges(channelId))) {
       clearChannelHistory(channelId);
       return;
     }
@@ -1020,7 +1019,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ),
     });
     historyBook.invalidate(channelId, options?.removeMessageId);
-    void openChannelRevalidation.request(channelId);
+    if (selectedChannelIdRef.current === channelId) void openChannelRevalidation.request(channelId);
     // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
     // cache hook below (same stable closure pattern as `clearChannelHistory`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1454,10 +1453,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startWebBuildMonitor({
     canReloadOnStart: () => desktopBridge?.client !== "desktop" && !tokenRef.current,
     canReloadQuietly: () =>
-      outgoingMessagesRef.current.length === 0 &&
+      outgoingMessagesRef.current.length === 0 && !historyBook.hasLocalChanges() &&
       !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
-  }), [composerDraftAtom, desktopBridge]);
+  }), [composerDraftAtom, desktopBridge, historyBook]);
 
   useEffect(() => {
     if (!loading && !user) {

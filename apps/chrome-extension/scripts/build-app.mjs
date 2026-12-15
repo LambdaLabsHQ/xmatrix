@@ -224,6 +224,24 @@ const PAGE = `<!doctype html>
       box-shadow: none !important;
       background: oklch(0.958 0.006 82) !important;
     }
+    /* In the on-page floating popover, hide a single attributed quote inside the active
+       live editor when prose follows it (the webpage behind the card already highlights
+       the selection; full App and Side Panel always render every quote card in full). */
+    #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .ProseMirror:not(:has([data-attributed-quote="body"] ~ [data-attributed-quote="body"])):not(:has([data-attributed-quote-editing="true"])):has([data-attributed-quote="source"] + *) [data-attributed-quote="body"],
+    #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] .ProseMirror:not(:has([data-attributed-quote="body"] ~ [data-attributed-quote="body"])):not(:has([data-attributed-quote-editing="true"])):has([data-attributed-quote="source"] + *) [data-attributed-quote="source"] {
+      display: none !important;
+    }
+    /* Keep scrolling inside the floating card isolated from the underlying webpage. */
+    #xmatrix-side-panel,
+    #xmatrix-side-panel body,
+    #xmatrix-side-panel .app-message-timeline {
+      overscroll-behavior: contain;
+    }
+    /* In the compact on-page popover, keep the colored caret bar crisp without
+       the floating author name flag colliding with line-1 controls (e.g. Confirm/Cancel). */
+    #xmatrix-side-panel .xmatrix-app-shell[data-inline-popover="true"] [data-local-human-cursor-flag="true"] {
+      display: none !important;
+    }
   </style>
 </head>
 <body class="site-canvas antialiased" style="background: #ffffff">
