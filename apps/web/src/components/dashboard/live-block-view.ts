@@ -292,8 +292,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (error instanceof DOMException && error.name === "AbortError") return;
         const described = describeError(error, "Couldn't upload the file");
         setCommitError(described ? {
-          ...described,
+          text: described.message,
+          retryable: described.retryable,
           requiresSignIn: Boolean(described.requiresSignIn),
+          ...(described.reference ? { reference: described.reference } : {}),
+          ...(described.report ? { report: described.report } : {}),
           canRetryCommit: false,
           failedAccountId: authUserRef.current?.id ?? null,
           failedAccessToken: bindings.authAccessTokenRef.current ?? null,
