@@ -26,10 +26,6 @@ export { replyPreviewSequence } from "./workspace-shell-message-model";
 
 import {
   AGENT_BUSY_TRACE_STALE_MS,
-  DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX,
-  DESKTOP_SIDEBAR_MAX_WIDTH_PX,
-  DESKTOP_SIDEBAR_MIN_WIDTH_PX,
-  DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY,
   RELAY_CLIENT_PROFILE_STORAGE_KEY,
 } from "./workspace-shell-constants";
 
@@ -118,21 +114,6 @@ export function browserTailCacheNamespace(userId: string): ProductTailCacheStore
     userId,
     clientProfileId: browserRelayClientProfileId(),
   };
-}
-
-export function clampDesktopSidebarWidth(value: number): number {
-  return Math.max(DESKTOP_SIDEBAR_MIN_WIDTH_PX, Math.min(DESKTOP_SIDEBAR_MAX_WIDTH_PX, Math.round(value)));
-}
-
-export function readStoredDesktopSidebarWidth(): number {
-  // Read the raw string first. `Number(null)` and `Number("")` are both 0, and
-  // 0 is finite, so coercing before the absent check sent every sidebar the
-  // user had never dragged through the clamp and out at the *minimum* width.
-  // The default was unreachable: only a stored value could ever produce it.
-  const stored = readScopedStorage(DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY);
-  if (stored === null || stored.trim() === "") return DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
-  const parsed = Number(stored);
-  return Number.isFinite(parsed) ? clampDesktopSidebarWidth(parsed) : DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
 }
 
 export type OutgoingMessage = {

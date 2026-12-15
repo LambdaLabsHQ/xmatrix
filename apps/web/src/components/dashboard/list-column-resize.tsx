@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import {
   DESKTOP_SIDEBAR_MAX_WIDTH_PX,
   DESKTOP_SIDEBAR_MIN_WIDTH_PX,
-} from "./workspace-shell-constants";
+} from "./desktop-sidebar-width";
 
 /** The conversation list's width, and the same drag the other list columns use. */
 export type ListColumnResize = {

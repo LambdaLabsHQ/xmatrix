@@ -93,10 +93,12 @@ export interface WebBuildMonitorOptions {
   /**
    * Check once as the page starts (default on). The app shell is served from
    * the Service Worker cache first, so the first open after a deploy can run
-   * the build before it; caught at start, before anything is typed, the page
-   * reloads onto the live build right away.
+   * the build before it. The owner decides whether startup is still quiet
+   * when the check returns. Otherwise the update waits for the background.
    */
   checkOnStart?: boolean;
+  /** Evaluated when the first check resolves. A veto defers to the hidden timer. */
+  canReloadOnStart?: () => boolean;
 }
 
 function handleSlot<H>(clear: (handle: H) => void) {
@@ -191,8 +193,8 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
 
   if (options.checkOnStart ?? true) {
     fetchLatest(() => {
-      // A stale shell caught at start: nothing has been written yet, so move onto the live build now.
-      if (isOnline() && options.canReloadQuietly()) {
+      // Check at response time: the reader may already be working.
+      if (isOnline() && (options.canReloadOnStart?.() ?? true) && options.canReloadQuietly()) {
         options.onBeforeReload?.();
         if (tryReloadStaleBuild({ buildId, storage: options.storage, now: now(), reload: options.reload })) return;
       }

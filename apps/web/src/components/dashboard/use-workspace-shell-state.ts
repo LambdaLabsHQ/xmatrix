@@ -1593,13 +1593,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     [composerDraftAtom],
   );
 
-  // Quietly refresh deployed Web builds while the tab rests in the background with nothing unsafe in flight.
+  // Electron can finish a version check before its window is even shown.
+  // Keep that navigation intact and adopt the update after resting hidden.
+  // Other clients can refresh an inert shell until sign-in completes.
   useEffect(() => startWebBuildMonitor({
+    canReloadOnStart: () => desktopBridge?.client !== "desktop" && !tokenRef.current,
     canReloadQuietly: () =>
       outgoingMessagesRef.current.length === 0 &&
       !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
-  }), [composerDraftAtom]);
+  }), [composerDraftAtom, desktopBridge]);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -2340,7 +2343,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
      settles on its list instead. */
   const lastConversationCheckedRef = useRef(false);
   const reopenedConversationRef = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!authenticatedUserId || lastConversationCheckedRef.current) return;
     lastConversationCheckedRef.current = true;
     // Only the bare app: a notification's `/app?channel=` or a `?view=` names its own screen.

@@ -292,12 +292,20 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         await expect(startup.getByRole("button", { name: "Agents", exact: true })).toHaveAttribute("aria-current", "page");
       }
 
+      const startupBox = await box(startupSkeleton);
+
       // Phase 2: Signed-in FleetView keeps the exact same matrix skeleton while its catalog loads.
       await releaseFixture(page, HELD_STARTUP_SESSION_RULE);
       await expect(startup).toHaveCount(0);
+      // The lazy module fallback has the same accessible label. Read the
+      // signed-in sheet after it mounts, so a replaced node cannot report a
+      // zero rectangle between Playwright resolving it and reading its box.
+      if (device === "desktop") await expect(page.getByTestId("status-hero")).toBeVisible();
       const liveSkeleton = page.getByRole("status", { name: "Loading machines and agents" }).locator("visible=true");
       await expect(liveSkeleton).toBeVisible();
       const skeletonBox = await box(liveSkeleton);
+      expectSameTextOrigin(startupBox, skeletonBox, 1);
+      expect(Math.abs(startupBox.width - skeletonBox.width)).toBeLessThanOrEqual(1);
       const skeletonHeader = device === "desktop"
         ? await box(page.locator(".app-status-hero:visible"))
         : null;
