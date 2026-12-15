@@ -9,6 +9,7 @@ import {
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
+  isScheduledDreamDeferrableRegistrationError,
   isTrulyEmptyPageBody,
   mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
@@ -455,6 +456,34 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.ok(launchIdx < appendIdx, "launchConversationAgent must be defined/invoked before dispatchProductMessageAppend");
     assert.match(src, /xmatrixProvenance:\s*"system_fact"/, "header block must be marked system_fact so live peers are not woken");
     assert.match(src, /captureServerErrorDiagnostic\("space_dream\.find_reusable_instance"/, "reusable instance lookup failures must be reported, not silently swallowed");
+    assert.match(src, /isScheduledDreamDeferrableRegistrationError\(error\)/, "scheduled Memory Dream must defer cleanly on 4xx RegistrationAccessError during precheck and fallback dispatch");
+  });
+
+  it("defers scheduled Memory Dream on 4xx registration refusals while surfacing 5xx routing errors", () => {
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_daemon_offline", 409)),
+      true,
+    );
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_quota_exhausted", 409)),
+      true,
+    );
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_not_found", 404)),
+      true,
+    );
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_environment_selection_failed", 503)),
+      false,
+    );
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new RegistrationAccessError("registration_selection_unconfigured", 503)),
+      false,
+    );
+    assert.equal(
+      isScheduledDreamDeferrableRegistrationError(new Error("registration_daemon_offline")),
+      false,
+    );
   });
 
   it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {

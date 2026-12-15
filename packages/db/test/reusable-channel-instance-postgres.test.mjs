@@ -36,6 +36,7 @@ integration("findReusableInstance enforces Space membership, caller launch autho
       CREATE TABLE data.channels (channel_id text, space_id text, mode text, metadata_json jsonb, version bigint);
       CREATE TABLE data.channel_access (channel_id text, space_id text, subject_kind text, subject_id text);
       CREATE TABLE data.machines (owner_user_id text, machine_id text, name text, retired_at timestamptz);
+      CREATE TABLE data.machine_daemons (daemon_id text primary key, owner_user_id text not null, owner_email text not null, machine_id text not null, host_id text not null, status text not null, capabilities_json jsonb not null, metadata_json jsonb not null, connection_epoch bigint not null, version bigint not null, created_at timestamptz not null, updated_at timestamptz not null);
     `);
 
     const database = postgresConnections(5000, { rewrite });
@@ -66,6 +67,11 @@ integration("findReusableInstance enforces Space membership, caller launch autho
       INSERT INTO data.space_agent_registrations VALUES
         ('space-1', 'owner-1', 'machine:m1', 'codex', 'OwnerCodex', '{}'::jsonb, 1, now(), now()),
         ('space-1', 'participant-1', 'machine:m2', 'codex', 'PartCodex', '{}'::jsonb, 1, now(), now());
+
+      INSERT INTO data.machine_daemons
+        (daemon_id, owner_user_id, owner_email, machine_id, host_id, status, capabilities_json, metadata_json, connection_epoch, version, created_at, updated_at)
+      VALUES
+        ('daemon-m1', 'owner-1', 'owner@example.com', 'machine:m1', 'host-1', 'offline', '[]'::jsonb, '{}'::jsonb, 1, 1, now(), now());
     `);
     await sql(`
       INSERT INTO data.space_agent_registration_access
@@ -110,6 +116,26 @@ integration("findReusableInstance enforces Space membership, caller launch autho
       policy: "idle",
     });
     assert.equal(memberMatch?.instanceId, "ch-intake:1");
+
+    // 1b. Resting instance ('ch-intake:3') is skipped while its daemon is offline, and selected once online.
+    assert.equal(await repo.findReusableInstance({
+      commandId: "reuse-resting-offline",
+      channelId: "ch-intake",
+      actorUserId: "member-1",
+      policy: "idle",
+      excludeInstanceIds: new Set(["ch-intake:1"]),
+    }), undefined, "resting instance on an offline daemon must not be selected");
+
+    await sql(`UPDATE data.machine_daemons SET status = 'online' WHERE daemon_id = 'daemon-m1'`);
+    const restingOnlineMatch = await repo.findReusableInstance({
+      commandId: "reuse-resting-online",
+      channelId: "ch-intake",
+      actorUserId: "member-1",
+      policy: "idle",
+      excludeInstanceIds: new Set(["ch-intake:1"]),
+    });
+    assert.equal(restingOnlineMatch?.instanceId, "ch-intake:3");
+    assert.equal(restingOnlineMatch?.mode, "resting");
 
     // 2. Participant in their own intake channel MUST NOT reuse Space owner's Agent instance.
     const participantBlocked = await repo.findReusableInstance({
