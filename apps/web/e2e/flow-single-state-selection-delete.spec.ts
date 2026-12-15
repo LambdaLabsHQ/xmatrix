@@ -364,7 +364,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     });
   }
 
-  test("embedded Memory window drag-select + Backspace deletes immediately in single-state live surface", async ({ page }) => {
+  test("opening a compact Memory preview lets drag-select + Backspace delete immediately", async ({ page }) => {
     const messages = [
       {
         channelId: E2E_CHANNEL.id,
@@ -380,11 +380,17 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       pageBody: "# Live Note\n\n## Notes\n\nKeep prefix delete-me keep suffix.",
     });
 
-    const memEditor = page.locator('[data-testid="memory-live-window-editor"] [data-live-block-editor="edit"]');
-    await expect(memEditor).toBeVisible();
+    const slice = page.getByTestId("memory-live-window");
+    const preview = slice.getByTestId("memory-live-window-body");
+    const memEditor = slice.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+    await expect(preview).toHaveAttribute("data-memory-compact", "true");
+    await expect(preview).toContainText("Keep prefix delete-me keep suffix.");
+    await expect(memEditor).toHaveCount(0);
+    await preview.click();
+    await expect(memEditor).toBeFocused();
     await expect(memEditor).toContainText("Keep prefix delete-me keep suffix.");
 
-    await dragSelectSnippet(page.locator('[data-testid="memory-live-window-editor"] [data-live-block-editor="edit"]'), "delete-me ");
+    await dragSelectSnippet(memEditor, "delete-me ");
 
     await page.keyboard.press("Backspace");
     await expect(memEditor).toContainText("Keep prefix keep suffix.");
