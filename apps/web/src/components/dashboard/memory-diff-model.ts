@@ -1,7 +1,6 @@
 import type {
   PageDiffJsonNode,
   PageDocument,
-  PageResultKind,
   PageRichDiffEntry,
 } from "@xmatrix/protocol";
 import type { MemoryWindowActivity } from "./memory-activity-model";
@@ -385,34 +384,6 @@ export function formatFoldedTextPreview(text: string, maxChars = 40): string {
   if (chars.length <= maxChars) return clean;
   return `${chars.slice(0, maxChars).join("").trimEnd()}…`;
 }
-
-interface MemoryResultKindMeta {
-  readonly label: string;
-  readonly pillClass: string;
-}
-
-export const MEMORY_RESULT_KIND_META: Readonly<Record<PageResultKind, MemoryResultKindMeta>> = {
-  shipped: {
-    label: "Shipped",
-    pillClass: "bg-[oklch(0.62_0.14_148/0.14)] text-[oklch(0.34_0.12_148)]",
-  },
-  fixed: {
-    label: "Fixed",
-    pillClass: "bg-[oklch(0.62_0.14_148/0.14)] text-[oklch(0.34_0.12_148)]",
-  },
-  decided: {
-    label: "Decided",
-    pillClass: "bg-[color-mix(in_oklch,var(--foreground)_8%,transparent)] text-foreground",
-  },
-  number: {
-    label: "Number",
-    pillClass: "bg-[oklch(0.55_0.12_255/0.14)] text-[oklch(0.40_0.11_255)]",
-  },
-  problem: {
-    label: "Problem",
-    pillClass: "bg-[oklch(0.58_0.17_24/0.13)] text-[oklch(0.45_0.165_24)]",
-  },
-};
 
 /**
  * Whether an `"updated"` Memory card should briefly refetch to pick up the asynchronous

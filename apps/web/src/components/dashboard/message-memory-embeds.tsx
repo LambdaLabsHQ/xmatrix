@@ -34,7 +34,7 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
   return (
     <div
       data-testid="message-memory-embeds"
-      className="mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2"
+      className="mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-1.5"
     >
       {visibleTargets.map((target) => {
         const hasReaders = Boolean(target.readers && target.readers.length > 0);
