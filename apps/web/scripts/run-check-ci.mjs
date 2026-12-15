@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs `@xmatrix/web` TypeScript typechecking (`tsc --noEmit`) and ESLint
-// (`eslint "src/**/*.{ts,tsx}"`) in parallel with optional fail-closed
+// alongside the production unidirectional IFC check with optional fail-closed
 // incremental caching (`tsconfig.tsbuildinfo` + `.eslintcache`).
 //
 // When `XMATRIX_WEB_CHECK_CACHE_DIR` is set (hosted fast-tier PR `web-check`
@@ -202,6 +202,7 @@ export function buildCheckToolInvocations({ webDir = DEFAULT_WEB_DIR, cacheState
   return {
     tsc: { command: process.execPath, args: [tscBin, ...tscArgs] },
     eslint: { command: process.execPath, args: [eslintBin, ...eslintArgs] },
+    ifc: { command: process.execPath, args: [path.resolve(webDir, "../../scripts/check-unidirectional-ifc.mjs")] },
   };
 }
 
@@ -273,24 +274,21 @@ async function main(argv = process.argv.slice(2)) {
   const invocations = buildCheckToolInvocations({ webDir: DEFAULT_WEB_DIR, cacheState });
 
   const startedAt = Date.now();
-  const [tscResult, eslintResult] = await Promise.all([
-    execTool("tsc", invocations.tsc, DEFAULT_WEB_DIR),
-    execTool("eslint", invocations.eslint, DEFAULT_WEB_DIR),
-  ]);
+  const results = await Promise.all(Object.entries(invocations).map(([name, command]) =>
+    execTool(name, command, DEFAULT_WEB_DIR)));
 
-  for (const result of [tscResult, eslintResult]) {
+  for (const result of results) {
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
   }
 
   const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-  const tscSec = (tscResult.elapsedMs / 1000).toFixed(1);
-  const eslintSec = (eslintResult.elapsedMs / 1000).toFixed(1);
+  const timings = results.map(result => `${result.name}=${(result.elapsedMs / 1000).toFixed(1)}s`).join(" ");
   console.log(
-    `[web-check] tsc=${tscSec}s eslint=${eslintSec}s wall=${totalSec}s (cache=${cacheState.enabled ? cacheState.reason : "off"})`,
+    `[web-check] ${timings} wall=${totalSec}s (cache=${cacheState.enabled ? cacheState.reason : "off"})`,
   );
 
-  const failed = tscResult.code !== 0 || eslintResult.code !== 0;
+  const failed = results.some(result => result.code !== 0);
   if (!failed && cacheState.enabled) {
     writeWebCheckCacheMeta(cacheState);
   }

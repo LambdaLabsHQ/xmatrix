@@ -23,7 +23,7 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { channelCatalogContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import { channelCatalogContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { DetailBlock } from "./workspace-admin-views";
 import { COUNT_CHIP_MATERIAL_CLASS } from "./workspace-shell-constants";
 import {
@@ -140,6 +140,7 @@ function summaryStaleness(
 
 export const ChannelDetails = memo(function ChannelDetails({
   channel: catalogChannel,
+  appliedRev,
   space,
   workspaces,
   token,
@@ -184,6 +185,7 @@ export const ChannelDetails = memo(function ChannelDetails({
    */
   webPages?: readonly { title: string; href: string }[];
   channel: ChannelSnapshot | null;
+  appliedRev?: number;
   space: SerializedSpace | null;
   /** Registered working directories, the only record that knows a repository. */
   workspaces: SerializedWorkspace[];
@@ -461,7 +463,6 @@ export const ChannelDetails = memo(function ChannelDetails({
     : [];
   const currentContentRevision = (() => {
     const catalogRev = channelCatalogContentRevision(channel);
-    const appliedRev = latestChannelContentRevision(channel.id);
     if (catalogRev === undefined) return appliedRev;
     if (appliedRev === undefined) return catalogRev;
     return Math.max(catalogRev, appliedRev);

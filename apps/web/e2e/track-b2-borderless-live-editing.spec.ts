@@ -669,7 +669,7 @@ test.describe("Track B2 mobile single-tap borderless editing", () => {
     await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
-    await expect(row.locator('[data-local-human-cursor="true"] [data-local-human-cursor-flag="true"]')).toBeVisible();
+    await expect(row.locator('[data-local-human-cursor-flag="true"]')).toBeHidden();
     await expect(row.locator('[data-live-block-editor="edit"][data-local-human-caret="true"]')).toHaveCount(0);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

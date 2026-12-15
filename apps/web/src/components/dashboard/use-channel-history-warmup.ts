@@ -208,9 +208,8 @@ export function useChannelHistoryWarmup(input: {
       } else if (!page.hasMore && pageMaxSequence > 0) {
         noteAuthoritativeHistoryHead(channelId, pageMaxSequence);
       }
-      historyBook.set(channelId, page.messages, page.hasMore, undefined, {
+      historyBook.replacePage(channelId, page.messages, page.hasMore, {
         olderPositionCursor: earliestPositionCursor(page.messages),
-        resetOlderPositionCursor: true,
         contentRevision: page.contentRevision ?? null,
         ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
       });
@@ -278,14 +277,12 @@ export function useChannelHistoryWarmup(input: {
             commitWarmedPage(task.channelId, bundlePage, markRead);
             const currentHeld = historyBook.get(task.channelId);
             if (bundlePage.messages.length > (currentHeld?.messages.length ?? 0)) {
-              historyBook.set(
+              historyBook.replacePage(
                 task.channelId,
                 bundlePage.messages,
                 bundlePage.hasMore,
-                undefined,
                 {
                   olderPositionCursor: earliestPositionCursor(bundlePage.messages),
-                  resetOlderPositionCursor: true,
                   contentRevision: bundlePage.contentRevision ?? null,
                   ...(typeof bundlePage.historyHeadSequence === "number"
                     ? { historyHeadSequence: bundlePage.historyHeadSequence }

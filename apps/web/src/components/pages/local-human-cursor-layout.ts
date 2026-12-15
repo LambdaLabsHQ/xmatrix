@@ -94,6 +94,19 @@ export function shouldUseCustomLocalCaret(params: {
 }
 
 /**
+ * Whether the local human author's own floating avatar/status flag should render.
+ * Hidden on coarse touch pointers where the OS keyboard and native caret already
+ * anchor typing and a floating pill above the caret crowds narrow phone lines.
+ */
+export function shouldShowLocalHumanCursorFlag(params: {
+  readonly focused: boolean;
+  readonly editable: boolean;
+  readonly finePointer: boolean;
+}): boolean {
+  return shouldShowLocalHumanCursor({ focused: params.focused, editable: params.editable }) && params.finePointer;
+}
+
+/**
  * Pure focus classification for ProseMirror surfaces that host nested UI
  * (inline selection-comment widgets). Nested form controls own the browser caret;
  * treating them as editor focus would keep `caret-color: transparent` on the

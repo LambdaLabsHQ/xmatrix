@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
 import { pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
@@ -51,9 +50,7 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
   messageIds: readonly string[], windowContentRevision?: number | null) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const expectedRevision = typeof windowContentRevision === "number"
-    ? windowContentRevision
-    : (channelId ? latestChannelContentRevision(channelId) : undefined);
+  const expectedRevision = windowContentRevision ?? undefined;
   const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
   const queryKey = pageEditsQueryKey(user?.id ?? "anonymous", channelId ?? "", expectedRevision, messageIds);
   const widerScope = !bundled && user?.id && channelId && token

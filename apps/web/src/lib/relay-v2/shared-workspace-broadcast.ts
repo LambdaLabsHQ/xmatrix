@@ -26,7 +26,6 @@ export type SharedWorkspaceBroadcastEvent =
       channel: ChannelSnapshot;
       messages: ChannelMessage[];
       hasOlderMessages: boolean;
-      contentRevision?: number;
       outgoing: SharedOutgoingMessage[];
     }
   | { type: "channel-upsert"; senderId: string; channel: ChannelSnapshot }
@@ -37,7 +36,6 @@ export type SharedWorkspaceBroadcastEvent =
       channelId: string;
       messages: ChannelMessage[];
       hasOlderMessages?: boolean;
-      contentRevision?: number;
       clientMessageId?: string;
     }
   | { type: "outgoing-upsert"; senderId: string; message: SharedOutgoingMessage }

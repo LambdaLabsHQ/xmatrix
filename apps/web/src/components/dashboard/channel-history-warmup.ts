@@ -183,6 +183,18 @@ function rowEntityVersion(row: WarmupMessage): number {
     : 0;
 }
 
+/** One version/tombstone decision for partial, full and prewarmed pages. */
+export function historyRowOutranks(live: WarmupMessage, snapshot: WarmupMessage): boolean {
+  return ifcHistoryRowMergeDecision({
+    heldRecalled: Boolean(snapshot.recalledAt || snapshot.deletedAt),
+    incomingRecalled: Boolean(live.recalledAt || live.deletedAt),
+    heldVersion: rowEntityVersion(snapshot),
+    incomingVersion: rowEntityVersion(live),
+    heldEditedAt: parseIsoUtcMs(snapshot.editedAt),
+    incomingEditedAt: parseIsoUtcMs(live.editedAt),
+  }) === "take_incoming";
+}
+
 /** The newest sequence a window holds; 0 for none. */
 export function newestSequence(messages: readonly { sequence?: number }[]): number {
   return messages.reduce((max, message) => Math.max(max, message.sequence ?? 0), 0);
@@ -209,15 +221,7 @@ export function warmedHistoryWindow<T extends WarmupMessage>(
     // Start from the server page so equal versions pick up fresh annotations
     // and legacy rows without version stamps still refresh. Replay only a
     // newer live edit or a tombstone over that base.
-    const decision = ifcHistoryRowMergeDecision({
-      heldRecalled: Boolean(snapshot.recalledAt || snapshot.deletedAt),
-      incomingRecalled: Boolean(live.recalledAt || live.deletedAt),
-      heldVersion: rowEntityVersion(snapshot),
-      incomingVersion: rowEntityVersion(live),
-      heldEditedAt: parseIsoUtcMs(snapshot.editedAt),
-      incomingEditedAt: parseIsoUtcMs(live.editedAt),
-    });
-    return decision === "take_incoming" ? live : snapshot;
+    return historyRowOutranks(live, snapshot) ? live : snapshot;
   });
   return [
     ...mergedPage,
