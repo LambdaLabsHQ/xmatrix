@@ -16,7 +16,6 @@ import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/componen
 import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import {
-  MemoryChangeResultBanner,
   MemoryDiffStats,
   MemoryRichDiffBlock,
   MemoryRichDiffPreviewLine,
@@ -135,7 +134,7 @@ export function PageEditCards({ edits, channelId, messageId }: {
   const scope = usePageReferenceScope();
   if (!scope) return null;
   return (
-    <div className="app-page-edits mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2">
+    <div className="app-page-edits mt-1 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-1.5">
       {edits.map((edit) => (
         <PageEditCard key={edit.pageId} edit={edit} channelId={channelId} spaceId={scope.spaceId} token={scope.token}
           onOpen={(blockId, focusTexts) => scope.onOpenPage(edit.pageId, blockId, {
@@ -159,10 +158,11 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const documentSessionPool = useDocumentSessionPool();
   const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
-  // Embed focused live Memory slice(s) inline by default for the exact sections changed
-  // so readers immediately see and edit only the affected range right inside the Flow.
+  // Stay compact by default (1-line header + 1-2 line actual diff preview).
+  // Readers can click the preview text or "Live" to open the focused WYSIWYG slice on demand.
   const [liveWindowChoice, setLiveWindowChoice] = useState<boolean | null>(null);
-  const liveWindowOpen = liveWindowChoice ?? true;
+  const [autoEditBlockId, setAutoEditBlockId] = useState<string | null>(null);
+  const liveWindowOpen = liveWindowChoice ?? false;
   const [showAllSlices, setShowAllSlices] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
@@ -247,8 +247,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     () => (entries?.length ? extractEditedMemorySlices(entries) : []),
     [entries],
   );
-  // Warm the PagesSurface + editor chunks & AST lazily once an edit card is on screen so the
-  // very first click on "Open page ↗" lands synchronously in milliseconds.
+  // Restoring a cached card can warm code and parsed text locally. Opening a
+  // live session costs a request per page, so wait for intent in warmPageForOpen.
   useEffect(() => {
     if (!entries?.length) return;
     const warm = () => {
@@ -284,70 +284,94 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const primaryFocusTexts = primarySlice?.focusTexts;
   const visibleSlices = showAllSlices ? editedSlices : editedSlices.slice(0, MAX_VISIBLE_EDIT_SLICES);
   const hiddenSliceCount = Math.max(0, editedSlices.length - visibleSlices.length);
-  const revisionResult = edit.result ?? latestPage?.revisionInfo?.result ?? null;
+  const openLiveSliceForEdit = (blockId: string | null) => {
+    if (!canShowLiveWindow || editedSlices.length === 0) return;
+    setAutoEditBlockId(blockId ?? primaryBlockId ?? "");
+    setLiveWindowChoice(true);
+  };
+  const previewClamp: 1 | 2 = preview.length === 1 ? 2 : 1;
   return (
     <div
-      className={`app-paper-card app-page-edit min-w-0 pt-2.5 pb-3 ${MEMORY_SHEET_CLASS}`}
+      className={`app-paper-card app-page-edit min-w-0 py-0.5 ${MEMORY_SHEET_CLASS}`}
       data-testid="page-edit-card"
       data-open={open || undefined}
     >
-      <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
-        onClick={() => setOpen((was) => !was)}>
-        <MemoryActivityBadge compactUpdate activity="updated" testId="page-edit-memory-badge" />
-        <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
-          <span className="app-page-edit-title font-[650]">{sanitizePageChipTitle(edit.title)}</span>
-          {named.length > 0 && <span className="app-page-edit-sections ml-1.5 text-muted-foreground">› {named.join(" · ")}</span>}
+      <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[1.35]">
+        <button
+          type="button"
+          className={`app-page-edit-head flex min-w-0 flex-1 items-center gap-1.5 p-0 text-left ${btnFocus}`}
+          aria-expanded={open}
+          aria-controls={body}
+          onClick={() => setOpen((was) => !was)}
+        >
+          <MemoryActivityBadge compactUpdate activity="updated" testId="page-edit-memory-badge" />
+          <span className="min-w-0 truncate">
+            <span className="app-page-edit-title font-semibold text-foreground">{sanitizePageChipTitle(edit.title)}</span>
+            {named.length > 0 && <span className="app-page-edit-sections ml-1 text-muted-foreground">› {named.join(" · ")}</span>}
+          </span>
+          <MemoryDiffStats added={added} removed={removed} className="ml-0.5" />
+          <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
+        </button>
+        <span className="inline-flex shrink-0 items-center gap-2 text-[11.5px]">
+          {canShowLiveWindow && editedSlices.length > 0 && (
+            <button
+              type="button"
+              data-testid="page-edit-live-window-toggle"
+              aria-expanded={liveWindowOpen}
+              className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
+              onClick={() => {
+                setAutoEditBlockId(null);
+                setLiveWindowChoice(!liveWindowOpen);
+              }}
+            >
+              {liveWindowOpen ? "Hide live" : "Show live"}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Open page"
+            title={`Open ${sanitizePageChipTitle(edit.title)}`}
+            className={`app-page-edit-open inline-flex items-center gap-0.5 p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") warmPageForOpen(false);
+            }}
+            onPointerLeave={() => documentSessionPool?.cancelPrewarm(edit.pageId)}
+            onFocus={() => warmPageForOpen(false)}
+            onPointerDown={(event) => {
+              if (event.pointerType !== "touch" && event.button === 0) warmPageForOpen(true);
+            }}
+            onClick={() => openPageWithInstantSeed(primaryBlockId, primaryFocusTexts)}
+          >
+            <ArrowUpRight aria-hidden="true" className="size-3.5" />
+          </button>
         </span>
-        <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
-        <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
-      </button>
-      {revisionResult && !open && (
-        <MemoryChangeResultBanner result={revisionResult} className="mt-1.5" />
-      )}
-      <div id={body} className="app-page-edit-body mt-2">
+      </div>
+      <div id={body} className="app-page-edit-body mt-1">
         {open ? sections.map((section) => (
           <section key={section} className="app-page-edit-section">
-            {named.length > 1 && section && <p className="app-page-edit-where mt-1.5 mb-0.5 text-[12px] leading-[1.4] text-muted-foreground">{section}</p>}
+            {named.length > 1 && section && <p className="app-page-edit-where mt-1 mb-0.5 text-[11.5px] leading-[1.35] text-muted-foreground">{section}</p>}
             {entries.filter((entry) => entry.section === section).map((entry, index) => (
               <MemoryRichDiffBlock key={index} entry={entry} />
             ))}
           </section>
         )) : preview.map((entry, index) => (
-          <MemoryRichDiffPreviewLine key={index} entry={entry} />
+          <MemoryRichDiffPreviewLine
+            key={index}
+            entry={entry}
+            clampLines={previewClamp}
+            editable={canShowLiveWindow && editedSlices.length > 0}
+            onClick={() => openLiveSliceForEdit(entry.blockId ?? null)}
+          />
         ))}
-        <p className="app-page-edit-foot mt-0.5 flex items-center justify-between text-[12.5px]">
-          {!open && entries.length > PREVIEW
-            ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{entries.length - PREVIEW} more</button>
-            : <span />}
-          <span className="inline-flex items-center gap-3">
-            {canShowLiveWindow && editedSlices.length > 0 && (
-              <button
-                type="button"
-                data-testid="page-edit-live-window-toggle"
-                aria-expanded={liveWindowOpen}
-                className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
-                onClick={() => setLiveWindowChoice(!liveWindowOpen)}
-              >
-                {liveWindowOpen ? "Hide live" : "Show live"}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`}
-              onPointerEnter={(event) => {
-                if (event.pointerType !== "touch") warmPageForOpen(false);
-              }}
-              onPointerLeave={() => documentSessionPool?.cancelPrewarm(edit.pageId)}
-              onFocus={() => warmPageForOpen(false)}
-              onPointerDown={(event) => {
-                if (event.pointerType !== "touch" && event.button === 0) warmPageForOpen(true);
-              }}
-              onClick={() => openPageWithInstantSeed(primaryBlockId, primaryFocusTexts)}
-            >
-              Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
-            </button>
-          </span>
-        </p>
+        {!open && entries.length > PREVIEW && (
+          <button
+            type="button"
+            className={`app-page-edit-more mt-0.5 p-0 text-[11.5px] text-muted-foreground hover:text-foreground ${btnFocus}`}
+            onClick={() => setOpen(true)}
+          >
+            {entries.length - PREVIEW} more
+          </button>
+        )}
         {liveWindowOpen && canShowLiveWindow && visibleSlices.length > 0 && (
           <div data-testid="page-edit-memory-slices" className="mt-1.5 flex flex-col gap-1.5">
             {visibleSlices.map((target) => (
@@ -364,6 +388,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 skipEmptyBody={!target.hasNonRemoval}
                 hideWhenUnavailable
                 embeddedInEditCard
+                autoEditOnMount={autoEditBlockId !== null && autoEditBlockId === target.blockId}
                 collapsible
                 token={token}
                 onOpenPage={(_targetPageId, targetBlockId, targetFocusTexts) =>
@@ -375,7 +400,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 type="button"
                 data-testid="page-edit-more-slices"
                 onClick={() => setShowAllSlices(true)}
-                className={`self-start px-1 py-0.5 text-[12px] font-medium text-muted-foreground hover:text-foreground ${btnFocus}`}
+                className={`self-start px-1 py-0.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground ${btnFocus}`}
               >
                 +{hiddenSliceCount} more edited {hiddenSliceCount === 1 ? "section" : "sections"}
               </button>

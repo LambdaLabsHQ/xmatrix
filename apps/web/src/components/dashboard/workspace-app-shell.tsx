@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { sendSignupSource } from "@/lib/signup-source-send";
 import { useWorkspaceShellState } from "./use-workspace-shell-state";
 import { useWorkspaceShellActions } from "./use-workspace-shell-actions";
+import { WorkspaceNavHistoryProvider } from "./workspace-nav-controls";
 import { WorkspaceShellView } from "./workspace-shell-view";
 
 export * from "./workspace-shell-modules";
@@ -36,7 +37,11 @@ export default function WorkspaceAppShell({ children }: { children?: ReactNode }
       setNewAccount(false);
     }} />;
   }
-  return <WorkspaceShell>{children}</WorkspaceShell>;
+  return (
+    <WorkspaceNavHistoryProvider ownerKey={user?.id ?? ""}>
+      <WorkspaceShell>{children}</WorkspaceShell>
+    </WorkspaceNavHistoryProvider>
+  );
 }
 
 function WorkspaceShell({ children }: { children?: ReactNode }) {

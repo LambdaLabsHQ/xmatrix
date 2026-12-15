@@ -14,6 +14,7 @@
 // Record: refs/ci-ledger/<job>/<key> -> the exact commit that passed, so every
 // reuse is traceable to the run that earned it.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import process from "node:process";
 import { inflateRawSync } from "node:zlib";
@@ -22,6 +23,7 @@ import path from "node:path";
 
 import { releaseOutputs } from "./ci-areas.mjs";
 import { releaseCommitProblemAt, verifyRelease, verifyReleaseCommit } from "./release-commit.mjs";
+import { isReleaseNotesDocPath } from "./release-notes.mjs";
 import { releaseChannel } from "./release-version-order.mjs";
 import { githubRead } from "./github-read.mjs";
 
@@ -88,8 +90,60 @@ function git(args, { cwd } = {}) {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 30 });
 }
 
+function parseGitTreeEntries(raw) {
+  const entries = [];
+  for (const record of raw.split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) throw new Error(`Unexpected git ls-tree record: ${record}`);
+    const [mode, type, oid] = record.slice(0, tab).split(" ");
+    entries.push({ mode, type, oid, name: record.slice(tab + 1) });
+  }
+  return entries;
+}
+
+function gitTreeObjectSha1(entries) {
+  const sorted = [...entries].sort((left, right) => {
+    const a = Buffer.from(left.mode === "040000" ? `${left.name}/` : left.name, "utf8");
+    const b = Buffer.from(right.mode === "040000" ? `${right.name}/` : right.name, "utf8");
+    return Buffer.compare(a, b);
+  });
+  const chunks = [];
+  for (const entry of sorted) {
+    const mode = entry.mode.replace(/^0+/u, "");
+    chunks.push(Buffer.from(`${mode} ${entry.name}\0`, "utf8"));
+    chunks.push(Buffer.from(entry.oid, "hex"));
+  }
+  const body = Buffer.concat(chunks);
+  const header = Buffer.from(`tree ${body.length}\0`, "utf8");
+  return createHash("sha1").update(header).update(body).digest("hex");
+}
+
+function ledgerTreeKey(content, cwd) {
+  const rawTree = git(["rev-parse", `${content}^{tree}`], { cwd }).trim();
+  const rootEntries = parseGitTreeEntries(git(["ls-tree", "-z", rawTree], { cwd }));
+  const docsEntry = rootEntries.find((entry) => entry.name === "docs" && entry.mode === "040000");
+  if (!docsEntry) return rawTree;
+  const docsEntries = parseGitTreeEntries(git(["ls-tree", "-z", docsEntry.oid], { cwd }));
+  const releasesEntry = docsEntries.find((entry) => entry.name === "releases" && entry.mode === "040000");
+  if (!releasesEntry) return rawTree;
+  // Fail closed: exclude `docs/releases/` only when every tracked file under it
+  // is a regular Markdown release-notes document allowed by `isReleaseNotesDocPath`.
+  const releaseFiles = parseGitTreeEntries(git(["ls-tree", "-r", "-z", releasesEntry.oid], { cwd }));
+  if (!releaseFiles.every((entry) => entry.mode === "100644" && isReleaseNotesDocPath(`docs/releases/${entry.name}`))) {
+    return rawTree;
+  }
+  const remainingDocs = docsEntries.filter((entry) => entry !== releasesEntry);
+  const updatedRoot = remainingDocs.length === 0
+    ? rootEntries.filter((entry) => entry !== docsEntry)
+    : rootEntries.map((entry) => (entry === docsEntry ? { ...entry, oid: gitTreeObjectSha1(remainingDocs) } : entry));
+  return gitTreeObjectSha1(updatedRoot);
+}
+
 /**
- * The ledger key: the Git tree of the commit's content. A release commit is
+ * The ledger key: the Git tree of the commit's content, ignoring authored
+ * release-notes Markdown under `docs/releases/` (when every file under that
+ * subtree is a regular allowed release-notes document). A release commit is
  * keyed by its source's tree, because it is verifiably that tree plus the
  * release version stamp (scripts/release-commit.mjs), and the train's CI
  * should reuse what the source already passed.
@@ -100,7 +154,7 @@ export function currentLedgerKey(rev = "HEAD", cwd = undefined) {
   const content = parents.length === 1 && releaseCommitProblemAt(cwd ?? process.cwd(), commit, parents[0]) === null
     ? parents[0]
     : commit;
-  return git(["rev-parse", `${content}^{tree}`], { cwd }).trim();
+  return ledgerTreeKey(content, cwd);
 }
 
 export function ledgerRef(job, key) {

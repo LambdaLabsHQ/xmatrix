@@ -3017,6 +3017,7 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
     channelId: string;
     messageId: string;
     appAuthorId?: string;
+    xmatrixAuthor?: true;
     principal: AuthorityPrincipal;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
@@ -3027,11 +3028,18 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
   editedMessage?: Record<string, unknown>;
   receipt: Record<string, unknown>;
 } | null> {
+  const isXmatrixAuthor = input.xmatrixAuthor === true;
   const expectedAppAuthorId = input.appAuthorId ?? "github";
   const updated = await updateEditableRelayMessage(env, {
     ...input,
-    family: expectedAppAuthorId === "github" ? "github-fact-update" : "app-fact-update",
+    family: !isXmatrixAuthor && expectedAppAuthorId === "github" ? "github-fact-update" : "app-fact-update",
     validateCandidate(candidate) {
+      if (isXmatrixAuthor) {
+        if (candidate.senderKind !== "system" || candidate.senderId !== XMATRIX_SYSTEM_AUTHOR_ID || candidate.recalledAt) {
+          throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable xMatrix fact block");
+        }
+        return;
+      }
       if (candidate.senderKind !== "app" || candidate.senderId !== expectedAppAuthorId || candidate.recalledAt) {
         throw new MessageAuthorityError("message_not_editable", 409, `Message is not an editable ${expectedAppAuthorId} fact block`);
       }
@@ -3049,7 +3057,7 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
         ...existingMetadata,
         ...outcome.appMetadata,
       };
-      if (!hasValidAppMessagePresentation(nextAppMetadata)) {
+      if (!isXmatrixAuthor && !hasValidAppMessagePresentation(nextAppMetadata)) {
         throw new MessageAuthorityError(
           "invalid_app_message_presentation",
           400,

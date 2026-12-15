@@ -3,6 +3,7 @@ import fs from "node:fs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
+import { isReleaseNotesDocPath } from "./release-notes.mjs";
 import { releaseChannel } from "./release-version-order.mjs";
 
 export const partitionNames = [
@@ -45,6 +46,8 @@ const rootSharedPaths = [
   "scripts/ci-ledger.mjs",
   "scripts/release-commit.mjs",
   "scripts/release-commit.test.mjs",
+  "scripts/release-notes.mjs",
+  "scripts/release-notes.test.mjs",
   "scripts/release-claim.mjs",
   "scripts/release-claim.test.mjs",
   "scripts/ci-ledger.test.mjs",
@@ -145,7 +148,9 @@ function touches(files, ...roots) {
 }
 
 export function affectedPartitions(changedFiles) {
-  const files = changedFiles.map(normalizePath).filter(Boolean);
+  const allFiles = changedFiles.map(normalizePath).filter(Boolean);
+  const files = allFiles.filter((file) => !isReleaseNotesDocPath(file));
+  if (files.length === 0) return [];
   const rootShared = touches(files, ...rootSharedPaths);
   const githubWorkflow = touches(files, ...githubWorkflowPaths);
   const githubAction = touches(files, ...githubActionPaths);

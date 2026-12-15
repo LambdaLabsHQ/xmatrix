@@ -20,6 +20,7 @@ import {
   routingModelOptionNamed,
   routingModelOptions,
   sanitizeAgentInstancePresentation,
+  spaceFlowFeedFactOf,
   type AgentStatus,
   type ChannelMessage,
   type ClientPlatform,
@@ -580,12 +581,13 @@ export class AgentInstanceRuntimeTransport {
               agentId: session.principal.agentId,
               channelInstanceId: session.run.channelInstanceId,
             };
-            const explicitlyAddressed = message.from.kind !== "app" && (
+            const isFactFeedUpdate = message.from.kind === "app" || spaceFlowFeedFactOf(message.metadata) !== undefined;
+            const explicitlyAddressed = !isFactFeedUpdate && (
               attentionTargets !== null
                 ? attentionTargets.has(session.run.instanceId)
                 : messageAddressesRecipient(message.body, recipient)
             );
-            const interruptRequested = message.from.kind !== "app";
+            const interruptRequested = !isFactFeedUpdate;
             const steerAllowed = interruptRequested && !explicitlyAddressed;
             const cancelsActiveTurn = interruptRequested && !steerAllowed &&
               (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");

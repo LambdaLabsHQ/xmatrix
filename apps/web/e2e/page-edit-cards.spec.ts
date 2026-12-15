@@ -203,11 +203,19 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   await expect(page.getByTestId("channel-details-memory")).toHaveCount(0);
   await expect(page.getByTestId("flow-linked-memory")).toHaveCount(0);
 
-  // Multi-slice Live Transclusion: edits to both `Itinerary` and `Stay` render as two
-  // distinct focused slices (skipping emptied `Budget` and untouched `Notes`, never dumping full page).
+  // Compact by default: shows 1-line header + 1-2 line diff preview without auto-expanding duplicate live slices.
   const card = page.getByTestId("page-edit-card");
   await expect(card.getByTestId("page-edit-memory-badge")).toHaveText("Memory updated");
   const slices = card.getByTestId("memory-live-window");
+  await expect(slices).toHaveCount(0);
+  await expect(card.getByTestId("page-edit-live-window-toggle")).toHaveText("Show live");
+  // Folded chromeless card stays compact (< 120px vs ~300px double-chrome card).
+  const foldedHeight = await card.evaluate((el) => el.getBoundingClientRect().height);
+  expect(foldedHeight).toBeLessThan(120);
+
+  // Multi-slice Live Transclusion: clicking "Show live" reveals focused slices for `Itinerary` and `Stay`
+  // (skipping emptied `Budget` and untouched `Notes`, never dumping full page).
+  await card.getByTestId("page-edit-live-window-toggle").click();
   await expect(slices).toHaveCount(2);
 
   const itinerarySlice = slices.nth(0);
@@ -231,8 +239,8 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   });
   expect(nestedStyle).toEqual({ boxShadow: "none", backdropFilter: "none", borderLeftWidth: "0px" });
 
-  // Explicit intentional action ("View full page") navigates into the full Memory page.
-  await expect(itinerarySlice.getByTestId("memory-live-window-open-full")).toBeVisible();
+  // No redundant footer bar when no blocks are omitted below (header breadcrumb already opens full page).
+  await expect(itinerarySlice.getByTestId("memory-live-window-footer")).toHaveCount(0);
 
   // Direct WYSIWYG click-to-edit (identical to Channel blocks: no "Edit live" button, no raw <textarea>).
   await expect(itinerarySlice.getByTestId("memory-live-window-edit")).toHaveCount(0);
@@ -254,11 +262,12 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
     }),
   ]);
 
-  // Toggle collapses and restores the embedded live Memory slices cleanly.
+  // Toggle collapses live slices back to compact preview; clicking a preview line opens live WYSIWYG directly.
   await card.getByTestId("page-edit-live-window-toggle").click();
   await expect(slices).toHaveCount(0);
-  await card.getByTestId("page-edit-live-window-toggle").click();
+  await card.locator(".app-page-edit-line").first().click();
   await expect(slices).toHaveCount(2);
+  await expect(slices.nth(0).getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]')).toBeFocused();
 });
 
 test("Flow keeps unedited page and section refs as inline chips while embedding updated section slices inline", async ({ page }) => {
@@ -413,9 +422,9 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await expect(liveWindow.getByTestId("memory-live-window-body")).toHaveCount(0);
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
 
-  // Intentional "View full page" action opens the full Memory document (now showing all sections including Notes).
+  // Clicking the header breadcrumb opens the full Memory document (now showing all sections including Notes).
   await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
-  await stayWindow.getByTestId("memory-live-window-open-full").click();
+  await stayWindow.getByTestId("memory-live-window-breadcrumb").click();
   await expect(page.getByTestId("page-preview")).toContainText("Secret untouched notes.");
   await expect(page.getByTestId("page-preview")).toContainText("Updated via direct WYSIWYG click in Flow.");
 });
@@ -460,7 +469,9 @@ test("Long edited Memory section renders only the focused changed range and pres
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  const slice = page.getByTestId("page-edit-card").getByTestId("memory-live-window");
+  const card = page.getByTestId("page-edit-card");
+  await card.getByTestId("page-edit-live-window-toggle").click();
+  const slice = card.getByTestId("memory-live-window");
   await expect(slice).toHaveCount(1);
   await expect(slice).toHaveAttribute("data-slice-truncated", "true");
   await expect(slice.getByTestId("memory-live-window-omitted-before")).toContainText("7 earlier blocks");
@@ -784,7 +795,7 @@ test("Flow-linked Memory shows updated pages and quoted discussion anchors while
   await expect(updatedWin.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(updatedWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(updatedWin.getByTestId("memory-live-window-diff")).toBeVisible();
-  await expect(updatedWin.getByTestId("memory-live-window-diff")).toContainText("r3 → r4");
+  await expect(updatedWin).toContainText("r3 → r4");
   await expect(updatedWin.getByTestId("memory-live-window-diff").locator("ins").first()).toHaveText("from Shanghai on GA 859");
   await expect(updatedWin).toContainText("+1");
   await expect(updatedWin).toContainText("−1");
@@ -1169,7 +1180,7 @@ test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bul
   const win = page.locator('[data-testid="memory-live-window"][data-page-id="p-contract"]');
   const diff = win.getByTestId("memory-live-window-diff");
   await expect(diff).toBeVisible();
-  await expect(diff).toContainText("r25 → r26");
+  await expect(win).toContainText("r25 → r26");
 
   // 1. In-place edited paragraph preserves <strong> and renders <ins> inline.
   await expect(diff.locator("strong").first()).toHaveText("频道是面向读者的实时求值文档，不是聊天日志");
@@ -1277,7 +1288,7 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
   const win = page.locator('[data-testid="memory-live-window"][data-page-id="p-onboarding"]');
   const diff = win.getByTestId("memory-live-window-diff");
   await expect(diff).toBeVisible();
-  await expect(diff).toContainText("r196 → r197");
+  await expect(win).toContainText("r196 → r197");
 
   // Expanding and clicking the folded old text (替换原段) must NOT hijack into edit mode.
   const rewrite = diff.getByTestId("memory-diff-rewrite");

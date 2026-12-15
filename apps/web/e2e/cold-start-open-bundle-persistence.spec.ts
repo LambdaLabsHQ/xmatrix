@@ -269,6 +269,11 @@ test("cold-start reload hydrates persisted openBundle, Memory slice, and PageEdi
   expect(coldHydrateMs).toBeLessThan(5_000);
   expect((await fixtureRequests(page, "reload-edits-deferred")).length).toBe(0);
   expect((await fixtureRequests(page, "reload-pages-deferred")).length).toBe(0);
+
+  // A reader who focuses the open button should still get a warm session.
+  await page.getByTestId("page-edit-card").getByRole("button", { name: "Open page" }).focus();
+  await expect.poll(async () => (await fixtureRequests(page, "reload-pages-deferred"))
+    .some((url) => new URL(url).pathname.endsWith(`/pages/${PAGE_ID}/live`))).toBe(true);
 });
 
 test("cold-start reload fails closed with zero stale frames when contentRevision advances offline", async ({ page }) => {

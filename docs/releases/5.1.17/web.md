@@ -1,3 +1,6 @@
+- On desktop, use Back and Forward to move between Flows, Memory pages and Settings. Right-click Back to jump to a recent view.
+- Memory updates in a Flow now show a compact summary. Choose Show live to see the current text.
+- You can see a collaborator’s draft as they type. Clicking the paragraph and leaving it unchanged no longer saves their draft on their behalf.
 - Selecting the entire web page and then typing or pressing Backspace outside the editor no longer changes messages in the Flow. You can still select text across blocks in the editor to replace or delete it.
 - When you add several videos on one line, xMatrix keeps them in order with their caption. Clearing the caption leaves the attachments in place.
 - If an edit fails to save, you can reopen the Flow and review your changes. Retry when available or discard the edit.

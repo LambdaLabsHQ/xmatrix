@@ -17,15 +17,15 @@ function subscribe(onChange: () => void) {
 
 function writeParameter(parameter: string, next: string | null, options: { replace?: boolean } = {}) {
   const url = new URL(window.location.href);
-  const current = url.searchParams.get(parameter)?.trim() || null;
   // Old anonymous selection is retired; it is never a fallback or alias.
   url.searchParams.delete("item");
   if (next) url.searchParams.set(parameter, next);
   else url.searchParams.delete(parameter);
   if (url.href === window.location.href) return;
   const path = `${url.pathname}${url.search}${url.hash}`;
-  // Switching replaces; opening from a list is a step Back returns from.
-  if (options.replace || current) replaceBrowserPath(path);
+  // Push selection changes onto the viewing stack on desktop; pushBrowserPath
+  // keeps mobile on its single-entry history model.
+  if (options.replace) replaceBrowserPath(path);
   else pushBrowserPath(path);
   window.dispatchEvent(new Event(QUERY_EVENT));
 }
@@ -42,6 +42,6 @@ export function useViewSelection(view: AppSelectionView): [string | null, (next:
 export function closeViewSelection(): boolean {
   const parameter = appViewSelectionField(appRouteInfo(window.location.href).view);
   if (!parameter || !new URL(window.location.href).searchParams.get(parameter)) return false;
-  writeParameter(parameter, null);
+  writeParameter(parameter, null, { replace: true });
   return true;
 }

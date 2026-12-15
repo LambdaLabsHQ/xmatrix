@@ -17,7 +17,8 @@ import {
 import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
-import { getChannel } from "./spaces";
+import { configureChannel, getChannel } from "./spaces";
+import { buildSpaceFlowSubscriptionValue, seedSpaceFlowFeedBlock } from "./space-flow-subscription";
 import { subscribeRunToPullRequest } from "./github-pull-request-subscription";
 import { subscribeRunToWorkflowRun, WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
 import type { Env } from "./types";
@@ -711,6 +712,74 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       }
     }));
   }
+  const handleSpaceFlowSubscription = async (c: Context<{ Bindings: Env }>, forcedEnabled?: boolean) => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    if (!channelId) return c.json({ error: "channelId is required", code: "invalid_channel_id" }, 400);
+    const actor = await messageMutationActor(c.env, authUser, channelId);
+    if (actor instanceof Response) return actor;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      enabled?: unknown;
+      underMessageId?: unknown;
+      afterMessageId?: unknown;
+      anchorMessageId?: unknown;
+    };
+    const enabled = forcedEnabled !== undefined
+      ? forcedEnabled
+      : body.enabled === undefined
+        ? true
+        : body.enabled;
+    if (typeof enabled !== "boolean") {
+      return c.json({ error: "enabled must be a boolean", code: "invalid_space_flow_subscription" }, 400);
+    }
+    const placement = parsePlacementAnchors(
+      {
+        afterMessageId: body.afterMessageId,
+        underMessageId: body.underMessageId ?? body.anchorMessageId,
+      },
+      false,
+    );
+    if (!placement.ok) return c.json({ error: placement.error, code: "invalid_placement_anchor" }, 400);
+    const ownerUserId = actor.run ? actor.run.ownerUserId : authUser.id;
+    const at = new Date().toISOString();
+    const commandId = productCommandId(c.req.raw, enabled ? "space-flows-subscribe" : "space-flows-unsubscribe");
+    const nextValue = buildSpaceFlowSubscriptionValue(enabled, ownerUserId, at);
+    const configured = await configureChannel(c.env, {
+      commandId,
+      actorUserId: ownerUserId,
+      at,
+      channelId,
+      spaceFlowSubscription: nextValue,
+    });
+    const configuredChannel = configured.channel && typeof configured.channel === "object" && !Array.isArray(configured.channel)
+      ? configured.channel as Record<string, unknown>
+      : undefined;
+    const spaceId = actor.run?.spaceId
+      ?? (typeof configuredChannel?.spaceId === "string" ? configuredChannel.spaceId : undefined);
+    let blockMessageId: string | undefined;
+    if (enabled && spaceId) {
+      const seeded = await seedSpaceFlowFeedBlock(c.env, {
+        commandId,
+        spaceId,
+        channelId,
+        actorUserId: ownerUserId,
+        at,
+        ...(placement.underMessageId ? { underMessageId: placement.underMessageId } : {}),
+        ...(placement.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+      });
+      blockMessageId = seeded.blockMessageId;
+    }
+    return c.json({
+      ok: true,
+      enabled,
+      subscription: enabled ? "subscribed" : "unsubscribed",
+      spaceFlowSubscription: nextValue,
+      ...(blockMessageId ? { blockMessageId } : {}),
+      channel: configured.channel,
+    });
+  };
+  app.post("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c)));
+  app.delete("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c, false)));
   app.patch("/api/channels/:channelId/messages/:messageId", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;

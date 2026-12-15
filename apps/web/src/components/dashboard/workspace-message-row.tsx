@@ -30,6 +30,7 @@ import {
   browserPageOf,
   connectorReceiptFixesOf,
   eventCardOf,
+  spaceFlowFeedFactOf,
   legacyConnectorEventCard,
   existingInstanceMentionScanner,
   harnessSignedOutNoticeOf,
@@ -87,6 +88,7 @@ import { formatMessageTimestamp } from "./channel-history";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
+import { SpaceFlowFeedSlip } from "./space-flow-feed-slip";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage,MediaSkeleton } from "./content-skeleton";
 import {
@@ -900,9 +902,15 @@ export const MessageRow = memo(function MessageRow({
   const blockStreamProjection = resolveBlockStreamProjection(blockStreamEntry, message);
   const blockStreamView = blockStreamProjection.view;
   const persistedStreamOverlayBody = blockStreamProjection.persistedOverlayBody;
+  // A peer's transient prose and selection belong to the reader. Never sync
+  // them into a mounted editor or displace a local edit waiting to be saved.
+  const previewRemoteEdit = Boolean(
+    remoteEditDraft && !message.localSave && !liveEditActive && !liveEditFocused
+    && blockStreamView?.text === undefined && persistedStreamOverlayBody === undefined,
+  );
   const rawMessageBody = blockStreamView?.text
     ?? persistedStreamOverlayBody
-    ?? (!message.localSave && !liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+    ?? (previewRemoteEdit ? remoteEditDraft?.draft.body : undefined)
     ?? message.body;
   const unifiedStream = useSmoothStreamState(
     rawMessageBody,
@@ -971,6 +979,10 @@ export const MessageRow = memo(function MessageRow({
     const fact = timelineItemGitHubFact(message);
     return fact?.event === "reviewed" || fact?.event === "commented" ? fact : undefined;
   }, [message]);
+  const spaceFlowFeed = useMemo(
+    () => (message.senderKind === "system" && !message.recalledAt ? spaceFlowFeedFactOf(message.metadata) : undefined),
+    [message.senderKind, message.recalledAt, message.metadata],
+  );
   const workActivity = useMemo(() => {
     const activity = message.recalledAt ? undefined : timelineItemActivity(message);
     return activity?.kind === "work" ? activity : undefined;
@@ -1203,33 +1215,28 @@ export const MessageRow = memo(function MessageRow({
     // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
     // refuses active streams unconditionally and preserves persisted DO overlays
     // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
-    const editSeedBody = !message.localSave && persistedStreamOverlayBody === undefined && remoteEditDraft
-      ? normalizeMessageBodyForDisplay(remoteEditDraft.draft.body, message.senderKind)
-      : committedDisplayBody;
     const seedPlan = channelEditSeedPlan({
       isWritingNew: writing,
       isStreamActive: blockStreamProjection.streaming,
       isSmoothDraining: unifiedStream.advancing,
       hasPersistedOverlay: persistedStreamOverlayBody !== undefined,
-      hasRemoteDraft: !message.localSave && Boolean(remoteEditDraft),
-      seedDiffersFromHistory: editSeedBody !== message.body,
+      hasRemoteDraft: previewRemoteEdit,
+      seedDiffersFromHistory: (previewRemoteEdit ? displayBody : committedDisplayBody) !== message.body,
     });
     if (seedPlan === "block_entry_streaming") return null;
-    return {
-      seedPlan,
-      body: editSeedBody,
-      baseBody: seedPlan === "seed_from_remote_draft" ? message.body : editSeedBody,
-    };
+    return { seedPlan, baseBody: committedDisplayBody };
   };
 
   const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
     if (!message.messageId) return;
     const seed = resolveEditSeed();
     if (!seed) return;
-    if (seed.seedPlan === "seed_from_committed") {
-      onRequestLiveEdit?.(message.messageId, caret);
+    if (seed.seedPlan === "seed_from_persisted_overlay") {
+      onRequestLiveEdit?.(message.messageId, caret, seed.baseBody, seed.baseBody);
     } else {
-      onRequestLiveEdit?.(message.messageId, caret, seed.body, seed.baseBody);
+      // Clicking a preview does not adopt another person's unsaved text.
+      // Passing it as an override would mark the local editor dirty on focus.
+      onRequestLiveEdit?.(message.messageId, caret);
     }
   };
 
@@ -1560,6 +1567,13 @@ export const MessageRow = memo(function MessageRow({
         footerAction={subtleSupportOffer}
       />
     );
+  } else if (spaceFlowFeed) {
+    baseCardBody = (
+      <SpaceFlowFeedSlip
+        fact={spaceFlowFeed}
+        onOpenInternalAppLink={onOpenInternalAppLink}
+      />
+    );
   } else if (eventCard) {
     baseCardBody = (
       <EventCard
@@ -1659,12 +1673,13 @@ export const MessageRow = memo(function MessageRow({
   );
   const editorChunkReady = useLiveBlockEditorReady();
   const wasEditingRef = useRef(false);
-  // Single-state live surface: every co-editable prose block stays mounted as a
-  // live ProseMirror surface (no Read vs Edit mode toggle). Actively streaming
+  // Co-editable prose stays mounted except during a read-only peer preview.
+  // Locally focused editors keep their session and input. Actively streaming
   // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
+    !previewRemoteEdit
+    && (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
     && isJoined
     && !inPageMargin
     && !recalled

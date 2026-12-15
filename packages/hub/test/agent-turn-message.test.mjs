@@ -70,3 +70,32 @@ test("document excerpts omit absent sequence numbers", () => {
   assert.match(text, /- \[id=m1\]/u);
   assert.doesNotMatch(text, /#undefined/u);
 });
+
+test("edited blocks include full downstream passage text for structural review while keeping upstream excerpts short", () => {
+  const upstreamLong = "U".repeat(260) + " UPSTREAM_TAIL";
+  const downstreamLong = "D".repeat(320) + " DOWNSTREAM_END_MARKER";
+  const edited = { ...base, messageId: "m2", sequence: 2, position: "0002", entityVersion: 2, body: "revised premise" };
+  const upstream = { ...base, messageId: "m1", sequence: 1, position: "0001", body: upstreamLong };
+  const downstream = { ...base, messageId: "m3", sequence: 3, position: "0003", body: downstreamLong };
+  const text = renderAgentTurnMessage(edited, { document: [upstream, edited, downstream] }, AT);
+  assert.match(text, /full downstream text/u);
+  assert.match(text, /Review the downstream passages below this edit for structural, causal, and factual consistency/u);
+  assert.ok(!text.includes("UPSTREAM_TAIL"), "upstream context stays excerpted");
+  assert.ok(text.includes("DOWNSTREAM_END_MARKER"), "downstream passage keeps full text beyond 200 chars");
+});
+
+test("editing a root block that has a live xmatrix-summon sibling anchors new replies under the summon block", () => {
+  const root = { ...base, messageId: "m1", sequence: 1, position: "0001", entityVersion: 2, body: "edited prompt" };
+  const summon = { ...base, messageId: "xmatrix-summon:m1", sequence: 2, position: "0002", afterMessageId: "m1", body: "@codex" };
+  const text = renderAgentTurnMessage(root, { document: [root, summon] }, AT);
+  assert.match(text, /under:xmatrix-summon:m1/u);
+  assert.doesNotMatch(text, /under:m1`/u);
+  assert.doesNotMatch(text, /- #2 \[id=xmatrix-summon:m1\]/u);
+});
+
+test("new follow-up messages instruct replying at the current frontier without back-patching older blocks", () => {
+  const followUp = { ...base, messageId: "m4", sequence: 4, entityVersion: 1, body: "follow-up feedback" };
+  const text = renderAgentTurnMessage(followUp, {}, AT);
+  assert.match(text, /under:m4/u);
+  assert.match(text, /do not back-patch new progress into an older block above newer turns/u);
+});

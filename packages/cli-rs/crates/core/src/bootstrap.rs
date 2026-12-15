@@ -454,12 +454,15 @@ mod tests {
         assert!(taught.contains("live-evaluated document"));
         assert!(taught.contains("cursor already shows"));
         assert!(taught.contains("current truth for someone reading it"));
+        assert!(taught.contains("causal order"));
+        assert!(taught.contains("stop back-patching"));
         assert!(taught.contains("still typing"));
         assert!(taught.contains("advance a complete thought on turn 1") || taught.contains("Advance a complete thought on turn 1"));
         assert!(taught.contains("do not ask clarifying questions"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
         assert!(turn_taught.contains("stays local"));
         assert!(turn_taught.contains("current for the reader in place"));
+        assert!(turn_taught.contains("back-patch above newer turns"));
         assert!(turn_taught.contains("advance it on turn 1"));
         assert!(turn_taught.contains("unfinished"));
         assert!(

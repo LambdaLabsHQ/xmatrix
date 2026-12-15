@@ -244,13 +244,18 @@ function checkClosedOwnerPorts(program, spec) {
           key = node.name.text;
         }
       } else if (ts.isElementAccessExpression(node)) {
-        receiver = node.expression;
         const arg = node.argumentExpression;
         if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+          receiver = node.expression;
           key = arg.text;
         } else if (!ts.isNumericLiteral(arg)) {
           const index = checker.getTypeAtLocation(arg);
-          if (index.isStringLiteral()) key = index.value;
+          if (index.isStringLiteral()) {
+            receiver = node.expression;
+            key = index.value;
+          } else if (!(index.flags & ts.TypeFlags.NumberLike)) {
+            receiver = node.expression;
+          }
         }
       } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
         receiver = node.parent;
