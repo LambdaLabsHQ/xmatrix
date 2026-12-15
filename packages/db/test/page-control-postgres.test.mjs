@@ -1770,8 +1770,11 @@ integration("memory cursor trail records outline/section/search/edit visits, enf
   const { client, ids, pages, owner, member, viewer, agent } = await pageTest("page-cursor-trail");
   const call = (method, input) => pages[method]({ requestId: crypto.randomUUID(), spaceId: ids.space, ...input });
   try {
+    // An untouched parent is present in the access chain without a projected timestamp.
+    const { page: parent } = await call("create", { principal: owner, title: "Team" });
     const { page: openPage } = await call("create", {
       principal: owner,
+      parentPageId: parent.pageId,
       title: "Architecture",
       body: "# Architecture\n\n## Alpha\n\nFirst section.\n\n## Beta\n\nSecond section.\n",
     });
@@ -1827,6 +1830,9 @@ integration("memory cursor trail records outline/section/search/edit visits, enf
     });
 
     const ownerTrail = await call("conversationCursorTrail", { principal: owner, conversationId: ids.open });
+    assert.equal(ownerTrail.entries[0].pageTitle, "Architecture");
+    const context = await call("readConversationMemoryContext", { principal: owner, conversationId: ids.open });
+    assert.deepEqual(context.entries, ownerTrail.entries);
     assert.equal(ownerTrail.entries.length, 5);
     assert.deepEqual(
       ownerTrail.entries.map((entry) => [entry.pageId === openPage.pageId ? "open" : "secret", entry.blockId, entry.verb, entry.scope]),
