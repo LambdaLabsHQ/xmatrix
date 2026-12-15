@@ -1173,7 +1173,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       session.crdtSession = new ChannelBlockYjsSession(sessionInput);
       session.crdtSession.start();
     }
-    session.crdtSession.bindComposingGate(() => imeGuard.isBusy(view));
+    // The transport checks immediately, even before the EditorView mounts.
+    session.crdtSession.bindComposingGate(imeGuard.isBusy);
     return session.crdtSession;
   };
 
