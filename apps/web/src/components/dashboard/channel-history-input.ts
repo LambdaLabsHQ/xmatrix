@@ -1,5 +1,7 @@
 import type { ChannelMessage, HumanServerMessage } from "@xmatrix/protocol";
 import { parseChannelContentRevision } from "../../lib/relay-v2/channel-content-revision";
+import { earliestPositionCursor, samePositionCursor } from "./channel-history";
+import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 
 type PageFields = Readonly<{
   channelId: string;
@@ -44,6 +46,7 @@ export const snapshotFields = (input: HistorySnapshot): PageFields => Received.r
 export const editFields = (input: HistoryEdit): EditFields => Received.read(input, "edit");
 
 type HistoryQuery = {
+  extendSnapshot?: HistorySnapshot;
   before?: string;
   beforeSequence?: number;
   afterSequence?: number;
@@ -52,22 +55,39 @@ type HistoryQuery = {
   senderKind?: string;
 };
 
-/** Only an unfiltered position tail or an explicit conditional replacement covers a window. */
+/** A position page can only extend the exact, unfiltered tail that requested it. */
 export function decodeHistorySnapshot(
   channelId: string,
   wire: { messages: ChannelMessage[]; hasMore: boolean; contentAuthority?: unknown; historyHeadSequence?: number; unchanged?: boolean },
   query: HistoryQuery,
 ): HistorySnapshot | undefined {
   if (wire.unchanged === true || query.before !== undefined || query.beforeSequence !== undefined || query.afterSequence !== undefined
-    || query.beforePosition !== undefined || query.beforeMessageId !== undefined || query.senderKind !== undefined) return undefined;
+    || query.senderKind !== undefined) return undefined;
+  const tail = query.extendSnapshot && snapshotFields(query.extendSnapshot);
+  if (!tail && (query.beforePosition !== undefined || query.beforeMessageId !== undefined)) return undefined;
   if (!channelId || typeof wire.hasMore !== "boolean" || wire.messages.some(row => row.channelId !== channelId)) {
     throw new TypeError("History snapshot has no matching channel coverage");
   }
-  const messages = wire.messages.map(row => Object.freeze(row));
+  const contentRevision = parseChannelContentRevision(wire.contentAuthority);
+  if (tail) {
+    const cursor = earliestPositionCursor(tail.messages);
+    const ids = new Set(tail.messages.map(row => row.messageId));
+    if (!tail.hasMore || channelId !== tail.channelId || !cursor?.beforeMessageId
+      || !samePositionCursor(cursor, { beforePosition: query.beforePosition ?? "", beforeMessageId: query.beforeMessageId })
+      || contentRevision === undefined || contentRevision !== tail.contentRevision
+      || wire.historyHeadSequence === undefined || wire.historyHeadSequence !== tail.historyHeadSequence
+      || (wire.hasMore && !wire.messages.length)) return undefined;
+    for (const row of wire.messages) {
+      if (ids.has(row.messageId) || !isMessageBeforePositionCursor(row, cursor)) return undefined;
+      ids.add(row.messageId);
+    }
+  }
+  const rows = tail ? [...wire.messages, ...tail.messages] : wire.messages;
+  const messages = rows.map(row => Object.freeze(row));
   Object.freeze(messages);
   return new Received(ingress, "page", {
     channelId, messages, hasMore: wire.hasMore,
-    contentRevision: parseChannelContentRevision(wire.contentAuthority),
+    contentRevision,
     historyHeadSequence: wire.historyHeadSequence,
   });
 }

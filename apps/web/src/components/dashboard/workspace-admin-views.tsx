@@ -599,6 +599,8 @@ export async function fetchChannelHistory(
     afterSequence?: number;
     beforePosition?: string;
     beforeMessageId?: string;
+    /** Read the contiguous prefix of this specific tail at its revision and head. */
+    extendSnapshot?: HistorySnapshot;
     /** Only what this kind of sender wrote. */
     senderKind?: "user" | "agent" | "app";
     /** Optional IDB contentRevision for fast conditional delta verification on cold open. */
