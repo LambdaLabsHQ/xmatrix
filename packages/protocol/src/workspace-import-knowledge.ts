@@ -258,6 +258,17 @@ function relativeTo(fromDir: string, targetPath: string): string {
   return rel || ".";
 }
 
+function resolveLocalFirst(index: ReadonlyMap<string, string>, fromDir: string, key: string): string | undefined {
+  let dir = fromDir.toLowerCase();
+  while (dir) {
+    const hit = index.get(`${dir}/${key}`);
+    if (hit) return hit;
+    const slash = dir.lastIndexOf("/");
+    dir = slash >= 0 ? dir.slice(0, slash) : "";
+  }
+  return undefined;
+}
+
 function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>, fromFile: string): string {
   const fromDir = dirnameOf(fromFile);
   return body.replace(/!?\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/gu, (full, target: string, heading?: string, alias?: string) => {
@@ -267,7 +278,8 @@ function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>,
     const fileLabel = raw.split("/").at(-1) ?? raw;
     const label = (sized ? fileLabel : alias?.trim() || fileLabel).trim();
     const key = raw.toLowerCase();
-    const absolute = noteByStem.get(key)
+    const absolute = resolveLocalFirst(noteByStem, fromDir, key)
+      ?? noteByStem.get(key)
       ?? resolveBySuffix(noteByStem, key)
       ?? (raw.includes("/") ? undefined : noteByStem.get(stemTitle(key).toLowerCase()));
     const path = absolute ? relativeTo(fromDir, absolute) : raw;
@@ -321,6 +333,7 @@ export function parseObsidianExport(
   for (const asset of entries) {
     if (/\.(md|markdown)$/iu.test(asset.path)) continue;
     rememberPath(noteByStem, asset.path.toLowerCase(), asset.path);
+    rememberPath(noteByStem, asset.path.replace(/\.[^/.]+$/u, "").toLowerCase(), asset.path);
     rememberPath(noteByStem, stemTitle(asset.path).toLowerCase(), asset.path);
   }
   const drafts: DraftPage[] = [];
@@ -634,7 +647,7 @@ export function parseGenericDocsExport(
   const binaries = new Map<string, Uint8Array>();
   const warnings: string[] = [];
   for (const file of entries) {
-    if (file.path.toLowerCase().endsWith(".docx") && file.bytes) {
+    if (file.path.toLowerCase().endsWith(".docx") && file.bytes && typeof file.text !== "string") {
       const unzipped = readZipStored(file.bytes);
       if (!unzipped) {
         warnings.push(`${file.path} is a compressed .docx; pass word/document.xml or an uncompressed zip`);
@@ -658,12 +671,17 @@ export function parseGenericDocsExport(
   const byPath = new Map<string, string>();
   const assets: string[] = [...binaries.keys()];
   const titleCounts = new Map<string, number>();
-  const docFiles = expanded.filter((file) => /\.(md|markdown|txt|html?|csv)$/iu.test(file.path) || /word\/document\.xml$/iu.test(file.path));
+  const docFiles = expanded.filter(
+    (file) =>
+      /\.(md|markdown|txt|html?|csv)$/iu.test(file.path)
+      || (/\.docx$/iu.test(file.path) && typeof file.text === "string")
+      || /word\/document\.xml$/iu.test(file.path),
+  );
   const stems = new Map<string, string>();
   for (const file of docFiles) {
     rememberPath(stems, stemTitle(file.path).toLowerCase(), file.path);
     rememberPath(stems, file.path.toLowerCase(), file.path);
-    rememberPath(stems, file.path.replace(/\.(md|markdown|txt|html?|csv)$/iu, "").toLowerCase(), file.path);
+    rememberPath(stems, file.path.replace(/\.(md|markdown|txt|html?|csv|docx)$/iu, "").toLowerCase(), file.path);
   }
   for (const file of docFiles) {
     let body = file.text ?? "";
@@ -694,6 +712,9 @@ export function parseGenericDocsExport(
         pageDir: dirnameOf(docxPage),
         mediaPaths: media,
       });
+      const heading = /^#\s+(.+)$/mu.exec(body);
+      if (heading) title = heading[1]!.trim();
+    } else if (/\.docx$/iu.test(file.path)) {
       const heading = /^#\s+(.+)$/mu.exec(body);
       if (heading) title = heading[1]!.trim();
     } else if (/\.(md|markdown)$/iu.test(file.path)) {

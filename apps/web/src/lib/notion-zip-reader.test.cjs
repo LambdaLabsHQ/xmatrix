@@ -147,7 +147,7 @@ test("unpackWorkspaceImportFiles unpacks .zip, .docx OOXML media, .sqlite binary
 
   const paths = unpacked.rawFiles.map((f) => f.path).sort();
   assert.deepEqual(paths, [
-    "Team/Delivery.md",
+    "Team/Delivery.docx",
     "Team/Delivery__media/media/image1.png",
     "Team/readme.md",
     "Team/statev2.sqlite",
@@ -199,4 +199,103 @@ test("unpackWorkspaceImportFiles unpacks .zip, .docx OOXML media, .sqlite binary
   assert.equal(preview.pageCount, 1);
   assert.equal(preview.assetCount, 1);
   assert.deepEqual(preview.binaryByPath.get("t3-assets/a.png"), new Uint8Array(pngBytes));
+});
+
+test("unpackWorkspaceImportFiles avoids collisions for Delivery.docx + Delivery.md and multi-ZIP sibling files", async () => {
+  const imgA = Buffer.from([137, 80, 78, 71, 1, 1, 1, 1]);
+  const imgB = Buffer.from([137, 80, 78, 71, 2, 2, 2, 2]);
+  const docxBytes = buildZip([
+    {
+      name: "word/document.xml",
+      data: '<w:document><w:body><w:p><w:r><w:t>From Word</w:t></w:r></w:p></w:body></w:document>',
+    },
+  ]);
+
+  // 1. Delivery.docx + Delivery.md selected together must produce 2 distinct sourceKeys & pages.
+  const sameStem = await unpackWorkspaceImportFiles(
+    [
+      makeFakeFile("Delivery.docx", docxBytes),
+      makeFakeFile("Delivery.md", "# Delivery MD\n\nSee [Word](Delivery.docx)"),
+    ],
+    { docxToMarkdown: parseDocxXmlToMarkdown },
+  );
+  const parsedSameStem = parseGenericDocsExport(sameStem.rawFiles, "Docs");
+  const sourceKeys = parsedSameStem.pages.map((p) => p.sourceKey).sort();
+  assert.deepEqual(sourceKeys, ["docs:Delivery.docx", "docs:Delivery.md"]);
+  const wordPage = parsedSameStem.pages.find((p) => p.sourceKey === "docs:Delivery.docx");
+  assert.ok(wordPage?.aliasPaths.includes("delivery.docx"));
+
+  // 2. Two ZIPs with sibling README.md + photo.png must isolate by archive stem and keep both images.
+  const zipA = buildZip([
+    { name: "README.md", data: "# Alpha\n\n![A](photo.png)" },
+    { name: "photo.png", data: imgA },
+  ]);
+  const zipB = buildZip([
+    { name: "README.md", data: "# Beta\n\n![B](photo.png)" },
+    { name: "photo.png", data: imgB },
+  ]);
+  const multiZip = await unpackWorkspaceImportFiles(
+    [makeFakeFile("pack-a.zip", zipA), makeFakeFile("pack-b.zip", zipB)],
+    { docxToMarkdown: parseDocxXmlToMarkdown },
+  );
+  assert.deepEqual(multiZip.binaryByPath.get("pack-a/photo.png"), new Uint8Array(imgA));
+  assert.deepEqual(multiZip.binaryByPath.get("pack-b/photo.png"), new Uint8Array(imgB));
+
+  const parsedMulti = parseGenericDocsExport(multiZip.rawFiles, "Packs");
+  const readmes = parsedMulti.pages.filter((p) => p.exportPath.endsWith("README.md"));
+  assert.equal(readmes.length, 2);
+  assert.deepEqual(
+    readmes.map((p) => p.sourceKey).sort(),
+    ["docs:pack-a/README.md", "docs:pack-b/README.md"],
+  );
+  const rewrittenA = rewriteNotionMarkdownLinks(readmes.find((p) => p.sourceKey === "docs:pack-a/README.md").rawBody, {
+    currentPath: "pack-a/README.md",
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+    titleByPageId: new Map(),
+  });
+  const rewrittenB = rewriteNotionMarkdownLinks(readmes.find((p) => p.sourceKey === "docs:pack-b/README.md").rawBody, {
+    currentPath: "pack-b/README.md",
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+    titleByPageId: new Map(),
+  });
+  assert.deepEqual(rewrittenA.referencedAssets, ["pack-a/photo.png"]);
+  assert.deepEqual(rewrittenB.referencedAssets, ["pack-b/photo.png"]);
+
+  // 3. Single Obsidian vault with sibling directories containing same-named PNG/CSV/TXT attachments.
+  const { parseObsidianExport } = require("@xmatrix/protocol");
+  const vaultZip = buildZip([
+    { name: "one/Contents.md", data: "# One\n\n![[photo.png]]\n\n![[data.csv]]\n\n[[Notes.txt]]" },
+    { name: "one/photo.png", data: imgA },
+    { name: "one/data.csv", data: "k,v\none,1\n" },
+    { name: "one/Notes.txt", data: "Note one" },
+    { name: "two/Contents.md", data: "# Two\n\n![[photo.png]]\n\n![[data.csv]]\n\n[[Notes.txt]]" },
+    { name: "two/photo.png", data: imgB },
+    { name: "two/data.csv", data: "k,v\ntwo,2\n" },
+    { name: "two/Notes.txt", data: "Note two" },
+  ]);
+  const unpackedVault = await unpackWorkspaceImportFiles([makeFakeFile("vault.zip", vaultZip)]);
+  assert.deepEqual(unpackedVault.binaryByPath.get("one/photo.png"), new Uint8Array(imgA));
+  assert.deepEqual(unpackedVault.binaryByPath.get("two/photo.png"), new Uint8Array(imgB));
+  assert.equal(new TextDecoder().decode(unpackedVault.binaryByPath.get("one/data.csv")), "k,v\none,1\n");
+  assert.equal(new TextDecoder().decode(unpackedVault.binaryByPath.get("two/Notes.txt")), "Note two");
+
+  const parsedVault = parseObsidianExport(unpackedVault.rawFiles, "Vault");
+  const pageOne = parsedVault.pages.find((p) => p.exportPath === "one/Contents.md");
+  const pageTwo = parsedVault.pages.find((p) => p.exportPath === "two/Contents.md");
+  const rwOne = rewriteNotionMarkdownLinks(pageOne.rawBody, {
+    currentPath: pageOne.exportPath,
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+    titleByPageId: new Map(),
+  });
+  const rwTwo = rewriteNotionMarkdownLinks(pageTwo.rawBody, {
+    currentPath: pageTwo.exportPath,
+    pageIdByExportPath: new Map(),
+    pageIdByNotionId: new Map(),
+    titleByPageId: new Map(),
+  });
+  assert.deepEqual(rwOne.referencedAssets.sort(), ["one/Notes.txt", "one/data.csv", "one/photo.png"]);
+  assert.deepEqual(rwTwo.referencedAssets.sort(), ["two/Notes.txt", "two/data.csv", "two/photo.png"]);
 });

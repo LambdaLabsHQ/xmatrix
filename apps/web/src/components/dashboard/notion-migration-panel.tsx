@@ -425,7 +425,9 @@ export function WorkspaceImportPanel({
               onClick={() => {
                 setSelectedSourceId(item.id);
                 setError(null);
-                actionPanelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                window.requestAnimationFrame(() => {
+                  actionPanelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+                });
               }}
               data-testid={`import-source-${item.id}`}
               className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${
@@ -474,7 +476,7 @@ export function WorkspaceImportPanel({
       {/* Stage 1: Space-independent source selection — action bar stays visible above the fold on mobile */}
       {!source && !scanning ? (
         <div className="space-y-4" data-testid="notion-import-idle">
-          <div ref={actionPanelRef}>
+          <div ref={actionPanelRef} className="scroll-mt-[calc(var(--mobile-topbar-space,3.75rem)+0.75rem)] md:scroll-mt-6">
             {activeDescriptor.id === "notion" ? (
               <div className={mode === "all" ? "space-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3.5" : "space-y-3"}>
                 <div className="flex flex-wrap items-center gap-3">
