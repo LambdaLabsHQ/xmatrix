@@ -158,8 +158,8 @@ function timeline({ userAgent = DESKTOP, withLowerEditableRow = false } = {}) {
     setRowId(nextId) { row.id = nextId; },
     input() { listeners.get("wheel")?.({ type: "wheel" }); flushInput(); },
     resize() { for (const observer of observers.slice()) if (observer.connected) observer.callback(); },
-    focusLowerRow() {
-      const editorNode = { closest: (sel) => (sel === "[id^='message:']" ? lowerRow : null) };
+    focusLowerRow(tagName = "DIV") {
+      const editorNode = { tagName, isContentEditable: tagName === "DIV", closest: (sel) => (sel === "[id^='message:']" ? lowerRow : null) };
       ownerDocument.activeElement = editorNode;
       listeners.get("focusin")?.({ target: editorNode });
     },
@@ -1123,4 +1123,15 @@ test("focusin re-anchors reading mode onto a lower focused row so AI growth abov
 
   assert.equal(view.scrollTop(), 300);
   assert.equal(view.lowerRowTop(), 260);
+});
+
+test("focusing a fold button leaves the reader's anchor in place", () => {
+  const view = timeline({ withLowerEditableRow: true });
+  view.anchor.setReadingMode(true);
+  view.focusLowerRow("BUTTON");
+  view.growBetweenRows(300);
+  view.resize();
+
+  assert.equal(view.scrollTop(), 0);
+  assert.equal(view.textTop(), 100);
 });
