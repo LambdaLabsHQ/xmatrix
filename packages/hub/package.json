@@ -10,7 +10,7 @@
     "pretest": "pnpm --filter @xmatrix/protocol build",
     "test": "pnpm run test:ci",
     "test:ci": "node ../../scripts/run-with-process-tree.mjs -- node ../../scripts/run-auto-routing-repro.mjs --hub-suite",
-    "pretypecheck": "pnpm --filter @xmatrix/protocol build",
+    "pretypecheck": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/protocol packages/protocol/dist/index.js",
     "typecheck": "pnpm run typecheck:ci",
     "typecheck:ci": "tsc --noEmit",
     "message:inspect": "tsx scripts/postgres-message-inspect.ts",

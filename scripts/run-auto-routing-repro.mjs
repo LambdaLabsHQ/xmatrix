@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
-import { partitionCachedTests } from "./test-content-cache.mjs";
+import { partitionCachedTests, writeTestContentCachePlan } from "./test-content-cache.mjs";
 import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
 import { listHubSuiteFiles } from "../packages/hub/test/hub-suite-inventory.mjs";
 import { prebundleHubTestWorkers } from "../packages/hub/test/support/prebundle-worker.mjs";
@@ -29,7 +29,7 @@ if (process.argv[2] === "--shared-lane") {
 // A fresh private Unix socket, not an inherited DATABASE_URL or running daemon.
 if (process.platform === "win32") throw new Error("This local reproduction runner requires POSIX PostgreSQL tools.");
 const postgresTools = resolveTestPostgresTools();
-const root = fileURLToPath(new URL("../", import.meta.url));
+const root = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
 // Hub tests import TypeScript sources statically: every Hub test process needs
 // the same loader and platform preload that packages/hub/test/run-suite.mjs gives its lanes.
 const hubTestImports = ["--import", "tsx", "--import", "./test/support/platform-preload.mjs"];
@@ -116,6 +116,7 @@ let started = false;
 let prebundle = null;
 let buildAndPrebundlePromise = null;
 let hubFilesAllCached = false;
+let hubContentCachePlanFile = "";
 const shouldPrebundle = hubSuiteFiles
   && process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY;
@@ -145,6 +146,7 @@ try {
             "packages/hub/test/run-suite.mjs",
             "packages/hub/test/hub-suite-inventory.mjs",
             "packages/hub/test/support/platform-preload.mjs",
+            "packages/hub/test/support/platform-preload-hooks.mjs",
             "packages/hub/test/support/prebundle-worker.mjs",
           ],
         });
@@ -155,6 +157,10 @@ try {
         }
         if (plan.enabled) {
           includeWorkers = plan.uncachedFiles.some((file) => file.endsWith(".e2e.mjs"));
+          const planPath = join(directory, "hub-content-cache-plan.json");
+          if (writeTestContentCachePlan(plan, planPath)) {
+            hubContentCachePlanFile = planPath;
+          }
         }
       }
       prebundle = await prebundleHubTestWorkers({ hubDir: join(root, "packages/hub"), includeWorkers });
@@ -415,6 +421,7 @@ try {
       "--test-concurrency=auto", "--test-timeout=300000"], {
       ...hubPostgresEnv,
       ...prebundle?.env,
+      ...(hubContentCachePlanFile ? { XMATRIX_HUB_CONTENT_CACHE_PLAN_FILE: hubContentCachePlanFile } : {}),
     }, 30 * 60 * 1000);
   }
 } finally {

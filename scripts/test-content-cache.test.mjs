@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { partitionCachedTests } from "./test-content-cache.mjs";
+import { partitionCachedTests, writeTestContentCachePlan } from "./test-content-cache.mjs";
 
 async function setupFixture(t, files) {
   const root = await mkdtemp(path.join(os.tmpdir(), "xmatrix-test-cache-"));
@@ -532,4 +532,49 @@ test("scopes script tests to exact repo assets, ignores fixture strings, and kee
   await writeFile(path.join(root, "apps/web/src/lib/bridge.ts"), "export const bridge = 2;\n");
   const afterBridge = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
   assert.deepEqual(afterBridge.uncachedFiles, ["scripts/ifc.test.mjs", "scripts/whole-repo.test.mjs"]);
+});
+
+test("trailing-slash rootDir produces identical hashes and precomputed planFile reuses and fails closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/docs/spec.md": "spec v1\n",
+    "packages/hub/src/alpha.ts": "export const alpha = 1;\n",
+    "packages/hub/test/asset.test.mjs": "import { readFileSync } from 'node:fs';\nreadFileSync(new URL('../docs/spec.md', import.meta.url), 'utf8');\n",
+    "packages/hub/test/alpha.test.mjs": "import { alpha } from '../src/alpha.ts';\nconsole.log(alpha);\n",
+  });
+  const files = ["packages/hub/test/asset.test.mjs", "packages/hub/test/alpha.test.mjs"];
+  const withSlash = `${root}${path.sep}`;
+
+  const normalizedPlan = partitionCachedTests({ rootDir: root, scope: "hub-files", files, env });
+  const trailingSlashPlan = partitionCachedTests({ rootDir: withSlash, scope: "hub-files", files, env });
+  for (const file of files) {
+    assert.equal(
+      trailingSlashPlan.hashes.get(file),
+      normalizedPlan.hashes.get(file),
+      `hash for ${file} must not depend on trailing slash in rootDir`,
+    );
+  }
+
+  const planFile = path.join(root, "precomputed-plan.json");
+  assert.equal(writeTestContentCachePlan(trailingSlashPlan, planFile), true);
+
+  // Reusing the precomputed plan preserves the exact partition and records passing hashes.
+  const reused = partitionCachedTests({ rootDir: root, scope: "hub-files", files, planFile, env });
+  assert.deepEqual(reused.cachedFiles, []);
+  assert.deepEqual(reused.uncachedFiles, files);
+  reused.recordPassed();
+
+  // Subsequent lookup with no changes hits the recorded cache for both files.
+  const second = partitionCachedTests({ rootDir: withSlash, scope: "hub-files", files, env });
+  assert.deepEqual(second.cachedFiles, files);
+  assert.deepEqual(second.uncachedFiles, []);
+
+  // Fail-closed: mismatched scope or file list ignores the stale plan file.
+  const wrongScope = partitionCachedTests({ rootDir: root, scope: "other-scope", files, planFile, env });
+  assert.equal(wrongScope.scope, "other-scope");
+  assert.deepEqual(wrongScope.uncachedFiles, files);
+
+  const subset = partitionCachedTests({ rootDir: root, scope: "hub-files", files: [files[0]], planFile, env });
+  assert.deepEqual(subset.cachedFiles, [files[0]]);
+  assert.deepEqual(subset.uncachedFiles, []);
 });
