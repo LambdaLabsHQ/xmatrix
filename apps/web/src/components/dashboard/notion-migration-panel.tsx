@@ -58,25 +58,20 @@ type PreparedImportSource =
     readonly assetCount: number;
   };
 
-function readInitialCancellationNotice(): boolean {
+function hasNotionImportQueryFlag(flag: "cancelled" | "ready"): boolean {
   if (typeof window === "undefined") return false;
   try {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("notionImport") !== "cancelled") return false;
-    url.searchParams.delete("notionImport");
-    const search = url.searchParams.toString();
-    window.history.replaceState(window.history.state, "", `${url.pathname}${search ? `?${search}` : ""}${url.hash}`);
-    return true;
+    return new URL(window.location.href).searchParams.get("notionImport") === flag;
   } catch {
     return false;
   }
 }
 
-function consumeReadyQueryParam(): void {
+function stripNotionImportQueryParam(flag: "cancelled" | "ready"): void {
   if (typeof window === "undefined") return;
   try {
     const url = new URL(window.location.href);
-    if (url.searchParams.get("notionImport") !== "ready") return;
+    if (url.searchParams.get("notionImport") !== flag) return;
     url.searchParams.delete("notionImport");
     const search = url.searchParams.toString();
     window.history.replaceState(window.history.state, "", `${url.pathname}${search ? `?${search}` : ""}${url.hash}`);
@@ -109,7 +104,7 @@ export function NotionMigrationPanel({
   const [authorizing, setAuthorizing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanLabel, setScanLabel] = useState("Reading authorized Notion pages…");
-  const [cancelledNotice, setCancelledNotice] = useState<boolean>(() => readInitialCancellationNotice());
+  const [cancelledNotice, setCancelledNotice] = useState<boolean>(() => hasNotionImportQueryFlag("cancelled"));
   const [source, setSource] = useState<PreparedImportSource | null>(null);
   const [emptyAuthMessage, setEmptyAuthMessage] = useState<string | null>(null);
 
@@ -154,11 +149,19 @@ export function NotionMigrationPanel({
     resetSessionKey();
   }
 
+  // Consume the one-shot cancellation flag after mount so React StrictMode /
+  // concurrent re-renders never lose the notice before commit.
+  useEffect(() => {
+    if (!hasNotionImportQueryFlag("cancelled")) return;
+    setCancelledNotice(true);
+    stripNotionImportQueryParam("cancelled");
+  }, []);
+
   // On mount (or after returning from Notion OAuth), automatically load a read-only preview
   // from the user-scoped sealed session — without creating any Space.
   useEffect(() => {
     if (!token || !userId) return;
-    consumeReadyQueryParam();
+    stripNotionImportQueryParam("ready");
     const pending = readPendingNotionImportSession(userId);
     if (!pending || hydratedSessionRef.current === pending.importSession) return;
     hydratedSessionRef.current = pending.importSession;
