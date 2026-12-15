@@ -836,7 +836,7 @@ test("PageSession enforces combined base.body + update inline budget and stamps 
     storageMode: "legacy",
     shardsEnabled: false,
   });
-  const { session } = await h.openEditor("alice");
+  await h.openEditor("alice");
   const stored = h.getStoredState();
   const inlineBaseBytes = new TextEncoder().encode(stored.base.body).byteLength;
   assert.ok(
