@@ -4,18 +4,32 @@ const { QueryClient } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const edits = require("./page-message-edits-hold.ts");
 const { createHistoryBook } = require("./channel-history-book.ts");
-const { watchDepartedFlowEdits } = require("./departed-flow-edits.ts");
+const {
+  createRecentFlowEditSyncPool,
+  watchDepartedFlowEdits,
+} = require("./departed-flow-edits.ts");
+const {
+  applyChannelOpenBundleToCaches,
+  hasVerifiedOpeningPageEdits,
+} = require("./channel-open-bundle-cache.ts");
+const { pageApi } = require("../../lib/pages/page-client.ts");
+const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { boundIdleFlowLayout } = require("../../lib/query/flow-layout-retention.ts");
 
-function setup(t) {
+function createTimedClient(t, maxChannels) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10_000 });
   const client = new QueryClient();
   const unbind = boundIdleFlowLayout(client.getQueryCache());
   t.after(() => { unbind(); client.clear(); });
-  const book = createHistoryBook({ maxChannels: 3, maxMessages: 50, maxAgeMs: 86_400_000 });
+  const book = createHistoryBook({ maxChannels, maxMessages: 50, maxAgeMs: 86_400_000 });
   const write = (revision, ids = ["a"], channelId = "c") => book.set(channelId, ids.map((messageId, i) => ({
     channelId, messageId, sequence: i + 1, sentAt: new Date(i).toISOString(), body: "reply", from: { kind: "agent" },
   })), false, Date.now(), { contentRevision: revision });
+  return { client, book, write };
+}
+
+function setup(t) {
+  const { client, book, write } = createTimedClient(t, 3);
   const key = (revision, ids = ["a"]) => edits.pageEditsQueryKey("u", "c", revision, ids);
   const watch = () => watchDepartedFlowEdits(book, client, "u", "c", () => "test");
   write(1);
@@ -67,4 +81,90 @@ test("after the retention period a push spends no prefetch budget", (t) => {
   t.mock.timers.tick(60_000);
   stop();
   assert.deepEqual(requests, []);
+});
+
+test("recent Flow sync pool keeps multiple visited Flows warm across A -> B -> C switches, evicts oldest LRU, and prefetches missing edit revisions", async (t) => {
+  const { client, book, write: writeRev } = createTimedClient(t, 6);
+  const write = (channelId, revision, ids = [`${channelId}-m1`]) => writeRev(revision, ids, channelId);
+
+  // Seed ch-a via openBundle (bundledPageEdits only) and ch-b via direct query.
+  write("ch-a", 1);
+  applyChannelOpenBundleToCaches(client, "u", {
+    channelId: "ch-a",
+    spaceId: "sp-1",
+    pageEdits: { spaceId: "sp-1", messageIds: ["ch-a-m1"], edits: [] },
+  }, 1);
+  assert.equal(hasVerifiedOpeningPageEdits(client, "u", "ch-a", 1, ["ch-a-m1"]), true);
+  assert.equal(hasVerifiedOpeningPageEdits(client, "u", "ch-a", 2, ["ch-a-m1"]), false);
+
+  write("ch-b", 1);
+  client.setQueryData(edits.pageEditsQueryKey("u", "ch-b", 1, ["ch-b-m1"]), { contentRevision: 1, edits: [] });
+  write("ch-c", 1);
+  client.setQueryData(edits.pageEditsQueryKey("u", "ch-c", 1, ["ch-c-m1"]), { contentRevision: 1, edits: [] });
+
+  const editRequests = [];
+  const pageReads = [];
+  t.mock.method(edits, "readMessagePageEdits", async (channelId, ids) => {
+    editRequests.push({ channelId, ids });
+    return {
+      edits: channelId === "ch-a"
+        ? [{ messageId: "ch-a-m1", pageId: "p-1", title: "Spec", revisions: [{ revision: 3, basedOnRevision: 2 }] }]
+        : [],
+      contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+    };
+  });
+  t.mock.method(pageApi, "read", async (_spaceId, pageId, _token, revision) => {
+    pageReads.push({ pageId, revision });
+    return { page: { pageId, headRevision: 3, body: `rev ${revision}`, title: "Spec" } };
+  });
+
+  const synced = [];
+  const pool = createRecentFlowEditSyncPool({
+    book,
+    client,
+    userId: "u",
+    token: () => "tok",
+    maxFlows: 2,
+    onSynced: (id) => synced.push(id),
+  });
+  const spaceOf = () => "sp-1";
+
+  // Navigate ch-a -> ch-b -> ch-c: both ch-a and ch-b remain watched.
+  pool.onChannelChange("ch-a", "ch-b", spaceOf);
+  pool.onChannelChange("ch-b", "ch-c", spaceOf);
+  assert.equal(pool.size(), 2);
+
+  // Live pushes hit both ch-a and ch-b while reader is on ch-c.
+  write("ch-a", 2);
+  write("ch-b", 2);
+  t.mock.timers.tick(3_000);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  assert.deepEqual(
+    editRequests.map((r) => r.channelId).sort(),
+    ["ch-a", "ch-b"],
+  );
+  assert.equal(hasVerifiedOpeningPageEdits(client, "u", "ch-a", 2, ["ch-a-m1"]), true);
+  assert.equal(hasVerifiedOpeningPageEdits(client, "u", "ch-b", 2, ["ch-b-m1"]), true);
+  assert.deepEqual(
+    pageReads.sort((a, b) => a.revision - b.revision),
+    [{ pageId: "p-1", revision: 2 }, { pageId: "p-1", revision: 3 }],
+  );
+  assert.equal(
+    client.getQueryData(xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision-body", ["sp-1", "p-1", 3])),
+    "rev 3",
+  );
+  assert.deepEqual(synced.sort(), ["ch-a", "ch-b"]);
+
+  // Navigate ch-c -> ch-d (exceeding maxFlows=2): ch-a (LRU) is evicted, ch-b and ch-c remain watched.
+  pool.onChannelChange("ch-c", "ch-d", spaceOf);
+  assert.equal(pool.size(), 2);
+  write("ch-a", 3);
+  t.mock.timers.tick(65_000);
+  await new Promise(setImmediate);
+  assert.equal(editRequests.filter((r) => r.channelId === "ch-a").length, 1);
+
+  pool.dispose();
+  assert.equal(pool.size(), 0);
 });
