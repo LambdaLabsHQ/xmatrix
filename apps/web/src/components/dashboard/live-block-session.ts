@@ -16,7 +16,7 @@ import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocati
 import { sentPictures, withoutPendingPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
 import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
-import { BlockHistory, buildInitialDoc, detectLiveMediaKind, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
+import { BlockHistory, buildInitialDoc, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
 import { attachmentIdFromImageSrc, captureTableScrollOffsets } from "./live-block-node-views";
 import { plainLiveBlockCommitError, type LiveBlockBindings, type LiveBlockEditorProps, type LiveBlockCommitMeta } from "./live-block-editor";
 import { mountLiveBlockView } from "./live-block-view";
@@ -841,9 +841,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const attachments = isBoundInsert
       ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
       : allAttachments;
-    const remainingExistingFileAttachments = (propsRef.current.existingAttachments ?? [])
-      .filter((item) => detectLiveMediaKind(item) === "file")
-      .length;
+    const remainingExistingAttachments = (propsRef.current.existingAttachments ?? []).length;
     const canDeleteEmpty = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (isBoundInsert && propsRef.current.onDeleteBoundBlock),
@@ -864,7 +862,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       hasUserDocChange,
       initialDirty: Boolean(propsRef.current.initialDirty),
       allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
-      totalAttachmentCount: allAttachments.length + remainingExistingFileAttachments,
+      totalAttachmentCount: allAttachments.length + remainingExistingAttachments,
       // Restored files are part of the opening draft. A new upload marks
       // hasUserDocChange, but merely mounting or blurring the draft must not send it.
       pendingAttachmentCount: restoredUploads && !hasUserDocChange ? 0 : attachments.length,
@@ -1376,7 +1374,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   resumeAutoCommitRef.current = () => scheduleAutoCommit();
 
   const cancelAndRevertIfBuffered = () => {
-    const effectiveBaseline = propsRef.current.mode === "edit" ? baselineMarkdown : "";
+    const effectiveBaseline = (propsRef.current.mode === "edit" || boundBlockId !== null) ? baselineMarkdown : "";
     if (
       hasUserDocChange
       && !view.isDestroyed
@@ -1546,9 +1544,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const unsentOnUnmount = isBoundOrEdit
       ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
       : attachedFilesRef.current;
-    const remainingExistingFileAttachmentsOnUnmount = (propsRef.current.existingAttachments ?? [])
-      .filter((item) => detectLiveMediaKind(item) === "file")
-      .length;
+    const remainingExistingAttachmentsOnUnmount = (propsRef.current.existingAttachments ?? []).length;
     const canDeleteEmptyOnUnmount = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (boundBlockId !== null && propsRef.current.onDeleteBoundBlock),
@@ -1559,7 +1555,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       && hasUserDocChange
       && currentMdOnUnmount.trim().length === 0
       && unsentOnUnmount.length === 0
-      && remainingExistingFileAttachmentsOnUnmount === 0;
+      && remainingExistingAttachmentsOnUnmount === 0;
     const hasPendingSettleOnUnmount =
       (pendingEditNotifySettle && propsRef.current.mode === "edit")
       || (pendingAutoSummonSettle && isBoundOrEdit && isZeroAgentChannel());

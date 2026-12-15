@@ -146,7 +146,7 @@ export class ChannelBlockDoHost {
     channelId: string,
     blockId: string,
     principal: ChannelBlockSessionPrincipal,
-  ): Promise<{ readonly body: string; readonly entityVersion: number }> {
+  ): Promise<ChannelBlockLoadedHead> {
     const authPrincipal = principal.kind === "agent"
       ? {
           kind: "agent" as const,
@@ -163,6 +163,7 @@ export class ChannelBlockDoHost {
     return {
       body: snapshot.body,
       entityVersion: snapshot.entityVersion,
+      ...(snapshot.hasAttachments ? { hasAttachments: true } : {}),
     };
   }
 
@@ -289,6 +290,56 @@ export class ChannelBlockDoHost {
     this.identityPersisted = true;
   }
 
+  private async loadPersistedAndReconcile(
+    loader: ChannelBlockSessionPrincipal | undefined,
+    persisted: ChannelBlockPersistedState | null,
+    prefetchedHead: ChannelBlockLoadedHead | undefined,
+    activeSocketCount: number,
+  ): Promise<void> {
+    let newerExternalHead: ChannelBlockLoadedHead | null = null;
+    // If a fresh client connects while no sockets are attached and a dormant
+    // persisted snapshot still sits in DO storage (cold rehydration OR warm reload
+    // after hibernation), verify against Postgres (or the just-read ticket head)
+    // so a stale snapshot never revives an older body.
+    if (persisted && activeSocketCount === 0 && loader && this.identity) {
+      try {
+        const head = prefetchedHead
+          ?? await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
+        const isStaleVersion = head.entityVersion > persisted.entityVersion;
+        const hasPersistedUnnotified =
+          persisted.unnotifiedCommit === true
+          || (
+            typeof persisted.lastNotifiedBody === "string"
+            && persisted.lastNotifiedBody.replace(/\r\n?/gu, "\n").trim()
+              !== persisted.committedBody.replace(/\r\n?/gu, "\n").trim()
+          );
+        const isCleanBodyDrift =
+          !persisted.dirty
+          && !hasPersistedUnnotified
+          && head.body.replace(/\r\n?/gu, "\n").trim() !== persisted.committedBody.replace(/\r\n?/gu, "\n").trim();
+        const reloadAction = blockSessionDormantReloadAction({
+          hasPersisted: true,
+          isStaleVersion,
+          isCleanBodyDrift,
+        });
+        if (reloadAction === "apply_newer_head_preserve_epoch") {
+          newerExternalHead = head;
+        }
+      } catch {
+        /* fall back to persisted snapshot when Postgres lookup fails transiently */
+      }
+    }
+    await this.session!.ensureLoaded(loader, persisted, prefetchedHead);
+    if (newerExternalHead) {
+      await this.session!.applyExternalEdit({
+        entityVersion: newerExternalHead.entityVersion,
+        body: newerExternalHead.body,
+        authorLabel: "external",
+        ...(newerExternalHead.hasAttachments !== undefined ? { hasAttachments: newerExternalHead.hasAttachments } : {}),
+      });
+    }
+  }
+
   private async ready(
     principal?: ChannelBlockSessionPrincipal,
     prefetchedHead?: ChannelBlockLoadedHead,
@@ -323,47 +374,7 @@ export class ChannelBlockDoHost {
             this.rehydrated = null;
             return;
           }
-          let effectivePersisted = persisted ?? null;
-          let newerExternalHead: ChannelBlockLoadedHead | null = null;
-          // If a fresh client connects while no sockets are attached and a dormant
-          // persisted snapshot still sits in DO storage, verify against Postgres (or
-          // the just-read ticket head) so a stale snapshot never revives an older body.
-          if (effectivePersisted && sockets.length === 0 && loader && this.identity) {
-            try {
-              const head = prefetchedHead
-                ?? await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
-              const isStaleVersion = head.entityVersion > effectivePersisted.entityVersion;
-              const hasPersistedUnnotified =
-                effectivePersisted.unnotifiedCommit === true
-                || (
-                  typeof effectivePersisted.lastNotifiedBody === "string"
-                  && effectivePersisted.lastNotifiedBody.replace(/\r\n?/gu, "\n").trim()
-                    !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim()
-                );
-              const isCleanBodyDrift =
-                !effectivePersisted.dirty
-                && !hasPersistedUnnotified
-                && head.body.replace(/\r\n?/gu, "\n").trim() !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim();
-              const reloadAction = blockSessionDormantReloadAction({
-                hasPersisted: true,
-                isStaleVersion,
-                isCleanBodyDrift,
-              });
-              if (reloadAction === "apply_newer_head_preserve_epoch") {
-                newerExternalHead = head;
-              }
-            } catch {
-              /* fall back to persisted snapshot when Postgres lookup fails transiently */
-            }
-          }
-          await this.session.ensureLoaded(loader, effectivePersisted, prefetchedHead);
-          if (newerExternalHead) {
-            await this.session.applyExternalEdit({
-              entityVersion: newerExternalHead.entityVersion,
-              body: newerExternalHead.body,
-              authorLabel: "external",
-            });
-          }
+          await this.loadPersistedAndReconcile(loader, persisted ?? null, prefetchedHead, sockets.length);
           for (const socket of sockets) {
             const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
             if (att) {
@@ -383,13 +394,15 @@ export class ChannelBlockDoHost {
     if (evictedStaleSockets) return null;
     if (principal && this.session && !this.session.loaded) {
       const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
-      await this.session.ensureLoaded(principal, persisted ?? null, prefetchedHead);
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
+      await this.loadPersistedAndReconcile(principal, persisted ?? null, prefetchedHead, activeSockets);
     } else if (!principal && this.session && !this.session.loaded) {
       // Self-reload persisted CRDT snapshot for 0-socket alarm wakes after hibernation so
       // dirty edits or unnotified commits stranded in DO storage are guaranteed to flush.
       const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
       if (persisted) {
-        await this.session.ensureLoaded(persisted.lastEditor, persisted, prefetchedHead);
+        const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
+        await this.loadPersistedAndReconcile(persisted.lastEditor, persisted, prefetchedHead, activeSockets);
       }
     } else if (
       prefetchedHead
@@ -403,6 +416,7 @@ export class ChannelBlockDoHost {
         entityVersion: prefetchedHead.entityVersion,
         body: prefetchedHead.body,
         authorLabel: "external",
+        ...(prefetchedHead.hasAttachments !== undefined ? { hasAttachments: prefetchedHead.hasAttachments } : {}),
       });
     }
     return this.session;
@@ -481,7 +495,7 @@ export class ChannelBlockDoHost {
         blockId?: string;
         principal?: ChannelBlockSessionPrincipal;
         canEdit?: boolean;
-        head?: { body?: unknown; entityVersion?: unknown };
+        head?: { body?: unknown; entityVersion?: unknown; hasAttachments?: unknown };
       }>();
       if (!body.ticket || !body.channelId || !body.blockId || !body.principal?.id) {
         return Response.json({ error: "Invalid channel block ticket request" }, { status: 400 });
@@ -496,7 +510,11 @@ export class ChannelBlockDoHost {
       }
       const prefetchedHead: ChannelBlockLoadedHead | undefined =
         body.head && typeof body.head.body === "string" && typeof body.head.entityVersion === "number"
-          ? { body: body.head.body, entityVersion: body.head.entityVersion }
+          ? {
+              body: body.head.body,
+              entityVersion: body.head.entityVersion,
+              ...(body.head.hasAttachments === true ? { hasAttachments: true } : {}),
+            }
           : undefined;
       this.tickets.set(body.ticket, {
         channelId: body.channelId,
