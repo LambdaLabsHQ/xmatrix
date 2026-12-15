@@ -1,0 +1,1 @@
+- When a Flow automatically saves a message with an image or video, the attachment stays visible while you switch to another block. The saved message no longer leaves a duplicate draft with a gray placeholder. Text you add while the message is saving stays in your draft.
