@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   createAuthorityDatabase,
   DatabaseContractError,
+  databaseFailureEvidence,
 } from "../dist/index.js";
+import { recordDatabaseFailure } from "../dist/database-failure-evidence.js";
 import {
   PostgresSpaceControlRepository,
   SpaceControlError,
@@ -663,4 +665,81 @@ test("real adapter rejects a Channel tree query that still declares 10001 rows",
     (error) => error instanceof DatabaseContractError &&
       /query.maxRows must be between 0 and 10000/u.test(error.message),
   );
+});
+
+test("same-Space channel_configure uses READ COMMITTED while cross-Space moves keep serializable isolation (XMATRIX-HUB-7N)", async () => {
+  const contexts = [];
+  const wrap = (db) => ({
+    ...db,
+    transaction(ctx, work) {
+      contexts.push(ctx);
+      return db.transaction(ctx, work);
+    },
+  });
+
+  const sameSpaceDb = channelMutationDatabase((query) => {
+    if (query.name === "channel_configure_v7") {
+      return [{ ...channelRoot, name: "Renamed", version: 2, updated_at: at }];
+    }
+  });
+  await new PostgresSpaceControlRepository(wrap(sameSpaceDb), "shard-0").mutateChannel(
+    mutation("channel_configure", { name: "Renamed" }),
+    undefined,
+    "s",
+  );
+  const sameCtx = contexts.find((c) => c.operation === "channel.channel_configure");
+  assert.ok(sameCtx);
+  assert.equal(sameCtx.isolation, undefined, "same-Space configure must run READ COMMITTED");
+  const lockIndex = sameSpaceDb.calls.findIndex((c) => c.name === "channel_mutation_root_lock_v2");
+  const replayIndex = sameSpaceDb.calls.findIndex((c) => c.name === "space_control_idempotency_read_v1");
+  assert.ok(lockIndex >= 0 && replayIndex > lockIndex, "root row lock must precede idempotency read");
+
+  contexts.length = 0;
+  const moveDb = channelMutationDatabase((query) =>
+    query.name === "channel_space_directory_source_v2"
+      ? [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }]
+      : undefined);
+  await new PostgresSpaceControlRepository(wrap(moveDb), "shard-0").mutateChannel(
+    mutation("channel_configure", { spaceId: "target" }), transferTestRef);
+  const moveCtx = contexts.find((c) => c.operation === "channel.channel_configure");
+  assert.equal(moveCtx?.isolation, "serializable", "cross-Space moves must stay serializable");
+});
+
+test("exhausted 40001 retries in PostgresSpaceControlRepository preserve prior failure evidence (XMATRIX-HUB-7N)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const db = channelMutationDatabase((query) => {
+    if (query.name === "channel_mutation_head_advance_v1") {
+      attempts += 1;
+      const err = Object.assign(new Error("could not serialize access due to concurrent update"), { code: "40001" });
+      recordDatabaseFailure(err, {
+        operation: "channel.channel_configure",
+        shardId: "shard-0",
+        statement: "transaction",
+        phase: "sql",
+        queryName: "channel_mutation_head_advance_v1",
+        code: "40001",
+        durationMs: 10 + attempts,
+      });
+      throw err;
+    }
+  });
+  let done = false;
+  const pending = new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(
+    mutation("channel_configure", { spaceId: "target" }),
+    transferTestRef,
+  ).finally(() => { done = true; });
+  const settled = assert.rejects(pending, (error) => {
+    assert.equal(error.code, "40001");
+    const evidence = databaseFailureEvidence(error);
+    assert.equal(evidence.length, 4, "must retain bounded multi-attempt evidence across 40001 retries");
+    assert.equal(evidence[3].durationMs, 16);
+    return true;
+  });
+  for (let step = 0; step < 30 && !done; step++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+  }
+  await settled;
+  assert.equal(attempts, 6);
 });
