@@ -82,6 +82,7 @@ import {
   ChevronRight,
   CircleArrowUp,
   CircleHelp,
+  Download,
   Hash,
   History as HistoryIcon,
   Layers,
@@ -215,6 +216,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
         <RailButton active={isFleetView(activeView)} icon={statusLive ? StatusPulseIconLive : StatusPulseIcon} label="Agents"
           onClick={() => onChangeView("status")} />
         <RailButton active={activeView === "apps"} icon={PlugZap} label="App" onClick={() => onChangeView("apps")} />
+        <RailButton active={activeView === "import"} icon={Download} label="Import" onClick={() => onChangeView("import")} />
         <RailButton
           active={activeView === "team"}
           icon={Users}

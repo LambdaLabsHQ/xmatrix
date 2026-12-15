@@ -10,7 +10,6 @@ import type { ParsedNotionExport } from "./notion-migration.js";
 export type WorkspaceImportSourceId =
   | "notion"
   | "obsidian"
-  | "confluence"
   | "evernote"
   | "docs"
   | "slack"
@@ -49,15 +48,6 @@ export const WORKSPACE_IMPORT_SOURCES: readonly WorkspaceImportSourceDescriptor[
     acceptedExtensions: ".zip,.md,.markdown",
     supportsFolder: true,
     summary: "Vault .zip or folder (.md, [[wikilinks]], ![[embeds]])",
-  },
-  {
-    id: "confluence",
-    label: "Confluence",
-    category: "knowledge",
-    authKind: "file",
-    acceptedExtensions: ".zip,.html,.htm",
-    supportsFolder: true,
-    summary: "Space HTML .zip export (page tree, tables, attachments)",
   },
   {
     id: "evernote",
@@ -100,18 +90,18 @@ export const WORKSPACE_IMPORT_SOURCES: readonly WorkspaceImportSourceDescriptor[
     label: "Multica",
     category: "chat_and_agents",
     authKind: "file",
-    acceptedExtensions: ".zip,.json,.md,.markdown",
+    acceptedExtensions: ".zip,.csv,.json,.md,.markdown",
     supportsFolder: true,
-    summary: "Multica workspace/CLI JSON & Markdown (projects, issues, threads, docs)",
+    summary: "Multica issue list CSV, CLI JSON, or Markdown export",
   },
   {
     id: "t3",
     label: "T3",
     category: "chat_and_agents",
     authKind: "file",
-    acceptedExtensions: ".zip,.json,.md,.markdown",
+    acceptedExtensions: ".zip,.sqlite,.sqlite3,.db,.json,.jsonl,.csv,.md,.markdown",
     supportsFolder: true,
-    summary: "T3 Chat / T3 Code threads JSON & Markdown exports",
+    summary: "T3 Code userdata folder / state.sqlite, or T3 Chat threads JSON",
   },
   {
     id: "orca",

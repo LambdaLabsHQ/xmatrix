@@ -110,7 +110,9 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { recordOnboardingStep } from "@/lib/onboarding-funnel";
 import { mergeChannelOutlineEntries } from "./document-heading-outline-model";
+import { createPersonalSpaceForStart } from "./workspace-admin-views";
 import { clearBrowserHash } from "./workspace-shell-navigation";
 import type {
   ChannelMessage,
@@ -2575,6 +2577,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  function adoptCreatedSpace(space: SerializedSpace, select?: boolean) {
+    setSpaces((current) => replaceSpace(current, space));
+    if (!select) return;
+    const nextSpaces = replaceSpace(s.spaces, space);
+    setPendingExplicitSpaceId(space.id);
+    setWorkingSpaceId(space.id);
+    setView("messages");
+    setSelectedChannelId(null);
+    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/channels`;
+    pushBrowserPath(nextPath);
+    setBrowserPath(nextPath);
+    setBrowserHash("");
+  }
+
   async function createSpace(nameOverride?: string, options?: { select?: boolean }) {
     if (!s.token || s.creatingSpace) return;
     const name = (nameOverride ?? s.newSpaceName).trim();
@@ -2599,23 +2615,34 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
       const payload = (await res.json()) as { space?: SerializedSpace };
       if (payload.space) {
-        setSpaces((current) => replaceSpace(current, payload.space!));
-        if (options?.select) {
-          const nextSpaces = replaceSpace(s.spaces, payload.space);
-          setPendingExplicitSpaceId(payload.space.id);
-          setWorkingSpaceId(payload.space.id);
-          setView("messages");
-          setSelectedChannelId(null);
-                const nextPath = `${spaceAppPath(payload.space.id, nextSpaces)}/channels`;
-          pushBrowserPath(nextPath);
-          setBrowserPath(nextPath);
-          setBrowserHash("");
-        }
+        adoptCreatedSpace(payload.space, options?.select);
       }
       if (!nameOverride) setNewSpaceName("");
       return payload.space;
     } catch (err) {
       setSpacesError(userErrorMessage(err, "Couldn't create the Space"));
+    } finally {
+      setCreatingSpace(false);
+    }
+  }
+
+  async function startBlankSpace(nameOverride?: string) {
+    if (!s.token || s.creatingSpace) return undefined;
+    const trimmed = nameOverride?.trim();
+    if (trimmed) {
+      const created = await createSpace(trimmed, { select: true });
+      if (created) recordOnboardingStep(s.token, { step: "space_ready", surface: "shell" });
+      return created;
+    }
+    setCreatingSpace(true);
+    setSpacesError(null);
+    try {
+      const created = await createPersonalSpaceForStart(s.token);
+      if (created) adoptCreatedSpace(created, true);
+      return created ?? undefined;
+    } catch (err) {
+      setSpacesError(userErrorMessage(err, "Couldn't create the Space"));
+      return undefined;
     } finally {
       setCreatingSpace(false);
     }
@@ -4204,6 +4231,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     sendNewConversationMessage,
     updateChannelVisibility,
     createSpace,
+    startBlankSpace,
     createSpaceInviteCode,
     inviteSpaceMembers,
     updateSpaceMemberRole,

@@ -2342,7 +2342,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // The Pages view's URL also names the open page and the conversation open
     // beside it, so the pair can be shared.
     const viewPath = appViewPath(selectedChannel, view, currentSpaceId, spaces);
-    const preservesReturn = view === "admin" || view === "settings" || view === "apps" || view === "team";
+    const preservesReturn = view === "admin" || view === "settings" || view === "apps" || view === "team" || view === "import";
     const location = preservesReturn ? currentLoginReturnPath() : currentBrowserLocation();
     // Beside a page, the address is what names the conversation: opening and
     // closing one change it, and the selection follows it (also on Back).
@@ -2677,6 +2677,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     renderableHistory,
     currentSpaceId,
     currentSpace,
+    spacesLoaded: spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId),
     humanMemberId,
     canUseSelectedChannel,
     agentStatusEvents,
