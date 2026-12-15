@@ -512,3 +512,64 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
   assert.doesNotMatch(attributedQuoteSrc, /inset_0_1px_0/u, "Attributed quote slip must use inset before: hairline rather than box-shadow divider");
   assert.doesNotMatch(attributedQuoteSrc, /\bdark:/u, "Attributed quote slip must stay single-theme Wood light");
 });
+
+test("block-level errors use flat borderless ErrorSlip below 52px headers without glass cards or wireframe borders", () => {
+  /* Product owner ruling (2026-12-15): block-level error surfaces share one
+     flat 10px warm-paper ErrorSlip primitive (`@/components/ui/error-notice`)
+     built on `noticeClass("alert")` — never raw `bg-destructive/10` /
+     `border-destructive/30` boxes, never `LiquidGlassCard` (`ErrorPanel`), and
+     never squeezed as a horizontal flex sibling inside the 52px
+     `SidebarSpaceHeader` control band. */
+  const errorNoticeFile = tree.files(/error-notice\.tsx$/);
+  assert.equal(errorNoticeFile.length, 1, "expected components/ui/error-notice.tsx");
+  const errorNoticeSrc = strippedOfComments(tree.read(errorNoticeFile[0]));
+  assert.match(errorNoticeSrc, /export function ErrorSlip\b/u, "error-notice.tsx must export ErrorSlip");
+  assert.match(errorNoticeSrc, /noticeClass\(\s*"alert"/u, "ErrorSlip must compose noticeClass('alert')");
+  assert.match(errorNoticeSrc, /role="alert"/u, "ErrorSlip must declare role='alert'");
+  assert.match(errorNoticeSrc, /data-error-slip=""/u, "ErrorSlip must carry data-error-slip attribute");
+  assert.match(errorNoticeSrc, /\bborder-0!/u, "ErrorSlip must stay borderless");
+  assert.match(errorNoticeSrc, /\[box-shadow:none\]!/u, "ErrorSlip must stay shadowless");
+
+  const sidebarFile = tree.files(/workspace-channel-sidebar\.tsx$/);
+  assert.equal(sidebarFile.length, 1, "expected workspace-channel-sidebar.tsx");
+  const sidebarSrc = strippedOfComments(tree.read(sidebarFile[0]));
+  const headerStart = sidebarSrc.indexOf("export function SidebarSpaceHeader(");
+  const headerEnd = sidebarSrc.indexOf("export { SpaceAvatar", headerStart);
+  assert.ok(headerStart !== -1 && headerEnd > headerStart, "expected SidebarSpaceHeader block");
+  const headerSrc = sidebarSrc.slice(headerStart, headerEnd);
+  assert.doesNotMatch(
+    headerSrc,
+    /\bbg-destructive|\bErrorSlip\b|\brole="alert"/u,
+    "SidebarSpaceHeader 52px flex band must never render inline error blocks inside the header row",
+  );
+
+  const adminFile = tree.files(/workspace-admin-views\.tsx$/);
+  assert.equal(adminFile.length, 1, "expected workspace-admin-views.tsx");
+  const adminSrc = strippedOfComments(tree.read(adminFile[0]));
+  const panelMatch = adminSrc.match(/export function ErrorPanel\([\s\S]*?\n\}/u);
+  assert.ok(panelMatch, "expected ErrorPanel in workspace-admin-views.tsx");
+  assert.match(panelMatch[0], /<ErrorSlip\b/u, "ErrorPanel must delegate to ErrorSlip");
+  assert.doesNotMatch(panelMatch[0], /\bLiquidGlassCard\b|\bborder-destructive\b/u, "ErrorPanel must not use LiquidGlassCard or border-destructive");
+
+  const migratedFiles = [
+    ...tree.files(/workspace-channel-sidebar\.tsx$/),
+    ...tree.files(/workspace-message-timeline\.tsx$/),
+    ...tree.files(/workspace-shell-view\.tsx$/),
+    ...tree.files(/message-row-chrome\.tsx$/),
+    ...tree.files(/space-agent-setup-card\.tsx$/),
+    ...tree.files(/space-first-task-card\.tsx$/),
+    ...tree.files(/handoff-target-picker\.tsx$/),
+    ...tree.files(/team-spaces\.tsx$/),
+    ...tree.files(/zero-space-start-screen\.tsx$/),
+  ];
+  const offenders = findForbiddenMatches(migratedFiles, [
+    { name: "wireframe destructive border", re: /\bborder-destructive\/30\b/u },
+    { name: "ad-hoc bg-destructive/10 error box", re: /\bbg-destructive\/10\b/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "migrated error surfaces must use ErrorSlip / ErrorNotice instead of ad-hoc bg-destructive/10 or border-destructive/30 boxes:\n" +
+      offenders.join("\n"),
+  );
+});

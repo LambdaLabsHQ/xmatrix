@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, FileText, Hash } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
-import { userErrorMessage } from "@/lib/user-facing-error";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { cn } from "@/lib/utils";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AgentIdentityLabels } from "./agent-identity-labels";
@@ -214,9 +214,12 @@ export function MarkdownAttachmentViewer({ attachment }: { attachment: ChannelAt
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
         {query.isError ? (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {userErrorMessage(query.error, "Couldn't load this file")}
-          </div>
+          <ErrorNotice
+            variant="banner"
+            error={query.error}
+            action="Couldn't load this file"
+            onRetry={() => void query.refetch()}
+          />
         ) : query.data ? (
           <div className="max-w-none [&_.rich-message]:mt-0 [&_.rich-message]:leading-[1.75]">
             <RichMessageContent body={query.data} />

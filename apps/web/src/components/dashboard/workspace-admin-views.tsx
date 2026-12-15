@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorSlip } from "@/components/ui/error-notice";
 import {
   withChannelFreshInkReadState,
   withChannelReadState,
@@ -111,12 +112,7 @@ import type {
 } from "@xmatrix/protocol";
 
 export function ErrorPanel({ title, error }: { title: string; error: string }) {
-  return (
-    <LiquidGlassCard className="border border-destructive/30 p-6">
-      <h2 className="font-black text-destructive">{title}</h2>
-      <p className="mt-2 text-sm text-muted-foreground">{error}</p>
-    </LiquidGlassCard>
-  );
+  return <ErrorSlip title={title} message={error} />;
 }
 
 export function EmptyToolState({

@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -837,7 +838,15 @@ export function PageTreePanel({
           includeOverview={!embedded && layout !== "phone" && !hideOverview}
         />
       )}
-      {tree.isError && <p className={`${inset} text-sm text-destructive`}>Memory is unavailable.</p>}
+      {tree.isError && (
+        <div className={`${inset} py-2`}>
+          <ErrorSlip
+            density="compact"
+            message="Memory is unavailable."
+            onRetry={() => void tree.refetch()}
+          />
+        </div>
+      )}
       {tree.data && roots.length === 0 && (
         <div className={`${inset} py-3 text-sm text-muted-foreground`} data-testid="memory-empty-state">
           <p>Memory grows from your flows.</p>
@@ -877,7 +886,15 @@ export function PageTreePanel({
           }
         />
       )}
-      {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
+      {moveError && (
+        <div className={`${inset} py-1.5`}>
+          <ErrorSlip
+            density="compact"
+            message={moveError}
+            onDismiss={() => moveMutation.reset()}
+          />
+        </div>
+      )}
       {viewMode === "recent" ? (
         <ul>{recentPages.map((page) => (
           <PageListItem

@@ -2,6 +2,7 @@
 
 import { coldStartListPaintPolicy } from "@xmatrix/core-mbt";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { ErrorSlip } from "@/components/ui/error-notice";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
@@ -253,6 +254,8 @@ export type ChannelSidebarProps = {
   currentUserId: string;
   renamingSpaceId: string | null;
   spacesError: string | null;
+  onDismissError?: () => void;
+  onDismissSpacesError?: () => void;
   onRenameSpace: (spaceId: string, name: string) => void;
   /** Opens Team → All, where every workspace is created, deleted, or restored. */
   onManageSpaces: () => void;
@@ -295,6 +298,8 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   currentUserId,
   renamingSpaceId,
   spacesError,
+  onDismissError,
+  onDismissSpacesError,
   onRenameSpace,
   onManageSpaces,
   onTogglePinned,
@@ -555,16 +560,14 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       {showChannelSkeleton && (
         <ChannelListSkeleton unifiedDesktop={unifiedDesktop} rows={unifiedDesktop ? 4 : undefined} />
       )}
-      {!rootCatalogPage.loading && (rootCatalogPage.error || error) && (
-        <div className="mx-2 rounded-md bg-destructive/10 px-2 py-2 text-xs text-destructive">
-          <p>{rootCatalogPage.error || error}</p>
-          {rootCatalogPage.error && (
-            <button type="button" onClick={() => void catalogPaging.load(
-              CONVERSATION_QUERY, { force: true },
-            )}>
-              Retry
-            </button>
-          )}
+      {!rootCatalogPage.loading && (rootCatalogPage.error || (error && error !== spacesError)) && (
+        <div className="px-3 py-2" data-testid="sidebar-flow-error">
+          <ErrorSlip
+            density="compact"
+            message={rootCatalogPage.error || error}
+            onRetry={rootCatalogPage.error ? () => void catalogPaging.load(CONVERSATION_QUERY, { force: true }) : undefined}
+            onDismiss={!rootCatalogPage.error ? onDismissError : undefined}
+          />
         </div>
       )}
       {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
@@ -684,13 +687,21 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         spaces={spaces}
         currentSpaceId={currentSpaceId}
         renamingSpaceId={renamingSpaceId}
-        error={spacesError}
         currentUserId={currentUserId}
         onSelectSpace={onSelectSpace}
         onRenameSpace={onRenameSpace}
         onManageSpaces={onManageSpaces}
         trailing={headerTrailing}
       />
+      {spacesError && (
+        <div className="shrink-0 px-3 pb-2" data-testid="sidebar-space-error">
+          <ErrorSlip
+            density="compact"
+            message={spacesError}
+            onDismiss={onDismissSpacesError}
+          />
+        </div>
+      )}
       {!unifiedDesktop && <ListCreate action={create} />}
       {unifiedDesktop ? (
         <div
@@ -821,7 +832,6 @@ export function SidebarSpaceHeader({
   spaces,
   currentSpaceId,
   renamingSpaceId,
-  error,
   currentUserId,
   onSelectSpace,
   onRenameSpace,
@@ -831,7 +841,6 @@ export function SidebarSpaceHeader({
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
   renamingSpaceId: string | null;
-  error: string | null;
   currentUserId: string;
   onSelectSpace: (spaceId: string) => void;
   onRenameSpace: (spaceId: string, name: string) => void;
@@ -1094,11 +1103,6 @@ export function SidebarSpaceHeader({
         </div>
         {trailing}
         </>
-      )}
-      {error && (
-        <div className="mt-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          {error}
-        </div>
       )}
     </div>
   );
@@ -1448,7 +1452,7 @@ export function StartupShell({
                   so the list below sits where it will stay. */}
               <div className="pointer-events-none" aria-hidden>
                 <SidebarSpaceHeader spaces={[]} currentSpaceId={STARTUP_PENDING_SPACE} renamingSpaceId={null}
-                  error={null} currentUserId="" onSelectSpace={inert} onRenameSpace={inert} onManageSpaces={inert} />
+                  currentUserId="" onSelectSpace={inert} onRenameSpace={inert} onManageSpaces={inert} />
                 <ListCreate action={{ label: "New flow", onCreate: inert, disabled: true }} />
               </div>
               <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
@@ -2053,11 +2057,11 @@ export function MobileChannelChatList({
             )}
             {!showChannelSkeleton && !page.error && overviewSection}
             {page.error && (
-              <div className="app-mobile-list-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]!">
-                <p>{page.error}</p>
-                <button type="button" onClick={() => void catalogPaging.load(CONVERSATION_QUERY, { force: true })}>
-                  Retry
-                </button>
+              <div className="px-[var(--mobile-content-inset,1.25rem)] pt-6 pb-2" data-testid="mobile-flow-error">
+                <ErrorSlip
+                  message={page.error}
+                  onRetry={() => void catalogPaging.load(CONVERSATION_QUERY, { force: true })}
+                />
               </div>
             )}
             {paintedConversations.confirmed && !page.error && conversations.length === 0 && (
