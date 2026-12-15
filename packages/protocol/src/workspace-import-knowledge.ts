@@ -215,6 +215,14 @@ function frontmatter(text: string): { title: string | null; body: string } {
   return { title, body: text.slice(end + 4).replace(/^\r?\n/u, "") };
 }
 
+function preferFrontmatterTitle(title: string | null, body: string): string {
+  if (!title) return body;
+  const trimmed = body.trimStart();
+  const match = /^#\s+([^\n]+)(?:\n|$)/u.exec(trimmed);
+  if (!match || match[1]!.trim() === title.trim()) return body;
+  return `## ${match[1]!.trim()}\n\n${trimmed.slice(match[0].length).trimStart()}`.trim();
+}
+
 function stemTitle(path: string): string {
   const base = path.split("/").pop() ?? path;
   return base.replace(/\.[^.]+$/u, "").replaceAll("+", " ");
@@ -333,7 +341,7 @@ export function parseObsidianExport(
       parentSourceKey: parent,
       exportPath: note.path,
       title,
-      rawBody: rewriteWikilinks(fm.body, noteByStem, note.path).trim(),
+      rawBody: preferFrontmatterTitle(fm.title, rewriteWikilinks(fm.body, noteByStem, note.path).trim()),
       sourceKind: "page",
       aliasPaths: [note.path, note.path.replace(/\.(md|markdown)$/iu, "")],
     });
@@ -691,7 +699,7 @@ export function parseGenericDocsExport(
     } else if (/\.(md|markdown)$/iu.test(file.path)) {
       const fm = frontmatter(body);
       title = fm.title || title;
-      body = rewriteWikilinks(fm.body, stems, file.path);
+      body = preferFrontmatterTitle(fm.title, rewriteWikilinks(fm.body, stems, file.path));
     }
     const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
     const parent = ensureFolders("docs:", drafts, byPath, dir.replace(/\/word$/u, ""));
