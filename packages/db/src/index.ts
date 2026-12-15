@@ -131,6 +131,7 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export { readChannelDocumentWindows } from "./message-document-window.js";
 export {
   readChannelEditedMessagesSince,
   readRunLaunchContextWatermark,
