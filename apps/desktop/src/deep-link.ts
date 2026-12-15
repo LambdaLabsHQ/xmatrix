@@ -4,7 +4,7 @@
  * the app, not the browser, then finishes it with its own sign-in.
  */
 
-const CONNECT_KEYS = ["state", "code", "configurationId", "teamId", "next"];
+const CONNECT_KEYS = ["state", "code", "configurationId", "teamId", "next", "flow", "error"];
 
 /** The app path for a deep link; anything unknown opens the app itself. */
 export function deepLinkAppPath(value: string, protocol = "xmatrix"): string {
