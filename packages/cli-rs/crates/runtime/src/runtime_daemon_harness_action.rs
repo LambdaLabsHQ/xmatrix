@@ -700,17 +700,20 @@ fn is_valid_homebrew_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+'))
 }
 
-/// Detect whether a resolved launcher belongs to a Homebrew Cellar formula or
-/// Caskroom cask so automatic updates run `brew upgrade` instead of colliding
-/// with Homebrew-managed symlinks in `/opt/homebrew/bin` (`npm error EEXIST`).
-fn detect_homebrew_package_from_path(path: &std::path::Path) -> Option<HomebrewPackage> {
-    let components: Vec<String> = path
-        .components()
+fn normal_path_components(path: &std::path::Path) -> Vec<String> {
+    path.components()
         .filter_map(|component| match component {
             std::path::Component::Normal(part) => part.to_str().map(str::to_string),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Detect whether a resolved launcher belongs to a Homebrew Cellar formula or
+/// Caskroom cask so automatic updates run `brew upgrade` instead of colliding
+/// with Homebrew-managed symlinks in `/opt/homebrew/bin` (`npm error EEXIST`).
+fn detect_homebrew_package_from_path(path: &std::path::Path) -> Option<HomebrewPackage> {
+    let components = normal_path_components(path);
     for index in 0..components.len().saturating_sub(1) {
         let dir = components[index].as_str();
         let pkg = components[index + 1].as_str();
@@ -760,13 +763,7 @@ fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
 /// Guix) whose managed OpenCode installations cannot be self-upgraded and would
 /// otherwise block on an interactive "Install anyways?" prompt.
 fn detect_opencode_external_manager_from_path(path: &std::path::Path) -> Option<&'static str> {
-    let components: Vec<String> = path
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
-            _ => None,
-        })
-        .collect();
+    let components = normal_path_components(path);
     if components.iter().any(|part| part.eq_ignore_ascii_case("orbit10")) {
         return Some("orbit10");
     }
@@ -795,14 +792,7 @@ fn detect_opencode_external_manager(
 /// older 1.x builds whose self-updater fails on v2 upgrades or GitHub API rate
 /// limits can fall back cleanly to OpenCode's official v2 installer in place.
 fn detect_opencode_curl_install_from_path(path: &std::path::Path) -> bool {
-    let components: Vec<String> = path
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
-            _ => None,
-        })
-        .collect();
-    components
+    normal_path_components(path)
         .windows(2)
         .any(|window| window[0] == ".opencode" && window[1] == "bin")
 }
