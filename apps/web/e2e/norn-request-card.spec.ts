@@ -527,7 +527,11 @@ test("jump-highlighted AskCard stays cohesive with an adjacent card without an o
 
   for (const viewport of CARD_VIEWPORTS) {
     await openCardAtViewport(page, viewport, channelWithTwoCards, [settledMessage, openMessage], "jump");
-    await page.goto(`/app/personal-sspaceperso/channels/general-cchannelgen#message:${openMessage.messageId}`);
+    // Reopen the same link with the previous visit cached. A jump is complete
+    // only once its hash has been consumed and its row is highlighted.
+    await page.goto(`/app/personal-sspaceperso/channels/general-cchannelgen#message:${openMessage.messageId}`, {
+      waitUntil: "domcontentloaded",
+    });
 
     const settledRow = page.locator(`[id="message:${settledMessage.messageId}"]`);
     const openRow = page.locator(`[id="message:${openMessage.messageId}"]`);
@@ -537,6 +541,7 @@ test("jump-highlighted AskCard stays cohesive with an adjacent card without an o
     await expect(settledCard).toBeVisible({ timeout: 20_000 });
     await expect(openCardEl).toBeVisible();
     await expect(openRow).toHaveClass(/message-jump-highlight/);
+    await expect.poll(() => new URL(page.url()).hash).toBe("");
 
     // Outer row wrapper stays transparent with zero box-shadow (no square grey slab or 3px black left bar).
     await expect(openRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
