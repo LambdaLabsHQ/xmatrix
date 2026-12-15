@@ -242,3 +242,51 @@ test("warmSessionPoolBudget caps mobile/coarse-pointer parked WebSockets tightly
     globalThis.window = prevWindow;
   }
 });
+
+test("revision diffs reuse both exact endpoints and never substitute a stale document", () => {
+  const { pool } = createTestPool();
+  pool.setScope("s-1", "u-1", "tok-1");
+  const base = { body: "first" };
+  const next = { body: "second" };
+  const other = { body: "other" };
+  let calls = 0;
+  const compute = (before, after) => {
+    calls++;
+    return before === after ? [] : [{ before, after }];
+  };
+  const diff = (from, to) => pool.getRevisionDiff(from, to, compute);
+  const expected = diff(base, next);
+  assert.deepEqual(expected, [{ before: "first", after: "second" }]);
+  assert.equal(diff(base, next), expected);
+  assert.equal(calls, 1);
+  assert.deepEqual(diff(other, next), [{ before: "other", after: "second" }]);
+  assert.deepEqual(diff(next, base), [{ before: "second", after: "first" }]);
+  assert.notEqual(diff(base, { ...next }), expected);
+  assert.equal(diff(base, next), expected);
+  base.body = "corrected";
+  assert.deepEqual(diff(base, next), [{ before: "corrected", after: "second" }]);
+  next.body = "corrected";
+  const empty = diff(base, next);
+  assert.deepEqual(empty, []);
+  assert.equal(diff(base, next), empty);
+  assert.equal(calls, 6);
+});
+
+test("revision diffs are released with their reader, Space, or document pool", () => {
+  const { pool } = createTestPool();
+  const before = { body: "" };
+  const after = { body: "first revision" };
+  const read = () => pool.getRevisionDiff(before, after, () => []);
+  pool.setScope("s-1", "u-1", "tok-1");
+  const first = read();
+  pool.setScope("s-1", "u-1", "renewed");
+  assert.equal(read(), first);
+  pool.setScope("s-2", "u-1", "renewed");
+  const moved = read();
+  assert.notEqual(moved, first);
+  pool.setScope("s-2", "u-2", "tok-2");
+  const switched = read();
+  assert.notEqual(switched, moved);
+  pool.destroyAll();
+  assert.notEqual(read(), switched);
+});
