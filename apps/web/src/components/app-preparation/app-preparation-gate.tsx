@@ -94,7 +94,8 @@ function clientStartupView(): AppView {
 export function WorkspaceReload() {
   const [pending, setPending] = useState<Promise<unknown> | null>(null);
   useEffect(() => {
-    const navigation = (window as Window & { navigation?: { reload(): { finished: Promise<unknown> } } }).navigation;
+    type Reload = { committed: Promise<unknown>; finished: Promise<unknown> };
+    const navigation = (window as Window & { navigation?: { reload(): Reload } }).navigation;
     if (!navigation?.reload) return;
     const apple = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (event: KeyboardEvent) => {
@@ -103,21 +104,38 @@ export function WorkspaceReload() {
       if (!primaryOnly || event.shiftKey || event.altKey || event.key.toLowerCase() !== "r") return;
       event.preventDefault();
       if (event.repeat) return;
-      const { finished } = navigation.reload();
-      setPending(finished);
-      const restore = () => setPending(current => current === finished ? null : current);
-      void finished.then(restore, restore);
+      // Cancellation rejects both promises, including a superseded reload.
+      const { committed, finished } = navigation.reload();
+      const reload = Promise.all([committed, finished]);
+      setPending(reload);
+      const restore = () => setPending(current => current === reload ? null : current);
+      void reload.then(restore, restore);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!pending) return;
+    // Keep focus for cancellation, but don't type into a covered editor.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || /^F\d+$/u.test(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") window.stop();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pending]);
+
   if (!pending) return null;
+  // Moving focus to a modal would commit a draft on blur, potentially
+  // changing the URL and interrupting the navigation we just started.
   return (
-    <dialog ref={node => node?.showModal()} onCancel={() => window.stop()} aria-label="Reloading workspace"
-      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 p-0">
+    <div popover="manual" ref={node => node?.showPopover?.()} role="status" aria-label="Reloading workspace"
+      className="fixed inset-0 z-[9999] m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 p-0">
       <StartupShell {...nativeFrame()} view={clientStartupView()} />
-    </dialog>
+    </div>
   );
 }
 

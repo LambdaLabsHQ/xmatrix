@@ -17,7 +17,8 @@ test.describe("Workspace reload", () => {
     await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
     const create = page.locator(".app-sidebar .app-list-create");
     await expect(create).toBeEnabled();
-    const original = await create.elementHandle();
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
     // Locators wait for navigation to finish. Check the first frame in
     // the document that received the key while the response is held.
     const frames: boolean[] = [];
@@ -45,13 +46,18 @@ test.describe("Workspace reload", () => {
       await page.keyboard.press("r");
       await expect.poll(() => frames).toEqual([false]);
       expect(reloads).toBe(0);
+      await create.click();
+      const editor = page.getByTestId("new-conversation").getByLabel("What should happen");
+      await expect(editor).toBeFocused();
+      await page.keyboard.insertText("Keep this draft");
       await page.keyboard.press("Control+r");
       await expect.poll(() => frames).toEqual([false, true]);
       await expect.poll(() => reloads).toBe(1);
+      await page.keyboard.press("x");
       await page.keyboard.press("Escape");
       await expect(loading).toHaveCount(0);
-      expect(await original.evaluate(node => node.isConnected)).toBe(true);
-      await expect(create).toBeEnabled();
+      await expect(editor).toBeFocused();
+      await expect(editor).toHaveText("Keep this draft");
       await page.keyboard.press("Control+r");
       await expect.poll(() => frames).toEqual([false, true, true]);
       await expect.poll(() => reloads).toBe(2);
@@ -62,6 +68,7 @@ test.describe("Workspace reload", () => {
     await expect(create).toBeEnabled();
     expect(page.url()).toBe(url);
     expect(reloads).toBe(2);
+    expect(errors).toEqual([]);
   });
 });
 
