@@ -283,3 +283,31 @@ test("dispatchDeferredImeMetas preserves distinct payloads for the same PluginKe
   ]);
   guard.destroy();
 });
+
+test("direct mobile edits resolve 229 and drain queued decorations even when a binding consumes beforeinput", async () => {
+  const view = { composing: false, isDestroyed: false };
+  const flushed = [];
+  const guard = createDocumentImeGuard({ getView: () => view, onSettled: (_, entries) => flushed.push(...entries) });
+  for (const inputType of ["deleteContentForward", "deleteWordBackward", "deleteSoftLineBackward",
+    "deleteHardLineForward", "insertLineBreak", "insertParagraph", "insertReplacementText"]) {
+    guard.handleKeyDown({ key: "Process", keyCode: 229 });
+    assert.equal(guard.deferTransaction(fakeTransaction({ cursor: inputType }), view, ["cursor"]), true);
+    guard.domEvents.beforeinput(view, { inputType });
+    assert.equal(guard.isBusy(), false, inputType);
+    await Promise.resolve();
+    assert.deepEqual(flushed.splice(0), [["cursor", inputType]]);
+  }
+  guard.destroy();
+});
+
+test("the shared guard keeps an unsettled editor candidate busy until confirmation", () => {
+  let phase = "composing";
+  const guard = createDocumentImeGuard({ getView: () => null, getCandidatePhase: () => phase });
+  assert.equal(guard.isComposing(), true);
+  phase = "uncertain_candidate";
+  assert.equal(guard.isComposing(), false);
+  assert.equal(guard.isBusy(), true);
+  phase = "idle";
+  assert.equal(guard.isBusy(), false);
+  guard.destroy();
+});

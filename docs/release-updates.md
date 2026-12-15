@@ -20,6 +20,15 @@ key. A canceled edit or Backspace at the start of a document leaves the next
 input focused. This Web change requires no migration. To roll back, revert the
 change and deploy a verified Web beta.
 
+## Unreleased — mobile editing and transaction receipts
+
+Flow and Memory now use the edits ProseMirror actually accepted, including
+changes added by editor plugins. Canceled or refused edits no longer report
+a change. Soft keyboard deletion and line breaks use the same editor
+commands as hardware keys, while composition keeps control of pre-edit text.
+This is a Web-only change. No data migration is required. Roll back by
+redeploying the previous verified Web beta.
+
 ## Unreleased — keep Flow history and its revision together
 
 Web now records an applied revision only with its history window. A delayed

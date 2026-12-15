@@ -1,3 +1,4 @@
+import { sealKeymapCommands } from "../document/document-transaction";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { setBlockType, lift } from "prosemirror-commands";
 import { InputRule, inputRules, textblockTypeInputRule, wrappingInputRule } from "prosemirror-inputrules";
@@ -310,7 +311,7 @@ export const typoraDelete: Command = (state, dispatch) => {
 };
 
 export function typoraKeymap(): Plugin {
-  return keymap({ Backspace: typoraBackspace, Delete: typoraDelete, Enter: openFence });
+  return keymap(sealKeymapCommands({ Backspace: typoraBackspace, Delete: typoraDelete, Enter: openFence }));
 }
 
 /**
