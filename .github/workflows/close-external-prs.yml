@@ -23,7 +23,7 @@ jobs:
               "Community contributions are welcome through Prompt request issues.",
               `Open a [Prompt request](${repositoryUrl}/issues/new?template=prompt-request.yml) with the current behavior, reproduction, desired outcome and acceptance checks. A prompt or reference patch is optional.`,
               "Maintainers triage requests, then an agent implements accepted changes in a regular PR that links back to and credits the request.",
-              `Team members and their agents must use the [repository branch workflow](${repositoryUrl}/blob/main/AGENTS.md#branches) for implementation PRs; branches in personal forks are still fork PRs.`,
+              `Team members and their agents must use the [repository branch workflow](${repositoryUrl}/blob/${context.payload.repository.default_branch}/AGENTS.md#branches) for implementation PRs; branches in personal forks are still fork PRs.`,
               "This pull request will be closed.",
             ].join(" ");
             await github.rest.issues.createComment({
