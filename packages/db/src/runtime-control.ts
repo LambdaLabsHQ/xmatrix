@@ -532,7 +532,9 @@ export class PostgresRuntimeRepository {
   }): Promise<{ idleSleepAt: string | null; started: boolean }> {
     const placement = await this.channelPlacement(input.requestId, input.channelId,
       "runtime.idle-sleep.locate", "runtime.idle-sleep.placement");
-    return this.spaces.transaction(input.requestId, "runtime.idle-sleep.mark", placement, async tx => {
+    // XMATRIX-HUB-G6: database-only write; a 55P03 lock timeout or pre-COMMIT
+    // drop aborts cleanly before COMMIT, so replay once on a fresh checkout.
+    return retryBeforeCommit(() => this.spaces.transaction(input.requestId, "runtime.idle-sleep.mark", placement, async tx => {
       const run = (await tx.query<QueryResultRow>({ name: "runtime_idle_sleep_run_lock_v1", text: `SELECT
         status,metadata_json,idle_sleep_at FROM data.runs
         WHERE run_id=$1 AND channel_id=$2 AND owner_user_id=$3 FOR UPDATE`,
@@ -551,7 +553,7 @@ export class PostgresRuntimeRepository {
         values: [input.runId, sleeps, Math.max(1, Math.trunc(input.windowMs))], maxRows: 1 }))[0];
       const at = updated?.idle_sleep_at ? new Date(updated.idle_sleep_at as Date).toISOString() : null;
       return { idleSleepAt: at, started: Boolean(at) };
-    });
+    }), { lockTimeout: true });
   }
 
   /** Bounded historical outcomes only. They neither reserve capacity nor authorize a launch. */

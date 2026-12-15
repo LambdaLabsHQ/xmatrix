@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { watchPostgresLockWait } from "../dist/postgres-lock-wait.js";
 import { createAuthorityDatabaseRouter } from "../dist/router.js";
 import { PostgresRuntimeRepository, RuntimeControlError } from "../dist/runtime-control.js";
 import { PostgresMachineLifecycleRepository } from "../dist/runtime-lifecycle-control.js";
@@ -1084,4 +1085,82 @@ test("recordInstancePresentation skips quota-binding read when observeQuota is f
   assert.equal(result.registration, undefined);
   assert.ok(db.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
   assert.equal(db.calls.some(entry => entry.name === "runtime_instance_quota_binding_v1"), false);
+});
+
+// XMATRIX-HUB-G6: markRunResting is database-only and locks data.runs FOR UPDATE.
+// A 55P03 lock timeout or pre-COMMIT connection loss aborts cleanly before COMMIT,
+// so it must replay once on a fresh checkout (bounded to 2 attempts), never replay
+// answered non-55P03 errors, and sample lock waits on runtime_idle_sleep_run_lock_v1.
+test("markRunResting replays once on 55P03 and pre-COMMIT loss, never replays answered errors, and samples lock waits (XMATRIX-HUB-G6)", async () => {
+  const dueAt = new Date("2026-12-15T12:00:00.000Z");
+  const input = {
+    requestId: "rest-retry",
+    actorUserId: "owner",
+    runId: "channel-1:1#1",
+    channelId: "channel-1",
+    resting: true,
+    windowMs: 30 * 60 * 1000,
+  };
+  const makeDb = (onLock) => database(query => {
+    if (query.name === "channel_space_directory_resolve_v2") {
+      return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
+    }
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_idle_sleep_run_lock_v1") return onLock();
+    if (query.name === "runtime_idle_sleep_mark_v2") return [{ idle_sleep_at: dueAt }];
+    return [];
+  });
+  const resumableRow = [{
+    status: "running",
+    metadata_json: { machineId: "m1", executionKey: "e1", resumeSessionKey: "s1" },
+    idle_sleep_at: null,
+  }];
+
+  let lockAttempts = 0;
+  const recoveringLock = makeDb(() => {
+    lockAttempts += 1;
+    if (lockAttempts === 1) throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+    return resumableRow;
+  });
+  const recovered = await new PostgresRuntimeRepository(recoveringLock).markRunResting(input);
+  assert.deepEqual(recovered, { idleSleepAt: dueAt.toISOString(), started: true });
+  assert.equal(lockAttempts, 2);
+
+  let wireAttempts = 0;
+  const recoveringWire = makeDb(() => {
+    wireAttempts += 1;
+    if (wireAttempts === 1) throw new Error("Connection terminated unexpectedly");
+    return resumableRow;
+  });
+  const recoveredWire = await new PostgresRuntimeRepository(recoveringWire).markRunResting(input);
+  assert.deepEqual(recoveredWire, { idleSleepAt: dueAt.toISOString(), started: true });
+  assert.equal(wireAttempts, 2);
+
+  let exhaustedAttempts = 0;
+  const exhausted = makeDb(() => {
+    exhaustedAttempts += 1;
+    throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(exhausted).markRunResting(input),
+    error => error.code === "55P03");
+  assert.equal(exhaustedAttempts, 2, "55P03 replay is bounded to one retry");
+
+  let rejectedAttempts = 0;
+  const answered = makeDb(() => {
+    rejectedAttempts += 1;
+    throw Object.assign(new Error("check violation"), { code: "23514" });
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(answered).markRunResting(input),
+    error => error.code === "23514");
+  assert.equal(rejectedAttempts, 1, "answered non-55P03 errors are never replayed");
+
+  const options = {
+    connectionString: "postgres://fixture",
+    lockTimeoutMs: 2_000,
+    clientFactory() { throw new Error("sample must not open before the wait"); },
+  };
+  const finish = watchPostgresLockWait("runtime_idle_sleep_run_lock_v1", 42, options);
+  assert.equal(typeof finish, "function");
+  assert.equal(await finish(), undefined);
+  assert.equal(watchPostgresLockWait("runtime_idle_sleep_run_lock_v1", undefined, options), undefined);
 });
