@@ -73,7 +73,8 @@ impl Input {
 
 /// One waiting sign-in per preset; starting again replaces it.
 struct Session {
-    flow: LoginFlow,
+    /// Finish checks the exact connection that produced the prompt.
+    login: HarnessLogin,
     /// The URL and code it printed, offered again after a refused code.
     prompt: (String, Option<String>),
     input: Option<Input>,
@@ -222,7 +223,17 @@ pub(crate) async fn execute(
         return result(preset_id, action, HarnessActionStatus::Unsupported);
     };
     let mut outcome = match action {
-        HarnessAction::LoginStart => start(preset, login).await,
+        HarnessAction::LoginStart => start(preset, login, action).await,
+        HarnessAction::LoginStartAccount => {
+            let Some(account) = preset
+                .management
+                .as_ref()
+                .and_then(|m| m.account_login.as_ref())
+            else {
+                return result(preset_id, action, HarnessActionStatus::Unsupported);
+            };
+            start(preset, account, action).await
+        }
         HarnessAction::LoginFinish => finish(preset, login, code).await,
         HarnessAction::LoginCancel => {
             if let Some(mut session) = take_session(&preset.id) {
@@ -238,7 +249,11 @@ pub(crate) async fn execute(
         HarnessAction::Logout => logout(preset, login).await,
         _ => result(preset_id, action, HarnessActionStatus::Unsupported),
     };
-    if action != HarnessAction::LoginStart || outcome.status != HarnessActionStatus::Succeeded {
+    if !matches!(
+        action,
+        HarnessAction::LoginStart | HarnessAction::LoginStartAccount
+    ) || outcome.status != HarnessActionStatus::Succeeded
+    {
         outcome.item = probed_item(preset).await;
     }
     outcome
@@ -283,8 +298,12 @@ fn sign_in_failed(
     failed
 }
 
-async fn start(preset: &AgentPreset, login: &HarnessLogin) -> HarnessActionResult {
-    let failed = |text: &str| sign_in_failed(preset, HarnessAction::LoginStart, login, text);
+async fn start(
+    preset: &AgentPreset,
+    login: &HarnessLogin,
+    action: HarnessAction,
+) -> HarnessActionResult {
+    let failed = |text: &str| sign_in_failed(preset, action, login, text);
     if let Some(mut previous) = take_session(&preset.id) {
         previous.end();
     }
@@ -310,24 +329,25 @@ async fn start(preset: &AgentPreset, login: &HarnessLogin) -> HarnessActionResul
         Err(error) => return failed(&error),
     };
     let session = Session {
-        flow: login.flow,
+        login: login.clone(),
         prompt: (String::new(), None),
         input: Some(input),
         output: output.clone(),
         exited: exited.clone(),
         stop: Some(stop),
     };
-    wait_for_prompt(preset, login, session).await
+    wait_for_prompt(preset, action, session).await
 }
 
 /// Register the process before waiting for output, so cancel also works while
 /// it is starting. A cancelled/replaced start cannot publish a later prompt.
 async fn wait_for_prompt(
     preset: &AgentPreset,
-    login: &HarnessLogin,
+    action: HarnessAction,
     mut session: Session,
 ) -> HarnessActionResult {
-    let failed = |text: &str| sign_in_failed(preset, HarnessAction::LoginStart, login, text);
+    let login = &session.login.clone();
+    let failed = |text: &str| sign_in_failed(preset, action, login, text);
     let output = session.output.clone();
     let exited = session.exited.clone();
     {
@@ -350,7 +370,7 @@ async fn wait_for_prompt(
             let Some(current) = current else {
                 return answer(
                     &preset.id,
-                    HarnessAction::LoginStart,
+                    action,
                     HarnessActionStatus::Succeeded,
                     Some(progress(HarnessLoginState::Cancelled, login.flow)),
                 );
@@ -359,7 +379,7 @@ async fn wait_for_prompt(
                 current.prompt = (url.clone(), code.clone());
                 return answer(
                     &preset.id,
-                    HarnessAction::LoginStart,
+                    action,
                     HarnessActionStatus::Succeeded,
                     Some(HarnessLoginProgress {
                         state: HarnessLoginState::AwaitingUser,
@@ -543,12 +563,18 @@ async fn finish(
     login: &HarnessLogin,
     code: Option<&str>,
 ) -> HarnessActionResult {
-    let failed = |text: &str| sign_in_failed(preset, HarnessAction::LoginFinish, login, text);
     let action = HarnessAction::LoginFinish;
     let Some(mut session) = take_session(&preset.id) else {
-        return failed("no sign-in is waiting on this machine; start it again");
+        return sign_in_failed(
+            preset,
+            action,
+            login,
+            "no sign-in is waiting on this machine; start it again",
+        );
     };
-    if session.flow == LoginFlow::UrlPasteCode {
+    let login = &session.login.clone();
+    let failed = |text: &str| sign_in_failed(preset, action, login, text);
+    if login.flow == LoginFlow::UrlPasteCode {
         let Some(code) = code.map(str::trim).filter(|code| !code.is_empty()) else {
             // Put it back: the owner can still paste the code.
             if let Ok(mut sessions) = SESSIONS.lock() {
@@ -580,7 +606,7 @@ async fn finish(
             return answer;
         }
     }
-    let wait = match session.flow {
+    let wait = match login.flow {
         LoginFlow::UrlPasteCode => EXCHANGE_TIMEOUT,
         LoginFlow::DeviceCode => SESSION_TTL,
     };
@@ -606,8 +632,8 @@ async fn finish(
     };
     let text = plain_output(&snapshot(&output));
     let signed_in = exit_code == Some(Some(0))
-        && match login.status {
-            Some(_) => status(preset).await == Some(true),
+        && match &login.status {
+            Some(recipe) => matches!(check_status(preset, recipe).await, Some((true, _))),
             None => true,
         };
     if !signed_in {
@@ -734,12 +760,14 @@ async fn fallback_login_account(preset: &AgentPreset) -> Option<String> {
     match preset.id.as_str() {
         "codex" => {
             let program = program(preset, "codex")?;
-            let email = xmatrix_harness::quota::codex::read_codex_account_email(&program, None)
-                .await?;
+            let email =
+                xmatrix_harness::quota::codex::read_codex_account_email(&program, None).await?;
             sanitize_login_account(&email)
         }
         "gemini" => {
-            let path = dirs::home_dir()?.join(".gemini").join("google_accounts.json");
+            let path = dirs::home_dir()?
+                .join(".gemini")
+                .join("google_accounts.json");
             let raw = read_bounded_json_file(&path)?;
             gemini_account_from_json(&raw)
         }
@@ -777,8 +805,31 @@ pub(crate) async fn status_observation(preset: &AgentPreset) -> Option<(bool, Op
         .as_ref()?
         .status
         .as_ref()?;
+    check_status(preset, recipe).await
+}
+
+fn stored_integration(text: &str, id: &str) -> bool {
+    serde_json::from_str::<Vec<serde_json::Value>>(text).is_ok_and(|integrations| {
+        integrations.iter().any(|item| {
+            item["id"] == id
+                && item["connections"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["type"] == "credential"))
+        })
+    })
+}
+
+async fn check_status(
+    preset: &AgentPreset,
+    recipe: &LoginStatus,
+) -> Option<(bool, Option<String>)> {
     let program = program(preset, &recipe.command)?;
-    let mut child = harness_command(&program, &recipe.args).spawn().ok()?;
+    let mut command = harness_command(&program, &recipe.args);
+    if recipe.stored_integration.is_some() {
+        // Only stdout carries the structured integration list.
+        command.stderr(Stdio::null());
+    }
+    let mut child = command.spawn().ok()?;
     let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).ok()?;
     let output = Arc::new(Mutex::new(Vec::new()));
     let mut pumps = Vec::new();
@@ -803,6 +854,10 @@ pub(crate) async fn status_observation(preset: &AgentPreset) -> Option<(bool, Op
     let text = plain_output(&snapshot(&output));
     let signed_in = exit.success()
         && recipe
+            .stored_integration
+            .as_deref()
+            .is_none_or(|id| stored_integration(&text, id))
+        && recipe
             .signed_in_regex
             .as_deref()
             .is_none_or(|pattern| Regex::new(pattern).is_ok_and(|re| re.is_match(&text)));
@@ -812,16 +867,10 @@ pub(crate) async fn status_observation(preset: &AgentPreset) -> Option<(bool, Op
     Some((signed_in, account))
 }
 
-/// The harness's own answer to whether it is signed in; `None` when it has
-/// no status command or did not answer.
-pub(crate) async fn status(preset: &AgentPreset) -> Option<bool> {
-    status_observation(preset)
-        .await
-        .map(|(signed_in, _)| signed_in)
-}
-
 /// The inventory's sign-in and account observations for an installed preset.
-pub(crate) async fn inventory_login(preset: &AgentPreset) -> (Option<&'static str>, Option<String>) {
+pub(crate) async fn inventory_login(
+    preset: &AgentPreset,
+) -> (Option<&'static str>, Option<String>) {
     let has_status = preset
         .management
         .as_ref()
@@ -863,14 +912,14 @@ mod tests {
         let (_exit_tx, exited) = watch::channel(None);
         let (stop, stopped) = oneshot::channel();
         let session = Session {
-            flow: LoginFlow::DeviceCode,
+            login: login("codex").clone(),
             prompt: (String::new(), None),
             input: None,
             output: output.clone(),
             exited,
             stop: Some(stop),
         };
-        let mut waiting = Box::pin(wait_for_prompt(&preset, login("codex"), session));
+        let mut waiting = Box::pin(wait_for_prompt(&preset, HarnessAction::LoginStart, session));
         tokio::select! {
             outcome = &mut waiting => panic!("start settled before cancellation: {:?}", outcome.status),
             _ = tokio::time::sleep(Duration::from_millis(1)) => {},
@@ -912,7 +961,11 @@ mod tests {
             "0123456789abcdef0123456789abcdef",
             &"a".repeat(161),
         ] {
-            assert_eq!(sanitize_login_account(rejected), None, "rejected: {rejected}");
+            assert_eq!(
+                sanitize_login_account(rejected),
+                None,
+                "rejected: {rejected}"
+            );
         }
     }
 
@@ -1019,14 +1072,14 @@ mod tests {
         let (_exit_tx, exited) = watch::channel(Some(Some(0)));
         let (stop, _stopped) = oneshot::channel();
         let session = Session {
-            flow: LoginFlow::UrlPasteCode,
+            login: login("antigravity").clone(),
             prompt: (String::new(), None),
             input: None,
             output,
             exited,
             stop: Some(stop),
         };
-        let outcome = wait_for_prompt(&preset, login("antigravity"), session).await;
+        let outcome = wait_for_prompt(&preset, HarnessAction::LoginStart, session).await;
         assert_eq!(outcome.status, HarnessActionStatus::Failed);
         assert_eq!(outcome.exit_code, Some(0));
         let tail = outcome.output_tail.expect("output tail");
@@ -1057,7 +1110,7 @@ mod tests {
             sessions.insert(
                 preset.id.clone(),
                 Session {
-                    flow: LoginFlow::DeviceCode,
+                    login: recipe.clone(),
                     prompt: ("https://accounts.google.com/o/oauth2/auth".into(), None),
                     input: None,
                     output,
@@ -1133,6 +1186,49 @@ mod tests {
     }
 
     #[test]
+    fn opencode_account_only_accepts_its_own_prompt_and_stored_connection() {
+        let management = agent_preset_by_id("opencode")
+            .unwrap()
+            .management
+            .as_ref()
+            .unwrap();
+        let account = management.account_login.as_ref().unwrap();
+        let url = "https://opencode.ai/console/auth/device?user_code=DEMO-1234";
+        let output = format!("Enter code: DEMO-1234\n{url}\nWaiting for authorization...");
+        assert_eq!(
+            prompt(account, &output),
+            Some((url.into(), Some("DEMO-1234".into())))
+        );
+        assert!(prompt(login("opencode"), &output).is_none());
+        assert!(
+            prompt(
+                account,
+                &output.replace(url, "https://auth.openai.com/codex/device")
+            )
+            .is_none()
+        );
+        let id = account
+            .status
+            .as_ref()
+            .unwrap()
+            .stored_integration
+            .as_deref()
+            .unwrap();
+        assert!(!stored_integration(
+            r#"[{"id":"openai","connections":[{"type":"credential"}]}]"#,
+            id
+        ));
+        assert!(!stored_integration(
+            r#"[{"id":"opencode","connections":[{"type":"environment"}]}]"#,
+            id
+        ));
+        assert!(stored_integration(
+            r#"[{"id":"opencode","connections":[{"type":"credential"}]}]"#,
+            id
+        ));
+    }
+
+    #[test]
     fn opencode_status_reads_credential_rows_of_auth_list() {
         // `opencode auth list` prints one row per connection, ending in its
         // kind, or one line when nothing is connected.
@@ -1157,7 +1253,9 @@ mod tests {
         let signed_in = Regex::new(pattern).unwrap();
         assert!(signed_in.is_match("✓ Logged in as bob@example.com\n"));
         assert!(!signed_in.is_match("Not logged in\n"));
-        assert!(!signed_in.is_match("Tip: You can start the Cursor CLI with `agent`.\nNot logged in\n"));
+        assert!(
+            !signed_in.is_match("Tip: You can start the Cursor CLI with `agent`.\nNot logged in\n")
+        );
     }
 
     #[test]
@@ -1344,7 +1442,7 @@ mod tests {
         SESSIONS.lock().unwrap().insert(
             preset.id.clone(),
             Session {
-                flow: LoginFlow::DeviceCode,
+                login: login.clone(),
                 prompt: (String::new(), None),
                 input: None,
                 output: Arc::new(Mutex::new(Vec::new())),

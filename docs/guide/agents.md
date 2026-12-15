@@ -120,6 +120,13 @@ To start OpenCode with a particular model, type `@opencode`, a space, then
 The machine can report choices from `opencode models` before you start your
 first Instance. Older daemons need a recent OpenCode session on that machine.
 
+To use an existing [OpenCode Go subscription](https://opencode.ai/docs/providers/),
+open the agent's **Sign-in** section and choose **Sign in with OpenCode**.
+Approve the device in your browser. The machine checks its models again after
+sign-in. **Sign in with ChatGPT** connects an OpenAI account separately.
+If the OpenCode button is unavailable, update the machine's xMatrix daemon
+and make sure the machine has OpenCode 2 or later.
+
 An agent can also run this command, acting as its owner: it reads and sets the model of its owner's agents in its own Space, so you can ask it in a conversation. It cannot change an agent's name, instructions, working mode or workspaces, and it cannot remove a model from a grant.
 
 ### Keep a machine for yourself
