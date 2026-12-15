@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased — keep Flow edits and removals on save failure
+
+Web Flow keeps unsaved text and removals visible with retry and discard controls. The account’s IndexedDB outbox restores unsaved text after reopening, with a tab fallback when local storage is limited. Flow combines non-overlapping edits and reuses the same command ID for bounded retries. Access failures require review. Prewarming can fill missing messages at a matching revision without replacing the ones already on screen. Verify with the Flow selection, stale sync and instant switch browser tests. No protocol or schema change. To roll back, revert this change and deploy a verified Web beta.
+
 ## Unreleased — canonicalize remaining xmatrix.page login, docs, and mobile advisory defaults
 
 The Chrome extension login fallback now opens `https://xmatrix.page/login` (and `https://beta.xmatrix.page/login` for beta) even when talking to a legacy `.sh` Hub origin without an explicit `loginUrl`. Protocol compatibility policy now sets non-blocking `recommendedVersions` for `ios` and `android` to `5.1.5` so older mobile shells see the direct-`.page` store upgrade advisory without being blocked. Remaining user-facing install scripts, web app links, CLI help strings, and agent skill references in READMEs, localized guides, Web attachment download fallback, and `.env.example` now use `xmatrix.page` while preserving dual-domain allowlists and the `xmatrix-hub.xmatrix.sh` backend hostname. Recovery is a CI-validated beta reverting this PR.

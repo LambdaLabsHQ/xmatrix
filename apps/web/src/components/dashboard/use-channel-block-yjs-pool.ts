@@ -1,10 +1,11 @@
 import type React from "react";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { ChannelBlockYjsPool, type ChannelBlockYjsPoolRejectedEvent } from "./channel-block-yjs-pool";
+import { flowFailure } from "./flow-edit-memory";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
-import { ChannelBlockStreamContext } from "./use-channel-live";
+import { ChannelBlockStreamContext, FlowSyncContext } from "./use-channel-live";
 
 const HOVER_PREWARM_DEBOUNCE_MS = 120;
 
@@ -29,27 +30,24 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   readonly prewarmBlock: (blockId: string) => void;
 } {
   const blockStreamStore = useContext(ChannelBlockStreamContext);
+  const flowSync = useContext(FlowSyncContext);
   const blockStreamStoreRef = useRef(blockStreamStore);
   blockStreamStoreRef.current = blockStreamStore;
   const latestRef = useRef(input);
   latestRef.current = input;
-  const [pool] = useState(
+  const pool = useMemo(
     () =>
       new ChannelBlockYjsPool({
         ...warmSessionPoolBudget(),
         onSessionCommitted: ({ channelId, blockId, body, entityVersion }) => {
-          blockStreamStoreRef.current?.recordLocalCommit({
-            channelId,
-            blockId,
-            body,
-            entityVersion,
-          });
+          flowSync?.settleFlush(channelId, blockId, body, entityVersion);
         },
         onSessionRejected: (event) => {
-          blockStreamStoreRef.current?.clearLocalCommit(event.blockId);
+          flowSync?.settleFlush(event.channelId, event.blockId, event.rejectedIncomingBody, undefined, flowFailure(undefined, event.code));
           latestRef.current.onSessionRejected?.(event);
         },
       }),
+    [flowSync],
   );
 
   useEffect(() => {
@@ -60,7 +58,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
     pool.destroyAll({ drainFlush: true });
   }, [pool]);
 
-  const prewarmBlockRef = useRef((blockId: string) => {
+  const prewarmBlock = useCallback((blockId: string) => {
     const cur = latestRef.current;
     if (!cur.channelId || !cur.token || !blockId) return;
     if (blockStreamStoreRef.current?.isStreaming(blockId)) return;
@@ -75,9 +73,9 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
         color: cur.localCrdtUserColor,
       },
     });
-  });
+  }, [pool]);
 
-  return { pool, prewarmBlock: prewarmBlockRef.current };
+  return { pool, prewarmBlock };
 }
 
 /**

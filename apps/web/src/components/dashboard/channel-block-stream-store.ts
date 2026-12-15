@@ -64,42 +64,6 @@ export interface BlockStreamProjection {
   readonly authoritativeEntityVersion: number | undefined;
 }
 
-/**
- * Channel-scoped local commit checkpoint (from a CRDT flush/committed notice
- * or an in-flight HTTP edit) owned by `ChannelBlockStreamStore` rather than
- * ephemeral `MessageRow` component state so Read and Edit mode project the
- * exact same single source of truth even across `<Virtuoso>` unmount/remount.
- */
-export interface LocalBlockCommitEntry {
-  readonly channelId: string;
-  readonly blockId: string;
-  readonly body: string;
-  readonly entityVersion?: number;
-  readonly token?: string;
-}
-
-/**
- * Pure projection selector: returns the local commit body while the server
- * snapshot in `historyBook` has not yet caught up or superseded it. Zero
- * `Date.now()` or wall-clock heuristics during render.
- */
-export function resolveLocalBlockCommitBody(
-  localCommit: LocalBlockCommitEntry | undefined,
-  message: { readonly channelId?: string; readonly body: string; readonly entityVersion?: number; readonly recalledAt?: string },
-): string | undefined {
-  if (!localCommit || message.recalledAt) return undefined;
-  if (localCommit.channelId && message.channelId && localCommit.channelId !== message.channelId) return undefined;
-  if (message.body.trim() === localCommit.body.trim()) return undefined;
-  if (
-    localCommit.entityVersion !== undefined
-    && message.entityVersion !== undefined
-    && message.entityVersion > localCommit.entityVersion
-  ) {
-    return undefined;
-  }
-  return localCommit.body;
-}
-
 const NO_NEW_ROWS: readonly BlockStreamNewRowRef[] = Object.freeze([]);
 
 /**
@@ -141,16 +105,14 @@ export function resolveBlockStreamView(
  */
 export function resolveBlockStreamProjection(
   entry: BlockStreamEntry | undefined,
-  message: { readonly body: string; readonly entityVersion?: number },
+  message: { readonly body: string; readonly entityVersion?: number; readonly localSave?: string },
 ): BlockStreamProjection {
-  const view = resolveBlockStreamView(entry, message.entityVersion);
-  const streaming = Boolean(view?.streaming);
-  const persistedOverlayBody = !streaming
-    ? (view?.text
-      ?? (entry?.status === "persisted" && entry.body.length > 0 && message.body.length === 0
-        ? entry.body
-        : undefined))
-    : undefined;
+  const incoming = resolveBlockStreamView(entry, message.entityVersion);
+  const streaming = Boolean(incoming?.streaming);
+  // Live collaboration keeps flowing. A saved checkpoint cannot replace
+  // local words. An empty caption is content, not a missing stream seed.
+  const view = streaming || !message.localSave ? incoming : undefined;
+  const persistedOverlayBody = !streaming ? view?.text : undefined;
   const msgVer = typeof message.entityVersion === "number" && message.entityVersion >= 1
     ? message.entityVersion
     : undefined;
@@ -198,7 +160,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   const now = options.now ?? Date.now;
   const listeners = new Set<() => void>();
   const entries = new Map<string, BlockStreamEntry>();
-  const localCommits = new Map<string, LocalBlockCommitEntry>();
   let newRows: readonly BlockStreamNewRowRef[] = NO_NEW_ROWS;
   let focusedChannelId: string | null = null;
   let pending: unknown[] = [];
@@ -262,27 +223,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     return true;
   }
 
-  function reconcileLocalCommit(message: ChannelMessage, incomingEntity: number): boolean {
-    const localCommit = localCommits.get(message.messageId);
-    if (!localCommit || localCommit.channelId !== message.channelId) return false;
-    const superseded =
-      Boolean(message.recalledAt || message.deletedAt)
-      || message.body.trim() === localCommit.body.trim()
-      || (localCommit.entityVersion !== undefined && incomingEntity > localCommit.entityVersion);
-    if (!superseded) return false;
-    localCommits.delete(message.messageId);
-    return true;
-  }
-
-  function pruneSupersededLocalCommit(message: ChannelMessage): boolean {
-    const incomingEntity = typeof message.entityVersion === "number"
-      && Number.isSafeInteger(message.entityVersion)
-      && message.entityVersion >= 1
-      ? message.entityVersion
-      : 1;
-    return reconcileLocalCommit(message, incomingEntity);
-  }
-
   function applyPersistedMessage(message: ChannelMessage, at: number): boolean {
     if (focusedChannelId === null || message.channelId !== focusedChannelId) return false;
     const local = entries.get(message.messageId);
@@ -301,7 +241,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       isTombstone,
     });
     const incomingEntity = explicitEntity ?? (isTombstone ? (local?.entityVersion ?? 0) + 1 : 1);
-    const localCommitCleared = reconcileLocalCommit(message, incomingEntity);
     if (persistedGate === "ignore_stale") {
       // Even a lagging history row takes over placement. Its body may still
       // trail the current checkpoint or preview, including unversioned v1.
@@ -314,7 +253,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
         });
         return true;
       }
-      return localCommitCleared;
+      return false;
     }
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
@@ -330,7 +269,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
         entries.set(message.messageId, { ...local, wasUnpersistedNew: false, awaitingHistorySync: false });
         return true;
       }
-      return localCommitCleared;
+      return false;
     }
     const parsedSentAt = Date.parse(message.sentAt);
     entries.set(message.messageId, {
@@ -368,9 +307,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     cancelFlush = null;
     retainedChannelId = null;
     pending = [];
-    if (entries.size === 0 && localCommits.size === 0 && newRows.length === 0) return;
+    if (entries.size === 0 && newRows.length === 0) return;
     entries.clear();
-    localCommits.clear();
     newRows = NO_NEW_ROWS;
     for (const notify of listeners) notify();
   }
@@ -420,16 +358,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
         return;
       }
       focusedChannelId = channelId;
-      // Preserve local commits recorded for the newly focused channel before
-      // the human WS focus handshake finished (e.g. direct CRDT block edits).
-      const preserved = channelId
-        ? [...localCommits.entries()].filter(([, entry]) => entry.channelId === channelId)
-        : [];
       reset();
-      if (preserved.length > 0) {
-        for (const [blockId, entry] of preserved) localCommits.set(blockId, entry);
-        for (const notify of listeners) notify();
-      }
     },
     clear(): void {
       focusedChannelId = null;
@@ -450,24 +379,12 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       focusedChannelId = null;
     },
     committed(message: ChannelMessage): void {
-      if (focusedChannelId === null) {
-        notifyIfChanged(pruneSupersededLocalCommit(message));
-        return;
-      }
       if (message.channelId !== focusedChannelId) return;
       if (pending.length > 0) flush();
       notifyIfChanged(applyPersistedMessage(message, now()));
     },
     reconcileHistory(channelId: string, messages: readonly ChannelMessage[]): void {
       if (messages.length === 0) return;
-      if (focusedChannelId === null) {
-        let changed = false;
-        for (const message of messages) {
-          if (pruneSupersededLocalCommit(message)) changed = true;
-        }
-        notifyIfChanged(changed);
-        return;
-      }
       if (channelId !== focusedChannelId) return;
       if (pending.length > 0) flush();
       const at = now();
@@ -477,36 +394,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       }
       notifyIfChanged(changed);
     },
-    recordLocalCommit(input: LocalBlockCommitEntry): void {
-      if (!input.blockId || !input.channelId) return;
-      if (focusedChannelId !== null && input.channelId !== focusedChannelId) return;
-      const prev = localCommits.get(input.blockId);
-      if (
-        prev
-        && prev.entityVersion !== undefined
-        && input.entityVersion !== undefined
-        && input.entityVersion < prev.entityVersion
-      ) {
-        return;
-      }
-      if (
-        prev
-        && prev.body === input.body
-        && prev.entityVersion === input.entityVersion
-        && prev.token === input.token
-      ) {
-        return;
-      }
-      localCommits.set(input.blockId, input);
-      for (const notify of listeners) notify();
-    },
-    clearLocalCommit(blockId: string, token?: string): void {
-      const prev = localCommits.get(blockId);
-      if (!prev) return;
-      if (token !== undefined && prev.token !== token) return;
-      localCommits.delete(blockId);
-      for (const notify of listeners) notify();
-    },
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -515,7 +402,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     entry: (blockId: string): BlockStreamEntry | undefined => entries.get(blockId),
     isStreaming: (blockId: string, messageEntityVersion?: number): boolean =>
       Boolean(resolveBlockStreamView(entries.get(blockId), messageEntityVersion)?.streaming),
-    localCommit: (blockId: string): LocalBlockCommitEntry | undefined => localCommits.get(blockId),
   };
 }
 

@@ -148,11 +148,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     const enteringChannel = enteredChannelIdRef.current !== channelId;
     enteredChannelIdRef.current = channelId;
     historyChannelIdRef.current = channelId;
+    const cachedStale = enteringChannel && isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
+    const preserveEdits = cachedStale && historyBook.hasLocalChanges(channelId);
     if (enteringChannel) {
       queueChannelTimelineScroll(channelId);
-      const cachedStale = isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
       if (cachedStale) {
-        historyBook.delete(channelId);
+        if (!preserveEdits) historyBook.delete(channelId);
         purgeStaleChannelPageEdits(queryClient, userId, channelId);
       }
       if (!cachedHistory?.messages.length || cachedStale) {
@@ -406,7 +407,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // Read the Hub now rather than waiting out the socket's grace period.
       preloadChannelHistory(channelId);
     }
-    void readLatestHistory();
+    void readLatestHistory(false, preserveEdits);
     const stopWindowWatch = historyBook.subscribe((changed: string | null) => {
       if ((changed !== channelId && changed !== null) || historyBook.has(channelId)) return;
       // If the active window was intentionally evicted (e.g. channel permission

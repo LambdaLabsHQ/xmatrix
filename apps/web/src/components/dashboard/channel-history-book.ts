@@ -1,9 +1,12 @@
 import { historyResolveHasOlder, historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
+import { createFlowEditMemory, projectFlowChange, rebaseFlowBody, type FlowFailure, type FlowChange, type LocalFlowChange } from "./flow-edit-memory";
+import type { StorageLike } from "./composer-draft-algebra";
 import { sameValue } from "../../lib/same-value";
 import { newestSequence, warmedHistoryWindow } from "./channel-history-warmup";
 import {
   compactChannelHistoryWindow,
+  compareHistoryOrder,
   earlierPositionCursor,
   earliestPositionCursor,
   editedHistoryMessage,
@@ -48,7 +51,7 @@ type HistoryWindowWriteOptions = {
   readonly olderBoundaryUnverified?: boolean;
 };
 
-export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
+export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number; accountId?: string | null; storage?: StorageLike | null };
 
 const NO_MESSAGES: ChannelMessage[] = [];
 Object.freeze(NO_MESSAGES);
@@ -71,9 +74,36 @@ function sealWindow(window: HistoryWindow): HistoryWindow {
 export function createHistoryBook(limits: HistoryBookLimits, now: () => number = Date.now) {
   let windows = new Map<string, HistoryWindow>();
   let pinned: string | null = null;
-  const optimisticRows = new WeakSet<ChannelMessage>();
+  const edits = createFlowEditMemory(limits.accountId, limits.storage);
+  const documents = new WeakMap<HistoryWindow, HistoryWindow>();
   const listeners = new Set<(channelId: string | null) => void>();
   const notify = (channelId: string | null) => { for (const listener of listeners) listener(channelId); };
+
+  // History can seed a block. Once edited, its current words come only
+  // from the author's intent, even if the history window has been evicted.
+  // Cache by window so useSyncExternalStore sees a stable, immutable value.
+  function document(channelId: string | null | undefined): HistoryWindow | undefined {
+    const held = channelId ? windows.get(channelId) : undefined;
+    if (!held || !edits.hasChanges(channelId ?? undefined)) return held;
+    const cached = documents.get(held);
+    if (cached) return cached;
+    let changed = false;
+    const messages = held.messages.map(row => {
+      const edit = edits.get(row.channelId, row.messageId);
+      if (!edit) return row;
+      changed = true;
+      return projectFlowChange(row, edit);
+    });
+    const current = changed ? sealWindow({ ...held, messages }) : held;
+    documents.set(held, current);
+    return current;
+  }
+
+  function changed(channelId: string) {
+    const held = windows.get(channelId);
+    if (held) documents.delete(held);
+    notify(channelId);
+  }
 
   /** Older windows past the limits leave; the pinned one stays whole. */
   const compact = () => {
@@ -130,6 +160,15 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     const rows = sortChannelHistory(held && replace
       ? warmedHistoryWindow(page, held.messages, options?.historyHeadSequence ?? newestSequence(page))
       : page);
+    // A truncated position page says nothing about an edited block above
+    // its boundary. Losing the row here would also remove its retry surface.
+    if (held && replace && hasOlderMessages && edits.hasChanges(channelId)) {
+      const included = new Set(rows.map(row => row.messageId));
+      for (const row of held.messages) {
+        if (!included.has(row.messageId) && edits.get(channelId, row.messageId)) rows.push(row);
+      }
+      if (included.size !== rows.length) rows.sort(compareHistoryOrder);
+    }
     const older = hasOlderMessages ?? held?.hasOlderMessages ?? false;
     const cursorOpt = options?.olderPositionCursor;
     const resolvedCursor = replace
@@ -179,6 +218,11 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       ...(nextHistoryHeadSequence !== undefined ? { historyHeadSequence: nextHistoryHeadSequence } : {}),
       ...(nextOlderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
     };
+    if (edits.hasChanges(channelId)) {
+      for (const row of rows) {
+        if (row.recalledAt || row.deletedAt) edits.forget(channelId, row.messageId);
+      }
+    }
     windows.set(channelId, sealWindow(window));
     compact();
     notify(channelId);
@@ -201,10 +245,20 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     get: (channelId: string | null | undefined): HistoryWindow | undefined => channelId ? windows.get(channelId) : undefined,
     messages: (channelId: string | null | undefined): ChannelMessage[] =>
       (channelId ? windows.get(channelId)?.messages : undefined) ?? NO_MESSAGES,
-    /** Pending local changes must never become a recovery snapshot in another tab or on disk. */
+    document,
+    localChange: edits.get,
+    async recoverChanges() {
+      for (const channelId of await edits.recover()) {
+        for (const row of windows.get(channelId)?.messages ?? []) {
+          if (row.deletedAt || row.recalledAt) edits.forget(channelId, row.messageId);
+        }
+        changed(channelId);
+      }
+    },
+    hasLocalChanges: edits.hasChanges,
+    /** Only the common checkpoint may be shared with other tabs. */
     snapshot(channelId: string): HistoryWindow | undefined {
-      const held = windows.get(channelId);
-      return held?.messages.some(row => optimisticRows.has(row)) ? undefined : held;
+      return windows.get(channelId);
     },
     has: (channelId: string) => windows.has(channelId),
     channelIds: () => [...windows.keys()],
@@ -217,6 +271,24 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     confirmHead(channelId: string, historyHeadSequence: number): void {
       const held = windows.get(channelId);
       if (held) commit(channelId, held.messages, held.hasOlderMessages, { historyHeadSequence }, false, held.cachedAt);
+    },
+    /** Background work may initialize an empty window or extend proven coverage.
+     * Only the foreground source can advance an existing revision. */
+    warmPage(
+      channelId: string, rows: readonly ChannelMessage[], hasMore: boolean,
+      options: HistoryWindowWriteOptions,
+    ): boolean {
+      const held = windows.get(channelId);
+      if (!held) {
+        commit(channelId, rows, hasMore, options, true);
+        return windows.has(channelId);
+      }
+      if (held.contentRevision === undefined || held.contentRevision !== options.contentRevision
+        || (held.historyHeadSequence ?? 0) > (options.historyHeadSequence ?? newestSequence(rows))) return false;
+      const known = new Set(held.messages.map(row => row.messageId));
+      const missing = rows.filter(row => !known.has(row.messageId));
+      if (missing.length) mergeRows(channelId, missing, held.hasOlderMessages && hasMore, options);
+      return true;
     },
     mergePage(
       channelId: string, rows: readonly ChannelMessage[], hasMore: boolean,
@@ -279,22 +351,65 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     invalidate(channelId: string, removeMessageId?: string): void {
       const held = windows.get(channelId);
       if (!held) return;
+      if (removeMessageId) edits.forget(channelId, removeMessageId);
       const remaining = removeMessageId ? held.messages.filter(row => row.messageId !== removeMessageId) : held.messages;
       commit(channelId, remaining.length || !held.hasOlderMessages ? remaining : held.messages,
         held.hasOlderMessages, { contentRevision: null });
     },
-    /** A failed command may undo only its own still-visible optimistic row. */
-    optimistic(channelId: string, previous: ChannelMessage, patch: Partial<Pick<ChannelMessage, "body" | "attachments" | "recalledAt">>) {
+    recordFlush(channelId: string, messageId: string, body: string, baseBody: string) {
+      edits.publish({ channelId, messageId, body, baseBody, crdt: true });
+      changed(channelId);
+    },
+    // Pooled sessions can deliver a rejection after a blur, switch or
+    // remount. A rejected payload is never itself an input to the document.
+    settleFlush(channelId: string, messageId: string, body?: string, version?: number, failure?: FlowFailure) {
+      const change = edits.get(channelId, messageId);
+      if (version === undefined) {
+        if (change?.crdt && (body === undefined || change.body === body)
+          && edits.fail(change, failure)) changed(channelId);
+        return;
+      }
+      // This is a versioned collaborative input, including commits from
+      // other writers. It updates one block, never the window's revision.
       const held = windows.get(channelId);
-      if (!held?.messages.includes(previous) || previous.recalledAt || previous.deletedAt) return;
-      const optimistic = { ...previous, ...patch };
-      optimisticRows.add(optimistic);
-      commit(channelId, held.messages.map(row => row === previous ? optimistic : row));
-      return () => {
-        const current = windows.get(channelId);
-        if (!current?.messages.includes(optimistic)) return;
-        commit(channelId, current.messages.map(row => row === optimistic ? previous : row));
+      const row = held?.messages.find(item => item.messageId === messageId);
+      if (!row || !held || body === undefined || row.recalledAt || row.deletedAt
+        || version < (row.entityVersion ?? 0) || (version === row.entityVersion && body !== row.body)) return;
+      const covered = change?.crdt && rebaseFlowBody(change, body).body === body;
+      if (covered) edits.forget(channelId, messageId);
+      const result = mergeRows(channelId, [{ ...row, body, entityVersion: version }]);
+      if (covered && result === held) changed(channelId);
+    },
+    /** Publish before starting I/O. Only this operation may report its result. */
+    beginChange(input: FlowChange) {
+      const { channelId, messageId } = input;
+      const change = edits.publish(input);
+      changed(channelId);
+      const current = () => edits.get(channelId, messageId) === change;
+      function fail(failure?: FlowFailure) {
+        if (edits.fail(change, failure)) changed(channelId);
+      }
+      return {
+        current, fail,
+        // The adapter has applied this receipt to history. Release only
+        // when the same text is present, including a deliberate empty edit.
+        acknowledge() {
+          if (!current()) return;
+          const saved = windows.get(channelId)?.messages.find(row => row.messageId === messageId);
+          if (!saved) return fail();
+          if (change.recalledAt ? !saved.recalledAt : rebaseFlowBody(change, saved.body).body !== saved.body) {
+            return fail("conflict");
+          }
+          edits.forget(channelId, messageId);
+          changed(channelId);
+        },
       };
+    },
+    discardChange(change: LocalFlowChange) {
+      const { channelId, messageId } = change;
+      if (edits.get(channelId, messageId) !== change || change.status !== "failed") return;
+      edits.forget(channelId, messageId);
+      changed(channelId);
     },
     delete(channelId?: string): void {
       if (channelId === undefined) {
