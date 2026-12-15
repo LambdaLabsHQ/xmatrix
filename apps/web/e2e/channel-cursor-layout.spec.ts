@@ -55,6 +55,9 @@ for (const width of [390, 1360]) {
       const detail = "正在核对步行路线与开放时间";
       setActivity("tool", detail.repeat(3));
       await expect(flag).toContainText(detail);
+      // The label text can update mid-glide. Measure the resting caret so both
+      // pointer moves and the press assertion use the same screen position.
+      await expect(row.locator("[data-working-cursor-caret]")).toHaveCSS("transform", "none");
       const metrics = await flag.evaluate((el) => {
         const line = el.closest("p")!;
         const mark = line.querySelector(".ProseMirror-yjs-cursor")!.getBoundingClientRect();
