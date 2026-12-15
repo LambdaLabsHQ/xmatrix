@@ -131,7 +131,9 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
           if (key === "Enter" && event.cancelable) event.preventDefault();
           return backward;
         }
-        if (handlers.isBusy?.(view)) return backward;
+        // After compositionend, publishing and shortcuts can still be
+        // settling. An explicit non-composing break is already a new edit.
+        if (key !== "Enter" && handlers.isBusy?.(view)) return backward;
         if (key === "Enter") enter = { view, state: view.state, event };
         if (!event.cancelable) return backward;
         if (key !== "Enter" && previousKey?.key === key) return backward;

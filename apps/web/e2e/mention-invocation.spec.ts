@@ -1604,6 +1604,9 @@ test.describe("mobile touch command confirmation separation", () => {
     const client = await page.context().newCDPSession(page);
     await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
     const { tailWrap, tailEditor } = await openPendingCommand(page);
+    // Keep the composition settle timer pending through the next real break.
+    await page.clock.install({ time: new Date() });
+    await page.clock.pauseAt(new Date(Date.now() + 1200));
     // A bare IME confirmation has no paragraph intent.
     await client.send("Input.dispatchKeyEvent", {
       type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229,
@@ -1624,6 +1627,7 @@ test.describe("mobile touch command confirmation separation", () => {
     await expect(tailEditor.locator("p").last()).toHaveText("你好");
     await page.keyboard.press("Enter");
     await page.keyboard.insertText("继续");
+    await page.clock.runFor(300);
     await expect(tailEditor.locator("p")).toHaveCount(3);
     await expect(tailEditor.locator("p").last()).toHaveText("继续");
     await expect(tailEditor).toBeFocused();
