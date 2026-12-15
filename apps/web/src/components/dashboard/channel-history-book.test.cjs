@@ -605,3 +605,31 @@ test("a restart during a merge does not make the unconfirmed source independentl
     assert.equal(restored.recalledAt, recalledAt);
   }
 });
+
+test("a filtered history page only extends the exact tail that requested the preceding position", () => {
+  const { earliestPositionCursor } = require("./channel-history.ts");
+  const version = { contentRevision: 4, historyHeadSequence: 5 };
+  const tail = snapshot("a", rows("a", 4, 5), true, version);
+  const query = { ...earliestPositionCursor(rows("a", 4)), extendSnapshot: tail };
+  const prefix = (metadata = version, options = {}, messages = rows("a", 1, 3)) =>
+    snapshot("a", messages, false, metadata, { ...query, ...options });
+  for (const invalid of [
+    prefix({ ...version, contentRevision: 3 }), prefix({ ...version, contentRevision: 5 }),
+    prefix({ ...version, historyHeadSequence: 6 }), prefix({ historyHeadSequence: 5 }),
+    prefix(version, { beforeMessageId: "a-3" }), prefix(version, { beforePosition: "x" }),
+    prefix(version, { senderKind: "user" }), prefix(version, { afterSequence: 1 }),
+    prefix(version, {}, rows("a", 1, 4)), prefix(version, {}, rows("a", 1, 1)),
+    prefix(version, {}, rows("a", 6)), prefix(version, { extendSnapshot: undefined }),
+    snapshot("b", rows("b", 1), false, version, query),
+    snapshot("a", [], true, version, query),
+  ]) assert.equal(invalid, undefined);
+  assert.throws(() => prefix(version, { extendSnapshot: { ...tail } }), TypeError);
+  const book = createHistoryBook({ ...limits, maxMessages: 20 });
+  rebuild(book, "a", rows("a", 1, 2, 3, 4, 5), false, { contentRevision: 3 });
+  const received = [];
+  book.subscribe(() => received.push(book.messages("a").map(row => row.sequence)));
+  book.applyPage(prefix(), "merge");
+  assert.deepEqual(received, [[1, 3, 4, 5]], "deletion applied with no intervening tail-only frame");
+  assert.equal(book.get("a").hasOlderMessages, false);
+  assert.equal(book.get("a").contentRevision, 4);
+});

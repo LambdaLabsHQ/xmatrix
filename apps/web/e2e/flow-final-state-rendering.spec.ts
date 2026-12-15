@@ -1094,16 +1094,19 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           id: `${scenario.id}-health-older`,
           pattern: new RegExp(`/api/xmatrix/channels/${channelId}/history\\?.*(?:beforePosition|beforeSequence)=`, "u"),
           responder: {
-            kind: "static",
+            kind: "sequence",
             delayMs: scenario.olderDelayMs,
-            json: {
-              messages: remainingPage,
-              hasMore: false,
-              historyHeadSequence: totalCount,
-              ...(scenario.olderContentRevision !== undefined
-                ? { contentAuthority: { protocolVersion: 1, contentRevision: scenario.olderContentRevision } }
-                : {}),
-            },
+            responses: [scenario.olderContentRevision, scenario.tailContentRevision].map(revision => ({
+              json: {
+                messages: revision === 2
+                  ? remainingPage.map(row => row.messageId === "prose-3"
+                    ? { ...row, body: "Short prose 3 updated.", entityVersion: 2 } : row)
+                  : remainingPage,
+                hasMore: false,
+                historyHeadSequence: totalCount,
+                ...(revision !== undefined ? { contentAuthority: { protocolVersion: 1, contentRevision: revision } } : {}),
+              },
+            })),
           },
         });
         await fixtureRule(page, {
@@ -1146,10 +1149,13 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         }
         if (scenario.deferTail) {
           const countStartChecks = async () => (await fixtureRequests(page, `${scenario.id}-health-start-check`)).length;
-          if (scenario.tailContentRevision > 1 || scenario.olderContentRevision === undefined) {
-            if (scenario.tailContentRevision > 1) {
-              await expect(page.getByText("Short prose 13 updated.")).toBeVisible();
-            }
+          if (scenario.tailContentRevision > 1) {
+            await expect(page.getByText("Short prose 13 updated.")).toBeVisible();
+            await expect(page.getByText("Short prose 3 updated.")).toBeVisible();
+            const reads = await fixtureRequests(page, `${scenario.id}-health-older`);
+            expect(reads.filter(url => new URL(url).searchParams.get("beforeMessageId") === "prose-13").length).toBeGreaterThanOrEqual(2);
+            expect(await countStartChecks()).toBe(0);
+          } else if (scenario.olderContentRevision === undefined) {
             await expect.poll(countStartChecks).toBeGreaterThanOrEqual(1);
           } else {
             await expect.poll(async () => (await fixtureRequests(page, `${scenario.id}-health-tail`)).length).toBeGreaterThan(0);
