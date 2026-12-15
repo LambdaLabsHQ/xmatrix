@@ -293,7 +293,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
 
   const isDirectNonComposingTextInput = (event: InputEvent, view: EditorView): boolean =>
     !isLiveBlockImeInputEvent(event)
-    && event.inputType === "insertText"
+    && (event.inputType === "insertText" || event.inputType === "deleteContentBackward")
     && phase !== "composing"
     && phase !== "settling"
     && (!view.composing || staleViewComposing);
@@ -313,9 +313,8 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
       } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
-        // Chinese/CJK IMEs fire a bare `Process`/keyCode-229 keydown for punctuation like `@`/`＠`
-        // followed immediately by a plain non-composing `insertText`. Clear the speculative grace
-        // window before ProseMirror's transaction so `@` completion opens with zero delay.
+        // A plain insert or Backspace resolves a speculative Process/229 key.
+        // Release it before completion and Backspace bindings check isBusy().
         clearKeyGraceTimer();
         if (phase === "key_grace") phase = "idle";
         syncBusyRef();
