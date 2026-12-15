@@ -53,7 +53,16 @@
     },
     "@xmatrix/web#check:ci": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs", "$TURBO_ROOT$/scripts/check-history-book-ports.mjs", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
+        "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
+        "$TURBO_ROOT$/packages/hub/src/channel-block-do-host.ts",
+        "$TURBO_ROOT$/packages/hub/src/channel-block-session.ts",
+        "$TURBO_ROOT$/packages/hub/src/channel-document-adapter.ts",
+        "$TURBO_ROOT$/docs/guide/**",
+        "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"
+      ],
       "passThroughEnv": ["XMATRIX_WEB_CHECK_CACHE_DIR", "XMATRIX_WEB_CHECK_CACHE_MODE"],
       "outputs": []
     },

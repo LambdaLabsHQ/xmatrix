@@ -34,6 +34,14 @@ test("web changes select unit, build, and browser partitions for CI", () => {
     affectedPartitions([".github/actions/web-check-cache-save/action.yml"]),
     ["node-checks", "web", "web-browser", "duplicates"],
   );
+  assert.deepEqual(
+    affectedPartitions(["scripts/check-unidirectional-ifc.mjs"]),
+    ["node-checks", "web", "web-browser", "duplicates"],
+  );
+  assert.deepEqual(
+    affectedPartitions(["scripts/check-history-book-ports.mjs"]),
+    ["node-checks", "web", "web-browser", "duplicates"],
+  );
 });
 
 test("shared database and protocol source, manifests, and tests run every dependent Node partition", () => {
