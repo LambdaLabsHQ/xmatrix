@@ -20,7 +20,6 @@ import {
   signInWithAppleIdToken,
   signInWithBetterAuthPasskey,
   signInWithBetterAuthSocial,
-  SESSION_READ_TIMEOUT_MS,
   signOutBetterAuth,
   verifyBetterAuthOtpWithRetry,
   verifyBetterAuthPassword,
@@ -29,6 +28,7 @@ import {
   type SocialSignInProvider,
   type WebAuthSession,
 } from "./auth-client";
+import { nativeSessionRead } from "./desktop/session-read";
 import { rememberAppSignOut } from "./app-sign-in";
 import { sessionNotReadyMessage, type SessionNotReadyGap } from "./session-not-ready";
 import { sameValue } from "./same-value";
@@ -686,13 +686,7 @@ async function loadNativeSessionState(options?: { forceRefresh?: boolean }): Pro
     return { session: null, user: null };
   }
 
-  const nativeUrl = options?.forceRefresh
-    ? `${WEB_PROXY_ROUTES.native_session}?forceRefresh=1`
-    : WEB_PROXY_ROUTES.native_session;
-  const response = await xmatrixRawResponse(nativeUrl, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MS),
-  }).catch((error) => {
+  const response = await nativeSessionRead.take(options?.forceRefresh).catch((error) => {
     if (isTransientNetworkSessionError(error)) {
       throw new Error("Native app session is temporarily unavailable");
     }

@@ -944,7 +944,7 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   // 1. Inline paragraph embeds (Memory windows, PageEdit cards, GitHub slips, Connector groups)
   //    MUST stay in place across Read <-> Edit via persistent portals — NEVER gated on `!editing`.
   const messageRowSrc = readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
-  const flowEmbedsSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds.tsx");
+  const flowEmbedsSrc = readFile("apps/web/src/components/dashboard/live-block-decorations.ts");
   const flowEmbedsModelSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds-model.ts");
   assert.doesNotMatch(
     messageRowSrc,

@@ -1,13 +1,14 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, useContext } from "react";
+import dynamic from "@/web/dynamic";
 import {
   GITHUB_FILE_REFERENCE_SCHEME,
   gitHubFileReferenceHref,
   parseGitHubFileReference,
   type GitHubFileReference,
 } from "@xmatrix/protocol";
-import { createGitHubFileEmbedCard, type ReadGitHubFile } from "@/components/pages/page-github-file-embeds";
+import type { ReadGitHubFile } from "@/components/pages/page-github-file-embeds";
 
 /**
  * Provides the channel-scoped GitHub file reader to Flow read-mode Markdown
@@ -52,36 +53,15 @@ export function extractParagraphGitHubFiles(node: HastLikeNode | undefined): rea
   return [...found.entries()].map(([href, reference]) => ({ href, reference }));
 }
 
-function FlowGitHubFileCard({ entry }: { readonly entry: EmbeddedGitHubFileEntry }) {
-  const readGitHubFile = useContext(FlowGitHubFileContext);
-  const readRef = useRef(readGitHubFile);
-  readRef.current = readGitHubFile;
-  const hostRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const { card, abort } = createGitHubFileEmbedCard(
-      entry.href,
-      entry.reference,
-      () => readRef.current,
-    );
-    host.replaceChildren(card);
-    return () => {
-      abort();
-      host.replaceChildren();
-    };
-  }, [entry.href, entry.reference, readGitHubFile]);
-
-  return <div ref={hostRef} className="contents" />;
-}
+const FlowGitHubFileCard = dynamic(() => import("./flow-github-file-card").then(m => m.FlowGitHubFileCard));
 
 export function FlowGitHubFileEmbedList({ entries }: { readonly entries: readonly EmbeddedGitHubFileEntry[] }) {
+  const readGitHubFile = useContext(FlowGitHubFileContext);
   if (entries.length === 0) return null;
   return (
     <>
       {entries.map((entry) => (
-        <FlowGitHubFileCard key={entry.href} entry={entry} />
+        <FlowGitHubFileCard key={entry.href} entry={entry} readGitHubFile={readGitHubFile} />
       ))}
     </>
   );

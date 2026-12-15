@@ -519,6 +519,7 @@ test("a desktop version check before sign-in keeps the original navigation", asy
       __xmatrixDisableMockAuth: true,
       xmatrixDesktop: {
         client: "desktop", platform: "darwin", version: "5.1.16",
+        getLaunchTiming: async () => ({ processToNavigation: 285, windowShown: 465 }),
         getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.1.16" }),
         setBadge: async () => undefined, setTitle: async () => undefined,
         notify: async () => true, openExternal: async () => undefined,
@@ -534,17 +535,35 @@ test("a desktop version check before sign-in keeps the original navigation", asy
       hubUrl: "https://hub.example.test", relayUrl: "wss://hub.example.test",
     } } } });
   await fixtureJson(page, "early-version", "**/api/web-build", { buildId: "next-deploy" });
+  await allowStartupDiagnostics(page);
+  // A slow workspace download must overlap the desktop sign-in check.
+  let finishDownload!: () => void;
+  const held = new Promise<void>(resolve => { finishDownload = resolve; });
+  await page.route(/\/assets\/workspace-[\w-]+\.js$/, async route => {
+    await held;
+    await route.continue();
+  });
   let documents = 0;
   page.on("request", request => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
   });
-  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await page.goto("/app", { waitUntil: "commit" });
+  try {
+    await expect.poll(async () => (await fixtureRequests(page, "held-native")).length).toBe(1);
+    expect(await page.evaluate(() => performance.getEntriesByName("xmatrix-start-entry").length)).toBe(0);
+  } finally {
+    finishDownload();
+  }
   await expect.poll(async () => (await fixtureRequests(page, "early-version")).length).toBeGreaterThan(0);
   await expect(page.locator(".xmatrix-app-shell[aria-busy=true]")).toBeVisible();
   expect(documents).toBe(1);
   await releaseFixture(page, "held-native");
   await expect(page.locator(".app-sidebar .app-list-create")).toBeEnabled();
   expect(documents).toBe(1);
+  expect(await fixtureRequests(page, "held-native")).toHaveLength(1);
+  await expect.poll(async () => (await fixtureRequests(page, "startup-timing")).length, { timeout: 15_000 }).toBe(1);
+  const [report] = await fixtureRequestBodies(page, "startup-timing");
+  expect(report).toMatchObject({ device: "desktop_app", processToNavigation: 285, windowShown: 465, entry: expect.any(Number) });
 });
 
 test("a late startup build check cannot restart an interactive desktop", async ({ page }) => {
@@ -566,13 +585,17 @@ test("a late startup build check cannot restart an interactive desktop", async (
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(opened);
 });
 
-test("an app start reports how long each stage took, once, when diagnostics are opted in", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+async function allowStartupDiagnostics(page: Page) {
   // An explicit opt-in on the account, answered by the Hub.
   await fixtureJson(page, "diagnostics-consent", /\/me\/diagnostics(?:\?|$)/u,
     { accountRegime: "consent-required", requestRegime: "consent-required", choice: "opted-in" }, { method: "GET" });
   await fixtureJson(page, "startup-timing", "**/api/xmatrix/observable/startup-timing", null,
     { method: "POST", status: 204 });
+}
+
+test("an app start reports how long each stage took, once, when diagnostics are opted in", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await allowStartupDiagnostics(page);
   await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
   await expect.poll(async () => (await fixtureRequests(page, "startup-timing")).length, { timeout: 15_000 }).toBe(1);
   const [report] = await fixtureRequestBodies(page, "startup-timing");

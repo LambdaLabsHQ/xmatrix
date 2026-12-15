@@ -89,6 +89,7 @@ export type DesktopBridge = {
   /** Optional synchronous shell version injected by native preload/document-start scripts. */
   version?: string;
   getContext: () => Promise<DesktopContext>;
+  getLaunchTiming?: () => Promise<{ processToNavigation: number; windowShown?: number } | null>;
   setBadge: (state: DesktopBadgeState) => Promise<void>;
   setTitle: (title: string) => Promise<void>;
   /**

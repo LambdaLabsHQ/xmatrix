@@ -6,7 +6,12 @@ import { ONBOARDING_DEVICES, type OnboardingDevice } from "./onboarding-funnel.j
  * page's navigation started (docs/performance/channel-startup.md). A stage the
  * start never reached is absent. Nothing names the person's data.
  */
-export const STARTUP_TIMING_STAGES = ["shell", "signedIn", "list", "messages"] as const;
+// Append only. The first four Analytics Engine columns keep their meanings.
+// entry and visible are navigation-relative. The last two are process-relative
+// and only supplied by the first document of a supported desktop process.
+export const STARTUP_TIMING_STAGES = [
+  "shell", "signedIn", "list", "messages", "entry", "visible", "processToNavigation", "windowShown",
+] as const;
 export type StartupTimingStage = typeof STARTUP_TIMING_STAGES[number];
 
 /** Whether this device painted its last list before the session was confirmed. */

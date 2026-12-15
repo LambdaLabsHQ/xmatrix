@@ -18,7 +18,7 @@ const swErrorSentAt = new Map();
 let swErrorReportCount = 0;
 
 const APP_SHELL_SEGMENTS = new Set([
-  "activity", "admin", "agents", "apps", "automation", "channels", "local", "machines",
+  "activity", "admin", "agents", "apps", "automation", "channels", "import", "local", "machines",
   "more", "pages", "profile", "projects", "search", "security", "settings", "status", "team",
 ]);
 
@@ -109,16 +109,78 @@ async function trimStaticCache(cache) {
   }
 }
 
-async function fetchAndCacheShell(cache, event) {
-  const fresh = await fetch(new Request(SHELL_KEY, { cache: "no-cache" }));
-  if (isCacheableBasicOk(fresh)) {
-    const contentType = fresh.headers.get("content-type") || "";
-    if (contentType.includes("text/html")) {
-      safeCachePut(cache, SHELL_KEY, fresh, event);
+// A cached HTML document is the commit point. Until its exact JS and CSS
+// graph is local, keep the previous document and all its dependencies.
+let shellGeneration = 0;
+let shellWrites = Promise.resolve();
+
+function openingFiles(html) {
+  const manifest = /<meta name="xmatrix-opening-files" content="([^"]*)"/.exec(html);
+  if (!manifest) return []; // Older releases have no manifest.
+  const files = [...new Set(manifest[1].split(" "))];
+  if (files.length > 160 || files.some(path =>
+    !/^\/assets\/[a-zA-Z0-9_.-]+\.(js|css)$/.test(path) || !isImmutableStaticPath(path))) {
+    throw new Error("Invalid opening files");
+  }
+  return files;
+}
+
+async function stageShell(cache, shell, generation) {
+  if (generation !== shellGeneration) return;
+  const files = openingFiles(await shell.clone().text());
+  const keys = await cache.keys();
+  const held = new Set(keys.map(key => new URL(key.url || key, self.location.origin).pathname));
+  const missing = files.filter(path => !held.has(path));
+  const retain = new Set(files);
+  retain.add(SHELL_KEY);
+  // Bound interrupted staging to one previous deployment. Never remove a
+  // file the active document needs, even on quota or network failure.
+  const previous = await cache.match(SHELL_KEY);
+  if (previous) for (const path of openingFiles(await previous.text())) retain.add(path);
+  await Promise.all(keys.filter(key => !retain.has(new URL(key.url || key, self.location.origin).pathname))
+    .map(key => cache.delete(key)));
+  let failed = false;
+  const fill = async () => {
+    while (missing.length && !failed && generation === shellGeneration) {
+      const path = missing.pop();
+      try {
+        const response = await fetch(new URL(path, self.location.origin).href, {
+          priority: "low", credentials: "omit", redirect: "error",
+        });
+        const type = response.headers.get("content-type") || "";
+        if (!isCacheableBasicOk(response) ||
+            !(path.endsWith(".css") ? /^text\/css\b/i : /javascript|ecmascript/i).test(type)) {
+          failed = true;
+          return;
+        }
+        await cache.put(path, response);
+      } catch {
+        failed = true;
+      }
     }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, missing.length) }, fill));
+  if (!failed && generation === shellGeneration) await cache.put(SHELL_KEY, shell);
+}
+
+async function fetchAndCacheShell(cache, event) {
+  const generation = ++shellGeneration;
+  const fresh = await fetch(new Request(SHELL_KEY, { cache: "no-cache" }));
+  if (isCacheableBasicOk(fresh) && !fresh.redirected && (fresh.headers.get("content-type") || "").includes("text/html")) {
+    const shell = fresh.clone();
+    shellWrites = shellWrites.then(() => stageShell(cache, shell, generation)).catch(() => undefined);
+    if (event) event.waitUntil(shellWrites);
+    else await shellWrites;
   }
   return fresh;
 }
+
+self.addEventListener("message", event => {
+  if (event.data?.type !== "PREPARE_APP" || !event.source?.url) return;
+  const source = new URL(event.source.url);
+  if (source.origin !== self.location.origin || !isAppShellPath(source.pathname)) return;
+  event.waitUntil(caches.open(SHELL_CACHE).then(cache => fetchAndCacheShell(cache)).catch(() => undefined));
+});
 
 async function fetchStaticWithRetry(url, mode, credentials, isAllAborted) {
   const init = {};
@@ -135,6 +197,12 @@ async function fetchStaticWithRetry(url, mode, credentials, isAllAborted) {
 }
 
 async function handleImmutableStatic(request, event) {
+  // Opening assets live with their document, outside the eviction queue
+  // for optional views and diagrams.
+  if (new URL(request.url).pathname.startsWith("/assets/")) {
+    const local = await (await caches.open(SHELL_CACHE)).match(request);
+    if (local) return local;
+  }
   const cache = await caches.open(STATIC_CACHE);
   const cached = await cache.match(request);
   if (cached) return cached;
@@ -216,7 +284,7 @@ self.addEventListener("fetch", (event) => {
       }
       const cached = await cache.match(SHELL_KEY);
       if (cached) {
-        event.waitUntil(fetchAndCacheShell(cache, event).catch(() => undefined));
+        event.waitUntil(fetchAndCacheShell(cache).catch(() => undefined));
         return cached;
       }
       try {

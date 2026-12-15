@@ -180,7 +180,7 @@ NamedMachineRunFailureNotice
 import { normalizeMessageBodyForDisplay } from "./message-text";
 import { MessageUnsentNotice } from "./message-unsent-notice";
 import { NornRequestCard,nornRequestMetadata,type NornCardLiveCursor } from "./norn-request-card";
-import { OnboardingMessage } from "./onboarding-message";
+import dynamic from "@/web/dynamic";
 import { PageEditCards } from "./page-edit-cards";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
 import type { InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
@@ -295,6 +295,11 @@ type InlineCommentSlotRenderFn,
 type RichMessageCollaborativeCursor,
 } from "./workspace-shell-rich-message";
 import { useReadInlineCommentLayout } from "./use-read-inline-comment-layout";
+
+const OnboardingMessage = dynamic(() => import("./onboarding-message").then(m => m.OnboardingMessage), {
+  loading: () => <div className="min-h-16" aria-busy="true" />,
+});
+
 /** Marks a timeline row with its row id, so what is on screen can be read back. */
 export const TIMELINE_ROW_ID_ATTRIBUTE = "data-timeline-row-id";
 

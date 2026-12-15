@@ -44,7 +44,14 @@ const sidebar = await build({
   bundle: true, format: "iife", target: "es2022", minify: true, write: false,
   tsconfig: root + "tsconfig.json",
 });
+// The worker stages the immutable files for this exact shell, including
+// the reading surface. Lazy tools stay outside the offline opening set.
+const timeline = entry("src/components/dashboard/workspace-message-timeline.tsx");
+const desktopStart = entry("src/web/desktop-start.ts");
+const openingFiles = [...new Set([desktopStart, workspace, layout, timeline].flatMap(e => [e.js, ...e.preload, ...e.css]))];
 const entries = {
+  desktopStart: desktopStart.js,
+  openingFiles,
   sidebarScript: sidebar.outputFiles[0].text,
   workspace,
   appPreload: [layout.js, ...layout.preload].filter(file => !workspace.preload.includes(file)),
