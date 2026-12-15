@@ -37,7 +37,7 @@ import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-sh
 
 const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
-import { earliestPositionCursor } from "./channel-history";
+import { requireSnapshot } from "./channel-history-input";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
@@ -197,11 +197,7 @@ export function useChannelHistoryWarmup(input: {
       if (!page.openBundle && heldWindow && page.contentRevision === heldWindow.contentRevision
         && page.messages.length <= held.length && newestSequence(held) >= newestSequence(page.messages)
         && historyTailContiguous(channelId)) return;
-      if (!historyBook.warmPage(channelId, page.messages, page.hasMore, {
-        olderPositionCursor: earliestPositionCursor(page.messages),
-        contentRevision: page.contentRevision ?? null,
-        ...(typeof page.historyHeadSequence === "number" ? { historyHeadSequence: page.historyHeadSequence } : {}),
-      })) return;
+      if (!historyBook.warmPage(requireSnapshot(page))) return;
       const pageMaxSequence = newestSequence(page.messages);
       if (
         typeof page.historyHeadSequence === "number"
