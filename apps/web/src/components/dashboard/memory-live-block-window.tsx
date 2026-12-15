@@ -81,6 +81,7 @@ import {
   extractMemorySectionSlice,
   findMemoryProseBlockRange,
   formatMemorySectionForSave,
+  reconcileMemorySliceAgainstServerBody,
   resolveMemoryDiffFocusTexts,
   stripRedundantLeadingHeading,
   type MemorySectionSlice,
@@ -513,11 +514,14 @@ export function MemoryLiveBlockWindow({
       const nextRevision = result.page?.headRevision ?? result.headRevision ?? result.revision ?? (activeSession.headRevision + 1);
       const updatedBody = result.page?.body ?? nextPageBody;
       if (sessionDocRef.current) {
-        sessionDocRef.current = {
-          body: updatedBody,
-          headRevision: nextRevision,
-          slice: nextSlice,
-        };
+        const reconciledSlice = reconcileMemorySliceAgainstServerBody(updatedBody, nextPageBody, nextSlice);
+        sessionDocRef.current = reconciledSlice
+          ? {
+              body: updatedBody,
+              headRevision: nextRevision,
+              slice: reconciledSlice,
+            }
+          : null;
       }
       return { kind: "page" as const, gen: input.gen, nextVisibleDraft, fullDraft, result, updatedBody, nextRevision };
     },

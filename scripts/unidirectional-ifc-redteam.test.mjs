@@ -1149,6 +1149,59 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
     h3.destroy();
   }
 
+  // Case 3b: Continuous OS voice dictation issuing `deleteContentBackward` inside the active
+  // dictation span + `insertCompositionText` + follow-up `insertText` replacement must keep the
+  // bounded dictation span alive (no false-positive DOM rollback) while still protecting prefix.
+  const h3b = makeMockView("旧文：");
+  try {
+    const prefixLen = "旧文：".length;
+    emitInsertBeforeInput(h3b, "流市输入");
+    h3b.view.dispatch(h3b.view.state.tr.insertText("流市输入", 1 + prefixLen, 1 + prefixLen));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流市输入");
+
+    // Recognizer backspaces "市输入" inside the active dictation span without a keydown.
+    const docLenBeforeDel = h3b.view.state.doc.textContent.length;
+    h3b.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "deleteContentBackward",
+      data: null,
+      isComposing: false,
+      defaultPrevented: false,
+      getTargetRanges: () => [{
+        startContainer: h3b.textNode,
+        startOffset: prefixLen + 1,
+        endContainer: h3b.textNode,
+        endOffset: docLenBeforeDel,
+      }],
+    });
+    h3b.view.dispatch(h3b.view.state.tr.delete(1 + prefixLen + 1, 1 + docLenBeforeDel));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流");
+
+    // Recognizer streams composition hypothesis, then finalizes replacement from session start.
+    h3b.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertCompositionText",
+      data: "式输入",
+      isComposing: true,
+      defaultPrevented: false,
+      getTargetRanges: () => [],
+    });
+    h3b.view.dispatch(h3b.view.state.tr.insertText("式输入", 1 + prefixLen + 1, 1 + prefixLen + 1));
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入");
+
+    emitInsertBeforeInput(h3b, "流式输入到一半", { isComposing: true });
+    h3b.view.dispatch(
+      h3b.view.state.tr.insertText("流式输入到一半", 1 + prefixLen, 1 + h3b.view.state.doc.textContent.length),
+    );
+    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入到一半");
+    assert.equal(h3b.tampers.length, 0, "in-span dictation delete + composition rewrite must never trigger tamper rollback");
+    assert.equal(h3b.rejected.length, 0);
+  } finally {
+    h3b.destroy();
+  }
+
   // Case 4: Explicit browser non-collapsed targetRange CANNOT be widened, and lingering
   // ProseMirror `view.composing = true` MUST NOT bypass out-of-range tamper checks!
   const h4 = makeMockView("还旧文还新");
