@@ -1,3 +1,4 @@
+import { lowercaseHex } from "./hex.js";
 import { parseCsvRows, type ParsedNotionExportPage } from "./notion-migration.js";
 import type { ParsedWorkspaceImport, WorkspaceImportRawFile } from "./workspace-import-types.js";
 
@@ -421,7 +422,7 @@ function md5(bytes: Uint8Array): string {
   const out = new Uint8Array(16);
   const words = [a0, b0, c0, d0];
   words.forEach((word, i) => new DataView(out.buffer).setUint32(i * 4, word, true));
-  return [...out].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return lowercaseHex(out);
 }
 
 function decodeBase64(data: string): Uint8Array {
