@@ -59,6 +59,7 @@ test("planFlowSelectionDelete merges contiguous cross-block selections, recalls 
     { kind: "recall", blockId: "m3" },
   ]);
   assert.equal(plan.focusBlockId, "m1");
+  assert.equal(plan.movedSuffixFrom, "m3");
   assert.equal(plan.focusCaretOffset, 7);
 });
 
@@ -88,6 +89,7 @@ test("planFlowSelectionDelete never merges across or mutates a non-editable barr
     "",
   );
   assert.ok(plan);
+  assert.equal(plan.movedSuffixFrom, undefined);
   assert.deepEqual(plan.ops, [
     { kind: "edit", blockId: "m1", baseBody: "Before card tail", nextBody: "Before " },
     { kind: "edit", blockId: "m2", baseBody: "After card keep", nextBody: "keep" },

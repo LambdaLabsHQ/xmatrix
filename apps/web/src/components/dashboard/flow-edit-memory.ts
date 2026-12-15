@@ -14,11 +14,12 @@ export type FlowChange = Readonly<{
   crdt?: boolean;
   addedFiles?: readonly ChannelAttachment[];
   recalledAt?: string;
+  waitsForMerge?: boolean;
   commandId?: string;
   expectedEntityVersion?: number;
 }>;
 
-export type FlowFailure = "temporary" | "conflict" | "denied" | "invalid" | "files";
+export type FlowFailure = "temporary" | "conflict" | "denied" | "invalid" | "files" | "merge";
 export type LocalFlowChange = FlowChange & Readonly<{
   op: string;
   status: "saving" | "failed";
@@ -49,7 +50,8 @@ function checkpoint(change: LocalFlowChange) {
   const { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion } = change;
   return { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion,
     diffPreviousBody: change.diffPreviousBody, recoveryOpIds: change.recoveryOpIds,
-    failure: change.addedFiles?.length ? "files" : change.failure };
+    failure: change.waitsForMerge && change.status === "saving" ? "merge"
+      : change.addedFiles?.length ? "files" : change.failure };
 }
 
 // A restart restores editable text. It never sends a command, repeats a
@@ -61,7 +63,7 @@ function resume(value: unknown): LocalFlowChange | undefined {
   if (!op || typeof op !== "string" || !channelId || !messageId || typeof channelId !== "string"
     || typeof messageId !== "string" || typeof body !== "string" || typeof baseBody !== "string") return;
   return Object.freeze({ op, channelId, messageId, body, baseBody, status: "failed" as const,
-    failure: failure === "conflict" || failure === "denied" || failure === "invalid" || failure === "files"
+    failure: failure === "conflict" || failure === "denied" || failure === "invalid" || failure === "files" || failure === "merge"
       ? failure : "temporary",
     ...(typeof recalledAt === "string" && recalledAt && body === "" ? { recalledAt } : {}),
     ...(typeof commandId === "string" ? { commandId } : {}),
