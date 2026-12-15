@@ -16,13 +16,14 @@ import {
   shouldFoldRemovedRichDiff,
 } from "./memory-diff-model";
 
-/** Full changes inherit Flow prose. Only the clipped preview is condensed. */
+/** Full changes inherit Flow prose. Clipped previews clamp tightly to 1-2 lines. */
 const MEMORY_DIFF_LINE_CLASS =
-  "app-page-edit-line app-memory-rich-diff relative min-w-0 mb-3 pl-3 " +
+  "app-page-edit-line app-memory-rich-diff relative min-w-0 mb-1.5 last:mb-0 pl-2.5 " +
   "before:content-[''] before:absolute before:left-0 before:top-[0.22em] before:bottom-[0.22em] before:w-[2px] before:rounded-full " +
   "before:bg-[var(--m-ink-attention,var(--accent))] data-[kind=added]:before:bg-[oklch(0.51_0.12_148)] " +
   "data-[kind=removed]:before:bg-[oklch(0.53_0.175_24)] data-[kind=removed]:text-muted-foreground " +
-  "data-[clipped]:mb-1 data-[clipped]:text-[13.5px] data-[clipped]:truncate data-[clipped]:[&_p]:inline data-[clipped]:[&_p]:mt-0 data-[clipped]:[&_p]:whitespace-nowrap";
+  "data-[clipped]:mt-0 data-[clipped]:mb-0.5 data-[clipped]:text-[13px] data-[clipped]:leading-[1.45] " +
+  "data-[clipped]:[&_p]:mt-0 data-[clipped]:[&_p]:inline data-[clipped]:[&_p]:whitespace-normal";
 
 const MEMORY_DIFF_PROSE_CLASS = cn(
   RICH_MESSAGE_CLASS_NAME,
@@ -66,13 +67,13 @@ export function MemoryDiffStats({
   if (added <= 0 && removed <= 0) return null;
   return (
     <span
-      className={cn("app-page-edit-stat inline-flex flex-none items-center gap-1 text-[11.5px] font-bold tabular-nums", className)}
+      className={cn("app-page-edit-stat inline-flex flex-none items-center gap-1 text-[11px] font-semibold tabular-nums", className)}
       aria-label={`${added} lines added, ${removed} taken out`}
     >
       {added > 0 && (
         <span
           data-kind="added"
-          className="inline-flex items-center rounded-[5px] bg-[oklch(0.62_0.14_148/0.15)] px-1.5 py-0.5 leading-none text-[oklch(0.34_0.12_148)] dark:bg-[oklch(0.62_0.14_148/0.22)] dark:text-[oklch(0.84_0.11_148)]"
+          className="inline-flex items-center rounded-[4px] bg-[oklch(0.62_0.14_148/0.14)] px-1 py-[1px] leading-none text-[oklch(0.34_0.12_148)] dark:bg-[oklch(0.62_0.14_148/0.22)] dark:text-[oklch(0.84_0.11_148)]"
         >
           +{added}
         </span>
@@ -80,7 +81,7 @@ export function MemoryDiffStats({
       {removed > 0 && (
         <span
           data-kind="removed"
-          className="inline-flex items-center rounded-[5px] bg-[oklch(0.58_0.17_24/0.13)] px-1.5 py-0.5 leading-none text-[oklch(0.45_0.165_24)] dark:bg-[oklch(0.58_0.17_24/0.22)] dark:text-[oklch(0.80_0.13_24)]"
+          className="inline-flex items-center rounded-[4px] bg-[oklch(0.58_0.17_24/0.12)] px-1 py-[1px] leading-none text-[oklch(0.45_0.165_24)] dark:bg-[oklch(0.58_0.17_24/0.22)] dark:text-[oklch(0.80_0.13_24)]"
         >
           −{removed}
         </span>
@@ -161,20 +162,42 @@ function RichDiffDocContent({
 }
 
 /**
- * Single-line clipped rich-text diff preview used inside folded `PageEditCard` headers:
- * preserves bold, inline code, links, `<ins>`, `<del>`, and `page:` chips while keeping the
- * first edit in view.
+ * Compact clipped rich-text diff preview used inside folded `PageEditCard` rows:
+ * preserves bold, inline code, links, `<ins>`, `<del>`, and `page:` chips while clamping
+ * tightly to 1-2 lines so bullet lists and long paragraphs never expand into multi-line walls.
  */
-export function MemoryRichDiffPreviewLine({ entry }: { readonly entry: PageRichDiffEntry }) {
+export function MemoryRichDiffPreviewLine({
+  entry,
+  clampLines = 1,
+  editable = false,
+  onClick,
+}: {
+  readonly entry: PageRichDiffEntry;
+  readonly clampLines?: 1 | 2;
+  readonly editable?: boolean;
+  readonly onClick?: () => void;
+}) {
   const clippedDoc = useMemo(() => clipRichDiffPreviewDoc(entry.doc), [entry.doc]);
   const visualKind = entry.replacedDoc ? "added" : entry.kind;
+  const clickable = editable && visualKind !== "removed" && Boolean(onClick);
   return (
     <div
-      className={cn(MEMORY_DIFF_LINE_CLASS, MEMORY_DIFF_PROSE_CLASS)}
+      className={cn(
+        MEMORY_DIFF_PROSE_CLASS,
+        MEMORY_DIFF_LINE_CLASS,
+        clickable && "[@media(hover:hover)]:cursor-text",
+      )}
       data-kind={visualKind}
       data-clipped=""
+      onClick={clickable ? (event) => {
+        if (event.target instanceof Element && event.target.closest("a, button")) return;
+        event.stopPropagation();
+        onClick?.();
+      } : undefined}
     >
-      <RichDiffDocContent doc={clippedDoc} wholeRemoved={visualKind === "removed"} />
+      <div className={clampLines === 2 ? "line-clamp-2" : "line-clamp-1"}>
+        <RichDiffDocContent doc={clippedDoc} wholeRemoved={visualKind === "removed"} />
+      </div>
     </div>
   );
 }
